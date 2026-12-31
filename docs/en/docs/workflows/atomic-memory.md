@@ -168,6 +168,8 @@ whole differing part is marked instead.
 The comparison keeps the two selected revisions. If either memory has changed since, the page names its current
 revision and still shows the selected one. If a selected revision can no longer be read, the page says which one and
 shows no other revision in its place. Changing the Scope, opening another memory or losing access clears the results.
+Losing access counts wherever the page notices it, for example when you refresh **Artifact processing
+overview**. A temporary failure there leaves the results in place.
 
 Matches are suggestions based on wording. The page gives no duplicate probability and does not decide whether two
 memories conflict. Searching and comparing leave content, tags and lifecycle state unchanged.

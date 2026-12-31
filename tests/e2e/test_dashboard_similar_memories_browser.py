@@ -14,6 +14,8 @@
 
 """Drive the similar-memory panel with the real page scripts and a signed-in Dashboard session."""
 
+import re
+from collections.abc import Callable
 from typing import Any
 
 import pytest
@@ -40,6 +42,8 @@ class _Panel:
         self.answers: list[int | str] = []
         self.held: list[Any] = []
         self.root = page.locator("#note-reading [data-similar-memories]")
+        # The same panel, as mounted for narrow screens. Only one of the two layouts is visible at a time.
+        self.narrow = page.locator("#memory-accordion [data-similar-memories]")
         page.route("http://testserver/**", self._serve)
 
     def _serve(self, route) -> None:
@@ -77,6 +81,24 @@ class _Panel:
     def compare(self, artifact: str) -> None:
         self.root.locator(f'[data-similar-suggestion="{artifact}"] [data-similar-compare]').click()
 
+    def show_comparison(self) -> None:
+        self.part("search").click()
+        self.compare(self.memories["newer"])
+        self.expect(self.root.locator("ins")).to_have_text("3.12")
+
+    def resize(self, width: int) -> None:
+        self.page.set_viewport_size({"width": width, "height": 1000})
+        self.expect(self.root if width >= 1200 else self.narrow).to_be_visible()
+
+    def expect_cleared(self, *, explained: bool = True) -> None:
+        """No mounted copy, visible or not, still holds a suggestion or a compared text."""
+        copies = self.page.locator("[data-similar-memories]")
+        self.expect(copies).to_have_count(2)
+        self.expect(copies.locator("[data-similar-suggestion], [data-similar-side], del, ins")).to_have_count(0)
+        if explained:
+            self.expect(self.part("status")).to_contain_text("You no longer have access to this Scope.")
+            self.expect(self.part("retry")).to_be_hidden()
+
 
 @pytest.fixture
 def panel(dashboard: TestClient):
@@ -101,6 +123,8 @@ def panel(dashboard: TestClient):
             page.locator('input[name="token"]').fill(opened.token)
             page.locator('button[type="submit"]').click()
             opened.root.wait_for(state="visible")
+            # The page's own first reads must not be the ones that notice a session removed by a test.
+            page.wait_for_load_state("networkidle")
             yield opened
             assert errors == []
         finally:
@@ -172,6 +196,107 @@ def test_lost_access_clears_suggestions_and_comparison(panel) -> None:
     expect(panel.part("results")).to_be_empty()
     expect(panel.part("comparison")).to_be_empty()
     expect(panel.part("retry")).to_be_hidden()
+
+
+@pytest.mark.parametrize("status", [401, 403, 404])
+def test_lost_access_in_one_layout_clears_the_other(panel, status: int) -> None:
+    panel.resize(1280)
+    panel.show_comparison()
+    panel.resize(1000)
+    if status == 401:
+        panel.client.cookies.clear()
+    else:
+        panel.answers = [status]
+    panel.narrow.locator("[data-similar-search]").click()
+    panel.expect(panel.narrow.locator("[data-similar-status]")).to_contain_text("You no longer have access")
+    panel.resize(1280)
+    panel.expect_cleared()
+
+
+def test_lost_access_found_by_another_request_clears_the_comparison(panel) -> None:
+    page = panel.page
+    session = dict(panel.client.cookies)
+    refresh = page.locator("[data-processing-refresh]")
+
+    def lose_access(notice: Callable[[], None]) -> None:
+        panel.client.cookies.update(session)
+        panel.show_comparison()
+        panel.client.cookies.clear()
+        notice()
+        panel.expect_cleared()
+
+    lose_access(refresh.click)
+    lose_access(lambda: page.locator("#scope").evaluate("select => select.tomselect.load('release')"))
+    # The memory cites this source, which opens in a dialog above the comparison.
+    page.locator("#note-reading details.supporting-details > summary").first.click()
+    lose_access(page.locator("#note-reading [data-evidence]").click)
+
+
+@pytest.mark.parametrize("status", [403, 404])
+def test_denied_processing_status_clears_the_comparison(panel, status: int) -> None:
+    panel.show_comparison()
+    panel.page.route("**/dashboard/artifact-processing-status?*", lambda route: route.fulfill(status=status, body=""))
+    panel.page.locator("[data-processing-refresh]").click()
+    panel.expect_cleared()
+
+
+def test_lost_access_discards_pending_answers_in_every_layout(panel) -> None:
+    session = dict(panel.client.cookies)
+    panel.resize(1280)
+    panel.part("search").click()
+    panel.answers = ["hold", "hold"]
+    panel.compare(panel.memories["newer"])
+    panel.expect(panel.part("status")).to_have_text("Comparing the selected revisions…")
+    panel.resize(1000)
+    panel.narrow.locator("[data-similar-search]").click()
+    panel.expect(panel.narrow.locator("[data-similar-status]")).to_have_text("Searching this Scope…")
+    panel.client.cookies.clear()
+    panel.page.locator("[data-processing-refresh]").click()
+    panel.expect_cleared()
+    # Both answers were produced while access was valid and arrive after its loss was detected.
+    panel.client.cookies.update(session)
+    assert len(panel.held) == 2
+    for route in panel.held:
+        panel.forward(route)
+    panel.page.wait_for_timeout(100)
+    panel.expect_cleared()
+
+
+def test_temporary_failures_elsewhere_keep_the_comparison(panel) -> None:
+    page, expect = panel.page, panel.expect
+    refresh = page.locator("[data-processing-refresh]")
+    answers: list[Callable[[Any], None]] = [
+        lambda route: route.fulfill(status=503, body=""),
+        lambda route: route.abort("connectionfailed"),
+    ]
+    panel.show_comparison()
+    for answer in answers:
+        page.route("**/dashboard/artifact-processing-status?*", answer)
+        with page.expect_event("requestfinished" if answer is answers[0] else "requestfailed"):
+            refresh.click()
+        expect(refresh).to_be_enabled()
+        expect(page.locator("[data-processing-feedback]")).not_to_be_empty()
+        expect(panel.root.locator("ins")).to_have_text("3.12")
+        expect(panel.part("suggestion")).to_have_count(2)
+
+
+def test_history_does_not_restore_a_comparison(panel) -> None:
+    page, expect, memories = panel.page, panel.expect, panel.memories
+    entries = page.locator("#notes-browser nav.memory-items a")
+    page.goto(f"http://testserver/dashboard/notes?scope={panel.scope}&artifact={memories['source']}&revision=1&lang=en")
+    panel.show_comparison()
+    entries.and_(page.locator(f'[href*="{memories["copy"]}"]')).click()
+    selected = entries.and_(page.locator("[aria-current]"))
+    expect(selected).to_have_attribute("href", re.compile(memories["copy"]))
+    panel.expect_cleared(explained=False)
+    page.go_back()
+    expect(selected).to_have_attribute("href", re.compile(memories["source"]))
+    panel.expect_cleared(explained=False)
+
+    panel.show_comparison()
+    panel.client.cookies.clear()
+    page.go_forward()
+    panel.expect_cleared(explained=False)
 
 
 def test_late_answers_are_ignored(panel) -> None:

@@ -39,6 +39,19 @@ limitations under the License.
     container.querySelectorAll('[data-similar-memories]').forEach(clear);
   }
 
+  // Every mounted layout shows the same Scope, so losing access empties all of them and drops their pending answers.
+  function revokeAll() {
+    document.querySelectorAll('[data-similar-memories]').forEach(panel => {
+      const used = !part(panel, 'close').hidden || !part(panel, 'feedback').hidden;
+      clear(panel);
+      if (used) report(panel, panel.dataset.denied);
+    });
+  }
+
+  function accessLost() {
+    document.dispatchEvent(new CustomEvent('dashboard:access-lost'));
+  }
+
   async function load(panel, url, name) {
     // Repeating a request that is still running would only spend another search.
     if (requests.get(panel)?.url === url) return;
@@ -66,9 +79,9 @@ limitations under the License.
     }
     if (requests.get(panel) !== request || !panel.isConnected) return;
     requests.delete(panel);
-    if (status === 401 || status === 403) {
-      clear(panel);
-      report(panel, panel.dataset.denied);
+    // A missing revision is named in a fragment. A 404 without one means that the Scope itself is out of reach.
+    if (status === 401 || status === 403 || (status === 404 && !fragment)) {
+      accessLost();
       return;
     }
     if (!fragment) {
@@ -99,6 +112,12 @@ limitations under the License.
       part(panel, 'comparison').replaceChildren();
       part(panel, 'results').querySelector('h3')?.focus();
     }
+  });
+
+  // Any request of the page can be the first to learn that access is gone. Scripts that fetch on their own announce it.
+  document.addEventListener('dashboard:access-lost', revokeAll);
+  document.addEventListener('htmx:beforeOnLoad', event => {
+    if ([401, 403].includes(event.detail.xhr.status)) accessLost();
   });
 
   // Leaving the memory, its Scope or the page drops private text and any response still on its way.
