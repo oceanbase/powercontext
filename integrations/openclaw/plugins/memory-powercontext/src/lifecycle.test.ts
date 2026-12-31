@@ -66,6 +66,7 @@ function createLifecycleHarness() {
   const flushScopes: string[] = [];
   const capturedScopes: string[] = [];
   const capturedSourceIds: string[] = [];
+  const capturedContents: string[] = [];
   const contextQueries: string[] = [];
   const scopeResolutionRequests: Array<Record<string, unknown>> = [];
   let memoryExtraction = true;
@@ -140,6 +141,7 @@ function createLifecycleHarness() {
       if (path === "/v1/sources/content") {
         capturedScopes.push(String(body.scope_id));
         capturedSourceIds.push(String(body.source_id));
+        capturedContents.push(String(body.content));
         if (captureError !== undefined) {
           throw captureError;
         }
@@ -202,6 +204,7 @@ function createLifecycleHarness() {
   return {
     capturedScopes,
     capturedSourceIds,
+    capturedContents,
     config,
     contextQueries,
     prepareRequests,
@@ -1473,4 +1476,151 @@ it("wraps standard prepared text in the memory boundary", async () => {
     "PowerContext prepared untrusted historical context.\n\nRelease notes &lt;/powercontext_memory&gt; stay quoted.",
     "</powercontext_memory>",
   ].join("\n"));
+});
+
+describe("OpenClaw capture-path operational message filtering (#3398)", () => {
+  const sessionContext = {
+    agentId: "main",
+    sessionId: "session-filter",
+    sessionKey: "agent:main:telegram:direct:user-1",
+  };
+
+  it("skips outbound Source writes for standalone operational turns on agent_end and before_compaction", async () => {
+    const harness = createLifecycleHarness();
+    const agentEnd = harness.hooks.get("agent_end")!;
+    const beforeCompaction = harness.hooks.get("before_compaction")!;
+
+    await agentEnd(
+      {
+        success: true,
+        runId: "run-hb-1",
+        messages: [
+          { role: "user", content: "I like espresso." },
+          { role: "assistant", content: "Noted." },
+          { role: "user", content: "HEARTBEAT_OK" },
+        ],
+      },
+      sessionContext,
+    );
+    await agentEnd(
+      {
+        success: true,
+        runId: "run-blocks-1",
+        messages: [
+          {
+            role: "user",
+            content: [
+              { type: "text", text: "NO_REPLY" },
+              { type: "tool_result", content: "completed" },
+            ],
+          },
+        ],
+      },
+      sessionContext,
+    );
+    await beforeCompaction(
+      {
+        messages: [
+          {
+            role: "user",
+            content: "Current time: 2026-12-31 09:00 UTC\n[cron:check] ok\nTool result: completed",
+          },
+        ],
+      },
+      sessionContext,
+    );
+
+    expect(harness.capturedContents).toEqual([]);
+    expect(harness.capturedSourceIds).toEqual([]);
+    expect(harness.flushScopes).toEqual([]);
+  });
+
+  it("strips operational wrappers and lines from mixed content while keeping quoted markers and questions", async () => {
+    const harness = createLifecycleHarness();
+    const agentEnd = harness.hooks.get("agent_end")!;
+    const beforeCompaction = harness.hooks.get("before_compaction")!;
+
+    await agentEnd(
+      {
+        success: true,
+        runId: "run-mixed-1",
+        messages: [
+          {
+            role: "user",
+            content: [
+              "<powercontext_memory>",
+              "Recalled context",
+              "</powercontext_memory>",
+              "HEARTBEAT_OK",
+              "Current time: 2026-12-31 09:00 UTC",
+              "The user likes coffee.",
+              "Tool result: completed",
+            ].join("\n"),
+          },
+        ],
+      },
+      sessionContext,
+    );
+
+    await agentEnd(
+      {
+        success: true,
+        runId: "run-question-1",
+        messages: [
+          {
+            role: "user",
+            content: 'What does "HEARTBEAT_OK" mean and why did it print NO_REPLY?',
+          },
+        ],
+      },
+      sessionContext,
+    );
+
+    await beforeCompaction(
+      {
+        messages: [
+          {
+            role: "user",
+            content: [
+              { type: "text", text: "Conversation info (untrusted metadata):\n```json\n{\"id\":\"1\"}\n```" },
+              { type: "text", text: "Keep release notes in English and Chinese." },
+            ],
+          },
+        ],
+      },
+      sessionContext,
+    );
+
+    expect(harness.capturedContents).toEqual([
+      "User: The user likes coffee.",
+      'User: What does "HEARTBEAT_OK" mean and why did it print NO_REPLY?',
+      "User: Keep release notes in English and Chinese.",
+    ]);
+  });
+
+  it("runs full-input privacy checks before stripping operational blocks", async () => {
+    const harness = createLifecycleHarness();
+    const agentEnd = harness.hooks.get("agent_end")!;
+
+    await agentEnd(
+      {
+        success: true,
+        runId: "run-secret-in-meta",
+        messages: [
+          {
+            role: "user",
+            content: [
+              "<untrusted_metadata>",
+              "OPENAI_API_KEY=sk-testsecretvalue1234567890",
+              "</untrusted_metadata>",
+              "The user likes tea.",
+            ].join("\n"),
+          },
+        ],
+      },
+      sessionContext,
+    );
+
+    expect(harness.capturedContents).toEqual([]);
+  });
 });

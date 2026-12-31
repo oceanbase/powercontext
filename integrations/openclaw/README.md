@@ -84,7 +84,10 @@ Manual content edits use content revision CAS and do not include lifecycle state
 `powercontext_memory_retire` performs reversible forgetting with the captured Artifact reference and `state_version`.
 
 Eligible user prompts from direct/private sessions are captured separately as Content Sources with a deterministic
-source id, so repeated captures are idempotent. Group, channel, and incognito sessions are excluded. The plugin never
+source id, so repeated captures are idempotent. Before creating a Source, the capture path conservatively strips
+OpenClaw operational noise (such as standalone `HEARTBEAT_OK` / `NO_REPLY` lines, cron/heartbeat/status lines,
+injected memory blocks, untrusted metadata wrappers, and tool output blocks) and skips turns with no remaining user
+text, while keeping quoted markers and genuine questions intact. Group, channel, and incognito sessions are excluded. The plugin never
 synchronizes the complete OpenClaw transcript. Recall, capture, and boundary flushing fail open: an unavailable
 Server, timeout, redirect, or invalid response leaves the prompt unchanged and never blocks ordinary work.
 
