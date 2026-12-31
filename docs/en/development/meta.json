@@ -4,6 +4,7 @@
   "defaultOpen": false,
   "pages": [
     "issue-pr-policy",
+    "documentation-style-guide",
     "releasing",
     "ci-scope",
     "managed-resource-production",

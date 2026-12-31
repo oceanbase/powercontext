@@ -28,7 +28,7 @@ import {
 import { Field, FieldError, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
-import { Check, ChevronsUpDown, Plus } from "lucide-react";
+import { Check, ChevronsUpDown, Pencil, Plus } from "lucide-react";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -44,12 +44,12 @@ import type {
   ScopePage,
 } from "../generated/ipc";
 import { desktopApi } from "../shared/ipc";
-import { connectionError } from "./connection-messages";
+import { connectionError, connectionErrorCode } from "./connection-messages";
 import {
   activeCheckReport,
   connectionCheckReport,
   connectionVerified,
-  operationSupported,
+  canAttemptOperation,
   refreshConnectionState,
 } from "./context";
 import { messages, type Language } from "./messages";
@@ -68,6 +68,7 @@ type Props = {
   onScopeError?: (error: unknown) => void;
   fallbackFocus?: () => HTMLElement | null;
   onCreateScope?: (trigger: HTMLElement) => void;
+  onRenameScope?: (scope: ScopeDescriptor, trigger: HTMLElement) => void;
   onOpenScopes?: (trigger: HTMLElement) => void;
   /** Kept optional for callers while the disconnect action is retired. */
   onDisconnect?: () => void;
@@ -87,6 +88,7 @@ export function TopBar({
   onScopeError,
   fallbackFocus,
   onCreateScope,
+  onRenameScope,
   hideContent = false,
 }: Props) {
   const t = messages[language];
@@ -96,19 +98,27 @@ export function TopBar({
   >(null);
   const wrap = useRef<HTMLDivElement>(null);
   const scopeTrigger = useRef<HTMLButtonElement>(null);
-  const openingExactScope = useRef(false);
+  const openingScopeDialog = useRef(false);
   const active = state?.active;
   const activeProfile = state?.profiles.find(
     (profile) => profile.id === active?.connectionId,
   );
   const hasService = !!activeProfile;
-  const canListSpaces = operationSupported(active?.report, "list_scopes");
+  const canListSpaces = canAttemptOperation(active?.report, "list_scopes");
+  const canCreateSpace =
+    preview || canAttemptOperation(active?.report, "create_scope");
+  const canUpdateSpace =
+    preview || canAttemptOperation(active?.report, "update_scope");
   const canSelectById =
     !preview &&
     !!onSelectScope &&
-    operationSupported(active?.report, "get_scope");
+    canAttemptOperation(active?.report, "get_scope");
   const hasScopeMenu =
-    hasService && (!!active?.scope || canListSpaces || canSelectById);
+    hasService &&
+    (!!active?.scope ||
+      canSelectById ||
+      canCreateSpace ||
+      (preview && canListSpaces));
   const scopeTitle =
     active?.scope?.title ??
     (language === "zh" ? "选择记忆空间" : "Select a memory space");
@@ -246,9 +256,9 @@ export function TopBar({
                   align="start"
                   className="context-menu min-w-[260px] max-w-[360px]"
                   onCloseAutoFocus={(event) => {
-                    if (openingExactScope.current) {
+                    if (openingScopeDialog.current) {
                       event.preventDefault();
-                      openingExactScope.current = false;
+                      openingScopeDialog.current = false;
                     }
                   }}
                 >
@@ -257,6 +267,8 @@ export function TopBar({
                     active={active.scope}
                     generation={active.generation}
                     list={canListSpaces && open === "scope"}
+                    canCreate={canCreateSpace && !!onCreateScope}
+                    canRename={canUpdateSpace && !!onRenameScope}
                     preview={preview}
                     language={language}
                     onState={onState}
@@ -269,14 +281,24 @@ export function TopBar({
                     onSelectById={
                       canSelectById
                         ? () => {
-                            openingExactScope.current = true;
+                            openingScopeDialog.current = true;
                             setExactScopeGeneration(active.generation);
                           }
                         : undefined
                     }
                     onCreate={() => {
                       const trigger = scopeTrigger.current;
-                      if (trigger) onCreateScope?.(trigger);
+                      if (trigger && onCreateScope) {
+                        openingScopeDialog.current = true;
+                        onCreateScope(trigger);
+                      }
+                    }}
+                    onRename={(scope) => {
+                      const trigger = scopeTrigger.current;
+                      if (trigger && onRenameScope) {
+                        openingScopeDialog.current = true;
+                        onRenameScope(scope, trigger);
+                      }
                     }}
                   />
                 </DropdownMenuContent>
@@ -405,54 +427,77 @@ function ScopeMenu({
   active,
   generation,
   list,
+  canCreate,
+  canRename,
   preview,
   language,
   onState,
   onSelect,
   onSelectById,
   onCreate,
+  onRename,
 }: {
   active: ScopeDescriptor | null;
   generation: number;
   list: boolean;
+  canCreate: boolean;
+  canRename: boolean;
   preview: boolean;
   language: Language;
   onState?: (state: DesktopState) => void;
   onSelect: (scopeId: string) => void;
   onSelectById?: () => void;
   onCreate: () => void;
+  onRename: (scope: ScopeDescriptor) => void;
 }) {
-  const [cursor, setCursor] = useState<string | null>(null);
+  const [request, setRequest] = useState<{ cursor: string | null }>();
+  const [paginationPending, setPaginationPending] = useState(false);
   const [page, setPage] = useState<ScopePage>();
   const [error, setError] = useState<unknown>(null);
   useEffect(() => {
     if (!list || preview) return;
     let current = true;
+    const cursor = request?.cursor ?? null;
     setError(null);
     void desktopApi.scopes(generation, "", cursor).then(
       (next) => {
-        if (current)
-          setPage((previous) =>
-            cursor && previous
-              ? { ...next, items: appendScopes(previous.items, next.items) }
-              : next,
-          );
+        if (!current) return;
+        setPage((previous) =>
+          cursor && previous
+            ? { ...next, items: appendScopes(previous.items, next.items) }
+            : next,
+        );
+        setPaginationPending(false);
       },
       (reason: unknown) => {
-        if (current) setError(reason);
+        if (current) {
+          setError(reason);
+          setPaginationPending(false);
+        }
         if (onState) void refreshConnectionState(onState);
       },
     );
     return () => {
       current = false;
     };
-  }, [cursor, generation, list, onState, preview]);
+  }, [request, generation, list, onState, preview]);
 
+  const nextCursor = page?.next_cursor;
+  // Keep page-one recovery available if the restart itself also fails.
+  const restart =
+    connectionErrorCode(error) === "cursor_expired" ||
+    (request?.cursor === null && (paginationPending || error != null));
   const scopes = preview ? previewScopes(language) : (page?.items ?? []);
-  const choices =
-    active && !scopes.some((scope) => scope.scope_id === active.scope_id)
-      ? [active, ...scopes]
-      : scopes;
+  let choices = scopes;
+  if (active) {
+    choices = scopes.some((scope) => scope.scope_id === active.scope_id)
+      ? scopes.map((scope) =>
+          scope.scope_id === active.scope_id ? active : scope,
+        )
+      : [active, ...scopes];
+  }
+  const showRename = !!active && canRename;
+  const showActions = showRename || canCreate;
 
   return (
     <>
@@ -485,14 +530,22 @@ function ScopeMenu({
           {messages[language].loadingScopes}
         </DropdownMenuItem>
       )}
-      {page?.next_cursor && (
+      {(restart || nextCursor) && (
         <DropdownMenuItem
+          disabled={paginationPending}
+          aria-busy={paginationPending}
           onSelect={(event) => {
             event.preventDefault();
-            setCursor(page.next_cursor ?? null);
+            if (paginationPending) return;
+            setPaginationPending(true);
+            setRequest({ cursor: restart ? null : (nextCursor ?? null) });
           }}
         >
-          {language === "zh" ? "加载更多空间" : "Load more spaces"}
+          {restart
+            ? messages[language].restartScopeSearch
+            : language === "zh"
+              ? "加载更多空间"
+              : "Load more spaces"}
         </DropdownMenuItem>
       )}
       {onSelectById && (
@@ -505,16 +558,27 @@ function ScopeMenu({
           </DropdownMenuItem>
         </>
       )}
-      {preview && (
+      {showActions && (
         <>
           <DropdownMenuSeparator className="menu-separator" />
-          <DropdownMenuItem
-            className="menu-item context-menu-create"
-            onSelect={onCreate}
-          >
-            <Plus aria-hidden="true" />
-            {language === "zh" ? "创建记忆空间" : "Create memory space"}
-          </DropdownMenuItem>
+          {showRename && active && (
+            <DropdownMenuItem
+              className="menu-item context-menu-action"
+              onSelect={() => onRename(active)}
+            >
+              <Pencil aria-hidden="true" />
+              {language === "zh" ? "重命名当前空间" : "Rename current space"}
+            </DropdownMenuItem>
+          )}
+          {canCreate && (
+            <DropdownMenuItem
+              className="menu-item context-menu-action"
+              onSelect={onCreate}
+            >
+              <Plus aria-hidden="true" />
+              {language === "zh" ? "创建记忆空间" : "Create memory space"}
+            </DropdownMenuItem>
+          )}
         </>
       )}
     </>

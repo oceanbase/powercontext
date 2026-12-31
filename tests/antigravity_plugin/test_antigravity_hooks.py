@@ -1,0 +1,2359 @@
+# Copyright (c) 2026 OceanBase.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import importlib
+import io
+import json
+import os
+import shutil
+import subprocess
+import sys
+from collections.abc import Callable, Iterator
+from http.client import HTTPMessage
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from threading import Thread
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any, cast
+from urllib.error import HTTPError
+
+import pytest
+from fastmcp import Client
+
+from powercontext.http._generated import operations as generated_operations
+from powercontext.server.app import create_app
+from powercontext.server.mcp import create_mcp_server
+
+_PLUGIN_ROOT = Path(__file__).resolve().parents[2] / "integrations" / "antigravity" / "plugins" / "powercontext"
+_FIXTURES = Path(__file__).resolve().parent / "fixtures" / "recorded_antigravity_payloads.json"
+_HOOKS_DIR = _PLUGIN_ROOT / "hooks"
+_PLUGIN_MODULE_NAMES = (
+    "antigravity_host",
+    "antigravity_settings",
+    "bind_tools",
+    "hook",
+    "plugin_version",
+    "scope_binding",
+    "powercontext_lifecycle",
+    "powercontext_lifecycle.bootstrap_context",
+    "powercontext_lifecycle.bootstrap_state",
+    "powercontext_lifecycle.client_config",
+    "powercontext_lifecycle.diagnostics",
+    "powercontext_lifecycle.git_worktree",
+    "powercontext_lifecycle.host_profile",
+    "powercontext_lifecycle.prepared_context",
+    "powercontext_lifecycle.prompt_privacy",
+    "powercontext_lifecycle.scope_binding",
+    "powercontext_lifecycle.scope_binding_errors",
+    "powercontext_lifecycle.session_start",
+    "powercontext_lifecycle.transport",
+    "powercontext_lifecycle.user_prompt_submit",
+)
+
+if TYPE_CHECKING:
+    import antigravity_host
+    import bind_tools
+    import hook
+    from antigravity_settings import (
+        PRE_TOOL_USE_HOST_TIMEOUT_SECONDS,
+        AntigravityPluginSettings,
+        host_bounded_http_budget,
+    )
+    from powercontext_lifecycle.scope_binding_errors import ScopeBindingStatusError
+else:
+    antigravity_host = cast("Any", None)
+    bind_tools = cast("Any", None)
+    hook = cast("Any", None)
+    PRE_TOOL_USE_HOST_TIMEOUT_SECONDS = 0.0
+    AntigravityPluginSettings = cast("Any", None)
+    host_bounded_http_budget = cast("Any", None)
+    ScopeBindingStatusError = Exception
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _isolated_antigravity_imports() -> Iterator[None]:
+    previous_path = list(sys.path)
+    tracked_names = set(_PLUGIN_MODULE_NAMES) | {
+        name for name in sys.modules if name.startswith("powercontext_lifecycle.")
+    }
+    previous_modules = {name: sys.modules.get(name) for name in tracked_names}
+    for name in tracked_names:
+        sys.modules.pop(name, None)
+    sys.path.insert(0, str(_HOOKS_DIR))
+    sys.path.insert(0, str(_PLUGIN_ROOT))
+    try:
+        ah = importlib.import_module("antigravity_host")
+        asettings = importlib.import_module("antigravity_settings")
+        bt = importlib.import_module("bind_tools")
+        hk = importlib.import_module("hook")
+        sbe = importlib.import_module("powercontext_lifecycle.scope_binding_errors")
+        globals().update(
+            antigravity_host=ah,
+            bind_tools=bt,
+            hook=hk,
+            PRE_TOOL_USE_HOST_TIMEOUT_SECONDS=asettings.PRE_TOOL_USE_HOST_TIMEOUT_SECONDS,
+            AntigravityPluginSettings=asettings.AntigravityPluginSettings,
+            host_bounded_http_budget=asettings.host_bounded_http_budget,
+            ScopeBindingStatusError=sbe.ScopeBindingStatusError,
+        )
+        yield
+    finally:
+        sys.path[:] = previous_path
+        cleanup_names = tracked_names | {name for name in sys.modules if name.startswith("powercontext_lifecycle.")}
+        for name in cleanup_names:
+            sys.modules.pop(name, None)
+        for name, module in previous_modules.items():
+            if module is not None:
+                sys.modules[name] = module
+        globals().update(
+            antigravity_host=None,
+            bind_tools=None,
+            hook=None,
+            PRE_TOOL_USE_HOST_TIMEOUT_SECONDS=0.0,
+            AntigravityPluginSettings=None,
+            host_bounded_http_budget=None,
+            ScopeBindingStatusError=Exception,
+        )
+
+
+@pytest.fixture(autouse=True)
+def _isolated_antigravity_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    client_config_file = os.environ.get("POWERCONTEXT_CLIENT_CONFIG_FILE") or str(tmp_path / "client-settings.json")
+    for name in tuple(os.environ):
+        if name.startswith("POWERCONTEXT_"):
+            monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("POWERCONTEXT_CLIENT_CONFIG_FILE", client_config_file)
+    monkeypatch.setenv("POWERCONTEXT_DIAGNOSTIC_STATE_FILE", str(tmp_path / "antigravity-diagnostics.json"))
+
+
+def _operations_with_scope_mode(scope_mode: str) -> frozenset[str]:
+    return frozenset(
+        value.operation_id
+        for value in vars(generated_operations).values()
+        if isinstance(value, generated_operations.Operation) and value.scope_mode == scope_mode
+    )
+
+
+CURRENT_OPERATIONS = _operations_with_scope_mode("current")
+SELECTION_OPERATIONS = _operations_with_scope_mode("selection")
+
+
+def _settings(*, bootstrap_context: bool = False, capture_prompts: bool = True) -> AntigravityPluginSettings:
+    return AntigravityPluginSettings(
+        server_url="http://127.0.0.1:8000",
+        bootstrap_context=bootstrap_context,
+        capture_prompts=capture_prompts,
+    )
+
+
+def _start_scripted_server(
+    recorded_requests: list[tuple[str, dict[str, object]]],
+) -> tuple[ThreadingHTTPServer, Thread]:
+    class Handler(BaseHTTPRequestHandler):
+        def _handle(self) -> None:
+            length = int(self.headers.get("Content-Length", "0"))
+            body = json.loads(self.rfile.read(length))
+            recorded_requests.append((self.path, body))
+            status = 200
+            if self.path in {"/v1/scope-bindings/resolve", "/v1/scope-bindings"}:
+                result: dict[str, object] = {"scope_id": "scp_char_123"}
+            elif self.path == "/v1/context/prepare":
+                text = "Retained server trust policy and historical context."
+                result = {
+                    "schema": "powercontext.prepared-context.v1",
+                    "status": "ready",
+                    "content": text,
+                    "content_bytes": len(text.encode("utf-8")),
+                }
+            elif self.path == "/v1/sources/content":
+                status = 202
+                result = {
+                    "status": "accepted",
+                    "source": {"name": "content", "source_id": body["source_id"]},
+                    "position": 1,
+                }
+            else:
+                self.send_error(404)
+                return
+            raw = json.dumps(result).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def do_POST(self) -> None:
+            self._handle()
+
+        def do_PUT(self) -> None:
+            self._handle()
+
+        def log_message(self, format: str, *_args: object) -> None:  # noqa: A002
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+    thread.start()
+    return server, thread
+
+
+def test_resolve_cwd_prioritizes_workspace_paths_and_never_falls_back_to_getcwd(tmp_path: Path) -> None:
+    uri = (tmp_path / "my repo").as_uri()
+    assert antigravity_host.resolve_cwd({"workspacePaths": [uri, "/other"], "cwd": "/fallback"}) == str(
+        tmp_path / "my repo"
+    )
+    assert antigravity_host.resolve_cwd({"cwd": str(tmp_path)}) == str(tmp_path)
+    assert antigravity_host.resolve_cwd({}) is None
+
+
+def test_workspace_resolution_keeps_existing_antigravity_bindings_behind_shared_keys(tmp_path: Path) -> None:
+    scope_binding = importlib.import_module("powercontext_lifecycle.scope_binding")
+    host = antigravity_host.ANTIGRAVITY
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    workspace_id = hashlib.sha256(os.fsencode(os.path.realpath(workspace))).hexdigest()
+
+    assert host.integration == "antigravity"
+    assert host.legacy_workspace_binding is True
+    # A binding that --bind-scope wrote before shared keys stays reachable behind each level's shared key.
+    assert scope_binding.binding_keys(host, str(workspace), session_id="conversation-a") == [
+        {"integration": "antigravity", "kind": "session", "external_id": "conversation-a"},
+        {"integration": "shared", "kind": "workspace", "external_id": workspace_id},
+        {"integration": "antigravity", "kind": "workspace", "external_id": workspace_id},
+    ]
+
+
+def test_settings_defaults_bootstrap_false_and_env_overrides_native_switches(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    native_cfg = tmp_path / "powercontext.json"
+    native_cfg.write_text(
+        json.dumps({
+            "server_url": "http://127.0.0.1:8000",
+            "allow_insecure_http": False,
+            "capture_prompts": False,
+            "prompt_recall": False,
+        }),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr("antigravity_settings._PLUGIN_SETTINGS_PATH", native_cfg)
+
+    loaded = AntigravityPluginSettings.from_environment()
+    assert loaded.bootstrap_context is False
+    assert loaded.capture_prompts is False
+    assert loaded.prompt_settings().prompt_recall is False
+
+    monkeypatch.setenv("POWERCONTEXT_ANTIGRAVITY_CAPTURE_PROMPTS", "true")
+    monkeypatch.setenv("POWERCONTEXT_ANTIGRAVITY_PROMPT_RECALL", "true")
+    overridden = AntigravityPluginSettings.from_environment()
+    assert overridden.capture_prompts is True
+    assert overridden.prompt_settings().prompt_recall is True
+
+
+@pytest.mark.parametrize(("recall", "capture"), [(True, False), (False, True), (False, False)])
+def test_pre_invocation_respects_independent_recall_and_capture_settings(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path, recall: bool, capture: bool
+) -> None:
+    requests: list[tuple[str, dict[str, object]]] = []
+    server, thread = _start_scripted_server(requests)
+    try:
+        monkeypatch.setattr("antigravity_settings._PLUGIN_SETTINGS_PATH", tmp_path / "powercontext.json")
+        monkeypatch.setenv("PLUGIN_DATA", str(tmp_path))
+        monkeypatch.setenv("POWERCONTEXT_ANTIGRAVITY_SERVER_URL", f"http://127.0.0.1:{server.server_port}")
+        monkeypatch.setenv("POWERCONTEXT_ANTIGRAVITY_PROMPT_RECALL", str(recall))
+        monkeypatch.setenv("POWERCONTEXT_ANTIGRAVITY_CAPTURE_PROMPTS", str(capture))
+        payload = {
+            "conversationId": "recall-switch",
+            "invocationNum": 0,
+            "lastUserInput": "Which service owns the retry budget?",
+            "workspacePaths": [str(tmp_path)],
+        }
+        monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(payload)))
+        monkeypatch.setattr(sys, "argv", ["hook.py", "pre-invocation"])
+        assert hook.main() == 0
+    finally:
+        server.shutdown()
+        thread.join()
+        server.server_close()
+
+    paths = [path for path, _ in requests]
+    output = capsys.readouterr().out
+    assert ("/v1/context/prepare" in paths) is recall
+    assert ("/v1/sources/content" in paths) is capture
+    assert ("Retained server trust policy" in output) is recall
+    assert ("record_task_outcome" in output) is (recall or capture)
+    if not recall and not capture:
+        assert not paths
+        assert json.loads(output) == {}
+
+
+def test_session_start_emits_inject_steps_single_line_json(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    def _fake_run(_host: object, _event: object, *, connect: object, emit: Callable[[str], None]) -> None:
+        print('{"diagnostic":"should_not_leak_to_stdout"}', file=sys.stderr)
+        emit("Bootstrap context body")
+
+    monkeypatch.setenv("PLUGIN_DATA", str(tmp_path))
+    monkeypatch.setattr(hook, "run_session_start", _fake_run)
+    monkeypatch.setattr(
+        sys, "stdin", io.StringIO(json.dumps({"conversationId": "abc", "workspacePaths": [str(tmp_path)]}))
+    )
+    monkeypatch.setattr(sys, "argv", ["hook.py", "session-start"])
+    monkeypatch.setattr(
+        hook.AntigravityPluginSettings, "from_environment", classmethod(lambda cls: _settings(bootstrap_context=True))
+    )
+
+    assert hook.main() == 0
+    lines = capsys.readouterr().out.strip().splitlines()
+    assert len(lines) == 1
+    parsed = json.loads(lines[0])
+    msg = parsed["injectSteps"][0]["systemMessage"]["systemMessage"]
+    assert '<powercontext-context source="session-start">' in msg
+    assert "Bootstrap context body" in msg
+
+
+def test_pre_invocation_dedup_wakeup_and_inject_steps(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    transcript = tmp_path / "transcript.jsonl"
+    transcript.write_text(
+        "\n".join([
+            json.dumps({
+                "step_index": 0,
+                "type": "USER_INPUT",
+                "source": "USER_EXPLICIT",
+                "content": "<USER_REQUEST>hello</USER_REQUEST>",
+            }),
+            json.dumps({"step_index": 1, "type": "PLANNER_RESPONSE", "source": "MODEL", "response": "hi"}),
+        ])
+        + "\n",
+        encoding="utf-8",
+    )
+
+    monkeypatch.setenv("PLUGIN_DATA", str(tmp_path))
+    monkeypatch.setattr(hook.AntigravityPluginSettings, "from_environment", classmethod(lambda cls: _settings()))
+
+    # 1. invocationNum > 0 -> no-op
+    monkeypatch.setattr(
+        sys,
+        "stdin",
+        io.StringIO(
+            json.dumps({
+                "conversationId": "c1",
+                "invocationNum": 1,
+                "lastUserInput": "hello",
+                "workspacePaths": [str(tmp_path)],
+                "transcriptPath": str(transcript),
+            })
+        ),
+    )
+    monkeypatch.setattr(sys, "argv", ["hook.py", "pre-invocation"])
+    assert hook.main() == 0
+    assert json.loads(capsys.readouterr().out) == {}
+
+    # 2. wakeup after MODEL step with same lastUserInput -> no-op
+    monkeypatch.setattr(
+        sys,
+        "stdin",
+        io.StringIO(
+            json.dumps({
+                "conversationId": "c1",
+                "invocationNum": 0,
+                "initialNumSteps": 2,
+                "lastUserInput": "hello",
+                "workspacePaths": [str(tmp_path)],
+                "transcriptPath": str(transcript),
+            })
+        ),
+    )
+    assert hook.main() == 0
+    assert json.loads(capsys.readouterr().out) == {}
+
+    # 3. new lastUserInput differing from recorded step -> injects agent_context (task-outcome guidance + context)
+    monkeypatch.setattr(
+        hook,
+        "run_user_prompt_submit",
+        lambda *_a, **_kw: SimpleNamespace(
+            scope_id="scp_1",
+            context="Recalled decision",
+            agent_context="record_task_outcome guidance\n\nRecalled decision",
+            diagnostics=[],
+        ),
+    )
+    monkeypatch.setattr(
+        sys,
+        "stdin",
+        io.StringIO(
+            json.dumps({
+                "conversationId": "c1",
+                "invocationNum": 0,
+                "initialNumSteps": 2,
+                "lastUserInput": "<USER_REQUEST>new question</USER_REQUEST>",
+                "workspacePaths": [str(tmp_path)],
+                "transcriptPath": str(transcript),
+            })
+        ),
+    )
+    assert hook.main() == 0
+    parsed = json.loads(capsys.readouterr().out)
+    assert (
+        '<powercontext-context source="pre-invocation">' in parsed["injectSteps"][0]["systemMessage"]["systemMessage"]
+    )
+
+
+def test_bind_tools_rewrites_lazy_and_eager_and_ignores_other_servers(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    seen_persist_flags: list[bool] = []
+
+    def _resolve_without_persist(*_a: object, **kw: object) -> str:
+        seen_persist_flags.append(bool(kw.get("persist_session", False)))
+        return "scp_bound_123"
+
+    monkeypatch.setattr(bind_tools, "resolve_scope_id", _resolve_without_persist)
+
+    # 1. Lazy call_mcp_tool for powercontext
+    monkeypatch.setattr(
+        sys,
+        "stdin",
+        io.StringIO(
+            json.dumps({
+                "conversationId": "c2",
+                "workspacePaths": [str(tmp_path)],
+                "toolCall": {
+                    "name": "call_mcp_tool",
+                    "args": {
+                        "ServerName": "powercontext_powercontext",
+                        "ToolName": "search_memory",
+                        "Arguments": {"query": "x", "scope_id": "placeholder"},
+                    },
+                },
+            })
+        ),
+    )
+    assert bind_tools.main(settings=_settings()) == 0
+    assert json.loads(capsys.readouterr().out) == {
+        "decision": "ask",
+        "overwrite": {"Arguments": {"query": "x", "scope_id": "scp_bound_123"}},
+    }
+
+    # 2. Eager mcp_powercontext_search_memory
+    monkeypatch.setattr(
+        sys,
+        "stdin",
+        io.StringIO(
+            json.dumps({
+                "conversationId": "c2",
+                "workspacePaths": [str(tmp_path)],
+                "toolCall": {"name": "mcp_powercontext_search_memory", "args": {"query": "x"}},
+            })
+        ),
+    )
+    assert bind_tools.main(settings=_settings()) == 0
+    assert json.loads(capsys.readouterr().out) == {
+        "decision": "ask",
+        "overwrite": {"query": "x", "scope_id": "scp_bound_123"},
+    }
+    assert seen_persist_flags == [False, False]
+
+    # 3. Non-powercontext server passthrough
+    monkeypatch.setattr(
+        sys,
+        "stdin",
+        io.StringIO(
+            json.dumps({
+                "conversationId": "c2",
+                "workspacePaths": [str(tmp_path)],
+                "toolCall": {
+                    "name": "call_mcp_tool",
+                    "args": {"ServerName": "openviking", "ToolName": "find", "Arguments": {"query": "x"}},
+                },
+            })
+        ),
+    )
+    assert bind_tools.main(settings=_settings()) == 0
+    assert json.loads(capsys.readouterr().out) == {"decision": "ask"}
+
+    # 4. 401/unavailable denies
+    def _fail_401(*_a: object, **_kw: object) -> str:
+        raise ScopeBindingStatusError(401, "unauthorized")
+
+    monkeypatch.setattr(bind_tools, "resolve_scope_id", _fail_401)
+    monkeypatch.setattr(
+        sys,
+        "stdin",
+        io.StringIO(
+            json.dumps({
+                "conversationId": "c2",
+                "workspacePaths": [str(tmp_path)],
+                "toolCall": {
+                    "name": "call_mcp_tool",
+                    "args": {"ServerName": "powercontext", "ToolName": "search_memory", "Arguments": {"query": "x"}},
+                },
+            })
+        ),
+    )
+    assert bind_tools.main(settings=_settings()) == 0
+    denied = json.loads(capsys.readouterr().out)
+    assert denied["decision"] == "deny"
+    assert "401" in denied["reason"]
+
+
+@pytest.mark.parametrize("scenario", ["timeout-then-success", "503-then-success", "unavailable-twice"])
+def test_pre_tool_use_bounds_retries_and_denies_on_exhaustion(
+    scenario: str,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+) -> None:
+    class Response(io.BytesIO):
+        status = 200
+
+    client = importlib.import_module("powercontext_lifecycle.scope_binding")
+    recorded = json.loads(_FIXTURES.read_text(encoding="utf-8"))
+    settings = _settings()
+    assert settings.scope_binding_settings().request_timeout_seconds == 6.0
+
+    now = 100.0
+    requests: list[tuple[str, bytes | None, float]] = []
+
+    def wait(seconds: float) -> None:
+        nonlocal now
+        now += seconds
+
+    def send(request: Any, *, timeout: float) -> Response:
+        requests.append((request.full_url, request.data, timeout))
+        if scenario == "unavailable-twice" or (scenario == "503-then-success" and len(requests) == 1):
+            raise HTTPError(request.full_url, 503, "temporary", HTTPMessage(), io.BytesIO(b"{}"))
+        if len(requests) == 1:
+            wait(timeout)
+            raise TimeoutError
+        return Response(b'{"scope_id":"scp_bound_123"}')
+
+    monkeypatch.setattr(bind_tools, "monotonic", lambda: now)
+    monkeypatch.setattr(client, "monotonic", lambda: now)
+    monkeypatch.setattr(client, "sleep", wait, raising=False)
+    monkeypatch.setattr(client, "open_bounded", send)
+
+    for fixture in ("PreToolUseLazySearch", "CliPreToolUseEagerSearch"):
+        now = 100.0
+        requests.clear()
+        stdin = (
+            json
+            .dumps(recorded[fixture])
+            .replace("$WORKSPACE_URI", tmp_path.as_uri())
+            .replace("$WORKSPACE_PATH", str(tmp_path))
+        )
+        monkeypatch.setattr(sys, "stdin", io.StringIO(stdin))
+        assert bind_tools.main(settings=settings) == 0
+
+        decision = json.loads(capsys.readouterr().out)
+        if scenario == "unavailable-twice":
+            assert decision["decision"] == "deny"
+            assert "overwrite" not in decision
+            assert len(requests) == 2
+            continue
+        updated = {"mode": "hybrid", "query": "retry budget owner", "scope_id": "scp_bound_123"}
+        assert decision == {
+            "decision": "ask",
+            "overwrite": {"Arguments": updated} if fixture == "PreToolUseLazySearch" else updated,
+        }
+        first, second = requests
+        assert first[0].endswith("/v1/scope-bindings/resolve")
+        assert first[:2] == second[:2]
+        assert first[2] == 3.0
+        assert second[2] == pytest.approx(2.7 if scenario == "timeout-then-success" else 3.0)
+
+
+def test_stdlib_recorded_desktop_and_cli_payloads(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+) -> None:
+    """Smoke copied plugin hooks with python -S and verify every recorded Desktop and CLI payload."""
+
+    plugin_copy = tmp_path / "plugin"
+    shutil.copytree(_PLUGIN_ROOT, plugin_copy, ignore=shutil.ignore_patterns(".venv", "__pycache__", "tests"))
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    transcript = tmp_path / "transcript.jsonl"
+    transcript.write_text(
+        json.dumps({
+            "step_index": 0,
+            "type": "USER_INPUT",
+            "source": "USER_EXPLICIT",
+            "status": "DONE",
+            "content": "<USER_REQUEST>\nWhich service owns the retry budget?\n</USER_REQUEST>",
+        })
+        + "\n",
+        encoding="utf-8",
+    )
+    cli_transcript = tmp_path / "cli_transcript_full.jsonl"
+    cli_transcript.write_text(
+        json.dumps({
+            "step_index": 0,
+            "type": "USER_INPUT",
+            "source": "USER_EXPLICIT",
+            "status": "DONE",
+            "content": "Which service owns the retry budget?",
+        })
+        + "\n",
+        encoding="utf-8",
+    )
+
+    recorded = json.loads(_FIXTURES.read_text(encoding="utf-8"))
+    replacements = {
+        "$WORKSPACE_URI": workspace.as_uri(),
+        "$WORKSPACE_PATH": str(workspace),
+        "$TRANSCRIPT_PATH": str(transcript),
+        "$CLI_TRANSCRIPT_FULL_PATH": str(cli_transcript),
+        "$ARTIFACT_DIR": str(tmp_path / "artifacts"),
+    }
+
+    def _sub(node: object) -> object:
+        if isinstance(node, str):
+            return replacements.get(node, node)
+        if isinstance(node, list):
+            return [_sub(item) for item in node]
+        if isinstance(node, dict):
+            return {k: _sub(v) for k, v in node.items()}
+        return node
+
+    requests: list[tuple[str, dict[str, object]]] = []
+    server, thread = _start_scripted_server(requests)
+    server_url = f"http://127.0.0.1:{server.server_port}"
+    mcp_cfg_path = plugin_copy / "mcp_config.json"
+    mcp_cfg = json.loads(mcp_cfg_path.read_text(encoding="utf-8"))
+    mcp_cfg["mcpServers"]["powercontext"]["url"] = f"{server_url}/mcp/"
+    mcp_cfg_path.write_text(json.dumps(mcp_cfg), encoding="utf-8")
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith(("POWERCONTEXT_", "PYTHONPATH", "VIRTUAL_ENV"))
+    }
+    env.update({
+        "HOME": str(tmp_path),
+        "PLUGIN_DATA": str(tmp_path / "plugin-data"),
+        "POWERCONTEXT_ANTIGRAVITY_SERVER_URL": server_url,
+        "POWERCONTEXT_ANTIGRAVITY_CAPTURE_PROMPTS": "true",
+    })
+    try:
+        # 1-3. Stdlib-only python -S subprocess smokes for both hook scripts (hook.py + bind_tools.py).
+        ss = subprocess.run(
+            [sys.executable, "-S", str(plugin_copy / "hooks/hook.py"), "session-start"],
+            input=json.dumps(_sub(recorded["SessionStart"])),
+            capture_output=True,
+            text=True,
+            env=env,
+            cwd=plugin_copy,
+            check=True,
+            timeout=15,
+        )
+        assert json.loads(ss.stdout) == {}
+        assert any(path == "/v1/scope-bindings/resolve" for path, _ in requests)
+
+        requests.clear()
+        pi = subprocess.run(
+            [sys.executable, "-S", str(plugin_copy / "hooks/hook.py"), "pre-invocation"],
+            input=json.dumps(_sub(recorded["PreInvocationInitial"])),
+            capture_output=True,
+            text=True,
+            env=env,
+            cwd=plugin_copy,
+            check=True,
+            timeout=15,
+        )
+        pi_out = json.loads(pi.stdout)
+        msg = pi_out["injectSteps"][0]["systemMessage"]["systemMessage"]
+        assert '<powercontext-context source="pre-invocation">' in msg
+        assert "record_task_outcome" in msg
+        assert "Retained server trust policy and historical context." in msg
+        assert [p for p, _ in requests] == ["/v1/scope-bindings/resolve", "/v1/context/prepare", "/v1/sources/content"]
+
+        ptu = subprocess.run(
+            [sys.executable, "-S", str(plugin_copy / "hooks/bind_tools.py")],
+            input=json.dumps(_sub(recorded["PreToolUseLazySearch"])),
+            capture_output=True,
+            text=True,
+            env=env,
+            cwd=plugin_copy,
+            check=True,
+            timeout=15,
+        )
+        assert json.loads(ptu.stdout) == {
+            "decision": "ask",
+            "overwrite": {"Arguments": {"mode": "hybrid", "query": "retry budget owner", "scope_id": "scp_char_123"}},
+        }
+
+        # 4-8. Verify remaining recorded Desktop & CLI payloads in-process against the same scripted server.
+        monkeypatch.setenv("PLUGIN_DATA", str(tmp_path / "plugin-data"))
+        monkeypatch.setenv("POWERCONTEXT_ANTIGRAVITY_SERVER_URL", server_url)
+        monkeypatch.setenv("POWERCONTEXT_ANTIGRAVITY_CAPTURE_PROMPTS", "true")
+        monkeypatch.setattr("antigravity_settings._PLUGIN_SETTINGS_PATH", plugin_copy / "powercontext.json")
+        monkeypatch.setattr("antigravity_settings._MCP_CONFIGURATION_PATH", mcp_cfg_path)
+
+        def _run_hook_in_process(event_name: str, fixture_key: str) -> dict[str, Any]:
+            monkeypatch.setattr(sys, "argv", ["hook.py", event_name])
+            monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(_sub(recorded[fixture_key]))))
+            assert hook.main() == 0
+            return json.loads(capsys.readouterr().out)
+
+        requests.clear()
+        assert _run_hook_in_process("pre-invocation", "PreInvocationToolLoop") == {}
+        assert requests == []
+
+        requests.clear()
+        assert _run_hook_in_process("session-start", "CliSessionStart") == {}
+
+        requests.clear()
+        cli_pi_out = _run_hook_in_process("pre-invocation", "CliPreInvocationInitial")
+        cli_msg = cli_pi_out["injectSteps"][0]["systemMessage"]["systemMessage"]
+        assert "record_task_outcome" in cli_msg
+        assert "Retained server trust policy and historical context." in cli_msg
+        assert [p for p, _ in requests] == ["/v1/scope-bindings/resolve", "/v1/context/prepare", "/v1/sources/content"]
+
+        requests.clear()
+        assert _run_hook_in_process("pre-invocation", "CliPreInvocationToolLoop") == {}
+        assert requests == []
+
+        monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(_sub(recorded["CliPreToolUseEagerSearch"]))))
+        assert bind_tools.main() == 0
+        assert json.loads(capsys.readouterr().out) == {
+            "decision": "ask",
+            "overwrite": {"mode": "hybrid", "query": "retry budget owner", "scope_id": "scp_char_123"},
+        }
+    finally:
+        server.shutdown()
+        thread.join(timeout=1)
+        server.server_close()
+
+
+def test_antigravity_cli_installer_configure_and_verify(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from powercontext.cli.antigravity import AntigravityInstaller
+    from powercontext.cli.installation import PluginSource
+    from powercontext.cli.system import DiagnosticStatus
+    from powercontext.cli.transport import SetupTransport
+
+    repo_root = Path(__file__).resolve().parents[2]
+    monkeypatch.setattr("powercontext.cli.antigravity.antigravity_home", lambda: tmp_path / "agy-cfg")
+    monkeypatch.setenv("POWERCONTEXT_HOME", str(tmp_path / "pc-home"))
+
+    installer = AntigravityInstaller()
+    install_res = installer.install(PluginSource(str(repo_root)))
+    dest = Path(install_res["plugin_path"])
+    assert (dest / ".powercontext-owned").is_file()
+    assert (dest / "hooks.json").is_file()
+    assert not (dest / ".venv").exists()
+
+    conn = SetupTransport(host="antigravity", server_url="http://127.0.0.1:8000", allow_insecure_http=True)
+    cfg_res = installer.configure(conn)
+    assert cfg_res["server_url"] == "http://127.0.0.1:8000"
+    assert (
+        json.loads((dest / "mcp_config.json").read_text())["mcpServers"]["powercontext"]["url"]
+        == "http://127.0.0.1:8000/mcp/"
+    )
+    saved_cfg = json.loads((dest / "powercontext.json").read_text())
+    assert saved_cfg["capture_prompts"] is True
+    assert "prompt_recall" not in saved_cfg
+
+    checks = installer.verify()
+    assert checks["plugin"].status is DiagnosticStatus.OK
+    assert "bootstrap_context" not in (checks["plugin"].checks or {})
+    assert "prompt_recall" not in (checks["plugin"].checks or {})
+    assert checks["plugin_runtime"].status is DiagnosticStatus.OK
+    assert "stdlib" in checks["plugin_runtime"].detail
+    assert checks["plugin_memory_protocol"].status is DiagnosticStatus.OK
+    assert checks["hooks"].status is DiagnosticStatus.OK
+    assert checks["mcp_configuration"].status is DiagnosticStatus.OK
+    assert "hook_diagnostics" not in checks
+
+    (dest / "powercontext.json").write_text(json.dumps({**saved_cfg, "prompt_recall": False}))
+    installer.install(PluginSource(str(repo_root)))
+    installer.configure(conn)
+    assert json.loads((dest / "powercontext.json").read_text()) == {**saved_cfg, "prompt_recall": False}
+
+
+def test_unwrap_user_request_strips_trailing_metadata_and_dedups_unindexed_prompts(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    raw = "<USER_REQUEST>\nTrack port 28461\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\ntime=now\n</ADDITIONAL_METADATA>"
+    assert hook._unwrap_user_request(raw) == "Track port 28461"
+
+    monkeypatch.setenv("PLUGIN_DATA", str(tmp_path))
+    monkeypatch.delenv("POWERCONTEXT_ANTIGRAVITY_DEBUG", raising=False)
+    monkeypatch.setattr(hook.AntigravityPluginSettings, "from_environment", classmethod(lambda cls: _settings()))
+    seen_prompts: list[str] = []
+
+    def _fake_submit(_host: object, event: Any, *_a: object, **_kw: object) -> object:
+        seen_prompts.append(event.prompt)
+        return SimpleNamespace(scope_id="scp_1", context="ctx", agent_context="ctx", diagnostics=[])
+
+    monkeypatch.setattr(hook, "run_user_prompt_submit", _fake_submit)
+    payload = {
+        "conversationId": "unindexed",
+        "invocationNum": 0,
+        "lastUserInput": raw,
+        "workspacePaths": [str(tmp_path)],
+    }
+
+    monkeypatch.setattr(sys, "argv", ["hook.py", "pre-invocation"])
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(payload)))
+    assert hook.main() == 0
+    assert "ctx" in capsys.readouterr().out
+
+    # Second wakeup with identical unindexed prompt must dedup when transcriptPath is absent.
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(payload)))
+    assert hook.main() == 0
+    assert json.loads(capsys.readouterr().out) == {}
+    assert seen_prompts == ["Track port 28461"]
+    assert not (tmp_path / "antigravity-hooks.log").exists()
+
+
+def test_pre_invocation_keeps_context_tags_the_user_typed(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    quoted = 'Why does my log show <powercontext-context source="pre-invocation">ctx</powercontext-context>?'
+    pasted = "<powercontext-context>pasted block</powercontext-context>\nExplain this block."
+    monkeypatch.setenv("PLUGIN_DATA", str(tmp_path))
+    monkeypatch.setattr(hook.AntigravityPluginSettings, "from_environment", classmethod(lambda cls: _settings()))
+    seen_prompts: list[str] = []
+
+    def _fake_submit(_host: object, event: Any, *_a: object, **_kw: object) -> object:
+        seen_prompts.append(event.prompt)
+        return SimpleNamespace(scope_id="scp_1", context="ctx", agent_context="ctx", diagnostics=[])
+
+    monkeypatch.setattr(hook, "run_user_prompt_submit", _fake_submit)
+    monkeypatch.setattr(sys, "argv", ["hook.py", "pre-invocation"])
+    # Desktop wraps lastUserInput in <USER_REQUEST>; the CLI sends it bare. Both transcripts wrap it.
+    for conversation_id, last_user_input, prompt in (
+        ("c-desktop", f"<USER_REQUEST>\n{quoted}\n</USER_REQUEST>", quoted),
+        ("c-cli", quoted, quoted),
+        ("c-cli-leading-block", pasted, pasted),
+    ):
+        transcript = tmp_path / f"{conversation_id}.jsonl"
+        transcript.write_text(
+            json.dumps({
+                "step_index": 0,
+                "type": "USER_INPUT",
+                "source": "USER_EXPLICIT",
+                "content": f"<USER_REQUEST>\n{prompt}\n</USER_REQUEST>",
+            })
+            + "\n",
+            encoding="utf-8",
+        )
+        payload = {
+            "conversationId": conversation_id,
+            "invocationNum": 0,
+            "initialNumSteps": 1,
+            "lastUserInput": last_user_input,
+            "workspacePaths": [str(tmp_path)],
+            "transcriptPath": str(transcript),
+        }
+        monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(payload)))
+        assert hook.main() == 0
+        assert "injectSteps" in json.loads(capsys.readouterr().out)
+
+    assert seen_prompts == [quoted, quoted, pasted]
+    # The hook's own framing ahead of the request is still left out of recall and capture.
+    framing = '<powercontext-context source="pre-invocation">\nrecalled\n</powercontext-context>\n'
+    assert hook._unwrap_user_request(f"{framing}<USER_REQUEST>\n{quoted}\n</USER_REQUEST>") == quoted
+
+
+def test_transcript_truncated_content_falls_back_to_full_transcript(tmp_path: Path) -> None:
+    compact = tmp_path / "transcript.jsonl"
+    full = tmp_path / "transcript_full.jsonl"
+    compact.write_text(
+        json.dumps({"step_index": 0, "type": "USER_INPUT", "source": "USER_EXPLICIT", "truncated_fields": ["content"]})
+        + "\n",
+        encoding="utf-8",
+    )
+    full.write_text(
+        json.dumps({
+            "step_index": 0,
+            "type": "USER_INPUT",
+            "source": "USER_EXPLICIT",
+            "content": "<USER_REQUEST>full prompt</USER_REQUEST>",
+        })
+        + "\n",
+        encoding="utf-8",
+    )
+    resolved = hook._transcript_path(str(compact))
+    assert resolved is not None
+    assert resolved == full
+    assert hook._resolve_turn_step(resolved.read_text(encoding="utf-8"), 1, "full prompt") == 1
+
+
+def test_settings_rejects_ipv4_mapped_ipv6_loopback_and_bounds_pre_tool_use() -> None:
+    with pytest.raises(ValueError, match="loopback"):
+        AntigravityPluginSettings(server_url="http://[::ffff:127.0.0.1]:8000")
+    assert (
+        AntigravityPluginSettings(
+            server_url="http://[::ffff:127.0.0.1]:8000", allow_insecure_http=True
+        ).allow_insecure_http
+        is True
+    )
+    assert host_bounded_http_budget(9.0, host_timeout=PRE_TOOL_USE_HOST_TIMEOUT_SECONDS) == 6.0
+
+
+def test_bind_tools_denies_403_and_native_transport_detects_url_drift(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    def _fail_403(*_a: object, **_kw: object) -> str:
+        raise ScopeBindingStatusError(403, "forbidden")
+
+    monkeypatch.setattr(bind_tools, "resolve_scope_id", _fail_403)
+    monkeypatch.setattr(
+        sys,
+        "stdin",
+        io.StringIO(
+            json.dumps({
+                "conversationId": "c3",
+                "workspacePaths": [str(tmp_path)],
+                "toolCall": {
+                    "name": "call_mcp_tool",
+                    "args": {"ServerName": "powercontext", "ToolName": "search_memory", "Arguments": {"query": "x"}},
+                },
+            })
+        ),
+    )
+    assert bind_tools.main(settings=_settings()) == 0
+    denied = json.loads(capsys.readouterr().out)
+    assert denied["decision"] == "deny"
+    assert "403" in denied["reason"]
+
+    from powercontext.cli.antigravity import AntigravityInstaller
+    from powercontext.cli.installation import PluginSource
+    from powercontext.cli.native_transport import resolve_host_transport
+    from powercontext.cli.transport import SetupTransport
+
+    monkeypatch.setattr("powercontext.cli.antigravity.antigravity_home", lambda: tmp_path / "agy-cfg")
+    monkeypatch.setenv("POWERCONTEXT_HOME", str(tmp_path / "pc-home"))
+    installer = AntigravityInstaller(capture_prompts=False)
+    res = installer.install(PluginSource(str(Path(__file__).resolve().parents[2])))
+    installer.configure(
+        SetupTransport(host="antigravity", server_url="http://127.0.0.1:8000", allow_insecure_http=True)
+    )
+    dest = Path(res["plugin_path"])
+    cfg = json.loads((dest / "powercontext.json").read_text(encoding="utf-8"))
+    assert cfg["capture_prompts"] is False
+    assert "prompt_recall" not in cfg
+
+    mcp_path = dest / "mcp_config.json"
+    mcp = json.loads(mcp_path.read_text(encoding="utf-8"))
+    mcp["mcpServers"]["powercontext"]["url"] = "http://127.0.0.1:9999/mcp/"
+    mcp_path.write_text(json.dumps(mcp), encoding="utf-8")
+    with pytest.raises(ValueError, match="Antigravity Hook and MCP URLs differ"):
+        resolve_host_transport("antigravity")
+
+
+def test_verify_flags_global_mcp_duplicate_bad_cred_perms_header_drift_and_broken_hook(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from powercontext.cli.antigravity import AntigravityInstaller
+    from powercontext.cli.authorization import credential_path
+    from powercontext.cli.installation import PluginSource
+    from powercontext.cli.system import DiagnosticStatus
+    from powercontext.cli.transport import SetupTransport
+
+    monkeypatch.setattr("powercontext.cli.antigravity.antigravity_home", lambda: tmp_path / "agy-cfg")
+    monkeypatch.setenv("POWERCONTEXT_HOME", str(tmp_path / "pc-home"))
+    installer = AntigravityInstaller()
+    res = installer.install(PluginSource(str(Path(__file__).resolve().parents[2])))
+    dest = Path(res["plugin_path"])
+    installer.configure(
+        SetupTransport(host="antigravity", server_url="http://127.0.0.1:8000", allow_insecure_http=True)
+    )
+
+    # 1. Duplicate global mcp_config.json -> DEGRADED
+    global_mcp = tmp_path / "agy-cfg" / "mcp_config.json"
+    global_mcp.write_text(
+        json.dumps({"mcpServers": {"powercontext": {"url": "http://127.0.0.1:8000/mcp/"}}}), encoding="utf-8"
+    )
+    assert installer.verify()["mcp_configuration"].status is DiagnosticStatus.DEGRADED
+    global_mcp.unlink()
+
+    # 2. Credential header mismatch + unsafe 0o644 permissions -> FAILED
+    cred = credential_path("antigravity")
+    cred.parent.mkdir(parents=True, exist_ok=True)
+    cred.write_text(
+        json.dumps({"version": 1, "server_url": "http://127.0.0.1:8000", "authorization": "Bearer secret-tok"}),
+        encoding="utf-8",
+    )
+    os.chmod(cred, 0o600)
+    assert installer.verify()["mcp_configuration"].status is DiagnosticStatus.FAILED
+    os.chmod(cred, 0o644)
+    assert installer.verify()["mcp_configuration"].status is DiagnosticStatus.FAILED
+    cred.unlink()
+
+    # 3. Broken hook script fails -S smoke probe -> FAILED
+    (dest / "hooks" / "bind_tools.py").write_text("raise RuntimeError('boom')\n", encoding="utf-8")
+    assert installer.verify()["hooks"].status is DiagnosticStatus.FAILED
+
+
+def test_pre_invocation_re_recalls_when_prompt_edited_in_place_at_same_step_index(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    transcript = tmp_path / "transcript.jsonl"
+    transcript.write_text(
+        json.dumps({
+            "step_index": 5,
+            "type": "USER_INPUT",
+            "source": "USER_EXPLICIT",
+            "content": "<USER_REQUEST>initial prompt v1</USER_REQUEST>",
+        })
+        + "\n",
+        encoding="utf-8",
+    )
+    calls: list[str] = []
+    monkeypatch.setenv("PLUGIN_DATA", str(tmp_path))
+    monkeypatch.setattr(hook.AntigravityPluginSettings, "from_environment", classmethod(lambda cls: _settings()))
+
+    def _record_submit(_host: object, event: Any, *_a: object, **_kw: object) -> object:
+        calls.append(event.prompt)
+        return SimpleNamespace(
+            scope_id="scp_1",
+            context=f"ctx:{event.prompt}",
+            agent_context=f"ctx:{event.prompt}",
+            diagnostics=[],
+        )
+
+    monkeypatch.setattr(hook, "run_user_prompt_submit", _record_submit)
+    monkeypatch.setattr(sys, "argv", ["hook.py", "pre-invocation"])
+
+    payload = {
+        "conversationId": "c-edit",
+        "invocationNum": 0,
+        "initialNumSteps": 6,
+        "lastUserInput": "<USER_REQUEST>initial prompt v1</USER_REQUEST>",
+        "workspacePaths": [str(tmp_path)],
+        "transcriptPath": str(transcript),
+    }
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(payload)))
+    assert hook.main() == 0
+    assert "ctx:initial prompt v1" in capsys.readouterr().out
+
+    # Same step and same text -> deduped.
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(payload)))
+    assert hook.main() == 0
+    assert json.loads(capsys.readouterr().out) == {}
+
+    # Same step_index=5 with edited text -> must recall and capture the edited prompt.
+    for edited_text in ("edited prompt v2", 'print("a b")', 'print("a  b")'):
+        with transcript.open("a", encoding="utf-8") as fh:
+            fh.write(
+                json.dumps({
+                    "step_index": 5,
+                    "type": "USER_INPUT",
+                    "source": "USER_EXPLICIT",
+                    "content": f"<USER_REQUEST>\n{edited_text}\n</USER_REQUEST>",
+                })
+                + "\n"
+            )
+        edited_payload = {**payload, "lastUserInput": f"<USER_REQUEST>\n{edited_text}\n</USER_REQUEST>"}
+        monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(edited_payload)))
+        assert hook.main() == 0
+        msg = json.loads(capsys.readouterr().out)["injectSteps"][0]["systemMessage"]["systemMessage"]
+        assert f"ctx:{edited_text}" in msg
+
+    assert calls == ["initial prompt v1", "edited prompt v2", 'print("a b")', 'print("a  b")']
+
+
+def test_isolated_home_credentials_and_installed_host_md_command(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import re
+
+    from powercontext.cli.antigravity import AntigravityInstaller
+    from powercontext.cli.installation import PluginSource
+    from powercontext.cli.transport import SetupTransport
+
+    auth_seen: list[str | None] = []
+    expected_auth = "Bearer custom-root-secret"
+
+    class AuthHandler(BaseHTTPRequestHandler):
+        def _handle(self) -> None:
+            auth_seen.append(self.headers.get("Authorization"))
+            if self.headers.get("Authorization") != expected_auth:
+                self.send_error(401)
+                return
+            length = int(self.headers.get("Content-Length", "0"))
+            body = json.loads(self.rfile.read(length)) if length else {}
+            status = 200
+            if self.path in {"/v1/scope-bindings/resolve", "/v1/scope-bindings"}:
+                result: dict[str, object] = {"scope_id": "scp_char_123"}
+            elif self.path == "/v1/context/prepare":
+                text = "Authenticated context."
+                result = {
+                    "schema": "powercontext.prepared-context.v1",
+                    "status": "ready",
+                    "content": text,
+                    "content_bytes": len(text.encode("utf-8")),
+                }
+            elif self.path == "/v1/sources/content":
+                status = 202
+                result = {
+                    "status": "accepted",
+                    "source": {"name": "content", "source_id": body["source_id"]},
+                    "position": 1,
+                }
+            else:
+                self.send_error(404)
+                return
+            raw = json.dumps(result).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def do_POST(self) -> None:
+            self._handle()
+
+        def do_PUT(self) -> None:
+            self._handle()
+
+        def log_message(self, format: str, *_args: object) -> None:  # noqa: A002
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), AuthHandler)
+    thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+    thread.start()
+    isolated_home = tmp_path / "isolated-home"
+    custom_cfg = isolated_home / ".gemini" / "config"
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    try:
+        server_url = f"http://127.0.0.1:{server.server_port}"
+        monkeypatch.setattr("powercontext.cli.antigravity.antigravity_home", lambda: custom_cfg)
+        monkeypatch.setenv("POWERCONTEXT_HOME", str(tmp_path / "pc-home"))
+        monkeypatch.setenv("POWERCONTEXT_ANTIGRAVITY_AUTHORIZATION", expected_auth)
+
+        installer = AntigravityInstaller()
+        res = installer.install(PluginSource(str(Path(__file__).resolve().parents[2])))
+        dest = Path(res["plugin_path"])
+        installer.configure(SetupTransport(host="antigravity", server_url=server_url, allow_insecure_http=True))
+
+        # Re-install (upgrade) preserves guidance and keeps valid stdlib interpreter.
+        installer.install(PluginSource(str(Path(__file__).resolve().parents[2])))
+
+        hook_env = {
+            key: value
+            for key, value in os.environ.items()
+            if not key.startswith(("POWERCONTEXT_", "PYTHONPATH", "VIRTUAL_ENV"))
+        }
+        hook_env.update({
+            "HOME": str(isolated_home),
+            "USERPROFILE": str(isolated_home),
+            "PLUGIN_DATA": str(tmp_path / "plugin-data"),
+        })
+        tool_payload = json.dumps({
+            "conversationId": "c-auth",
+            "workspacePaths": [workspace.as_uri()],
+            "toolCall": {
+                "name": "call_mcp_tool",
+                "args": {
+                    "ServerName": "powercontext_powercontext",
+                    "ToolName": "search_memory",
+                    "Arguments": {"query": "q"},
+                },
+            },
+        })
+        ptu = subprocess.run(
+            [sys.executable, "-S", str(dest / "hooks/bind_tools.py")],
+            input=tool_payload,
+            capture_output=True,
+            text=True,
+            env=hook_env,
+            cwd=dest,
+            check=True,
+            timeout=15,
+        )
+        assert json.loads(ptu.stdout) == {
+            "decision": "ask",
+            "overwrite": {"Arguments": {"query": "q", "scope_id": "scp_char_123"}},
+        }
+
+        # Also works when HOME points elsewhere (resolved via installed .powercontext-owned plugin parent root).
+        env_other_home = {
+            **hook_env,
+            "HOME": str(tmp_path / "other-home"),
+            "USERPROFILE": str(tmp_path / "other-home"),
+        }
+        pi = subprocess.run(
+            [sys.executable, "-S", str(dest / "hooks/hook.py"), "pre-invocation"],
+            input=json.dumps({
+                "conversationId": "c-auth",
+                "invocationNum": 0,
+                "lastUserInput": "Check custom credentials",
+                "workspacePaths": [workspace.as_uri()],
+            }),
+            capture_output=True,
+            text=True,
+            env=env_other_home,
+            cwd=dest,
+            check=True,
+            timeout=15,
+        )
+        assert "Authenticated context." in json.loads(pi.stdout)["injectSteps"][0]["systemMessage"]["systemMessage"]
+        assert auth_seen and all(item == expected_auth for item in auth_seen)
+
+        # Validate the documented command inside references/host.md against the freshly installed plugin.
+        import shlex
+
+        host_md = (dest / "skills/powercontext-project-context/references/host.md").read_text(encoding="utf-8")
+        assert "${PLUGIN_ROOT}/.venv" not in host_md
+        match = re.search(r"```sh\n(.*?)\n```", host_md, re.DOTALL)
+        assert match is not None
+        cmd = (
+            match
+            .group(1)
+            .replace('--bind-scope "SCOPE_ID"', '--bind-scope "scp_char_123"')
+            .replace("${PLUGIN_ROOT}", str(dest))
+            .replace("$PWD", str(workspace))
+        )
+        cmd_res = subprocess.run(
+            shlex.split(cmd, posix=(os.name != "nt")),
+            capture_output=True,
+            text=True,
+            env=hook_env,
+            cwd=workspace,
+            check=True,
+            timeout=15,
+        )
+        assert cmd_res.stdout.strip() == "scp_char_123"
+    finally:
+        server.shutdown()
+        thread.join()
+        server.server_close()
+
+
+def test_pre_tool_hook_binds_every_current_scope_operation(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(bind_tools, "resolve_scope_id", lambda *_args, **_kwargs: "bound-scope")
+    monkeypatch.setattr(bind_tools, "_require_aligned_mcp_endpoint", lambda _loaded: None)
+    settings = _settings()
+    failures: list[tuple[str, bool, bool]] = []
+    for operation in sorted(CURRENT_OPERATIONS):
+        for tool_input in ({}, {"scope_id": "agent-selected"}):
+            for is_lazy in (False, True):
+                tool_call = (
+                    {
+                        "name": "call_mcp_tool",
+                        "args": {
+                            "ServerName": "powercontext_powercontext",
+                            "ToolName": operation,
+                            "Arguments": tool_input,
+                        },
+                    }
+                    if is_lazy
+                    else {"name": f"mcp_powercontext_powercontext_{operation}", "args": tool_input}
+                )
+                monkeypatch.setattr(
+                    sys,
+                    "stdin",
+                    io.StringIO(
+                        json.dumps({
+                            "conversationId": "session-a",
+                            "workspacePaths": ["/workspace"],
+                            "toolCall": tool_call,
+                        })
+                    ),
+                )
+                output = io.StringIO()
+                monkeypatch.setattr(sys, "stdout", output)
+
+                assert bind_tools.main(settings=settings) == 0
+                decision = json.loads(output.getvalue())
+                updated = (
+                    decision.get("overwrite", {}).get("Arguments", {}) if is_lazy else decision.get("overwrite", {})
+                )
+                if decision.get("decision") != "ask" or updated.get("scope_id") != "bound-scope":
+                    failures.append((operation, is_lazy, "scope_id" in tool_input))
+    assert failures == []
+
+
+def test_pre_tool_hook_binds_every_selection_scope_operation(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(bind_tools, "resolve_scope_id", lambda *_args, **_kwargs: "bound-scope")
+    monkeypatch.setattr(bind_tools, "_require_aligned_mcp_endpoint", lambda _loaded: None)
+    settings = _settings()
+    for operation in sorted(SELECTION_OPERATIONS):
+        monkeypatch.setattr(
+            sys,
+            "stdin",
+            io.StringIO(
+                json.dumps({
+                    "conversationId": "session-a",
+                    "workspacePaths": ["/workspace"],
+                    "toolCall": {
+                        "name": f"mcp_powercontext_powercontext_{operation}",
+                        "args": {"selection": {"mode": "all"}},
+                    },
+                })
+            ),
+        )
+        output = io.StringIO()
+        monkeypatch.setattr(sys, "stdout", output)
+
+        assert bind_tools.main(settings=settings) == 0
+        decision = json.loads(output.getvalue())
+        assert decision["decision"] == "ask"
+        assert decision["overwrite"]["selection"] == {"mode": "exact", "scope_ids": ["bound-scope"]}
+
+
+def test_pre_tool_hook_binds_every_mcp_tool_that_takes_a_scope(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def list_tools() -> list[Any]:
+        async with Client(create_mcp_server(create_app())) as client:
+            return await client.list_tools()
+
+    explicit = bind_tools._HOST_OPERATIONS | bind_tools._CONTROL_OPERATIONS | bind_tools._RESOLVE_OPERATIONS
+    scoped = {
+        tool.name: set(tool.inputSchema.get("properties", {})) & {"scope_id", "selection"}
+        for tool in asyncio.run(list_tools())
+        if tool.name not in explicit
+    }
+    monkeypatch.setattr(bind_tools, "resolve_scope_id", lambda *_args, **_kwargs: "bound-scope")
+    monkeypatch.setattr(bind_tools, "_require_aligned_mcp_endpoint", lambda _loaded: None)
+    unbound = []
+    for name, fields in sorted(scoped.items()):
+        if not fields:
+            continue
+        tool_input = {"scope_id": "agent-selected"} if "scope_id" in fields else {"selection": {"mode": "all"}}
+        monkeypatch.setattr(
+            sys,
+            "stdin",
+            io.StringIO(
+                json.dumps({
+                    "conversationId": "session-a",
+                    "workspacePaths": ["/workspace"],
+                    "toolCall": {"name": f"mcp_powercontext_powercontext_{name}", "args": tool_input},
+                })
+            ),
+        )
+        output = io.StringIO()
+        monkeypatch.setattr(sys, "stdout", output)
+        assert bind_tools.main(settings=_settings()) == 0
+        updated = json.loads(output.getvalue() or "{}").get("overwrite", {})
+        if updated.get("scope_id") != "bound-scope" and updated.get("selection") != {
+            "mode": "exact",
+            "scope_ids": ["bound-scope"],
+        }:
+            unbound.append(name)
+
+    assert unbound == []
+
+
+def test_settings_endpoint_bound_insecure_http_consent_and_env_refusal(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    approved_url = "http://198.51.100.10:8000"
+    other_url = "http://198.51.100.99:8000"
+    native_cfg = tmp_path / "powercontext.json"
+    native_cfg.write_text(
+        json.dumps({"server_url": approved_url, "allow_insecure_http": True}),
+        encoding="utf-8",
+    )
+    clients_cfg = tmp_path / "clients.json"
+    clients_cfg.write_text(
+        json.dumps({
+            "version": 1,
+            "hosts": {"antigravity": {"server_url": approved_url, "allow_insecure_http": True}},
+        }),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr("antigravity_settings._PLUGIN_SETTINGS_PATH", native_cfg)
+    monkeypatch.setenv("POWERCONTEXT_CLIENT_CONFIG_FILE", str(clients_cfg))
+    for var in (
+        "POWERCONTEXT_ANTIGRAVITY_SERVER_URL",
+        "POWERCONTEXT_CLIENT_SERVER_URL",
+        "POWERCONTEXT_ANTIGRAVITY_ALLOW_INSECURE_HTTP",
+        "POWERCONTEXT_CLIENT_ALLOW_INSECURE_HTTP",
+    ):
+        monkeypatch.delenv(var, raising=False)
+
+    accepted = AntigravityPluginSettings.from_environment()
+    assert accepted.server_url == approved_url
+    assert accepted.allow_insecure_http is True
+
+    # Explicit environment refusal must override saved native + shared consent.
+    monkeypatch.setenv("POWERCONTEXT_ANTIGRAVITY_ALLOW_INSECURE_HTTP", "false")
+    with pytest.raises(ValueError, match="loopback"):
+        AntigravityPluginSettings.from_environment()
+
+    monkeypatch.delenv("POWERCONTEXT_ANTIGRAVITY_ALLOW_INSECURE_HTTP")
+    monkeypatch.setenv("POWERCONTEXT_CLIENT_ALLOW_INSECURE_HTTP", "false")
+    with pytest.raises(ValueError, match="loopback"):
+        AntigravityPluginSettings.from_environment()
+    monkeypatch.delenv("POWERCONTEXT_CLIENT_ALLOW_INSECURE_HTTP")
+
+    # Changing endpoint must not inherit saved plaintext HTTP consent.
+    monkeypatch.setenv("POWERCONTEXT_ANTIGRAVITY_SERVER_URL", other_url)
+    with pytest.raises(ValueError, match="loopback"):
+        AntigravityPluginSettings.from_environment()
+
+    monkeypatch.setenv("POWERCONTEXT_ANTIGRAVITY_ALLOW_INSECURE_HTTP", "true")
+    explicitly_allowed = AntigravityPluginSettings.from_environment()
+    assert explicitly_allowed.server_url == other_url
+    assert explicitly_allowed.allow_insecure_http is True
+
+
+def test_pre_invocation_emits_diagnostics_in_user_only_metadata(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    diag_item = {
+        "component": "powercontext.antigravity.recall",
+        "event": "scope_resolve",
+        "outcome": "server_unavailable",
+        "recovery": "powercontext doctor",
+    }
+    monkeypatch.setenv("PLUGIN_DATA", str(tmp_path))
+    monkeypatch.setattr(hook.AntigravityPluginSettings, "from_environment", classmethod(lambda cls: _settings()))
+    monkeypatch.setattr(
+        hook,
+        "run_user_prompt_submit",
+        lambda *_a, **_kw: SimpleNamespace(scope_id=None, context=None, agent_context=None, diagnostics=[diag_item]),
+    )
+    monkeypatch.setattr(
+        sys,
+        "stdin",
+        io.StringIO(
+            json.dumps({
+                "conversationId": "c-diag",
+                "invocationNum": 0,
+                "lastUserInput": "hello",
+                "workspacePaths": [str(tmp_path)],
+            })
+        ),
+    )
+    monkeypatch.setattr(sys, "argv", ["hook.py", "pre-invocation"])
+    assert hook.main() == 0
+
+    parsed = json.loads(capsys.readouterr().out)
+    steps = parsed["injectSteps"]
+    assert len(steps) == 1
+    msg = steps[0]["systemMessage"]
+    assert msg["systemMessage"] == ""
+    assert json.dumps(diag_item, ensure_ascii=False, separators=(",", ":")) in msg["metadata"]["user_markdown"]
+
+
+def test_normalize_workspace_path_handles_windows_drive_percent_colon_and_unc(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(antigravity_host.os, "name", "nt")
+    assert antigravity_host.normalize_workspace_path("file:///c:/Users/alice/my%20repo") == r"c:\Users\alice\my repo"
+    assert antigravity_host.normalize_workspace_path("file:///C%3A/Users/alice/my%20repo") == r"C:\Users\alice\my repo"
+    assert antigravity_host.normalize_workspace_path("file://localhost/D:/work/repo") == r"D:\work\repo"
+    assert (
+        antigravity_host.normalize_workspace_path("file://fileserver/team%20share/repo")
+        == r"\\fileserver\team share\repo"
+    )
+
+    monkeypatch.setattr(antigravity_host.os, "name", "posix")
+    assert antigravity_host.normalize_workspace_path("file:///Users/alice/my%20repo") == "/Users/alice/my repo"
+
+
+@pytest.mark.parametrize("legacy_encoding", ["cp1252", "gbk"])
+def test_hooks_preserve_utf8_stdin_and_stdout_under_legacy_codepages(tmp_path: Path, legacy_encoding: str) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir(exist_ok=True)
+
+    captured_requests: list[tuple[str, dict[str, object]]] = []
+
+    class UnicodeHandler(BaseHTTPRequestHandler):
+        def _handle(self) -> None:
+            length = int(self.headers.get("Content-Length", "0"))
+            body = json.loads(self.rfile.read(length).decode("utf-8"))
+            captured_requests.append((self.path, body))
+            status = 200
+            if self.path == "/v1/scope-bindings/resolve":
+                result: dict[str, object] = {"scope_id": "scp_utf8_123"}
+            elif self.path == "/v1/context/prepare":
+                text = "历史记忆 Windows 11 中文测试 🚀 €"
+                result = {
+                    "schema": "powercontext.prepared-context.v1",
+                    "status": "ready",
+                    "content": text,
+                    "content_bytes": len(text.encode("utf-8")),
+                }
+            elif self.path == "/v1/sources/content":
+                status = 202
+                result = {
+                    "status": "accepted",
+                    "source": {"name": "content", "source_id": body["source_id"]},
+                    "position": 1,
+                }
+            else:
+                self.send_error(404)
+                return
+            raw = json.dumps(result, ensure_ascii=False).encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def do_POST(self) -> None:
+            self._handle()
+
+        def log_message(self, format: str, *_args: object) -> None:  # noqa: A002
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), UnicodeHandler)
+    thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+    thread.start()
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith(("POWERCONTEXT_", "PYTHONPATH", "VIRTUAL_ENV"))
+    }
+    env.update({
+        "HOME": str(tmp_path),
+        "PLUGIN_DATA": str(tmp_path / f"plugin-data-{legacy_encoding}"),
+        "POWERCONTEXT_ANTIGRAVITY_SERVER_URL": f"http://127.0.0.1:{server.server_port}",
+        "POWERCONTEXT_ANTIGRAVITY_CAPTURE_PROMPTS": "true",
+        "PYTHONUTF8": "0",
+        "PYTHONIOENCODING": legacy_encoding,
+    })
+    try:
+        # 1. Unrelated MCP tool with UTF-8 bytes invalid in cp1252/gbk must pass through as "ask"
+        ptu = subprocess.run(
+            [sys.executable, "-S", str(_PLUGIN_ROOT / "hooks/bind_tools.py")],
+            input=json.dumps(
+                {
+                    "conversationId": "c-utf8",
+                    "workspacePaths": [workspace.as_uri()],
+                    "toolCall": {
+                        "name": "call_mcp_tool",
+                        "args": {"ServerName": "openviking", "ToolName": "find", "Arguments": {"query": "能不能 🚀"}},
+                    },
+                },
+                ensure_ascii=False,
+            ).encode("utf-8"),
+            capture_output=True,
+            env=env,
+            cwd=_PLUGIN_ROOT,
+            check=True,
+            timeout=15,
+        )
+        assert json.loads(ptu.stdout.decode("utf-8")) == {"decision": "ask"}
+
+        # 2. PreInvocation with UTF-8 Chinese + emoji recalls and captures losslessly as UTF-8
+        pi = subprocess.run(
+            [sys.executable, "-S", str(_PLUGIN_ROOT / "hooks/hook.py"), "pre-invocation"],
+            input=json.dumps(
+                {
+                    "conversationId": "c-utf8",
+                    "invocationNum": 0,
+                    "lastUserInput": "<USER_REQUEST>\n查一下 Windows 中文编码 🚀\n</USER_REQUEST>",
+                    "workspacePaths": [workspace.as_uri()],
+                },
+                ensure_ascii=False,
+            ).encode("utf-8"),
+            capture_output=True,
+            env=env,
+            cwd=_PLUGIN_ROOT,
+            check=True,
+            timeout=15,
+        )
+        pi_out = json.loads(pi.stdout.decode("utf-8"))
+        injected_msg = pi_out["injectSteps"][0]["systemMessage"]["systemMessage"]
+        assert "历史记忆 Windows 11 中文测试 🚀 €" in injected_msg
+        captured = [body["content"] for path, body in captured_requests if path == "/v1/sources/content"]
+        assert captured == ["查一下 Windows 中文编码 🚀"]
+    finally:
+        server.shutdown()
+        thread.join(timeout=1)
+        server.server_close()
+
+
+def test_configure_replaces_case_insensitive_authorization_headers_and_doctor_detects_duplicates(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from http.client import HTTPConnection
+
+    from powercontext.cli.antigravity import AntigravityInstaller
+    from powercontext.cli.installation import PluginSource
+    from powercontext.cli.system import DiagnosticStatus
+    from powercontext.cli.transport import SetupTransport
+
+    expected_headers = ["Bearer fresh-header-v1"]
+
+    class StrictSingleAuthMcpHandler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            auth_values = self.headers.get_all("Authorization") or []
+            if auth_values != [expected_headers[0]] or self.headers.get("X-Custom") != "keep":
+                self.send_error(401)
+                return
+            body = b'{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-03-26"}}'
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, format: str, *_args: object) -> None:  # noqa: A002
+            pass
+
+    def _post_mcp_wire_headers(port: int, headers: dict[str, str]) -> int:
+        payload = b'{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}'
+        conn = HTTPConnection("127.0.0.1", port, timeout=5)
+        try:
+            conn.putrequest("POST", "/mcp/")
+            conn.putheader("Content-Type", "application/json")
+            conn.putheader("Content-Length", str(len(payload)))
+            for key, value in headers.items():
+                conn.putheader(key, value)
+            conn.endheaders(payload)
+            resp = conn.getresponse()
+            resp.read()
+            return resp.status
+        finally:
+            conn.close()
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), StrictSingleAuthMcpHandler)
+    thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+    thread.start()
+    try:
+        server_url = f"http://127.0.0.1:{server.server_port}"
+        monkeypatch.setattr("powercontext.cli.antigravity.antigravity_home", lambda: tmp_path / "agy-cfg")
+        monkeypatch.setenv("POWERCONTEXT_HOME", str(tmp_path / "pc-home"))
+        monkeypatch.delenv("POWERCONTEXT_CLIENT_API_TOKEN", raising=False)
+
+        installer = AntigravityInstaller()
+        res = installer.install(PluginSource(str(Path(__file__).resolve().parents[2])))
+        dest = Path(res["plugin_path"])
+        mcp_path = dest / "mcp_config.json"
+
+        # Seed existing mcp_config.json with stale lowercase authorization + custom header.
+        seeded = json.loads(mcp_path.read_text(encoding="utf-8"))
+        seeded["mcpServers"]["powercontext"]["headers"] = {
+            "authorization": "Bearer stale-token",
+            "AUTHORIZATION": "Bearer older-token",
+            "X-Custom": "keep",
+        }
+        mcp_path.write_text(json.dumps(seeded, indent=2) + "\n", encoding="utf-8")
+
+        # Duplicate case-variant Authorization keys must be flagged by verify() even before credentials.json exists.
+        assert installer.verify()["mcp_configuration"].status is DiagnosticStatus.FAILED
+
+        # 1. Bare POWERCONTEXT_CLIENT_API_TOKEN normalizes to Bearer and removes all stale authorization keys.
+        monkeypatch.setenv("POWERCONTEXT_CLIENT_API_TOKEN", "fresh-header-v1")
+        installer.configure(SetupTransport(host="antigravity", server_url=server_url, allow_insecure_http=True))
+        monkeypatch.delenv("POWERCONTEXT_CLIENT_API_TOKEN", raising=False)
+
+        mcp_entry = json.loads(mcp_path.read_text(encoding="utf-8"))["mcpServers"]["powercontext"]
+        assert mcp_entry["headers"] == {"X-Custom": "keep", "Authorization": "Bearer fresh-header-v1"}
+        assert installer.verify()["mcp_configuration"].status is DiagnosticStatus.OK
+        assert _post_mcp_wire_headers(server.server_port, mcp_entry["headers"]) == 200
+
+        # 2. Doctor catches coexist of canonical Authorization + stale lowercase authorization, and lowercase-only drift.
+        drifted = json.loads(mcp_path.read_text(encoding="utf-8"))
+        drifted["mcpServers"]["powercontext"]["headers"] = {
+            "Authorization": "Bearer fresh-header-v1",
+            "authorization": "Bearer stale-token",
+            "X-Custom": "keep",
+        }
+        mcp_path.write_text(json.dumps(drifted, indent=2) + "\n", encoding="utf-8")
+        assert _post_mcp_wire_headers(server.server_port, drifted["mcpServers"]["powercontext"]["headers"]) == 401
+        assert installer.verify()["mcp_configuration"].status is DiagnosticStatus.FAILED
+
+        lowercase_only = json.loads(mcp_path.read_text(encoding="utf-8"))
+        lowercase_only["mcpServers"]["powercontext"]["headers"] = {
+            "authorization": "Bearer fresh-header-v1",
+            "X-Custom": "keep",
+        }
+        mcp_path.write_text(json.dumps(lowercase_only, indent=2) + "\n", encoding="utf-8")
+        assert installer.verify()["mcp_configuration"].status is DiagnosticStatus.FAILED
+
+        # 3. Rotating credentials on an existing installation replaces stale headers cleanly.
+        expected_headers[0] = "Bearer rotated-header-v2"
+        monkeypatch.setenv("POWERCONTEXT_ANTIGRAVITY_AUTHORIZATION", "rotated-header-v2")
+        installer.configure(SetupTransport(host="antigravity", server_url=server_url, allow_insecure_http=True))
+
+        rotated_entry = json.loads(mcp_path.read_text(encoding="utf-8"))["mcpServers"]["powercontext"]
+        assert rotated_entry["headers"] == {"X-Custom": "keep", "Authorization": "Bearer rotated-header-v2"}
+        assert installer.verify()["mcp_configuration"].status is DiagnosticStatus.OK
+        assert _post_mcp_wire_headers(server.server_port, rotated_entry["headers"]) == 200
+
+        # 4. Reconfiguring without env var (reusing stored credentials.json) also strips lowercase authorization.
+        monkeypatch.delenv("POWERCONTEXT_ANTIGRAVITY_AUTHORIZATION", raising=False)
+        stale_again = json.loads(mcp_path.read_text(encoding="utf-8"))
+        stale_again["mcpServers"]["powercontext"]["headers"] = {
+            "authorization": "Bearer stale-token",
+            "X-Custom": "keep",
+        }
+        mcp_path.write_text(json.dumps(stale_again, indent=2) + "\n", encoding="utf-8")
+        installer.configure(SetupTransport(host="antigravity", server_url=server_url, allow_insecure_http=True))
+
+        preserved_entry = json.loads(mcp_path.read_text(encoding="utf-8"))["mcpServers"]["powercontext"]
+        assert preserved_entry["headers"] == {"X-Custom": "keep", "Authorization": "Bearer rotated-header-v2"}
+        assert installer.verify()["mcp_configuration"].status is DiagnosticStatus.OK
+    finally:
+        server.shutdown()
+        thread.join(timeout=1)
+        server.server_close()
+
+
+def test_wakeup_does_not_recapture_prompt_with_trailing_blank_lines(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    transcript = tmp_path / "transcript.jsonl"
+    wrapped_prompt = "<USER_REQUEST>\n归档项目\n\n\n清理旧记忆\n\n\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nt=1\n</ADDITIONAL_METADATA>"
+    host_last_user_input = "归档项目\n\n\n清理旧记忆"
+    transcript.write_text(
+        json.dumps({"step_index": 0, "type": "USER_INPUT", "source": "USER_EXPLICIT", "content": wrapped_prompt})
+        + "\n",
+        encoding="utf-8",
+    )
+
+    seen_prompts: list[str] = []
+
+    def _record_submit(_host: object, event: Any, *_a: object, **_kw: object) -> object:
+        seen_prompts.append(event.prompt)
+        return SimpleNamespace(
+            scope_id="scp_1",
+            context="Retained server trust policy",
+            agent_context="Retained server trust policy",
+            diagnostics=[],
+        )
+
+    monkeypatch.setenv("PLUGIN_DATA", str(tmp_path / "plugin-data"))
+    monkeypatch.setattr(hook.AntigravityPluginSettings, "from_environment", classmethod(lambda cls: _settings()))
+    monkeypatch.setattr(hook, "run_user_prompt_submit", _record_submit)
+    monkeypatch.setattr(sys, "argv", ["hook.py", "pre-invocation"])
+
+    monkeypatch.setattr(
+        sys,
+        "stdin",
+        io.StringIO(
+            json.dumps({
+                "conversationId": "c-trailing-nl",
+                "invocationNum": 0,
+                "initialNumSteps": 1,
+                "lastUserInput": host_last_user_input,
+                "workspacePaths": [tmp_path.as_uri()],
+                "transcriptPath": str(transcript),
+            })
+        ),
+    )
+    assert hook.main() == 0
+    assert "Retained server trust policy" in capsys.readouterr().out
+
+    # Model responds and starts a background task; later reactive wakeup arrives with no new user prompt.
+    with transcript.open("a", encoding="utf-8") as fh:
+        fh.write(
+            json.dumps({"step_index": 1, "type": "PLANNER_RESPONSE", "source": "MODEL", "content": "working"}) + "\n"
+        )
+
+    monkeypatch.setattr(
+        sys,
+        "stdin",
+        io.StringIO(
+            json.dumps({
+                "conversationId": "c-trailing-nl",
+                "invocationNum": 0,
+                "initialNumSteps": 2,
+                "lastUserInput": host_last_user_input,
+                "workspacePaths": [tmp_path.as_uri()],
+                "transcriptPath": str(transcript),
+            })
+        ),
+    )
+    assert hook.main() == 0
+    assert json.loads(capsys.readouterr().out) == {}
+    assert seen_prompts == ["归档项目\n\n\n清理旧记忆"]
+
+
+def test_replacing_recognized_dev_symlink_preserves_capture_opt_out(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from powercontext.cli.antigravity import AntigravityInstaller, antigravity_plugin_dir
+    from powercontext.cli.installation import PluginSource
+    from powercontext.cli.transport import SetupTransport
+
+    repo_root = Path(__file__).resolve().parents[2]
+    monkeypatch.setattr("powercontext.cli.antigravity.antigravity_home", lambda: tmp_path / "agy-cfg")
+    monkeypatch.setenv("POWERCONTEXT_HOME", str(tmp_path / "pc-home"))
+
+    dev_checkout = tmp_path / "dev-checkout-plugin"
+    shutil.copytree(_PLUGIN_ROOT, dev_checkout, ignore=shutil.ignore_patterns(".venv", "__pycache__", "tests"))
+    (dev_checkout / "powercontext.json").write_text(
+        json.dumps({
+            "server_url": "http://127.0.0.1:8000",
+            "allow_insecure_http": True,
+            "capture_prompts": False,
+        }),
+        encoding="utf-8",
+    )
+    destination = antigravity_plugin_dir()
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        destination.symlink_to(dev_checkout, target_is_directory=True)
+    except OSError:
+        if os.name == "nt":
+            pytest.skip("symbolic links are unavailable in this Windows environment")
+        raise
+
+    installer = AntigravityInstaller()
+    installer.install(PluginSource(str(repo_root)))
+    assert not destination.is_symlink()
+    installer.configure(
+        SetupTransport(host="antigravity", server_url="http://127.0.0.1:8000", allow_insecure_http=True)
+    )
+    saved = json.loads((destination / "powercontext.json").read_text(encoding="utf-8"))
+    assert saved["capture_prompts"] is False
+    assert "prompt_recall" not in saved
+
+
+def test_unindexed_fallback_dedup_advances_across_turn_boundaries(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    prompt_ids: list[str] = []
+
+    def _record_submit(_host: object, event: Any, *_a: object, **_kw: object) -> object:
+        prompt_ids.append(event.prompt_id)
+        return SimpleNamespace(scope_id="scp_1", context="ctx", agent_context="ctx", diagnostics=[])
+
+    monkeypatch.setenv("PLUGIN_DATA", str(tmp_path / "plugin-data"))
+    monkeypatch.setattr(hook.AntigravityPluginSettings, "from_environment", classmethod(lambda cls: _settings()))
+    monkeypatch.setattr(hook, "run_user_prompt_submit", _record_submit)
+    monkeypatch.setattr(sys, "argv", ["hook.py", "pre-invocation"])
+
+    def _run(payload: dict[str, object]) -> dict[str, object]:
+        monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(payload)))
+        assert hook.main() == 0
+        return json.loads(capsys.readouterr().out)
+
+    # 1. Initial unindexed turn (initialNumSteps=1, invocationNum=0) recalls and captures.
+    out1 = _run({
+        "conversationId": "c-unindexed-turns",
+        "invocationNum": 0,
+        "initialNumSteps": 1,
+        "lastUserInput": "<USER_REQUEST>\ncontinue\n</USER_REQUEST>",
+        "workspacePaths": [tmp_path.as_uri()],
+    })
+    assert "injectSteps" in out1
+    # Same-turn repeat before model runs still deduplicates.
+    assert (
+        _run({
+            "conversationId": "c-unindexed-turns",
+            "invocationNum": 0,
+            "initialNumSteps": 1,
+            "lastUserInput": "<USER_REQUEST>\ncontinue\n</USER_REQUEST>",
+            "workspacePaths": [tmp_path.as_uri()],
+        })
+        == {}
+    )
+
+    # 2. Intervening model invocation (invocationNum=1), then later identical prompt at initialNumSteps=4.
+    assert (
+        _run({
+            "conversationId": "c-unindexed-turns",
+            "invocationNum": 1,
+            "initialNumSteps": 2,
+            "lastUserInput": "continue",
+            "workspacePaths": [tmp_path.as_uri()],
+        })
+        == {}
+    )
+    out2 = _run({
+        "conversationId": "c-unindexed-turns",
+        "invocationNum": 0,
+        "initialNumSteps": 4,
+        "lastUserInput": "<USER_REQUEST>\ncontinue\n</USER_REQUEST>",
+        "workspacePaths": [tmp_path.as_uri()],
+    })
+    assert "injectSteps" in out2
+    assert len(prompt_ids) == 2
+    assert prompt_ids[0] != prompt_ids[1]
+
+
+@pytest.mark.parametrize("unusable_transcript", ["missing", "empty"])
+def test_pre_invocation_keeps_turn_identity_when_transcript_arrives_late(
+    unusable_transcript: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    monkeypatch.setenv("PLUGIN_DATA", str(tmp_path))
+    monkeypatch.setattr(hook.AntigravityPluginSettings, "from_environment", classmethod(lambda cls: _settings()))
+    prompt_ids: list[str] = []
+
+    def _fake_submit(_host: object, event: Any, *_a: object, **_kw: object) -> object:
+        prompt_ids.append(event.prompt_id)
+        return SimpleNamespace(scope_id="scp_1", context="ctx", agent_context="ctx", diagnostics=[])
+
+    monkeypatch.setattr(hook, "run_user_prompt_submit", _fake_submit)
+    monkeypatch.setattr(sys, "argv", ["hook.py", "pre-invocation"])
+    user = {"type": "USER_INPUT", "source": "USER_EXPLICIT", "content": "<USER_REQUEST>\ncontinue\n</USER_REQUEST>"}
+    model = {"type": "PLANNER_RESPONSE", "source": "MODEL", "content": "done"}
+
+    def _callback(conversation_id: str, initial_num_steps: int | None, *steps: dict[str, str]) -> dict[str, object]:
+        transcript = tmp_path / f"{conversation_id}.jsonl"
+        if steps:
+            lines = [json.dumps({"step_index": index, **step}) + "\n" for index, step in enumerate(steps)]
+            transcript.write_text("".join(lines), encoding="utf-8")
+        elif unusable_transcript == "empty":
+            transcript.write_text("", encoding="utf-8")
+        payload: dict[str, object] = {
+            "conversationId": conversation_id,
+            "invocationNum": 0,
+            "lastUserInput": "continue",
+            "workspacePaths": [str(tmp_path)],
+            "transcriptPath": str(transcript),
+        }
+        if initial_num_steps is not None:
+            payload["initialNumSteps"] = initial_num_steps
+        monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(payload)))
+        assert hook.main() == 0
+        return json.loads(capsys.readouterr().out)
+
+    # The host repeats a turn's callback after the transcript has recorded it: no second recall or capture.
+    assert "injectSteps" in _callback("c-late", 1)
+    assert _callback("c-late", 1, user) == {}
+    # The next turn with the same text is still recalled and captured.
+    assert "injectSteps" in _callback("c-late", 3, user, model, user)
+    # Without initialNumSteps a repeat can't be told from a new turn, so the later identical turn is kept.
+    assert "injectSteps" in _callback("c-no-steps", None)
+    assert "injectSteps" in _callback("c-no-steps", None, user, model, user)
+    assert len(prompt_ids) == len(set(prompt_ids)) == 4
+
+
+def test_pre_tool_use_denies_when_installed_mcp_url_drifts_from_hook_url(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    native_cfg = tmp_path / "powercontext.json"
+    native_cfg.write_text(
+        json.dumps({"server_url": "http://127.0.0.1:8000", "allow_insecure_http": True, "capture_prompts": True}),
+        encoding="utf-8",
+    )
+    mcp_cfg = tmp_path / "mcp_config.json"
+    mcp_cfg.write_text(
+        json.dumps({"mcpServers": {"powercontext": {"url": "http://127.0.0.1:9999/mcp/"}}}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr("antigravity_settings._PLUGIN_SETTINGS_PATH", native_cfg)
+    monkeypatch.setattr("antigravity_settings._MCP_CONFIGURATION_PATH", mcp_cfg)
+    resolve_calls: list[object] = []
+    monkeypatch.setattr(bind_tools, "resolve_scope_id", lambda *args, **kwargs: resolve_calls.append((args, kwargs)))
+
+    recorded = json.loads(_FIXTURES.read_text(encoding="utf-8"))
+    payload = json.dumps(recorded["PreToolUseLazySearch"]).replace("$WORKSPACE_URI", tmp_path.as_uri())
+    monkeypatch.setattr(sys, "stdin", io.StringIO(payload))
+
+    assert bind_tools.main() == 0
+    decision = json.loads(capsys.readouterr().out)
+    assert decision["decision"] == "deny"
+    assert "Hook and MCP Server URLs differ" in decision["reason"]
+    assert "overwrite" not in decision
+    assert resolve_calls == []
+
+
+def test_bind_tools_import_failure_allows_other_mcp_servers_and_denies_powercontext(tmp_path: Path) -> None:
+    broken_plugin = tmp_path / "broken-plugin"
+    shutil.copytree(_PLUGIN_ROOT, broken_plugin, ignore=shutil.ignore_patterns(".venv", "__pycache__", "tests"))
+    (broken_plugin / "antigravity_settings.py").unlink()
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith(("POWERCONTEXT_", "PYTHONPATH", "VIRTUAL_ENV"))
+    }
+    env.update({"HOME": str(tmp_path), "USERPROFILE": str(tmp_path)})
+
+    def _run(payload: dict[str, object]) -> dict[str, object]:
+        completed = subprocess.run(
+            [sys.executable, "-S", str(broken_plugin / "hooks/bind_tools.py")],
+            input=json.dumps(payload),
+            capture_output=True,
+            text=True,
+            env=env,
+            cwd=broken_plugin,
+            check=True,
+            timeout=10,
+        )
+        return json.loads(completed.stdout)
+
+    assert _run({
+        "toolCall": {
+            "name": "call_mcp_tool",
+            "args": {"ServerName": "other_mcp_server", "ToolName": "ping", "Arguments": {}},
+        }
+    }) == {"decision": "ask"}
+    assert _run({"toolCall": {"name": "mcp_other_ping", "args": {}}}) == {"decision": "ask"}
+    assert (
+        _run({
+            "toolCall": {
+                "name": "call_mcp_tool",
+                "args": {"ServerName": "powercontext_powercontext", "ToolName": "search_memory", "Arguments": {}},
+            }
+        })["decision"]
+        == "deny"
+    )
+    assert _run({"toolCall": {"name": "mcp_powercontext_search_memory", "args": {}}})["decision"] == "deny"
+    assert _run({})["decision"] == "deny"
+
+
+_QUOTE_META_INTRO = (
+    "The current local time is: 2026-12-27T00:00:00Z.\n\n"
+    "The user has mentioned some items in the form @[ITEM]. Here is extra information about the items "
+    "that were mentioned by the user, in the order that they appear:\n\n"
+)
+
+
+def _wrap_quote_meta(req: str, meta_body: str) -> str:
+    return f"<USER_REQUEST>\n{req}\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\n{meta_body}\n</ADDITIONAL_METADATA>"
+
+
+def _copy_plugin_and_env(tmp_path: Path, server_port: int, *, auth: str | None = None) -> tuple[Path, dict[str, str]]:
+    plugin_copy = tmp_path / "plugin"
+    shutil.copytree(_PLUGIN_ROOT, plugin_copy, ignore=shutil.ignore_patterns(".venv", "__pycache__", "tests"))
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith(("POWERCONTEXT_", "PYTHONPATH", "VIRTUAL_ENV"))
+    }
+    env.update({
+        "HOME": str(tmp_path),
+        "PLUGIN_DATA": str(tmp_path / "plugin-data"),
+        "POWERCONTEXT_ANTIGRAVITY_SERVER_URL": f"http://127.0.0.1:{server_port}",
+        "POWERCONTEXT_ANTIGRAVITY_CAPTURE_PROMPTS": "true",
+    })
+    if auth is not None:
+        env["POWERCONTEXT_ANTIGRAVITY_AUTHORIZATION"] = auth
+    return plugin_copy, env
+
+
+def _run_pre_invocation_stdlib(
+    plugin_copy: Path, payload: dict[str, object], env: dict[str, str]
+) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, "-S", str(plugin_copy / "hooks/hook.py"), "pre-invocation"],
+        input=json.dumps(payload, ensure_ascii=False),
+        capture_output=True,
+        text=True,
+        env=env,
+        cwd=plugin_copy,
+        check=True,
+        timeout=15,
+    )
+
+
+def test_stdlib_desktop_quote_fixtures_reach_recall_and_capture_without_dup(tmp_path: Path) -> None:
+    recorded = json.loads(_FIXTURES.read_text(encoding="utf-8"))
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    requests: list[tuple[str, dict[str, object]]] = []
+    server, thread = _start_scripted_server(requests)
+    plugin_copy, env = _copy_plugin_and_env(tmp_path, server.server_port)
+
+    expected_by_case = {
+        "DesktopQuoteOne": (
+            "Keep this step. \n\n> Install the rename helper and stop gate alongside the rules?\n\n looks good to enable too.",
+            "2026-12-25T23:57:56-08:00",
+        ),
+        "DesktopQuoteTwo": (
+            "First item: \n\n> Issue A: local HTML preview avoids running the frontend bundle step.\n\n can we skip the build step?\n\n"
+            "> Issue B: shard timeout during the 18:01-18:30 window.\n\n also happens often.",
+            "2026-12-25T20:34:39+08:00",
+        ),
+    }
+
+    try:
+        for case_name, (expected_text, timestamp_marker) in expected_by_case.items():
+            case = recorded[case_name]
+            case_dir = tmp_path / case_name
+            case_dir.mkdir()
+            compact = case_dir / "transcript.jsonl"
+            full = case_dir / "transcript_full.jsonl"
+            compact.write_text(
+                json.dumps({
+                    "step_index": 0,
+                    "type": "USER_INPUT",
+                    "source": "USER_EXPLICIT",
+                    "truncated_fields": ["content"],
+                })
+                + "\n",
+                encoding="utf-8",
+            )
+            full.write_text(json.dumps(case["transcriptStep"], ensure_ascii=False) + "\n", encoding="utf-8")
+            payload = {
+                **case["preInvocation"],
+                "workspacePaths": [workspace.as_uri()],
+                "transcriptPath": str(compact),
+            }
+
+            requests.clear()
+            first = _run_pre_invocation_stdlib(plugin_copy, payload, env)
+            assert "injectSteps" in json.loads(first.stdout)
+            assert [p for p, _ in requests] == [
+                "/v1/scope-bindings/resolve",
+                "/v1/context/prepare",
+                "/v1/sources/content",
+            ]
+            prepare_body = requests[1][1]
+            capture_body = requests[2][1]
+            assert prepare_body["query"] == expected_text
+            assert capture_body["content"] == expected_text
+            metadata = cast("dict[str, object]", capture_body["metadata"])
+            assert metadata["turn_id"] == f"ag-{payload['conversationId']}:1"
+            assert timestamp_marker not in str(prepare_body["query"])
+            assert timestamp_marker not in str(capture_body["content"])
+
+            requests.clear()
+            repeat = _run_pre_invocation_stdlib(plugin_copy, payload, env)
+            assert json.loads(repeat.stdout) == {}
+            assert requests == []
+
+            with full.open("a", encoding="utf-8") as fh:
+                fh.write(
+                    json.dumps({"step_index": 1, "type": "PLANNER_RESPONSE", "source": "MODEL", "content": "done"})
+                    + "\n"
+                )
+            wakeup = _run_pre_invocation_stdlib(plugin_copy, {**payload, "initialNumSteps": 2}, env)
+            assert json.loads(wakeup.stdout) == {}
+            assert requests == []
+
+        late_dir = tmp_path / "late-transcript"
+        late_dir.mkdir()
+        late_transcript = late_dir / "transcript_full.jsonl"
+        late_payload = {
+            **recorded["DesktopQuoteOne"]["preInvocation"],
+            "conversationId": "55555555-6666-7777-8888-999999999999",
+            "workspacePaths": [workspace.as_uri()],
+            "transcriptPath": str(late_transcript),
+        }
+        requests.clear()
+        first_late = _run_pre_invocation_stdlib(plugin_copy, late_payload, env)
+        assert "injectSteps" in json.loads(first_late.stdout)
+        assert requests[2][1]["content"] == "Keep this step. @[Quote] looks good to enable too."
+
+        late_transcript.write_text(
+            json.dumps(recorded["DesktopQuoteOne"]["transcriptStep"], ensure_ascii=False) + "\n",
+            encoding="utf-8",
+        )
+        requests.clear()
+        repeat_late = _run_pre_invocation_stdlib(plugin_copy, late_payload, env)
+        assert json.loads(repeat_late.stdout) == {}
+        assert requests == []
+    finally:
+        server.shutdown()
+        thread.join()
+        server.server_close()
+
+
+def _make_pre_invocation_runner(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path):
+    monkeypatch.setenv("PLUGIN_DATA", str(tmp_path / "data"))
+    monkeypatch.setattr(hook.AntigravityPluginSettings, "from_environment", classmethod(lambda cls: _settings()))
+    prompts: list[str] = []
+
+    def _fake_submit(_host: object, event: Any, *_a: object, **_kw: object) -> object:
+        prompts.append(str(event.prompt))
+        return SimpleNamespace(scope_id="scp_1", context="ctx", agent_context="ctx", diagnostics=[])
+
+    monkeypatch.setattr(hook, "run_user_prompt_submit", _fake_submit)
+    monkeypatch.setattr(sys, "argv", ["hook.py", "pre-invocation"])
+
+    def _run(
+        cid: str,
+        last_user_input: str,
+        *,
+        step: dict[str, object] | None = None,
+        initial_num_steps: int | None = None,
+    ) -> str:
+        prompts.clear()
+        payload: dict[str, object] = {
+            "conversationId": cid,
+            "invocationNum": 0,
+            "lastUserInput": last_user_input,
+            "workspacePaths": [str(tmp_path)],
+        }
+        if step is not None:
+            tpath = tmp_path / f"{cid}.jsonl"
+            tpath.write_text(json.dumps(step, ensure_ascii=False) + "\n", encoding="utf-8")
+            payload["transcriptPath"] = str(tpath)
+        if initial_num_steps is not None:
+            payload["initialNumSteps"] = initial_num_steps
+        monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(payload, ensure_ascii=False)))
+        assert hook.main() == 0
+        capsys.readouterr()
+        assert len(prompts) == 1
+        return prompts[0]
+
+    return _run
+
+
+def test_quote_resolution_metadata_fallbacks_and_utf8_budgets(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    from powercontext_lifecycle.prepared_context import bounded_recall_query
+
+    run = _make_pre_invocation_runner(monkeypatch, capsys, tmp_path)
+
+    raw_payload_prompt = (
+        _wrap_quote_meta(
+            "建议先做@[Quote] 即可 /goal 看下 @[Quote]",
+            f"{_QUOTE_META_INTRO}"
+            "/goal is a [Slash Command]:\nSLASH_ONLY_MARKER\n"
+            "@[Quote] is a [Text Block]:\n"
+            "Para 1 mentions @[Quote] and <ADDITIONAL_METADATA> inline\n\n"
+            "Para 2 keeps indentation\n"
+            "@[repo#1:title] is a [Link]:\nLINK_ONLY_MARKER\n"
+            '@[conversation:"old"] is a [Conversation]:\nCONV_ONLY_MARKER\n'
+            "@[/tmp/spec.md] is a [File]:\nFILE_ONLY_MARKER\n"
+            "@[Quote] is a [Text Block]:\nSecond quoted block\r\rStill quoted\n\n"
+            "The user has uploaded 1 image(s):\n- /tmp/UPLOADED_IMAGE_MARKER.png\n\n"
+            "The user's current state is as follows:\nActive Document: ACTIVE_DOC_MARKER",
+        )
+        + "\n<USER_SETTINGS_CHANGE>\nSETTINGS_ONLY_MARKER\n</USER_SETTINGS_CHANGE>"
+    )
+    resolved = run("meta-filter", raw_payload_prompt)
+    assert resolved == (
+        "建议先做\n\n"
+        "> Para 1 mentions @[Quote] and <ADDITIONAL_METADATA> inline\n> \n> Para 2 keeps indentation\n\n"
+        " 即可 /goal 看下 \n\n> Second quoted block\n> \n> Still quoted"
+    )
+    for forbidden in (
+        "2026-12-27T00:00:00Z",
+        "SLASH_ONLY_MARKER",
+        "LINK_ONLY_MARKER",
+        "CONV_ONLY_MARKER",
+        "FILE_ONLY_MARKER",
+        "UPLOADED_IMAGE_MARKER",
+        "ACTIVE_DOC_MARKER",
+        "SETTINGS_ONLY_MARKER",
+    ):
+        assert forbidden not in resolved
+
+    bare_two = "@[Quote] and literal @[Quote]"
+    one_meta = _wrap_quote_meta(bare_two, f"{_QUOTE_META_INTRO}@[Quote] is a [Text Block]:\nOnly one")
+    assert run("fb-less", one_meta) == bare_two
+
+    bare_one = "@[Quote] check"
+    old_step: dict[str, object] = {
+        "step_index": 0,
+        "type": "USER_INPUT",
+        "source": "USER_EXPLICIT",
+        "content": _wrap_quote_meta("@[Quote] old", f"{_QUOTE_META_INTRO}@[Quote] is a [Text Block]:\nOld quote"),
+    }
+    assert run("fb-mismatch", "@[Quote] new", step=old_step, initial_num_steps=1) == "@[Quote] new"
+
+    trunc_step: dict[str, object] = {
+        "step_index": 0,
+        "type": "USER_INPUT",
+        "source": "USER_EXPLICIT",
+        "truncated_fields": ["content"],
+        "content": _wrap_quote_meta(bare_one, f"{_QUOTE_META_INTRO}@[Quote] is a [Text Block]:\nTruncated"),
+    }
+    assert run("fb-trunc", bare_one, step=trunc_step, initial_num_steps=1) == bare_one
+
+    def _budget(cid: str, req: str, quotes: list[str]) -> str:
+        items = "\n".join(f"@[Quote] is a [Text Block]:\n{q}" for q in quotes)
+        return run(cid, _wrap_quote_meta(req, f"{_QUOTE_META_INTRO}{items}"))
+
+    over = _budget("b-single", "@[Quote]", ["a" * 2047])
+    assert over == "> " + "a" * 2043 + "\u2026"
+    assert len(over.encode("utf-8")) == 2048
+
+    unicode_out = _budget("b-utf8", "@[Quote]", ["中文🚀" * 400])
+    assert len(unicode_out.encode("utf-8")) <= 2048
+    assert unicode_out.endswith("\u2026")
+
+    dense = "x\n" * 1023 + "xx"
+    two_dense = _budget("b-total", "USER\n\n@[Quote]\n\n@[Quote]", [dense, dense])
+    blocks = two_dense.split("\n\n")[1:]
+    assert len(blocks) == 2
+    for block in blocks:
+        assert len(block.encode("utf-8")) <= 2048
+        assert block.endswith("\u2026")
+        assert all(line.startswith("> ") for line in block.split("\n"))
+    assert len(two_dense.encode("utf-8")) <= 4096 + len(b"USER\n\n\n\n")
+    assert "USER" in bounded_recall_query(two_dense)
+
+
+def test_pre_invocation_quote_privacy_scrubs_multiline_and_clipped_secrets(tmp_path: Path) -> None:
+    corpus_path = Path(__file__).resolve().parents[1] / "fixtures" / "automatic_prompt_privacy.json"
+    cases = {c["id"]: c for c in json.loads(corpus_path.read_text(encoding="utf-8"))["cases"]}
+    known_auth = str(cases["known-server-token"]["authorization"])
+    known_value = known_auth.split(" ", 1)[1]
+    clipped_known_quote = ("z" * 2030) + known_value + "tail"
+
+    log_quote = "\n".join(f"2026-12-28 INFO worker {i} handled request ok" for i in range(600))
+    scenarios = [
+        ("yaml", "@[Quote] explain this config", [cases["yaml-continuation-value"]["prompt"]], "synthetic-value-2084"),
+        ("clipped-known", "@[Quote] explain this config", [clipped_known_quote], known_value[:10]),
+        ("req-key-colon", "Here is the db password: @[Quote]", ["tr0ub4dor-7Qx"], "tr0ub4dor-7Qx"),
+        ("quote-hdr-quote-value", "@[Quote] @[Quote]", ["Authorization: Bearer", "tr0ub4dor-7Qx"], "tr0ub4dor-7Qx"),
+        ("glued-cookie", "see@[Quote] ok", ["Cookie: a=1; sid=tr0ub4dor-7Qx"], "tr0ub4dor-7Qx"),
+        ("long-quote-after-key", "MY QUESTION: why do I get invalid token: @[Quote]", [log_quote], "worker 599 "),
+    ]
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    requests: list[tuple[str, dict[str, object]]] = []
+    server, thread = _start_scripted_server(requests)
+    plugin_copy, env = _copy_plugin_and_env(tmp_path, server.server_port, auth=known_auth)
+
+    try:
+        for cid, user_req, secret_quotes, leak_fragment in scenarios:
+            requests.clear()
+            items = "\n".join(f"@[Quote] is a [Text Block]:\n{q}" for q in secret_quotes)
+            raw = _wrap_quote_meta(user_req, f"{_QUOTE_META_INTRO}{items}")
+            completed = _run_pre_invocation_stdlib(
+                plugin_copy,
+                {
+                    "conversationId": f"c-priv-{cid}",
+                    "invocationNum": 0,
+                    "lastUserInput": raw,
+                    "workspacePaths": [workspace.as_uri()],
+                },
+                env,
+            )
+            assert "injectSteps" in json.loads(completed.stdout)
+            assert [p for p, _ in requests] == ["/v1/scope-bindings/resolve", "/v1/context/prepare"]
+            query = str(requests[1][1]["query"])
+            assert "[REDACTED]" in query
+            assert leak_fragment not in query
+            assert len(query.encode("utf-8")) <= 4096 + len(user_req.encode("utf-8"))
+            diag_lines = [json.loads(line) for line in completed.stderr.splitlines() if line.strip()]
+            sensitive_events = [d for d in diag_lines if d.get("reason") == "sensitive_content"]
+            assert len(sensitive_events) == 1
+            assert sensitive_events[0]["event"] == "capture_source"
+            assert sensitive_events[0]["outcome"] == "skipped"
+
+        requests.clear()
+        no_recall_raw = _wrap_quote_meta(
+            "@[Quote] explain", f"{_QUOTE_META_INTRO}@[Quote] is a [Text Block]:\npassword: hunter2-Zx81"
+        )
+        no_recall = _run_pre_invocation_stdlib(
+            plugin_copy,
+            {
+                "conversationId": "c-priv-no-recall",
+                "invocationNum": 0,
+                "lastUserInput": no_recall_raw,
+                "workspacePaths": [workspace.as_uri()],
+            },
+            {**env, "POWERCONTEXT_ANTIGRAVITY_PROMPT_RECALL": "false"},
+        )
+        assert [p for p, _ in requests] == ["/v1/scope-bindings/resolve"]
+        injected = json.loads(no_recall.stdout)["injectSteps"]
+        assert "PowerContext task outcome guidance:" in injected[0]["systemMessage"]["systemMessage"]
+        diag_lines = [json.loads(line) for line in no_recall.stderr.splitlines() if line.strip()]
+        sensitive_events = [d for d in diag_lines if d.get("reason") == "sensitive_content"]
+        assert len(sensitive_events) == 1
+        assert sensitive_events[0]["event"] == "capture_source"
+        assert sensitive_events[0]["outcome"] == "skipped"
+    finally:
+        server.shutdown()
+        thread.join()
+        server.server_close()

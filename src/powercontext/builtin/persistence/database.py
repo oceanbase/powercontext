@@ -20,14 +20,23 @@ import asyncio
 import time
 from collections.abc import AsyncIterator, Callable, Collection
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, nullcontext
-from sqlite3 import SQLITE_INTERRUPT
+from sqlite3 import (
+    SQLITE_AUTH,
+    SQLITE_CANTOPEN,
+    SQLITE_INTERRUPT,
+    SQLITE_PERM,
+    SQLITE_READONLY,
+    SQLITE_READONLY_DBMOVED,
+    SQLITE_READONLY_ROLLBACK,
+)
 from typing import Any
 
 from aiosqlite import Connection as SQLiteConnection
 from aiosqlite import Cursor as SQLiteCursor
-from sqlalchemy.exc import OperationalError, PendingRollbackError
+from sqlalchemy.exc import DBAPIError, OperationalError, PendingRollbackError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
+from powercontext.builtin.persistence.bootstrap import mysql_error_code
 from powercontext.builtin.persistence.errors import DatabaseClosedError, PersistenceError
 
 # Repositories that read a whole Scope selection in one statement chunk it to stay
@@ -116,6 +125,10 @@ class AsyncDatabase:
 
         return self._engine
 
+    def owns_shared_transaction(self) -> bool:
+        """Return whether this task can reuse the shared connection for nested transactions."""
+        return self._shared_connection is not None and self._transaction_owner is asyncio.current_task()
+
     @asynccontextmanager
     async def transaction(self, *, consistent_snapshot: bool = False) -> AsyncIterator[AsyncConnection]:
         """Yield an owned transaction, optionally pinning its short read snapshot.
@@ -125,10 +138,10 @@ class AsyncDatabase:
         An already borrowed MySQL transaction cannot be upgraded in place.
         """
 
-        if self._shared_connection is not None and self._transaction_owner is asyncio.current_task():
+        connection = self._shared_connection if self.owns_shared_transaction() else None
+        if connection is not None:
             # Nested lookups join their caller's transaction. Only its owner
             # runs connection cleanup, so nested exits cannot close its cursors.
-            connection = self._shared_connection
             if consistent_snapshot and connection.dialect.name != "sqlite":
                 raise PersistenceError("cannot establish a snapshot inside an existing transaction")  # noqa: TRY003
             async with connection.begin_nested() if consistent_snapshot else nullcontext():
@@ -224,7 +237,7 @@ class AsyncDatabase:
         natively, not by cancelling SQLAlchemy (which invalidates its connection
         and destroys a StaticPool's in-memory database). A step that expires
         before the body commits raises ``ModelUsageAttemptExpired``; only the
-        model-usage consumer retries that rollback-safe outcome.
+        usage recorders retry that rollback-safe outcome.
         """
 
         deadline = asyncio.get_running_loop().time() + timeout_seconds
@@ -273,6 +286,19 @@ class AsyncDatabase:
         """Use ``bound`` when supplied, otherwise own a transaction."""
 
         return self.transaction() if bound is None else nullcontext(bound)
+
+    async def wait_for_idle(self, timeout_seconds: float) -> None:
+        """Give active transactions a bounded head start without reserving a connection.
+
+        This is a scheduling hint only. New transactions can enter at any time.
+        """
+        async with self._state_changed:
+            if self._active_transactions:
+                try:
+                    async with asyncio.timeout(timeout_seconds):
+                        await self._state_changed.wait_for(lambda: self._active_transactions == 0)
+                except TimeoutError:
+                    pass
 
     async def ping(self) -> None:
         """Verify that the configured database can execute a trivial query."""
@@ -508,10 +534,32 @@ async def _mysql_model_usage_transaction(connection: AsyncConnection, deadline: 
             await connection.invalidate()
 
 
-def is_transaction_contention(error: OperationalError) -> bool:
+def is_transaction_contention(error: DBAPIError) -> bool:
     """Recognize only rollback-safe SQLite busy and MySQL transaction conflicts."""
     original = error.orig
     sqlite_code = getattr(original, "sqlite_errorcode", None)
     if isinstance(sqlite_code, int) and sqlite_code & 0xFF in {5, 6}:
         return True
-    return bool(original is not None and original.args and original.args[0] in {1205, 1213})
+    return mysql_error_code(error) in {1205, 1213}
+
+
+def storage_error_code(error: DBAPIError) -> str | None:
+    """Recognize driver evidence without parsing SQL, parameters or exception text."""
+    if is_transaction_contention(error):
+        return "storage_lock_contention"
+    code = mysql_error_code(error)
+    sqlite_code = getattr(error.orig, "sqlite_errorcode", None)
+    if isinstance(sqlite_code, int):
+        primary = sqlite_code & 0xFF
+        if primary == SQLITE_CANTOPEN:
+            return "storage_connection_unavailable"
+        if primary in {SQLITE_AUTH, SQLITE_PERM, SQLITE_READONLY} and sqlite_code not in {
+            SQLITE_READONLY_DBMOVED,
+            SQLITE_READONLY_ROLLBACK,
+        }:
+            return "database_access_denied"
+    if code in {1044, 1045, 1130, 1142, 1143, 1227}:
+        return "database_access_denied"
+    if error.connection_invalidated or code in {1040, 1203, 2002, 2003, 2006, 2013, 2055}:
+        return "storage_connection_unavailable"
+    return None

@@ -48,6 +48,7 @@ from powercontext.builtin.artifacts.topic_memory import (
     TopicMemory,
     TopicMemoryBrowseCursor,
     TopicMemoryCapabilityError,
+    TopicMemoryContent,
     TopicMemoryCurrentItem,
     TopicMemoryDraft,
     TopicMemoryProjection,
@@ -59,6 +60,7 @@ from powercontext.builtin.artifacts.topic_memory import (
     TopicMemoryUsedSearchMode,
     chunk_topic_memory_detail,
 )
+from powercontext.builtin.artifacts.topic_memory.chunking import chunks_cover_detail
 from powercontext.builtin.artifacts.topic_memory.fusion import _fuse_topic_memory_rankings
 from powercontext.builtin.artifacts.topic_memory.search import topic_fusion_parameters, validate_topic_weights
 from powercontext.builtin.persistence.artifacts import ArtifactRepository
@@ -79,6 +81,7 @@ from powercontext.builtin.persistence.topic_memory_index import (
     TopicMemoryIndex,
     topic_memory_embedding_profile_fingerprint,
 )
+from powercontext.builtin.persistence.vector_backfill_admission import permits_missing_vectors
 from powercontext.builtin.tags import TagFilter
 
 
@@ -134,7 +137,7 @@ class TopicMemoryRepository:
         if configure_retrieval_shape and not validate_only:
             await self._ensure_retrieval_shape(connection, allow_empty_change=True)
         else:
-            await self._check_retrieval_shape(connection)
+            await self.check_retrieval_shape(connection)
         if not validate_only:
             await self.index.initialize(connection)
 
@@ -236,10 +239,49 @@ class TopicMemoryRepository:
                 raise TopicMemoryStorageInvariantError("head-not-active", (str(row["scope_id"]), ref))
             raise TopicMemoryStorageInvariantError("missing-active-chunks", (str(row["scope_id"]), ref))
 
+        if permits_missing_vectors(TopicMemory.family):
+            await self._validate_saved_chunk_coverage(connection)
         await self.index.validate_current(connection)
 
         if not configure_retrieval_shape:
-            await self._check_retrieval_shape(connection)
+            await self.check_retrieval_shape(connection)
+
+    async def _validate_saved_chunk_coverage(self, connection: AsyncConnection) -> None:
+        # Before vectors exist there is no independent count to detect a missing
+        # tail. Read each body once, in the same statement as its saved offsets.
+        chunks, bodies = TOPIC_MEMORY_ACTIVE_CHUNKS_TABLE, ARTIFACTS_TABLE
+        keys = ("scope_id", "family", "artifact_id", "revision")
+        statement = (
+            select(
+                *(chunks.c[key] for key in keys),
+                chunks.c.chunk_ordinal,
+                chunks.c.start_offset,
+                chunks.c.end_offset,
+                bodies.c.content,
+            )
+            .select_from(chunks)
+            .outerjoin(bodies, and_(chunks.c.chunk_ordinal == 0, *(chunks.c[key] == bodies.c[key] for key in keys)))
+            .order_by(*(chunks.c[key] for key in keys), chunks.c.chunk_ordinal)
+        )
+        current = None
+        spans: list[tuple[int, int]] = []
+        detail = ""
+        async with connection.stream(statement) as rows:
+            async for row in rows.mappings():
+                identity = tuple(row[key] for key in keys)
+                if identity != current:
+                    if current is not None and not chunks_cover_detail(detail, spans):
+                        raise TopicMemoryStorageInvariantError("incomplete-active-chunks", current)
+                    if row["content"] is None:
+                        raise TopicMemoryStorageInvariantError("incomplete-active-chunks", identity)
+                    current = identity
+                    detail = cast(TopicMemoryContent, self.artifacts.decode_content(row)).detail
+                    spans.clear()
+                if row["chunk_ordinal"] != len(spans):
+                    raise TopicMemoryStorageInvariantError("incomplete-active-chunks", identity)
+                spans.append((row["start_offset"], row["end_offset"]))
+        if current is not None and not chunks_cover_detail(detail, spans):
+            raise TopicMemoryStorageInvariantError("incomplete-active-chunks", current)
 
     async def publish_create(
         self,
@@ -384,7 +426,7 @@ class TopicMemoryRepository:
             raise InvalidRepositoryArgumentError("artifact_ref", "must reference topic-memory")
         if not refs:
             return ()
-        await self._check_retrieval_shape(connection)
+        await self.check_retrieval_shape(connection)
         topics = await self.artifacts.get_many(connection, scope_id, refs)
         publications, active = TOPIC_MEMORY_REVISION_PUBLICATIONS_TABLE, TOPIC_MEMORY_ACTIVE_TOPICS_TABLE
         keys = tuple(dict.fromkeys((ref.artifact_id, ref.revision) for ref in refs))
@@ -432,7 +474,7 @@ class TopicMemoryRepository:
                     current_artifact=current,
                 )
             )
-        await self._check_retrieval_shape(connection)
+        await self.check_retrieval_shape(connection)
         return tuple(result)
 
     async def browse_current(
@@ -450,7 +492,7 @@ class TopicMemoryRepository:
         # Public readers cap pages at 100; one extra row determines whether a cursor is needed.
         if not 1 <= limit <= 101:
             raise InvalidRepositoryArgumentError("limit", "must be between 1 and 101")
-        await self._check_retrieval_shape(connection)
+        await self.check_retrieval_shape(connection)
         statement = (
             select(
                 TOPIC_MEMORY_ACTIVE_TOPICS_TABLE.c.artifact_id,
@@ -520,7 +562,7 @@ class TopicMemoryRepository:
                 ).limit(limit)
             )
         ).mappings()
-        await self._check_retrieval_shape(connection)
+        await self.check_retrieval_shape(connection)
         return tuple(
             TopicMemoryCurrentItem(
                 artifact_ref=ArtifactRef(
@@ -581,7 +623,7 @@ class TopicMemoryRepository:
                 )
             query_terms = tuple(sorted(set(analyze_fts_query(query).split())))
         query_vector = self._canonical_query_vector(used_mode, query_vector)
-        await self._check_retrieval_shape(connection)
+        await self.check_retrieval_shape(connection)
         if not query_terms and used_mode == "fts":
             return TopicMemorySearchResult(mode=used_mode)
         request = TopicMemorySearchRequest(
@@ -814,7 +856,9 @@ class TopicMemoryRepository:
                 f"database requires {stored_label}; runtime configured {configured_label}",
             )
 
-    async def _check_retrieval_shape(self, connection: AsyncConnection) -> None:
+    async def check_retrieval_shape(self, connection: AsyncConnection) -> None:
+        """Verify the configured retrieval shape against its stored singleton."""
+
         # Reads must neither initialize/reconfigure the store nor take its write
         # lock. Search holds a snapshot; other reads check again after hydration
         # because legacy SQLite SELECT need not begin one. A published Topic

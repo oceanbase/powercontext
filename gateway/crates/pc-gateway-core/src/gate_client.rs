@@ -22,7 +22,8 @@ use std::future::Future;
 /// 实现：TCP（独立部署形态）或 UDS（同机组合部署形态）；
 /// 嵌入式实现直接进程内调用等价算法。
 ///
-/// Gate 不可用 → `GateUnavailable`；没有 Core 签发的目标时，调用方不得发送。
+/// Managed routes require their per-call grant. Independent routes use the
+/// startup authorization and contact Core only for memory operations.
 pub trait GateClient: Send + Sync {
     fn check(
         &self,
@@ -37,6 +38,12 @@ pub trait GateClient: Send + Sync {
     fn access_principal(&self)
         -> impl Future<Output = Result<serde_json::Value, GateError>> + Send;
 
+    /// Optional discovery used only after a deterministic capture-size rejection.
+    fn source_limits(&self) -> impl Future<Output = Result<serde_json::Value, GateError>> + Send {
+        // An embedded client without discovery has no new limit to advertise.
+        async { Ok(serde_json::json!({})) }
+    }
+
     /// PREPARE_CONTEXT：检索并装配注入内容（智力全在 Core；网关只放置）。
     fn prepare(
         &self,
@@ -49,6 +56,57 @@ pub trait GateClient: Send + Sync {
         &self,
         request: CaptureContentSourcesRequest,
     ) -> impl Future<Output = Result<serde_json::Value, GateError>> + Send;
+
+    /// Preserve delivery evidence across retries for the independent capture queue.
+    /// Clients with hidden retries must report any earlier ambiguous handoff.
+    fn capture_with_delivery(
+        &self,
+        request: CaptureContentSourcesRequest,
+    ) -> impl Future<Output = Result<serde_json::Value, CaptureFailure>> + Send {
+        async move {
+            self.capture(request).await.map_err(|error| {
+                let unknown = matches!(error, GateError::GateUnavailable(_));
+                CaptureFailure::new(error, unknown)
+            })
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct CaptureFailure {
+    pub error: GateError,
+    pub may_have_committed: bool,
+}
+
+impl CaptureFailure {
+    pub(crate) fn new(error: GateError, ambiguous_handoff: bool) -> Self {
+        let may_have_committed = ambiguous_handoff
+            || match &error {
+                GateError::GateRejected(r) => r.status >= 500 || matches!(r.status, 408 | 429),
+                GateError::Malformed(_) => true,
+                GateError::GateUnavailable(_) => false,
+            };
+        Self {
+            error,
+            may_have_committed,
+        }
+    }
+}
+
+pub(crate) enum Replay<'a> {
+    ReadOnly,
+    BeforeHandoff,
+    Capture(&'a mut bool),
+}
+
+impl Replay<'_> {
+    /// A later refusal cannot rule out a commit by an earlier attempt.
+    pub(crate) fn transport_failure(&mut self, handed_off: bool) -> bool {
+        if let Self::Capture(uncertain) = self {
+            **uncertain |= handed_off;
+        }
+        !handed_off || !matches!(self, Self::BeforeHandoff)
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

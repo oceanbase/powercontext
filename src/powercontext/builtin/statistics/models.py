@@ -309,7 +309,7 @@ class RecurrenceStatistics(BaseModel):
 
 
 class ProcessingObservation(BaseModel):
-    """Durable invocation progress and a separately identified local scheduler sample."""
+    """Durable invocation progress and the scheduling state stored on the same processing intent."""
 
     binding: str
     family: str | None = None

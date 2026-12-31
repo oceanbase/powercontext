@@ -20,6 +20,7 @@ import asyncio
 import json
 import math
 import re
+from collections import Counter
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
@@ -34,6 +35,7 @@ from powercontext.builtin.artifacts.atomic_memory.extraction import (
     AtomicMemoryGenerationPipeline,
 )
 from powercontext.builtin.artifacts.atomic_memory.reconciliation import (
+    AtomicMemoryArtifactEvidence,
     AtomicMemoryReconciliationContent,
     AtomicMemoryReconciliationInput,
     AtomicMemoryReconciliationOutput,
@@ -392,6 +394,81 @@ def test_reconciliation_uses_current_source_attestation(tmp_path):
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("provider_type", [BuiltinAuthorizationProvider, CasbinAuthorizationProvider])
+def test_overlapping_candidates_reuse_recall_decisions_and_recheck_dependencies(tmp_path, provider_type):
+    async def scenario():
+        class CiteRecalledMemory(_RecordingCreateReconciler):
+            async def generate(self, request):
+                result = await super().generate(request)
+                if request.proposal.text != candidates[-1]:
+                    return result
+                cited = tuple(
+                    item.evidence_id for item in request.evidence if isinstance(item, AtomicMemoryArtifactEvidence)
+                )
+                output = result.output.model_copy(update={"evidence_ids": (*result.output.evidence_ids, *cited)})
+                return result.model_copy(update={"output": output})
+
+        candidates = tuple(f"{EQUIVALENT} Variant {index}." for index in range(3))
+        reconciler = CiteRecalledMemory()
+        pipeline = AtomicMemoryGenerationPipeline(
+            extractor=_Extractor(), reconciler=reconciler, estimator=character_token_estimator()
+        )
+        async with open_builtin_contexts(
+            _config(tmp_path), embedding_model=_SymmetricEmbedding(), candidate_pipeline=pipeline
+        ) as contexts:
+            context = await contexts.get("project")
+            execution, _ = await _configured_flush_context(contexts, PrincipalRef(type="user", id="owner"))
+            foreign, _ = await _configured_flush_context(
+                contexts, PrincipalRef(type="user", id="foreign-owner"), "related-foreign-contributor"
+            )
+            (allowed,) = await contexts.records.create_atomic_memories(
+                "project", ({"kind": "fact", "text": ORIGINAL},), execution_context=execution
+            )
+            (denied,) = await contexts.records.create_atomic_memories(
+                "project", ({"kind": "fact", "text": "FOREIGN_OWNER_MATCH_SENTINEL"},), execution_context=foreign
+            )
+            await context.triggers.flush(limit=100)
+            reconciler.inputs.clear()
+            cursor = (await context.triggers.cursor()).sequence
+            for candidate in candidates:
+                await contexts.records.create_source("project", "content", candidate)
+
+            repository = RelationalAccessRepository(contexts.database)
+            execution = replace(
+                execution,
+                access=AccessControlService(provider_type(repository), relationships=repository, audit=repository),
+                audit=AccessAuditContext(transport="background", operation="overlapping-candidate-flush"),
+            )
+            result = await context.triggers.flush(limit=len(candidates), atomic_context=execution)
+
+            assert result.current_cursor == cursor + len(candidates)
+            recalled_for = []
+            for request in reconciler.inputs:
+                origins = {read.ref.artifact_id for item in request.related for read in item.original_refs}
+                if origins:
+                    assert origins == {allowed.artifact_id}
+                    recalled_for.append(request.proposal.text)
+                assert "FOREIGN_OWNER_MATCH_SENTINEL" not in request.model_dump_json()
+            assert tuple(recalled_for) == candidates
+            for artifact, expected in (
+                # Recall, three model basis checks, a commit dependency check and two lineage reads.
+                (allowed, {(AccessAction.ARTIFACT_READ, True): 7, (AccessAction.ARTIFACT_WRITE, True): 5}),
+                (denied, {(AccessAction.ARTIFACT_READ, True): 1, (AccessAction.ARTIFACT_WRITE, False): 1}),
+            ):
+                resource = ResourceRef.artifact("project", family="atomic-memory", artifact_id=artifact.artifact_id)
+                events = await repository.list_audit(resource=resource)
+                assert (
+                    Counter(
+                        (event.action, event.allowed)
+                        for event in events
+                        if event.operation == execution.audit.operation
+                    )
+                    == expected
+                )
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("denied_action", [AccessAction.ARTIFACT_READ, AccessAction.ARTIFACT_WRITE])
 def test_flush_rejects_revoked_memory_authority_without_publishing(tmp_path, denied_action):
     async def scenario():
@@ -621,12 +698,18 @@ class _EmbeddingEndpoint:
         self.query_failure = None
         self.document_failure = None
         self.document_requests = []
+        self.query_requests = []
 
     def respond(self, request):
         body = json.loads(request.content)
-        if body["type"] == "db":
+        if body["type"] == "query":
+            self.query_requests.append(body)
+            failure = self.query_failure
+        else:
             self.document_requests.append(body)
-        failure = self.query_failure if body["type"] == "query" else self.document_failure
+            failure = self.document_failure
+            if failure == "later-batch" and len(self.document_requests) == 2:
+                failure = "unavailable"
         if failure == "timeout":
             raise httpx2.ReadTimeout("Embedding deadline expired", request=request)  # noqa: TRY003
         if failure == "unavailable":
@@ -635,6 +718,55 @@ class _EmbeddingEndpoint:
         return httpx2.Response(
             200, json={"vectors": vectors, "total_tokens": len(vectors), "base_resp": {"status_code": 0}}
         )
+
+
+@pytest.mark.parametrize("query_failure", [None, "unavailable"])
+def test_window_batches_with_deduplication_and_retries_after_a_later_document_failure(tmp_path, query_failure):
+    endpoint = _EmbeddingEndpoint()
+    endpoint.query_failure = query_failure
+    endpoint.document_failure = "later-batch"
+    unique = (ORIGINAL, EQUIVALENT, "Rotate the checkout credentials monthly.")
+    inputs = (*unique, ORIGINAL)
+
+    async def scenario():
+        async with httpx2.AsyncClient(transport=httpx2.MockTransport(endpoint.respond)) as client:
+            model = MiniMaxEmbeddingModel(
+                base_url="https://api.minimaxi.com/v1",
+                model="embo-01",
+                profile=PROFILE,
+                http_client=client,
+                batch_size=2,
+            )
+            pipeline = replace(_pipeline(), reconciler=_RecordingCreateReconciler())
+            async with open_builtin_contexts(
+                _config(tmp_path, fallback=True), embedding_model=model, candidate_pipeline=pipeline
+            ) as contexts:
+                context = await contexts.get("project")
+                memory = contexts.atomic_memory.for_scope("project")
+                for index, body in enumerate(inputs):
+                    await contexts.records.capture_source("project", "content", f"source-{index}", body, {})
+                with pytest.raises(InferenceUnavailableError):
+                    await context.triggers.flush(limit=len(inputs))
+                assert (await context.triggers.cursor()).sequence == 0
+                assert not (await memory.list()).items
+                assert [body["texts"] for body in endpoint.query_requests] == (
+                    [list(unique[:2]), list(unique[2:])] if query_failure is None else [list(unique[:2])]
+                )
+                assert [body["texts"] for body in endpoint.document_requests] == [
+                    [f"fact\n{text}" for text in unique[:2]],
+                    [f"fact\n{unique[2]}"],
+                ]
+
+                endpoint.document_failure = None
+                assert (await context.triggers.flush(limit=len(inputs))).current_cursor == len(inputs)
+                records = (await memory.list()).items
+                assert sorted(record.artifact.content.text for record in records) == sorted(inputs)
+                for record in records:
+                    assert await memory.get(record.ref.artifact_id, revision=record.ref.revision) == record
+                endpoint.query_failure = None
+                assert ORIGINAL in {hit.text for hit in (await memory.search(ORIGINAL, mode="hybrid")).hits}
+
+    asyncio.run(scenario())
 
 
 @pytest.mark.parametrize("failure", ["unavailable", "timeout"])
@@ -1087,5 +1219,55 @@ def test_related_fts_fallback_propagates_programming_failure_and_cancellation(tm
                 await context.triggers.flush(limit=1)
             assert (await context.triggers.cursor()).sequence == 0
             assert not (await contexts.atomic_memory.for_scope("project").list()).items
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("mode", ["fts", "auto", "vector", "hybrid"])
+@pytest.mark.parametrize("fallback", [False, True])
+def test_pending_backfill_obeys_related_configuration_and_preserves_source_cursor(tmp_path, mode, fallback):
+    from powercontext.builtin.persistence.vector_backfill import BackfillState
+
+    class RecordingEmbedding(_SymmetricEmbedding):
+        async def embed_query(self, texts, /):
+            queries.extend(texts)
+            return await self.embed(texts)
+
+    class RecordingExtractor(_Extractor):
+        async def generate(self, request):
+            extractions.append(request)
+            return await super().generate(request)
+
+    queries = []
+    extractions = []
+
+    async def scenario():
+        config = _config(tmp_path, fallback=fallback)
+        config = config.model_copy(
+            update={"runtime": config.runtime.model_copy(update={"atomic_memory_related_mode": mode})}
+        )
+        async with open_builtin_contexts(
+            config,
+            embedding_model=RecordingEmbedding(),
+            candidate_pipeline=replace(_pipeline(), extractor=RecordingExtractor()),
+        ) as contexts:
+            context = await contexts.get("project")
+            state = BackfillState(family="atomic-memory", profile_fingerprint="fixture", status="running")
+            contexts.vector_readiness.publish(state)
+            await contexts.records.create_source("project", "content", ORIGINAL)
+            result = await context.triggers.flush(limit=1)
+            assert not queries
+            if mode in {"auto", "fts"} or fallback:
+                assert extractions
+                assert result.current_cursor == 1
+                assert len((await contexts.atomic_memory.for_scope("project").list()).items) == 1
+            else:
+                assert not extractions
+                assert result.current_cursor == 0
+                assert result.source_count == 0
+                assert (await contexts.atomic_memory.for_scope("project").list()).items == ()
+                contexts.vector_readiness.publish(state.model_copy(update={"status": "completed"}))
+                assert (await context.triggers.flush(limit=1)).current_cursor == 1
+                assert queries
 
     asyncio.run(scenario())

@@ -61,6 +61,8 @@ Every published post requires a cover and descriptive alternative text. Drafts m
 
 The cover appears in featured stories, article lists, the article header, and social sharing metadata. Body illustrations remain optional and should explain the content rather than meet a fixed image count. The publishing workflow prepares a suitable cover when the supplied article has none; it does not automatically choose the first body image.
 
+**Share on X** opens a draft with the title and link for the language the reader is viewing. X uses the original `cover` file for the link preview. The logo added by the website only appears on the site. Keep important details near the center of the artwork so they remain visible if X crops the image.
+
 ## Body figures and language
 
 Text-free covers and illustrations may be shared. Diagrams with words, such as flowcharts, architecture and state diagrams, are not images: they are static HTML figures built with the site's figure kit, written into each language's Markdown. Their text is real text that follows the theme. Both editions keep the same `id`, structure, colors and layout and change only the words; keep API identifiers, code and product names unchanged. The [`blog-figures` skill](../../../.claude/skills/blog-figures/SKILL.md) is the complete procedure: when a figure is HTML, the parts and what each color means, layout, captions, the layout helper, preview and checks. Use Markdown text for section headings instead of heading images.

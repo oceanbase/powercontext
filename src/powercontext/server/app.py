@@ -25,6 +25,7 @@ import logging
 import re
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager, suppress
+from contextvars import ContextVar
 from copy import deepcopy
 from datetime import UTC, datetime
 from functools import partial, wraps
@@ -39,6 +40,7 @@ from fastapi import Depends, FastAPI, Header, Path, Query, Request, Response, st
 from fastapi import Path as PathParameter
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from fastapi.routing import APIRoute
 from opentelemetry.trace import SpanKind
 from pydantic import JsonValue
 from pydantic import ValidationError as PydanticValidationError
@@ -549,6 +551,7 @@ from powercontext.http import (
     CreateSubjectSourceRequest,
     CreateSubjectSourceResponse,
     CreateWorkContractRequest,
+    DeploymentPromptAssignment,
     DownloadRemoteSkillPackageRequest,
     DreamRun,
     DreamRunPage,
@@ -682,6 +685,7 @@ from powercontext.http import (
     ServerAccessResource,
     ServerInfo,
     SetDefaultScopeRequest,
+    SetDeploymentPromptAssignment,
     SetScopeBindingRequest,
     SkillArtifact,
     SkillGovernance,
@@ -856,6 +860,7 @@ from powercontext.http._generated.operations import (
     GET_CONNECTION_IDENTITY,
     GET_CONNECTOR_CHECKPOINT,
     GET_DEFAULT_SCOPE,
+    GET_DEPLOYMENT_PROMPT_ASSIGNMENT,
     GET_DREAM_RUN,
     GET_EXPERIENCE,
     GET_HANDOFF_REPORT,
@@ -948,6 +953,7 @@ from powercontext.http._generated.operations import (
     SEARCH_MEMORY,
     SEARCH_TOPIC_MEMORY,
     SET_DEFAULT_SCOPE,
+    SET_DEPLOYMENT_PROMPT_ASSIGNMENT,
     SET_SCOPE_BINDING,
     SUBMIT_SOURCE_OBSERVATION,
     SYNC_SOURCE_RUNNER,
@@ -1699,7 +1705,9 @@ def create_app(
     _add_route(app, LIST_ARTIFACT_REVISIONS, list_artifact_revisions)
     _add_route(app, GET_ARTIFACT_RENDERING, get_artifact_rendering)
     _add_route(app, GENERATE_PROMPT_DEMONSTRATIONS, generate_prompt_demonstrations)
-    _add_route(app, GET_PROMPT_CONFIGURATION, get_prompt_configuration)
+    _add_route(app, GET_PROMPT_CONFIGURATION, get_prompt_configuration, response_model_exclude_unset=True)
+    _add_route(app, GET_DEPLOYMENT_PROMPT_ASSIGNMENT, get_deployment_prompt_assignment)
+    _add_route(app, SET_DEPLOYMENT_PROMPT_ASSIGNMENT, set_deployment_prompt_assignment)
     _add_route(app, REPLACE_ARTIFACT, replace_artifact)
     _add_route(app, CAPTURE_CONTENT_SOURCE, capture_content_source)
     _add_route(app, CAPTURE_CONTENT_SOURCES, capture_content_sources)
@@ -1733,7 +1741,7 @@ def create_app(
     _add_route(app, COMMIT_CONNECTOR_CHECKPOINT, commit_connector_checkpoint)
     _add_route(app, FLUSH_MEMORY, flush_memory)
     _add_route(app, REMEMBER_MEMORY, remember_memory)
-    _add_route(app, SEARCH_MEMORY, search_memory)
+    _add_route(app, SEARCH_MEMORY, search_memory, response_model_exclude_unset=True)
     _add_route(app, PREPARE_BOOTSTRAP_CONTEXT, prepare_bootstrap_context)
     _add_route(app, RECORD_BOOTSTRAP_DELIVERY, record_bootstrap_delivery)
     # Omit the optional Receipt unless it was requested and successfully built; Host validators
@@ -1919,7 +1927,7 @@ async def get_plugin_openapi(
     return PluginOpenApiDocument.model_validate(_require_plugin_manager(http_request).openapi(name))
 
 
-def _list_plugin_scopes_query(
+async def _list_plugin_scopes_query(
     http_request: Request,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
     cursor: Annotated[str | None, Query(min_length=1, max_length=256)] = None,
@@ -1937,7 +1945,7 @@ async def list_plugin_scopes(
 
 
 def _merge_registry(http_request: Request, family: str) -> Any:
-    merge = getattr(_require_application(http_request), "artifact_merge", None)
+    merge = getattr(_application_from_state(http_request), "artifact_merge", None)
     if merge is None:
         raise BaseOperationNotSupportedError("artifact_family", family, "registered Artifact merge adapter")
     return merge
@@ -2125,7 +2133,7 @@ async def restore_artifact(
     )
 
 
-async def get_capabilities(request: Request) -> Capabilities:
+async def get_capabilities(request: Request, include_vector_backfill: bool = False) -> Capabilities | JSONResponse:
     capability_provider: CapabilityProvider | None = request.app.state.capability_provider
     value = capability_provider() if capability_provider is not None else request.app.state.capabilities
     # Only the families this Server's plugins provide; the process-wide family registry may hold others.
@@ -2133,6 +2141,9 @@ async def get_capabilities(request: Request) -> Capabilities:
     added = [] if manager is None else sorted(manager.families() - set(value.artifact_families))
     if added:
         value = value.model_copy(update={"artifact_families": [*value.artifact_families, *added]})
+    if not include_vector_backfill:
+        # Older clients reject unknown top-level keys, including a null vector_backfill.
+        return JSONResponse(content=value.model_dump(mode="json", by_alias=True, exclude={"vector_backfill"}))
     return value
 
 
@@ -2260,7 +2271,7 @@ async def _query_authorized_resources(
     if resource_type not in {AccessResourceType.SCOPE, AccessResourceType.ARTIFACT}:
         raise AccessUnavailableError("safe_resource_filtering_unavailable")
 
-    application = _require_application(request)
+    application = _application_from_state(request)
     access = _require_access_control(request)
     scope_ids = await _authorized_scope_ids(request, authorized.parent_constraints)
     families = (family,) if family is not None else ("handoff", "atomic-memory", "experience", "skill", "profile")
@@ -2286,7 +2297,8 @@ async def _authorized_scope_ids(request: Request, parents: Sequence[ResourceRef]
     scope_ids: set[str] = set()
     for parent in parents:
         if parent.type is AccessResourceType.SERVER and parent.deployment_id == access.deployment_id:
-            scope_ids.update(scope.scope_id for scope in await _require_scope_application(request).list())
+            scopes = await _require_scope_application(request)
+            scope_ids.update(scope.scope_id for scope in await scopes.list())
         elif parent.type is AccessResourceType.SCOPE and parent.scope_id is not None:
             scope_ids.add(parent.scope_id)
         else:
@@ -2497,7 +2509,7 @@ async def list_access_audit(payload: ListAccessAuditRequest, request: Request) -
 
 
 async def plan_access_ownership(payload: PlanAccessOwnershipRequest, request: Request) -> AccessOwnershipPlan:
-    application = _require_application(request)
+    application = _application_from_state(request)
     scope_ids = await _migration_scope_ids(payload.scope_ids, request)
     access = request.app.state.access_control
     background = None if payload.background_principal is None else _access_principal(payload.background_principal)
@@ -2538,7 +2550,7 @@ async def plan_access_ownership(payload: PlanAccessOwnershipRequest, request: Re
 
 
 async def apply_access_ownership(payload: ApplyAccessOwnershipRequest, request: Request) -> AccessOwnershipApplyResult:
-    application = _require_application(request)
+    application = _application_from_state(request)
     if request.app.state.access_mode != "enforced":
         raise AccessUnavailableError("ownership_migration_unavailable")
     access = _require_access_control(request)
@@ -2569,7 +2581,8 @@ async def _migration_scope_ids(
     request: Request,
 ) -> list[str]:
     if requested is None:
-        return [scope.scope_id for scope in await _require_scope_application(request).list()]
+        scopes = await _require_scope_application(request)
+        return [scope.scope_id for scope in await scopes.list()]
     unique: list[str] = []
     for value in requested:
         scope_id = value.root if isinstance(value, TransportScopeId) else str(value)
@@ -2602,7 +2615,7 @@ def _ownership_gap_item(
     )
 
 
-def _list_scopes_query(
+async def _list_scopes_query(
     http_request: Request,
     query: Annotated[str | None, Query(max_length=256)] = None,
     query_field: Annotated[ScopeQueryField | None, Query()] = None,
@@ -2952,7 +2965,7 @@ async def get_handoff_report(
     return response_payload
 
 
-def _list_sources_query(
+async def _list_sources_query(
     http_request: Request,
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
     cursor: Annotated[str | None, Query(min_length=1, max_length=4096)] = None,
@@ -3265,7 +3278,7 @@ def _require_strict_query(
         raise InvalidBaseAccessRequestError("query", "parameters must be provided at most once")
 
 
-def _list_artifacts_query(
+async def _list_artifacts_query(
     http_request: Request,
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
     cursor: Annotated[str | None, Query(min_length=1, max_length=4096)] = None,
@@ -3473,7 +3486,7 @@ async def get_artifact_rendering(
     )
 
 
-def _list_artifact_revisions_query(
+async def _list_artifact_revisions_query(
     http_request: Request,
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
     cursor: Annotated[str | None, Query(min_length=1, max_length=4096)] = None,
@@ -3498,6 +3511,25 @@ async def list_artifact_revisions(
     )
 
 
+async def get_deployment_prompt_assignment(
+    scope_id: _ScopePathId,
+    application: Annotated[ServerApplication, Depends(_require_application)],
+) -> DeploymentPromptAssignment:
+    entry_id, revision = await application.prompts.for_scope(scope_id).read_assignment()
+    return DeploymentPromptAssignment(entry_id=entry_id, revision=revision)
+
+
+async def set_deployment_prompt_assignment(
+    scope_id: _ScopePathId,
+    request: SetDeploymentPromptAssignment,
+    application: Annotated[ServerApplication, Depends(_require_application)],
+) -> DeploymentPromptAssignment:
+    entry_id, revision = await application.prompts.for_scope(scope_id).write_assignment(
+        request.entry_id, request.expected_revision
+    )
+    return DeploymentPromptAssignment(entry_id=entry_id, revision=revision)
+
+
 async def get_prompt_configuration(
     scope_id: _ScopePathId,
     prompt_key: Annotated[PromptKey, Path()],
@@ -3515,8 +3547,11 @@ async def get_prompt_configuration(
             context=_access_audit_context(GET_PROMPT_CONFIGURATION.operation_id),
         )
     response.headers["Cache-Control"] = "no-store"
+    excluded = {"deployment_entry_missing"}
+    if result.system_prompt_id is None:
+        excluded.update(("system_prompt_id", "system_prompt_version"))
     return PromptConfiguration.model_validate({
-        **result.model_dump(mode="json"),
+        **result.model_dump(mode="json", exclude=excluded),
         "artifact_etag": None if result.artifact is None else _artifact_etag(result.artifact.revision),
     })
 
@@ -5192,7 +5227,7 @@ def _scoped_atomic_memory(application: ServerApplication, scope_id: str):
 
 
 def _atomic_execution_context(request: Request, operation: str) -> ArtifactSearchExecutionContext | None:
-    application = _require_application(request)
+    application = _application_from_state(request)
     access = access_control_for_mode(request.app.state.access_control, mode=request.app.state.access_mode)
     if access is None:
         if getattr(application, "atomic_memory", None) is None:
@@ -5270,7 +5305,7 @@ async def get_dream_run(
     return DreamRun.model_validate_json(result.model_dump_json())
 
 
-def _list_dreams_query(
+async def _list_dreams_query(
     http_request: Request,
     status: str | None = None,
     operation: str | None = None,
@@ -5740,7 +5775,7 @@ async def _authenticate_remote_skill_request(request: Request) -> Response | Non
             return None
         # The Receiver operation checks the credential again within its transaction.
         credential = _target_credential(request)
-        await _require_application(request).remote_skills.authenticate_target(credential)
+        await _application_from_state(request).remote_skills.authenticate_target(credential)
     except (_RuntimeNotReadyError, PowerContextError, PersistenceError) as error:
         return _application_error_response(error)
     return None
@@ -6294,29 +6329,33 @@ def _runtime_readiness(application: ServerApplication | None) -> ReadinessRespon
     )
 
 
-def _require_application(request: Request) -> ServerApplication:
+async def _require_application(request: Request) -> ServerApplication:
+    return _application_from_state(request)
+
+
+def _application_from_state(request: Request) -> ServerApplication:
     application: ServerApplication | None = request.app.state.application
     if application is None:
         raise _RuntimeNotReadyError
     return application
 
 
-def _require_scope_application(request: Request) -> ScopeApplication:
-    application = _require_application(request)
+async def _require_scope_application(request: Request) -> ScopeApplication:
+    application = _application_from_state(request)
     if application.scopes is None:
         raise _RuntimeNotReadyError
     return application.scopes
 
 
-def _require_publication_application(request: Request) -> ArtifactPublicationApplication:
-    application = _require_application(request)
+async def _require_publication_application(request: Request) -> ArtifactPublicationApplication:
+    application = _application_from_state(request)
     if application.publications is None:
         raise _RuntimeNotReadyError
     return application.publications
 
 
-def _require_handoff_report_application(request: Request) -> HandoffReportApplication:
-    application = _require_application(request)
+async def _require_handoff_report_application(request: Request) -> HandoffReportApplication:
+    application = _application_from_state(request)
     if application.handoff_report is None:
         raise _RuntimeNotReadyError
     return application.handoff_report
@@ -6386,7 +6425,7 @@ def _supported_access_resource(resource: ResourceRef) -> ResourceRef:
 
 
 async def _authorize_atomic_tag_write(request: Request, scope_id: str, artifact_id: str, operation: str) -> None:
-    atomic = getattr(_require_application(request), "atomic_memory", None)
+    atomic = getattr(_application_from_state(request), "atomic_memory", None)
     if atomic is None:
         raise BaseOperationNotSupportedError("artifact_family", "atomic-memory", "tag writes")
     application = atomic._application
@@ -6545,6 +6584,37 @@ def _transport_binding_key(value: DomainScopeBindingKey) -> ScopeBindingKey:
     )
 
 
+_ACTIVE_DEFERRED_AUDIT_ACCESS: ContextVar[AccessControlService | None] = ContextVar(
+    "powercontext_active_deferred_audit_access",
+    default=None,
+)
+
+
+class _AuditedReadRoute(APIRoute):
+    """Flush authorization and endpoint decisions together, before sending any response."""
+
+    @override
+    def get_route_handler(self):
+        handle = super().get_route_handler()
+
+        async def audited(request: Request) -> Response:
+            access = access_control_for_mode(request.app.state.access_control, mode=request.app.state.access_mode)
+            if access is None:
+                return await handle(request)
+            async with access.defer_decision_audit(preserve_ingress=True):
+                token = _ACTIVE_DEFERRED_AUDIT_ACCESS.set(access)
+                try:
+                    return await handle(request)
+                finally:
+                    _ACTIVE_DEFERRED_AUDIT_ACCESS.reset(token)
+
+        return audited
+
+
+class _EncodedReadRoute(_AuditedReadRoute, EncodedPathAPIRoute):
+    pass
+
+
 def _add_route(
     app: FastAPI,
     operation: Operation[_RequestT, _ResponseT],
@@ -6553,6 +6623,22 @@ def _add_route(
     response_model_exclude_unset: bool = False,
 ) -> None:
     observed = _observe_application_operation(app, operation, endpoint)
+    encoded = operation.path.startswith("/v1/scopes/")
+    route_class = EncodedPathAPIRoute if encoded else None
+    if operation.access is not None and (
+        operation.method == "GET"
+        or operation
+        in (
+            PREPARE_CONTEXT,
+            CHECK_CONTEXT,
+            SEARCH_MEMORY,
+            SEARCH_ARTIFACTS,
+            SEARCH_TOPIC_MEMORY,
+            QUERY_ARTIFACT_TAGS,
+            QUERY_CODE,
+        )
+    ):
+        route_class = _EncodedReadRoute if encoded else _AuditedReadRoute
     app.router.add_api_route(
         operation.path,
         observed,
@@ -6564,7 +6650,7 @@ def _add_route(
         summary=operation.summary,
         tags=list(operation.tags),
         dependencies=[] if operation.access is None else [Depends(_authorization_dependency(operation))],
-        route_class_override=EncodedPathAPIRoute if operation.path.startswith("/v1/scopes/") else None,
+        route_class_override=route_class,
         response_model_exclude_unset=response_model_exclude_unset,
     )
 
@@ -6615,6 +6701,8 @@ async def _authorize_checks(
         scopes.add(cast(str, resource.scope_id))
     if not scopes:
         return
+    # Preset grants commit independently. Persist the triggering denial before any grant can take effect.
+    await access.flush_deferred_decision_audit()
     for scope_id in sorted(scopes):
         await access.bootstrap_static_scope(principal, scope_id, context=context)
     if len(checks) == 1:
@@ -6640,6 +6728,17 @@ async def _authorization_payload(request: Request, operation: Operation[Any, Any
         return value
     try:
         validated = request_type.model_validate(value)
+    except PydanticValidationError as error:
+        # Access dependencies run before FastAPI validates the endpoint argument.
+        # Preserve the public body-validation envelope and safe field locations
+        # that the same request receives when access control is disabled.
+        errors = []
+        for item in error.errors():
+            if isinstance(item, dict):
+                errors.append({**item, "loc": ("body", *item.get("loc", ()))})
+            else:
+                errors.append(item)
+        raise RequestValidationError(errors, body=value) from error
     except ValueError as error:
         raise AccessInvalidRequestError("resource") from error
     return {**path_values, **cast(Mapping[str, Any], validated.model_dump(mode="json"))}
@@ -7183,6 +7282,9 @@ def _observe_application_operation(
                     _current_scope(app, operation, args, kwargs),
                 ):
                     result = await endpoint(*args, **kwargs)
+                deferred_access = _ACTIVE_DEFERRED_AUDIT_ACCESS.get()
+                if deferred_access is not None:
+                    await deferred_access.flush_deferred_decision_audit()
             except asyncio.CancelledError:
                 observe_artifact_read(
                     app.state.metrics, operation.operation_id, kwargs, started_at=started_at, outcome="cancelled"
@@ -7615,6 +7717,8 @@ def _map_service_error(error: Exception) -> tuple[int, str, str, dict[str, Any] 
         )
 
     if isinstance(error, PromptError):
+        if error.code == "system_prompt_assignment_conflict":
+            return 409, error.code, str(error), None
         code = 503 if error.during_inference else 500 if error.code == "invalid_prompt_demonstrations" else 422
         return code, error.code, str(error), None
     if isinstance(error, TagPreconditionError):
@@ -7716,7 +7820,12 @@ def _map_access_error(error: Exception) -> tuple[int, str, str, dict[str, Any] |
     if isinstance(error, AccessConflictError):
         return status.HTTP_409_CONFLICT, error.code, "The Access Binding conflicts with current state.", None
     if isinstance(error, AccessInvalidRequestError):
-        return status.HTTP_422_UNPROCESSABLE_CONTENT, "invalid_access_request", "The Access request is invalid.", None
+        return (
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "invalid_access_request",
+            "The Access request is invalid.",
+            None if error.code == "resource" else {"reason": error.code},
+        )
     if isinstance(error, AccessUnavailableError):
         return status.HTTP_503_SERVICE_UNAVAILABLE, error.code, "Access Control is unavailable.", None
     return None
@@ -8038,6 +8147,10 @@ def _observe_inference_budget_rejection(error: InferenceBudgetExceededError) -> 
 
 
 def _map_artifact_merge_error(error: Exception) -> tuple[int, str, str, dict[str, Any] | None] | None:
+    from powercontext.builtin.runtime.vector_readiness import VectorNotReadyError
+
+    if isinstance(error, VectorNotReadyError):
+        return 503, error.code, str(error), {"family": error.family}
     if isinstance(error, AtomicMemoryIndexError):
         return 503, error.code, str(error), None
     if isinstance(error, AtomicMemoryError):

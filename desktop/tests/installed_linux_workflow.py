@@ -103,7 +103,6 @@ def exercise_memory(
     prefix: str,
     server: httpx.Client,
     scope: str,
-    compatibility_profile_id: str,
 ) -> dict[str, bool]:
     """Use the installed UI, then independently verify its write through the Server."""
     page = InstalledPage(client, prefix)
@@ -113,13 +112,6 @@ def exercise_memory(
     page.type("//label[contains(., 'Server 地址')]//input", str(server.base_url).rstrip("/"))
     page.click("//button[@id='quick-connection-authentication']")
     page.click("//*[@role='option' and normalize-space(.)='明确使用未认证的本机服务']")
-    page.click("//button[@id='quick-connection-compatibility']")
-    profiles = page.observe(
-        "return [...document.querySelectorAll('[role=option]')].map(item => item.textContent.trim())"
-    )
-    if not isinstance(profiles, list) or compatibility_profile_id not in profiles:
-        raise HarnessFailure("installed_qualified_profile_not_in_package", compatibility_profile_id)
-    page.click(f"//*[@role='option' and normalize-space(.)='{compatibility_profile_id}']")
     page.button("确认并连接")
     page.wait("return !document.querySelector('.quick-connect-form')")
 

@@ -115,7 +115,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "clamp_min((sum(powercontext_server_artifact_processing_ready{job=\"powercontext\",role=~\"$role\",instance=~\"$instance\",family=~\"$family\"}) + sum(powercontext_server_artifact_processing_retry_wait{job=\"powercontext\",role=~\"$role\",instance=~\"$instance\",family=~\"$family\"}) - sum(powercontext_server_artifact_processing_blocked{job=\"powercontext\",role=~\"$role\",instance=~\"$instance\",family=~\"$family\"})), 0) and on() (max(up{job=\"powercontext\",role=~\"$role\",instance=~\"$instance\"}) == 1) and on() (max(time() - timestamp(up{job=\"powercontext\",role=~\"$role\",instance=~\"$instance\"})) < 45)",
+          "expr": "(sum(powercontext_server_artifact_processing_ready{job=\"powercontext\",role=~\"$role\",instance=~\"$instance\",family=~\"$family\"}) + sum(powercontext_server_artifact_processing_retry_wait{job=\"powercontext\",role=~\"$role\",instance=~\"$instance\",family=~\"$family\"})) and on() (max(up{job=\"powercontext\",role=~\"$role\",instance=~\"$instance\"}) == 1) and on() (max(time() - timestamp(up{job=\"powercontext\",role=~\"$role\",instance=~\"$instance\"})) < 45)",
           "legendFormat": "值",
           "instant": true,
           "range": false

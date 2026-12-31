@@ -55,6 +55,20 @@ class StoredArtifactProcessingAutoWaveTarget(BaseModel):
     completed: bool
 
 
+async def lock_source_head(connection: AsyncConnection, scope_id: str) -> None:
+    """Freeze the existing journal before locking processing intent or cursor rows.
+
+    A transaction that checks the Supervisor term locks the Lease before this. Worker commits check their claim on
+    the intent row and never lock the Lease, so no transaction holds the journal while it waits for the Lease.
+    The no-op update also starts SQLite's write transaction before savepoints.
+    """
+    await connection.execute(
+        update(SOURCE_JOURNAL_HEADS_TABLE)
+        .where(SOURCE_JOURNAL_HEADS_TABLE.c.scope_id == scope_id)
+        .values(position=SOURCE_JOURNAL_HEADS_TABLE.c.position)
+    )
+
+
 class ArtifactProcessingPendingRepository:
     """Persist coalesced processing intent inside caller-owned transactions."""
 
@@ -100,11 +114,19 @@ class ArtifactProcessingPendingRepository:
     ) -> None:
         """Advance source pending state when the caller does not need a readback."""
 
+        await self.note_source_many(connection, scope_id, (binding_name,), source_position)
+
+    async def note_source_many(
+        self, connection: AsyncConnection, scope_id: str, binding_names: Collection[str], source_position: int, /
+    ) -> None:
+        """Advance all configured pending watermarks without altering their flush generations."""
+        if not binding_names:
+            return
         _require_position("source_position", source_position)
         await _upsert_pending(
             connection,
             scope_id=scope_id,
-            binding_name=binding_name,
+            binding_names=binding_names,
             source_through=source_position,
             increment_flush=False,
         )
@@ -187,11 +209,7 @@ class ArtifactProcessingPendingRepository:
         _require_identifier("binding_name", binding_name, MAX_BINDING_NAME_LENGTH)
         # Match Source publication and Topic target capture: journal head is
         # locked before Pending or Intent. This also freezes the accepted head.
-        await connection.execute(
-            update(SOURCE_JOURNAL_HEADS_TABLE)
-            .where(SOURCE_JOURNAL_HEADS_TABLE.c.scope_id == scope_id)
-            .values(position=SOURCE_JOURNAL_HEADS_TABLE.c.position)
-        )
+        await lock_source_head(connection, scope_id)
         head = await connection.scalar(
             select(SOURCE_JOURNAL_HEADS_TABLE.c.position).where(SOURCE_JOURNAL_HEADS_TABLE.c.scope_id == scope_id)
         )
@@ -202,7 +220,7 @@ class ArtifactProcessingPendingRepository:
         await _upsert_pending(
             connection,
             scope_id=scope_id,
-            binding_name=binding_name,
+            binding_names=(binding_name,),
             source_through=source_head,
             increment_flush=True,
         )
@@ -461,20 +479,23 @@ async def _upsert_pending(
     connection: AsyncConnection,
     *,
     scope_id: str,
-    binding_name: str,
+    binding_names: Collection[str],
     source_through: int,
     increment_flush: bool,
 ) -> None:
-    values = {
-        "binding_name": binding_name,
-        "scope_id": scope_id,
-        "source_through": source_through,
-        "flush_generation": int(increment_flush),
-        "handled_flush_generation": 0,
-    }
+    values = [
+        {
+            "binding_name": binding_name,
+            "scope_id": scope_id,
+            "source_through": source_through,
+            "flush_generation": int(increment_flush),
+            "handled_flush_generation": 0,
+        }
+        for binding_name in binding_names
+    ]
     dialect = connection.dialect.name
     if dialect == "sqlite":
-        statement = sqlite_insert(ARTIFACT_PROCESSING_PENDING_TABLE).values(**values)
+        statement = sqlite_insert(ARTIFACT_PROCESSING_PENDING_TABLE).values(values)
         incoming = statement.excluded
         changes = {
             "source_through": case(
@@ -492,7 +513,7 @@ async def _upsert_pending(
             set_=changes,
         )
     elif dialect == "mysql":
-        statement = mysql_insert(ARTIFACT_PROCESSING_PENDING_TABLE).values(**values)
+        statement = mysql_insert(ARTIFACT_PROCESSING_PENDING_TABLE).values(values)
         incoming = statement.inserted
         changes = {
             "source_through": case(

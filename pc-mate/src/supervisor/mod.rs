@@ -5800,6 +5800,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_push_after_approval_restarts_review_on_the_same_pull_request() {
+        use tokio::time::{sleep, timeout_at, Duration, Instant};
+
         let (temp, repo, remote) = seed_repository();
         let mut settings = settings_for(&repo, &temp.path().join("state"));
         pull_request_settings(&mut settings);
@@ -5808,10 +5810,30 @@ mod tests {
         }));
         let supervisor = supervisor_with_pull_requests(settings, channel.clone());
         supervisor.receive(bug_trigger()).unwrap();
-        supervisor.tick().await.unwrap();
-        settle(&supervisor).await;
-        let work_item = supervisor.repo.work_item_list().unwrap().pop().unwrap();
-        let branch = work_item.pull_request.unwrap().branch;
+        let deadline = Instant::now() + Duration::from_secs(60);
+        assert_eq!(supervisor.tick().await.unwrap().ran, 1);
+        let id = supervisor.repo.work_item_list().unwrap().pop().unwrap().id;
+
+        // Both rounds run real Git commands. Wait for the worker to release the item
+        // before checking its report or asking the supervisor to process a review.
+        let wait_for_push = async |round: &str| {
+            timeout_at(deadline, async {
+                while supervisor.operator.has_work_for(&id) {
+                    sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .unwrap_or_else(|_| panic!("{round} push did not finish before the test deadline"));
+            let item = supervisor.work_item(&id).unwrap();
+            let report = item.latest_delegation().and_then(|d| d.report.as_ref());
+            assert_eq!(
+                report.map(|r| r.state),
+                Some(RunState::Ready),
+                "{round} push"
+            );
+            item.pull_request.unwrap()
+        };
+        let branch = wait_for_push("initial").await.branch;
         let remote_head = || {
             let output = std::process::Command::new("git")
                 .current_dir(&remote)
@@ -5826,31 +5848,21 @@ mod tests {
             head: first_head.clone(),
             notes: Vec::new(),
         };
-        make_review_due(&supervisor, &work_item.id);
+        make_review_due(&supervisor, &id);
 
         assert_eq!(supervisor.check_reviews().await.unwrap(), 1);
-        let mut approved = supervisor.work_item(&work_item.id).unwrap();
+        let mut approved = supervisor.work_item(&id).unwrap();
         assert!(approved.is_live());
         assert!(approved.followup_at.is_some());
         approved.followup_at = Some(Utc::now());
         supervisor.repo.work_item_save(&approved).unwrap();
         assert_eq!(supervisor.follow_up().await.unwrap(), 1);
         assert_eq!(supervisor.run().await.unwrap(), 1);
-        let updated = tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            loop {
-                let state = supervisor
-                    .work_item(&work_item.id)
-                    .unwrap()
-                    .pull_request
-                    .unwrap();
-                if state.next_check_at.is_some() {
-                    break state;
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-            }
-        })
-        .await
-        .expect("the follow-up push starts another review");
+        let updated = wait_for_push("follow-up").await;
+        assert!(
+            updated.next_check_at.is_some(),
+            "the follow-up push starts another review"
+        );
         assert_ne!(remote_head(), first_head);
         assert_eq!(updated.number, 7);
         assert_eq!(updated.review, None);

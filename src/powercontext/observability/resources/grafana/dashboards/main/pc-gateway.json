@@ -17,7 +17,7 @@
       "id": 13,
       "title": "Upstream activity · Global",
       "type": "stat",
-      "description": "Counts are based on completed records. Retries are attempts numbered two or higher. Headers include HTTP error responses. HTTP entity bytes handed to the client library, including attempts later proved unsent. Excludes headers and framing. Totals are estimated from Prometheus scrapes.",
+      "description": "Counts are based on completed records. Retries are attempts numbered two or higher. Headers include HTTP error responses. HTTP body or serialized WebSocket message bytes at handoff. Excludes headers, framing and control traffic. An attempted write can fail. Totals are estimated from Prometheus scrapes.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -310,7 +310,7 @@
       "id": 14,
       "title": "Request body size · Global",
       "type": "timeseries",
-      "description": "HTTP entity bytes handed to the client library, including attempts later proved unsent. Excludes headers and framing. Each point uses Grafana’s Prometheus rate interval, which can include scrapes before the selected start.",
+      "description": "HTTP body or serialized WebSocket message bytes at handoff. Excludes headers, framing and control traffic. An attempted write can fail. Each point uses Grafana’s Prometheus rate interval, which can include scrapes before the selected start.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -407,9 +407,9 @@
     },
     {
       "id": 6,
-      "title": "Upstream HTTP latency · Global",
+      "title": "Upstream latency · Global",
       "type": "timeseries",
-      "description": "Time from HTTP send to first nonempty body chunk or to full body. A first chunk can contain protocol metadata. Each point uses Grafana’s Prometheus rate interval, which can include scrapes before the selected start.",
+      "description": "First chunk includes HTTP response bytes and converted WebSocket events. HTTP body completion measures HTTP only. Both start at transport handoff and include setup. Each point uses Grafana’s Prometheus rate interval, which can include scrapes before the selected start.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -539,7 +539,7 @@
             "uid": "prometheus"
           },
           "expr": "histogram_quantile(0.5, sum by (le)(rate(powercontext_gateway_response_complete_ms_bucket{job=\"powercontext-gateway\"}[$__rate_interval])))",
-          "legendFormat": "Full response P50",
+          "legendFormat": "HTTP body complete P50",
           "editorMode": "code",
           "instant": false,
           "range": true
@@ -551,7 +551,7 @@
             "uid": "prometheus"
           },
           "expr": "histogram_quantile(0.95, sum by (le)(rate(powercontext_gateway_response_complete_ms_bucket{job=\"powercontext-gateway\"}[$__rate_interval])))",
-          "legendFormat": "Full response P95",
+          "legendFormat": "HTTP body complete P95",
           "editorMode": "code",
           "instant": false,
           "range": true
@@ -562,7 +562,7 @@
       "id": 18,
       "title": "Prefix cache in range · Global",
       "type": "stat",
-      "description": "Request hit rate is positive Cache Read ÷ known Cache Read. Input token reuse is the ratio of paired Cache Read and Input tokens. Cache observations and Input reuse sample show the contributing counts. Totals are estimated from Prometheus scrapes.",
+      "description": "Request hit rate is positive Cache Read ÷ known Cache Read. Input token reuse is the ratio of paired Cache Read and Input tokens. Cache observations and Input reuse sample show the contributing counts. Totals are estimated from Prometheus scrapes. Streams missing the protocol terminal are excluded when marked by the gateway.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -685,7 +685,7 @@
       "id": 17,
       "title": "Reported tokens in range · Global",
       "type": "stat",
-      "description": "Provider-reported totals from complete adapter responses. Missing usage is unknown. Input includes cached input. Totals are estimated from Prometheus scrapes.",
+      "description": "Provider-reported totals including known usage received before an interruption. Missing usage is unknown. Input includes cached input. Totals are estimated from Prometheus scrapes.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -860,7 +860,7 @@
       "id": 22,
       "title": "Prefix cache trends · Global",
       "type": "timeseries",
-      "description": "Request hit rate is positive Cache Read ÷ known Cache Read. Input token reuse is the ratio of paired Cache Read and Input tokens. Cache observations and Input reuse sample show the contributing counts. Each point uses Grafana’s Prometheus rate interval, which can include scrapes before the selected start.",
+      "description": "Request hit rate is positive Cache Read ÷ known Cache Read. Input token reuse is the ratio of paired Cache Read and Input tokens. Cache observations and Input reuse sample show the contributing counts. Each point uses Grafana’s Prometheus rate interval, which can include scrapes before the selected start. Streams missing the protocol terminal are excluded when marked by the gateway.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -962,7 +962,7 @@
       "id": 2,
       "title": "Reported tokens per second · Global",
       "type": "timeseries",
-      "description": "Known provider-reported counts from complete adapter responses. Gaps indicate no reported value. Each point uses Grafana’s Prometheus rate interval, which can include scrapes before the selected start.",
+      "description": "Known provider counts include usage reported before an interruption. Gaps indicate no reported value. Each point uses Grafana’s Prometheus rate interval, which can include scrapes before the selected start.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -1442,7 +1442,7 @@
             "uid": "prometheus"
           },
           "expr": "sum(increase(powercontext_gateway_response_complete_ms_count{job=\"powercontext-gateway\"}[$__range]))",
-          "legendFormat": "Full response",
+          "legendFormat": "HTTP body complete",
           "editorMode": "code",
           "instant": true,
           "range": false
@@ -1453,7 +1453,7 @@
       "id": 26,
       "title": "Cache observations in range · Global",
       "type": "stat",
-      "description": "Cache hits and known reads are the hit-rate numerator and denominator. Paired responses report Input and Cache Read. Totals are estimated from Prometheus scrapes.",
+      "description": "Cache hits and known reads are the hit-rate numerator and denominator. Paired responses report Input and Cache Read. Totals are estimated from Prometheus scrapes. Streams missing the protocol terminal are excluded when marked by the gateway.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -1628,7 +1628,7 @@
       "id": 30,
       "title": "Input reuse sample in range · Global",
       "type": "stat",
-      "description": "Paired counts supply the numerator and denominator of input reuse. Totals are estimated from Prometheus scrapes.",
+      "description": "Paired counts supply the numerator and denominator of input reuse. Totals are estimated from Prometheus scrapes. Streams missing the protocol terminal are excluded when marked by the gateway.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -1749,7 +1749,7 @@
       "id": 31,
       "title": "Missing usage in range · Global",
       "type": "stat",
-      "description": "Number of complete adapter responses without a reported value for each token field. Totals are estimated from Prometheus scrapes.",
+      "description": "Missing token fields among complete responses and interrupted attempts that reported at least one count. Totals are estimated from Prometheus scrapes.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -1867,7 +1867,7 @@
       "id": 101,
       "title": "Upstream activity · Session",
       "type": "stat",
-      "description": "Counts are based on completed records. Retries are attempts numbered two or higher. Headers include HTTP error responses. HTTP entity bytes handed to the client library, including attempts later proved unsent. Excludes headers and framing. Counts use matching Loki records at their observation timestamps.",
+      "description": "Counts are based on completed records. Retries are attempts numbered two or higher. Headers include HTTP error responses. HTTP body or serialized WebSocket message bytes at handoff. Excludes headers, framing and control traffic. An attempted write can fail. Counts use matching Loki records at their observation timestamps.",
       "datasource": {
         "type": "loki",
         "uid": "loki"
@@ -1919,6 +1919,10 @@
                   "mode": "fixed",
                   "fixedColor": "#5794F2"
                 }
+              },
+              {
+                "id": "displayName",
+                "value": "Completed calls"
               }
             ]
           },
@@ -1934,6 +1938,10 @@
                   "mode": "fixed",
                   "fixedColor": "#B877D9"
                 }
+              },
+              {
+                "id": "displayName",
+                "value": "Attempts"
               }
             ]
           },
@@ -1949,6 +1957,10 @@
                   "mode": "fixed",
                   "fixedColor": "#FF9830"
                 }
+              },
+              {
+                "id": "displayName",
+                "value": "Retries"
               }
             ]
           },
@@ -1964,6 +1976,10 @@
                   "mode": "fixed",
                   "fixedColor": "#73BF69"
                 }
+              },
+              {
+                "id": "displayName",
+                "value": "Headers observed"
               }
             ]
           },
@@ -1979,6 +1995,10 @@
                   "mode": "fixed",
                   "fixedColor": "#F2495C"
                 }
+              },
+              {
+                "id": "displayName",
+                "value": "Pre-send blocks"
               }
             ]
           },
@@ -2002,6 +2022,10 @@
               {
                 "id": "decimals",
                 "value": 2
+              },
+              {
+                "id": "displayName",
+                "value": "Request body total"
               }
             ]
           }
@@ -2154,7 +2178,7 @@
       "id": 102,
       "title": "Request body size per attempt · Session",
       "type": "timeseries",
-      "description": "HTTP entity bytes handed to the client library, including attempts later proved unsent. Excludes headers and framing. Latest 1,000 matching attempts.",
+      "description": "HTTP body or serialized WebSocket message bytes at handoff. Excludes headers, framing and control traffic. An attempted write can fail. Latest 1,000 matching attempts.",
       "datasource": {
         "type": "loki",
         "uid": "loki"
@@ -2258,9 +2282,9 @@
     },
     {
       "id": 103,
-      "title": "Upstream HTTP latency per attempt · Session",
+      "title": "Upstream latency per attempt · Session",
       "type": "timeseries",
-      "description": "Time from HTTP send to first nonempty body chunk or to full body. A first chunk can contain protocol metadata. Latest 1,000 matching HTTP attempts.",
+      "description": "Time from transport start to first nonempty HTTP body chunk or converted WebSocket event, and to the end of the body or event stream. The first chunk may be metadata. Latest 1,000 matching attempts.",
       "datasource": {
         "type": "loki",
         "uid": "loki"
@@ -2336,7 +2360,7 @@
             "type": "loki",
             "uid": "loki"
           },
-          "expr": "{service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json status=\"evidence.http_status\" | status=~\"[0-9]+\" | json first_ms=\"evidence.response_first_byte_ms\", full_ms=\"evidence.response_complete_ms\" | line_format `{\"First chunk\":{{if .first_ms}}{{.first_ms}}{{else}}null{{end}},\"Full response\":{{if .full_ms}}{{.full_ms}}{{else}}null{{end}}}`",
+          "expr": "{service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json status=\"evidence.http_status\", protocol=\"evidence.transport.protocol\" | (status=~\"[0-9]+\" or protocol=\"websocket\") | json first_ms=\"evidence.response_first_byte_ms\", full_ms=\"evidence.response_complete_ms\" | line_format `{\"First chunk\":{{if .first_ms}}{{.first_ms}}{{else}}null{{end}},\"Full response\":{{if .full_ms}}{{.full_ms}}{{else}}null{{end}}}`",
           "legendFormat": "",
           "editorMode": "code",
           "queryType": "range",
@@ -2382,7 +2406,7 @@
       "id": 106,
       "title": "Prefix cache in range · Session",
       "type": "stat",
-      "description": "Request hit rate is positive Cache Read ÷ known Cache Read. Input token reuse is the ratio of paired Cache Read and Input tokens. Cache observations and Input reuse sample show the contributing counts. Counts use matching Loki records at their observation timestamps.",
+      "description": "Request hit rate is positive Cache Read ÷ known Cache Read. Input token reuse is the ratio of paired Cache Read and Input tokens. Cache observations and Input reuse sample show the contributing counts. Counts use matching Loki records at their observation timestamps. Streams missing the protocol terminal are excluded when marked by the gateway.",
       "datasource": {
         "type": "loki",
         "uid": "loki"
@@ -2436,6 +2460,10 @@
                   "mode": "fixed",
                   "fixedColor": "#73BF69"
                 }
+              },
+              {
+                "id": "displayName",
+                "value": "Request hit rate"
               }
             ]
           },
@@ -2451,6 +2479,10 @@
                   "mode": "fixed",
                   "fixedColor": "#5794F2"
                 }
+              },
+              {
+                "id": "displayName",
+                "value": "Input token reuse"
               }
             ]
           }
@@ -2481,7 +2513,7 @@
             "type": "loki",
             "uid": "loki"
           },
-          "expr": "(((sum(count_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\" | result=~\"delivered|upstream_error\" | json cache_read=\"evidence.usage.cache_read.tokens\", cache_read_quality=\"evidence.usage.cache_read.completeness\" | cache_read=~\"[0-9]+\" | cache_read_quality=\"known\" | cache_read > 0 | __error__=\"\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name [$__range]))) or (sum(count_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\" | result=~\"delivered|upstream_error\" | json cache_read=\"evidence.usage.cache_read.tokens\", cache_read_quality=\"evidence.usage.cache_read.completeness\" | cache_read=~\"[0-9]+\" | cache_read_quality=\"known\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name [$__range])) * 0)) / (sum(count_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\" | result=~\"delivered|upstream_error\" | json cache_read=\"evidence.usage.cache_read.tokens\", cache_read_quality=\"evidence.usage.cache_read.completeness\" | cache_read=~\"[0-9]+\" | cache_read_quality=\"known\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name [$__range])) > 0)) or (vector(0) / vector(0))",
+          "expr": "(((sum(count_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\", failure=\"evidence.transport.failure\" | result=~\"delivered|upstream_error\" and failure!=\"missing_terminal\" | json cache_read=\"evidence.usage.cache_read.tokens\", cache_read_quality=\"evidence.usage.cache_read.completeness\" | cache_read=~\"[0-9]+\" | cache_read_quality=\"known\" | cache_read > 0 | __error__=\"\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name [$__range]))) or (sum(count_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\", failure=\"evidence.transport.failure\" | result=~\"delivered|upstream_error\" and failure!=\"missing_terminal\" | json cache_read=\"evidence.usage.cache_read.tokens\", cache_read_quality=\"evidence.usage.cache_read.completeness\" | cache_read=~\"[0-9]+\" | cache_read_quality=\"known\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name [$__range])) * 0)) / (sum(count_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\", failure=\"evidence.transport.failure\" | result=~\"delivered|upstream_error\" and failure!=\"missing_terminal\" | json cache_read=\"evidence.usage.cache_read.tokens\", cache_read_quality=\"evidence.usage.cache_read.completeness\" | cache_read=~\"[0-9]+\" | cache_read_quality=\"known\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name [$__range])) > 0)) or (vector(0) / vector(0))",
           "legendFormat": "Request hit rate",
           "editorMode": "code",
           "queryType": "instant"
@@ -2492,7 +2524,7 @@
             "type": "loki",
             "uid": "loki"
           },
-          "expr": "((sum(sum_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\" | result=~\"delivered|upstream_error\" | json cache_read=\"evidence.usage.cache_read.tokens\", cache_read_quality=\"evidence.usage.cache_read.completeness\" | cache_read=~\"[0-9]+\" | cache_read_quality=\"known\" | json input=\"evidence.usage.input.tokens\", input_quality=\"evidence.usage.input.completeness\" | input=~\"[0-9]+\" | input_quality=\"known\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name, cache_read | unwrap cache_read | __error__=\"\" [$__range]))) / (sum(sum_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\" | result=~\"delivered|upstream_error\" | json cache_read=\"evidence.usage.cache_read.tokens\", cache_read_quality=\"evidence.usage.cache_read.completeness\" | cache_read=~\"[0-9]+\" | cache_read_quality=\"known\" | json input=\"evidence.usage.input.tokens\", input_quality=\"evidence.usage.input.completeness\" | input=~\"[0-9]+\" | input_quality=\"known\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name, input | unwrap input | __error__=\"\" [$__range])) > 0)) or (vector(0) / vector(0))",
+          "expr": "((sum(sum_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\", failure=\"evidence.transport.failure\" | result=~\"delivered|upstream_error\" and failure!=\"missing_terminal\" | json cache_read=\"evidence.usage.cache_read.tokens\", cache_read_quality=\"evidence.usage.cache_read.completeness\" | cache_read=~\"[0-9]+\" | cache_read_quality=\"known\" | json input=\"evidence.usage.input.tokens\", input_quality=\"evidence.usage.input.completeness\" | input=~\"[0-9]+\" | input_quality=\"known\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name, cache_read | unwrap cache_read | __error__=\"\" [$__range]))) / (sum(sum_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\", failure=\"evidence.transport.failure\" | result=~\"delivered|upstream_error\" and failure!=\"missing_terminal\" | json cache_read=\"evidence.usage.cache_read.tokens\", cache_read_quality=\"evidence.usage.cache_read.completeness\" | cache_read=~\"[0-9]+\" | cache_read_quality=\"known\" | json input=\"evidence.usage.input.tokens\", input_quality=\"evidence.usage.input.completeness\" | input=~\"[0-9]+\" | input_quality=\"known\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name, input | unwrap input | __error__=\"\" [$__range])) > 0)) or (vector(0) / vector(0))",
           "legendFormat": "Input token reuse",
           "editorMode": "code",
           "queryType": "instant"
@@ -2503,7 +2535,7 @@
       "id": 105,
       "title": "Reported tokens in range · Session",
       "type": "stat",
-      "description": "Provider-reported totals from complete adapter responses. Missing usage is unknown. Input includes cached input. Counts use matching Loki records at their observation timestamps.",
+      "description": "Provider-reported totals including known usage received before an interruption. Missing usage is unknown. Input includes cached input. Counts use matching Loki records at their observation timestamps.",
       "datasource": {
         "type": "loki",
         "uid": "loki"
@@ -2555,6 +2587,10 @@
                   "mode": "fixed",
                   "fixedColor": "#5794F2"
                 }
+              },
+              {
+                "id": "displayName",
+                "value": "Input"
               }
             ]
           },
@@ -2570,6 +2606,10 @@
                   "mode": "fixed",
                   "fixedColor": "#B877D9"
                 }
+              },
+              {
+                "id": "displayName",
+                "value": "Output"
               }
             ]
           },
@@ -2585,6 +2625,10 @@
                   "mode": "fixed",
                   "fixedColor": "#73BF69"
                 }
+              },
+              {
+                "id": "displayName",
+                "value": "Cache read"
               }
             ]
           },
@@ -2600,6 +2644,10 @@
                   "mode": "fixed",
                   "fixedColor": "#FF9830"
                 }
+              },
+              {
+                "id": "displayName",
+                "value": "Cache write"
               }
             ]
           }
@@ -2630,7 +2678,7 @@
             "type": "loki",
             "uid": "loki"
           },
-          "expr": "(sum(sum_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\" | result=~\"delivered|upstream_error\" | json input=\"evidence.usage.input.tokens\", input_quality=\"evidence.usage.input.completeness\" | input=~\"[0-9]+\" | input_quality=\"known\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name, input | unwrap input | __error__=\"\" [$__range]))) or (vector(0) / vector(0))",
+          "expr": "(sum(sum_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json input=\"evidence.usage.input.tokens\", input_quality=\"evidence.usage.input.completeness\" | input=~\"[0-9]+\" | input_quality=\"known\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name, input | unwrap input | __error__=\"\" [$__range]))) or (vector(0) / vector(0))",
           "legendFormat": "Input",
           "editorMode": "code",
           "queryType": "instant"
@@ -2641,7 +2689,7 @@
             "type": "loki",
             "uid": "loki"
           },
-          "expr": "(sum(sum_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\" | result=~\"delivered|upstream_error\" | json output=\"evidence.usage.output.tokens\", output_quality=\"evidence.usage.output.completeness\" | output=~\"[0-9]+\" | output_quality=\"known\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name, output | unwrap output | __error__=\"\" [$__range]))) or (vector(0) / vector(0))",
+          "expr": "(sum(sum_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json output=\"evidence.usage.output.tokens\", output_quality=\"evidence.usage.output.completeness\" | output=~\"[0-9]+\" | output_quality=\"known\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name, output | unwrap output | __error__=\"\" [$__range]))) or (vector(0) / vector(0))",
           "legendFormat": "Output",
           "editorMode": "code",
           "queryType": "instant"
@@ -2652,7 +2700,7 @@
             "type": "loki",
             "uid": "loki"
           },
-          "expr": "(sum(sum_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\" | result=~\"delivered|upstream_error\" | json cache_read=\"evidence.usage.cache_read.tokens\", cache_read_quality=\"evidence.usage.cache_read.completeness\" | cache_read=~\"[0-9]+\" | cache_read_quality=\"known\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name, cache_read | unwrap cache_read | __error__=\"\" [$__range]))) or (vector(0) / vector(0))",
+          "expr": "(sum(sum_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json cache_read=\"evidence.usage.cache_read.tokens\", cache_read_quality=\"evidence.usage.cache_read.completeness\" | cache_read=~\"[0-9]+\" | cache_read_quality=\"known\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name, cache_read | unwrap cache_read | __error__=\"\" [$__range]))) or (vector(0) / vector(0))",
           "legendFormat": "Cache read",
           "editorMode": "code",
           "queryType": "instant"
@@ -2663,7 +2711,7 @@
             "type": "loki",
             "uid": "loki"
           },
-          "expr": "(sum(sum_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\" | result=~\"delivered|upstream_error\" | json cache_write=\"evidence.usage.cache_write.tokens\", cache_write_quality=\"evidence.usage.cache_write.completeness\" | cache_write=~\"[0-9]+\" | cache_write_quality=\"known\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name, cache_write | unwrap cache_write | __error__=\"\" [$__range]))) or (vector(0) / vector(0))",
+          "expr": "(sum(sum_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json cache_write=\"evidence.usage.cache_write.tokens\", cache_write_quality=\"evidence.usage.cache_write.completeness\" | cache_write=~\"[0-9]+\" | cache_write_quality=\"known\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name, cache_write | unwrap cache_write | __error__=\"\" [$__range]))) or (vector(0) / vector(0))",
           "legendFormat": "Cache write",
           "editorMode": "code",
           "queryType": "instant"
@@ -2674,7 +2722,7 @@
       "id": 109,
       "title": "Prefix cache trends · Session",
       "type": "timeseries",
-      "description": "Request hit rate is positive Cache Read ÷ known Cache Read. Input token reuse is the ratio of paired Cache Read and Input tokens. Cache observations and Input reuse sample show the contributing counts. Each point uses the trailing chart interval, clipped to the selected time range.",
+      "description": "Request hit rate is positive Cache Read ÷ known Cache Read. Input token reuse is the ratio of paired Cache Read and Input tokens. Cache observations and Input reuse sample show the contributing counts. Each point uses the trailing chart interval, clipped to the selected time range. Streams missing the protocol terminal are excluded when marked by the gateway.",
       "datasource": {
         "type": "loki",
         "uid": "loki"
@@ -2753,7 +2801,7 @@
             "type": "loki",
             "uid": "loki"
           },
-          "expr": "(((sum(count_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\" | result=~\"delivered|upstream_error\" | json cache_read=\"evidence.usage.cache_read.tokens\", cache_read_quality=\"evidence.usage.cache_read.completeness\" | cache_read=~\"[0-9]+\" | cache_read_quality=\"known\" | cache_read > 0 | __error__=\"\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name [$__interval]))) or (sum(count_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\" | result=~\"delivered|upstream_error\" | json cache_read=\"evidence.usage.cache_read.tokens\", cache_read_quality=\"evidence.usage.cache_read.completeness\" | cache_read=~\"[0-9]+\" | cache_read_quality=\"known\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name [$__interval])) * 0)) / (sum(count_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\" | result=~\"delivered|upstream_error\" | json cache_read=\"evidence.usage.cache_read.tokens\", cache_read_quality=\"evidence.usage.cache_read.completeness\" | cache_read=~\"[0-9]+\" | cache_read_quality=\"known\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name [$__interval])) > 0)) or (vector(0) / vector(0))",
+          "expr": "(((sum(count_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\", failure=\"evidence.transport.failure\" | result=~\"delivered|upstream_error\" and failure!=\"missing_terminal\" | json cache_read=\"evidence.usage.cache_read.tokens\", cache_read_quality=\"evidence.usage.cache_read.completeness\" | cache_read=~\"[0-9]+\" | cache_read_quality=\"known\" | cache_read > 0 | __error__=\"\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name [$__interval]))) or (sum(count_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\", failure=\"evidence.transport.failure\" | result=~\"delivered|upstream_error\" and failure!=\"missing_terminal\" | json cache_read=\"evidence.usage.cache_read.tokens\", cache_read_quality=\"evidence.usage.cache_read.completeness\" | cache_read=~\"[0-9]+\" | cache_read_quality=\"known\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name [$__interval])) * 0)) / (sum(count_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\", failure=\"evidence.transport.failure\" | result=~\"delivered|upstream_error\" and failure!=\"missing_terminal\" | json cache_read=\"evidence.usage.cache_read.tokens\", cache_read_quality=\"evidence.usage.cache_read.completeness\" | cache_read=~\"[0-9]+\" | cache_read_quality=\"known\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name [$__interval])) > 0)) or (vector(0) / vector(0))",
           "legendFormat": "Request hit rate",
           "editorMode": "code",
           "queryType": "range"
@@ -2764,7 +2812,7 @@
             "type": "loki",
             "uid": "loki"
           },
-          "expr": "((sum(sum_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\" | result=~\"delivered|upstream_error\" | json cache_read=\"evidence.usage.cache_read.tokens\", cache_read_quality=\"evidence.usage.cache_read.completeness\" | cache_read=~\"[0-9]+\" | cache_read_quality=\"known\" | json input=\"evidence.usage.input.tokens\", input_quality=\"evidence.usage.input.completeness\" | input=~\"[0-9]+\" | input_quality=\"known\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name, cache_read | unwrap cache_read | __error__=\"\" [$__interval]))) / (sum(sum_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\" | result=~\"delivered|upstream_error\" | json cache_read=\"evidence.usage.cache_read.tokens\", cache_read_quality=\"evidence.usage.cache_read.completeness\" | cache_read=~\"[0-9]+\" | cache_read_quality=\"known\" | json input=\"evidence.usage.input.tokens\", input_quality=\"evidence.usage.input.completeness\" | input=~\"[0-9]+\" | input_quality=\"known\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name, input | unwrap input | __error__=\"\" [$__interval])) > 0)) or (vector(0) / vector(0))",
+          "expr": "((sum(sum_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\", failure=\"evidence.transport.failure\" | result=~\"delivered|upstream_error\" and failure!=\"missing_terminal\" | json cache_read=\"evidence.usage.cache_read.tokens\", cache_read_quality=\"evidence.usage.cache_read.completeness\" | cache_read=~\"[0-9]+\" | cache_read_quality=\"known\" | json input=\"evidence.usage.input.tokens\", input_quality=\"evidence.usage.input.completeness\" | input=~\"[0-9]+\" | input_quality=\"known\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name, cache_read | unwrap cache_read | __error__=\"\" [$__interval]))) / (sum(sum_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\", failure=\"evidence.transport.failure\" | result=~\"delivered|upstream_error\" and failure!=\"missing_terminal\" | json cache_read=\"evidence.usage.cache_read.tokens\", cache_read_quality=\"evidence.usage.cache_read.completeness\" | cache_read=~\"[0-9]+\" | cache_read_quality=\"known\" | json input=\"evidence.usage.input.tokens\", input_quality=\"evidence.usage.input.completeness\" | input=~\"[0-9]+\" | input_quality=\"known\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name, input | unwrap input | __error__=\"\" [$__interval])) > 0)) or (vector(0) / vector(0))",
           "legendFormat": "Input token reuse",
           "editorMode": "code",
           "queryType": "range"
@@ -2775,7 +2823,7 @@
       "id": 115,
       "title": "Reported tokens per second · Session",
       "type": "timeseries",
-      "description": "Known provider-reported counts from complete adapter responses. Gaps indicate no reported value. Each point uses the trailing chart interval, clipped to the selected time range.",
+      "description": "Known provider counts include usage reported before an interruption. Gaps indicate no reported value. Each point uses the trailing chart interval, clipped to the selected time range.",
       "datasource": {
         "type": "loki",
         "uid": "loki"
@@ -2881,7 +2929,7 @@
             "type": "loki",
             "uid": "loki"
           },
-          "expr": "((sum(sum_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\" | result=~\"delivered|upstream_error\" | json input=\"evidence.usage.input.tokens\", input_quality=\"evidence.usage.input.completeness\" | input=~\"[0-9]+\" | input_quality=\"known\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name, input | unwrap input | __error__=\"\" [$__interval]))) / (${__interval_ms} / 1000)) or (vector(0) / vector(0))",
+          "expr": "((sum(sum_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json input=\"evidence.usage.input.tokens\", input_quality=\"evidence.usage.input.completeness\" | input=~\"[0-9]+\" | input_quality=\"known\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name, input | unwrap input | __error__=\"\" [$__interval]))) / (${__interval_ms} / 1000)) or (vector(0) / vector(0))",
           "legendFormat": "Input",
           "editorMode": "code",
           "queryType": "range"
@@ -2892,7 +2940,7 @@
             "type": "loki",
             "uid": "loki"
           },
-          "expr": "((sum(sum_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\" | result=~\"delivered|upstream_error\" | json output=\"evidence.usage.output.tokens\", output_quality=\"evidence.usage.output.completeness\" | output=~\"[0-9]+\" | output_quality=\"known\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name, output | unwrap output | __error__=\"\" [$__interval]))) / (${__interval_ms} / 1000)) or (vector(0) / vector(0))",
+          "expr": "((sum(sum_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json output=\"evidence.usage.output.tokens\", output_quality=\"evidence.usage.output.completeness\" | output=~\"[0-9]+\" | output_quality=\"known\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name, output | unwrap output | __error__=\"\" [$__interval]))) / (${__interval_ms} / 1000)) or (vector(0) / vector(0))",
           "legendFormat": "Output",
           "editorMode": "code",
           "queryType": "range"
@@ -2903,7 +2951,7 @@
             "type": "loki",
             "uid": "loki"
           },
-          "expr": "((sum(sum_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\" | result=~\"delivered|upstream_error\" | json cache_read=\"evidence.usage.cache_read.tokens\", cache_read_quality=\"evidence.usage.cache_read.completeness\" | cache_read=~\"[0-9]+\" | cache_read_quality=\"known\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name, cache_read | unwrap cache_read | __error__=\"\" [$__interval]))) / (${__interval_ms} / 1000)) or (vector(0) / vector(0))",
+          "expr": "((sum(sum_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json cache_read=\"evidence.usage.cache_read.tokens\", cache_read_quality=\"evidence.usage.cache_read.completeness\" | cache_read=~\"[0-9]+\" | cache_read_quality=\"known\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name, cache_read | unwrap cache_read | __error__=\"\" [$__interval]))) / (${__interval_ms} / 1000)) or (vector(0) / vector(0))",
           "legendFormat": "Cache read",
           "editorMode": "code",
           "queryType": "range"
@@ -2914,7 +2962,7 @@
             "type": "loki",
             "uid": "loki"
           },
-          "expr": "((sum(sum_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\" | result=~\"delivered|upstream_error\" | json cache_write=\"evidence.usage.cache_write.tokens\", cache_write_quality=\"evidence.usage.cache_write.completeness\" | cache_write=~\"[0-9]+\" | cache_write_quality=\"known\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name, cache_write | unwrap cache_write | __error__=\"\" [$__interval]))) / (${__interval_ms} / 1000)) or (vector(0) / vector(0))",
+          "expr": "((sum(sum_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json cache_write=\"evidence.usage.cache_write.tokens\", cache_write_quality=\"evidence.usage.cache_write.completeness\" | cache_write=~\"[0-9]+\" | cache_write_quality=\"known\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name, cache_write | unwrap cache_write | __error__=\"\" [$__interval]))) / (${__interval_ms} / 1000)) or (vector(0) / vector(0))",
           "legendFormat": "Cache write",
           "editorMode": "code",
           "queryType": "range"
@@ -3091,7 +3139,7 @@
       "id": 108,
       "title": "Attempt details · Session",
       "type": "table",
-      "description": "Latest 1,000 matching attempt records. Select a Trace ID to open a sampled trace in Tempo.",
+      "description": "Latest 1,000 attempts. WS delta references a previous response. The stage shows the last observed progress. The detail column shows a failure or the reason for HTTP fallback. Select a Trace ID to open a sampled trace in Tempo.",
       "datasource": {
         "type": "loki",
         "uid": "loki"
@@ -3117,6 +3165,18 @@
               {
                 "id": "unit",
                 "value": "bytes"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Write done"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "ms"
               }
             ]
           },
@@ -3237,6 +3297,18 @@
           {
             "matcher": {
               "id": "byName",
+              "options": "Write done"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 95
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
               "options": "First chunk"
             },
             "properties": [
@@ -3329,6 +3401,42 @@
                 "value": 240
               }
             ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Transport"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 100
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Stage"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 175
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Detail"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 175
+              }
+            ]
           }
         ]
       },
@@ -3348,7 +3456,7 @@
             "type": "loki",
             "uid": "loki"
           },
-          "expr": "{service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json attempt=\"evidence.attempt\", http=\"evidence.http_status\", bytes=\"evidence.request_body_bytes\", first_ms=\"evidence.response_first_byte_ms\", full_ms=\"evidence.response_complete_ms\", call=\"evidence.call_id\", outcome=\"evidence.outcome\", route=\"evidence.route\", trace=\"trace_id\" | json input=\"evidence.usage.input.tokens\", input_quality=\"evidence.usage.input.completeness\" | json output=\"evidence.usage.output.tokens\", output_quality=\"evidence.usage.output.completeness\" | json cache_read=\"evidence.usage.cache_read.tokens\", cache_read_quality=\"evidence.usage.cache_read.completeness\" | json cache_write=\"evidence.usage.cache_write.tokens\", cache_write_quality=\"evidence.usage.cache_write.completeness\" | line_format `{\"Call\":\"{{.call}}\",\"Outcome\":\"{{.outcome}}\",\"Route\":{{if .route}}\"{{.route}}\"{{else}}null{{end}},\"Trace\":{{if .trace}}\"{{.trace}}\"{{else}}null{{end}},\"Attempt\":{{if .attempt}}{{.attempt}}{{else}}null{{end}},\"HTTP\":{{if .http}}{{.http}}{{else}}null{{end}},\"Body bytes\":{{if .bytes}}{{.bytes}}{{else}}null{{end}},\"First chunk\":{{if .first_ms}}{{.first_ms}}{{else}}null{{end}},\"Full response\":{{if .full_ms}}{{.full_ms}}{{else}}null{{end}},\"Input\":{{if and .input (eq .input_quality \"known\")}}{{.input}}{{else}}null{{end}},\"Output\":{{if and .output (eq .output_quality \"known\")}}{{.output}}{{else}}null{{end}},\"Cache read\":{{if and .cache_read (eq .cache_read_quality \"known\")}}{{.cache_read}}{{else}}null{{end}},\"Cache write\":{{if and .cache_write (eq .cache_write_quality \"known\")}}{{.cache_write}}{{else}}null{{end}}}`",
+          "expr": "{service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json attempt=\"evidence.attempt\", http=\"evidence.http_status\", bytes=\"evidence.request_body_bytes\", first_ms=\"evidence.response_first_byte_ms\", full_ms=\"evidence.response_complete_ms\", call=\"evidence.call_id\", outcome=\"evidence.outcome\", route=\"evidence.route\", trace=\"trace_id\" | json input=\"evidence.usage.input.tokens\", input_quality=\"evidence.usage.input.completeness\" | json output=\"evidence.usage.output.tokens\", output_quality=\"evidence.usage.output.completeness\" | json cache_read=\"evidence.usage.cache_read.tokens\", cache_read_quality=\"evidence.usage.cache_read.completeness\" | json cache_write=\"evidence.usage.cache_write.tokens\", cache_write_quality=\"evidence.usage.cache_write.completeness\" | json protocol=\"evidence.transport.protocol\", incremental=\"evidence.transport.incremental\", phase=\"evidence.transport.stage\", failure=\"evidence.transport.failure\", fallback=\"evidence.transport.fallback\", write_ms=\"evidence.transport.write_completed_ms\" | line_format `{\"Call\":\"{{.call}}\",\"Outcome\":\"{{.outcome}}\",\"Route\":{{if .route}}\"{{.route}}\"{{else}}null{{end}},\"Trace\":{{if .trace}}\"{{.trace}}\"{{else}}null{{end}},\"Attempt\":{{if .attempt}}{{.attempt}}{{else}}null{{end}},\"Transport\":{{if eq .protocol \"websocket\"}}{{if eq .incremental \"true\"}}\"WS delta\"{{else}}\"WS full\"{{end}}{{else if or .http (eq .protocol \"http\")}}\"HTTP\"{{else}}null{{end}},\"Stage\":{{if .phase}}\"{{.phase}}\"{{else}}null{{end}},\"Detail\":{{if .failure}}\"{{.failure}}\"{{else if .fallback}}\"{{.fallback}}\"{{else}}null{{end}},\"HTTP\":{{if .http}}{{.http}}{{else}}null{{end}},\"Body bytes\":{{if .bytes}}{{.bytes}}{{else}}null{{end}},\"Write done\":{{if .write_ms}}{{.write_ms}}{{else}}null{{end}},\"First chunk\":{{if .first_ms}}{{.first_ms}}{{else}}null{{end}},\"Full response\":{{if .full_ms}}{{.full_ms}}{{else}}null{{end}},\"Input\":{{if and .input (eq .input_quality \"known\")}}{{.input}}{{else}}null{{end}},\"Output\":{{if and .output (eq .output_quality \"known\")}}{{.output}}{{else}}null{{end}},\"Cache read\":{{if and .cache_read (eq .cache_read_quality \"known\")}}{{.cache_read}}{{else}}null{{end}},\"Cache write\":{{if and .cache_write (eq .cache_write_quality \"known\")}}{{.cache_write}}{{else}}null{{end}}}`",
           "legendFormat": "",
           "editorMode": "code",
           "queryType": "range",
@@ -3375,8 +3483,12 @@
                 "Attempt",
                 "Route",
                 "Outcome",
+                "Transport",
+                "Stage",
+                "Detail",
                 "HTTP",
                 "Body bytes",
+                "Write done",
                 "First chunk",
                 "Full response",
                 "Input",
@@ -3395,17 +3507,21 @@
               "Time": 0,
               "Route": 1,
               "Outcome": 2,
-              "HTTP": 3,
-              "Attempt": 4,
-              "Body bytes": 5,
-              "First chunk": 6,
-              "Full response": 7,
-              "Input": 8,
-              "Output": 9,
-              "Cache read": 10,
-              "Cache write": 11,
-              "Call": 12,
-              "Trace": 13
+              "Transport": 3,
+              "HTTP": 4,
+              "Attempt": 5,
+              "Body bytes": 6,
+              "Write done": 7,
+              "First chunk": 8,
+              "Full response": 9,
+              "Input": 10,
+              "Cache read": 11,
+              "Output": 12,
+              "Stage": 13,
+              "Detail": 14,
+              "Cache write": 15,
+              "Call": 16,
+              "Trace": 17
             }
           }
         }
@@ -3415,7 +3531,7 @@
       "id": 119,
       "title": "Cache observations in range · Session",
       "type": "stat",
-      "description": "Cache hits and known reads are the hit-rate numerator and denominator. Paired responses report Input and Cache Read. Counts use matching Loki records at their observation timestamps.",
+      "description": "Cache hits and known reads are the hit-rate numerator and denominator. Paired responses report Input and Cache Read. Counts use matching Loki records at their observation timestamps. Streams missing the protocol terminal are excluded when marked by the gateway.",
       "datasource": {
         "type": "loki",
         "uid": "loki"
@@ -3467,6 +3583,10 @@
                   "mode": "fixed",
                   "fixedColor": "#73BF69"
                 }
+              },
+              {
+                "id": "displayName",
+                "value": "Cache hits"
               }
             ]
           },
@@ -3482,6 +3602,10 @@
                   "mode": "fixed",
                   "fixedColor": "#5794F2"
                 }
+              },
+              {
+                "id": "displayName",
+                "value": "Known reads"
               }
             ]
           },
@@ -3497,6 +3621,10 @@
                   "mode": "fixed",
                   "fixedColor": "#B877D9"
                 }
+              },
+              {
+                "id": "displayName",
+                "value": "Paired"
               }
             ]
           },
@@ -3512,6 +3640,10 @@
                   "mode": "fixed",
                   "fixedColor": "#8A97A8"
                 }
+              },
+              {
+                "id": "displayName",
+                "value": "Complete responses"
               }
             ]
           }
@@ -3542,7 +3674,7 @@
             "type": "loki",
             "uid": "loki"
           },
-          "expr": "(((sum(count_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\" | result=~\"delivered|upstream_error\" | json cache_read=\"evidence.usage.cache_read.tokens\", cache_read_quality=\"evidence.usage.cache_read.completeness\" | cache_read=~\"[0-9]+\" | cache_read_quality=\"known\" | cache_read > 0 | __error__=\"\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name [$__range]))) or (sum(count_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\" | result=~\"delivered|upstream_error\" | json cache_read=\"evidence.usage.cache_read.tokens\", cache_read_quality=\"evidence.usage.cache_read.completeness\" | cache_read=~\"[0-9]+\" | cache_read_quality=\"known\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name [$__range])) * 0)) or (sum(count_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\" | result=~\"delivered|upstream_error\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name [$__range])) * 0)) or (vector(0) / vector(0))",
+          "expr": "(((sum(count_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\", failure=\"evidence.transport.failure\" | result=~\"delivered|upstream_error\" and failure!=\"missing_terminal\" | json cache_read=\"evidence.usage.cache_read.tokens\", cache_read_quality=\"evidence.usage.cache_read.completeness\" | cache_read=~\"[0-9]+\" | cache_read_quality=\"known\" | cache_read > 0 | __error__=\"\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name [$__range]))) or (sum(count_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\", failure=\"evidence.transport.failure\" | result=~\"delivered|upstream_error\" and failure!=\"missing_terminal\" | json cache_read=\"evidence.usage.cache_read.tokens\", cache_read_quality=\"evidence.usage.cache_read.completeness\" | cache_read=~\"[0-9]+\" | cache_read_quality=\"known\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name [$__range])) * 0)) or (sum(count_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\", failure=\"evidence.transport.failure\" | result=~\"delivered|upstream_error\" and failure!=\"missing_terminal\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name [$__range])) * 0)) or (vector(0) / vector(0))",
           "legendFormat": "Cache hits",
           "editorMode": "code",
           "queryType": "instant"
@@ -3553,7 +3685,7 @@
             "type": "loki",
             "uid": "loki"
           },
-          "expr": "((sum(count_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\" | result=~\"delivered|upstream_error\" | json cache_read=\"evidence.usage.cache_read.tokens\", cache_read_quality=\"evidence.usage.cache_read.completeness\" | cache_read=~\"[0-9]+\" | cache_read_quality=\"known\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name [$__range]))) or (sum(count_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\" | result=~\"delivered|upstream_error\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name [$__range])) * 0)) or (vector(0) / vector(0))",
+          "expr": "((sum(count_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\", failure=\"evidence.transport.failure\" | result=~\"delivered|upstream_error\" and failure!=\"missing_terminal\" | json cache_read=\"evidence.usage.cache_read.tokens\", cache_read_quality=\"evidence.usage.cache_read.completeness\" | cache_read=~\"[0-9]+\" | cache_read_quality=\"known\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name [$__range]))) or (sum(count_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\", failure=\"evidence.transport.failure\" | result=~\"delivered|upstream_error\" and failure!=\"missing_terminal\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name [$__range])) * 0)) or (vector(0) / vector(0))",
           "legendFormat": "Known reads",
           "editorMode": "code",
           "queryType": "instant"
@@ -3564,7 +3696,7 @@
             "type": "loki",
             "uid": "loki"
           },
-          "expr": "((sum(count_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\" | result=~\"delivered|upstream_error\" | json cache_read=\"evidence.usage.cache_read.tokens\", cache_read_quality=\"evidence.usage.cache_read.completeness\" | cache_read=~\"[0-9]+\" | cache_read_quality=\"known\" | json input=\"evidence.usage.input.tokens\", input_quality=\"evidence.usage.input.completeness\" | input=~\"[0-9]+\" | input_quality=\"known\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name [$__range]))) or (sum(count_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\" | result=~\"delivered|upstream_error\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name [$__range])) * 0)) or (vector(0) / vector(0))",
+          "expr": "((sum(count_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\", failure=\"evidence.transport.failure\" | result=~\"delivered|upstream_error\" and failure!=\"missing_terminal\" | json cache_read=\"evidence.usage.cache_read.tokens\", cache_read_quality=\"evidence.usage.cache_read.completeness\" | cache_read=~\"[0-9]+\" | cache_read_quality=\"known\" | json input=\"evidence.usage.input.tokens\", input_quality=\"evidence.usage.input.completeness\" | input=~\"[0-9]+\" | input_quality=\"known\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name [$__range]))) or (sum(count_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\", failure=\"evidence.transport.failure\" | result=~\"delivered|upstream_error\" and failure!=\"missing_terminal\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name [$__range])) * 0)) or (vector(0) / vector(0))",
           "legendFormat": "Paired",
           "editorMode": "code",
           "queryType": "instant"
@@ -3575,7 +3707,7 @@
             "type": "loki",
             "uid": "loki"
           },
-          "expr": "(sum(count_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\" | result=~\"delivered|upstream_error\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name [$__range]))) or (vector(0) / vector(0))",
+          "expr": "(sum(count_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\", failure=\"evidence.transport.failure\" | result=~\"delivered|upstream_error\" and failure!=\"missing_terminal\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name [$__range]))) or (vector(0) / vector(0))",
           "legendFormat": "Complete responses",
           "editorMode": "code",
           "queryType": "instant"
@@ -3586,7 +3718,7 @@
       "id": 123,
       "title": "Input reuse sample in range · Session",
       "type": "stat",
-      "description": "Paired counts supply the numerator and denominator of input reuse. Counts use matching Loki records at their observation timestamps.",
+      "description": "Paired counts supply the numerator and denominator of input reuse. Counts use matching Loki records at their observation timestamps. Streams missing the protocol terminal are excluded when marked by the gateway.",
       "datasource": {
         "type": "loki",
         "uid": "loki"
@@ -3638,6 +3770,10 @@
                   "mode": "fixed",
                   "fixedColor": "#73BF69"
                 }
+              },
+              {
+                "id": "displayName",
+                "value": "Paired cache read"
               }
             ]
           },
@@ -3653,6 +3789,10 @@
                   "mode": "fixed",
                   "fixedColor": "#5794F2"
                 }
+              },
+              {
+                "id": "displayName",
+                "value": "Paired input"
               }
             ]
           }
@@ -3683,7 +3823,7 @@
             "type": "loki",
             "uid": "loki"
           },
-          "expr": "(sum(sum_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\" | result=~\"delivered|upstream_error\" | json cache_read=\"evidence.usage.cache_read.tokens\", cache_read_quality=\"evidence.usage.cache_read.completeness\" | cache_read=~\"[0-9]+\" | cache_read_quality=\"known\" | json input=\"evidence.usage.input.tokens\", input_quality=\"evidence.usage.input.completeness\" | input=~\"[0-9]+\" | input_quality=\"known\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name, cache_read | unwrap cache_read | __error__=\"\" [$__range]))) or (vector(0) / vector(0))",
+          "expr": "(sum(sum_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\", failure=\"evidence.transport.failure\" | result=~\"delivered|upstream_error\" and failure!=\"missing_terminal\" | json cache_read=\"evidence.usage.cache_read.tokens\", cache_read_quality=\"evidence.usage.cache_read.completeness\" | cache_read=~\"[0-9]+\" | cache_read_quality=\"known\" | json input=\"evidence.usage.input.tokens\", input_quality=\"evidence.usage.input.completeness\" | input=~\"[0-9]+\" | input_quality=\"known\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name, cache_read | unwrap cache_read | __error__=\"\" [$__range]))) or (vector(0) / vector(0))",
           "legendFormat": "Paired cache read",
           "editorMode": "code",
           "queryType": "instant"
@@ -3694,7 +3834,7 @@
             "type": "loki",
             "uid": "loki"
           },
-          "expr": "(sum(sum_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\" | result=~\"delivered|upstream_error\" | json cache_read=\"evidence.usage.cache_read.tokens\", cache_read_quality=\"evidence.usage.cache_read.completeness\" | cache_read=~\"[0-9]+\" | cache_read_quality=\"known\" | json input=\"evidence.usage.input.tokens\", input_quality=\"evidence.usage.input.completeness\" | input=~\"[0-9]+\" | input_quality=\"known\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name, input | unwrap input | __error__=\"\" [$__range]))) or (vector(0) / vector(0))",
+          "expr": "(sum(sum_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\", failure=\"evidence.transport.failure\" | result=~\"delivered|upstream_error\" and failure!=\"missing_terminal\" | json cache_read=\"evidence.usage.cache_read.tokens\", cache_read_quality=\"evidence.usage.cache_read.completeness\" | cache_read=~\"[0-9]+\" | cache_read_quality=\"known\" | json input=\"evidence.usage.input.tokens\", input_quality=\"evidence.usage.input.completeness\" | input=~\"[0-9]+\" | input_quality=\"known\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name, input | unwrap input | __error__=\"\" [$__range]))) or (vector(0) / vector(0))",
           "legendFormat": "Paired input",
           "editorMode": "code",
           "queryType": "instant"
@@ -3705,7 +3845,7 @@
       "id": 124,
       "title": "Missing usage in range · Session",
       "type": "stat",
-      "description": "Number of complete adapter responses without a reported value for each token field. Counts use matching Loki records at their observation timestamps.",
+      "description": "Missing token fields among complete responses and interrupted attempts that reported at least one count. Counts use matching Loki records at their observation timestamps.",
       "datasource": {
         "type": "loki",
         "uid": "loki"
@@ -3748,7 +3888,56 @@
             "fixedColor": "#8A97A8"
           }
         },
-        "overrides": []
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "A"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Input"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "B"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Output"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "C"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Cache read"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "D"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Cache write"
+              }
+            ]
+          }
+        ]
       },
       "options": {
         "textMode": "value_and_name",
@@ -3775,7 +3964,7 @@
             "type": "loki",
             "uid": "loki"
           },
-          "expr": "((sum(count_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\" | result=~\"delivered|upstream_error\" | json input=\"evidence.usage.input.tokens\", input_quality=\"evidence.usage.input.completeness\" | (input_quality!=\"known\" or input!~\"[0-9]+\")  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name [$__range]))) or (sum(count_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\" | result=~\"delivered|upstream_error\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name [$__range])) * 0)) or (vector(0) / vector(0))",
+          "expr": "((sum(count_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\", failure=\"evidence.transport.failure\", seen_input=\"evidence.usage.input.completeness\", seen_output=\"evidence.usage.output.completeness\", seen_cache_read=\"evidence.usage.cache_read.completeness\", seen_cache_write=\"evidence.usage.cache_write.completeness\" | ((result=~\"delivered|upstream_error\" and failure!=\"missing_terminal\") or seen_input=\"known\" or seen_output=\"known\" or seen_cache_read=\"known\" or seen_cache_write=\"known\") | json input=\"evidence.usage.input.tokens\", input_quality=\"evidence.usage.input.completeness\" | (input_quality!=\"known\" or input!~\"[0-9]+\")  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name [$__range]))) or (sum(count_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\", failure=\"evidence.transport.failure\", seen_input=\"evidence.usage.input.completeness\", seen_output=\"evidence.usage.output.completeness\", seen_cache_read=\"evidence.usage.cache_read.completeness\", seen_cache_write=\"evidence.usage.cache_write.completeness\" | ((result=~\"delivered|upstream_error\" and failure!=\"missing_terminal\") or seen_input=\"known\" or seen_output=\"known\" or seen_cache_read=\"known\" or seen_cache_write=\"known\")  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name [$__range])) * 0)) or (vector(0) / vector(0))",
           "legendFormat": "Input",
           "editorMode": "code",
           "queryType": "instant"
@@ -3786,7 +3975,7 @@
             "type": "loki",
             "uid": "loki"
           },
-          "expr": "((sum(count_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\" | result=~\"delivered|upstream_error\" | json output=\"evidence.usage.output.tokens\", output_quality=\"evidence.usage.output.completeness\" | (output_quality!=\"known\" or output!~\"[0-9]+\")  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name [$__range]))) or (sum(count_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\" | result=~\"delivered|upstream_error\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name [$__range])) * 0)) or (vector(0) / vector(0))",
+          "expr": "((sum(count_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\", failure=\"evidence.transport.failure\", seen_input=\"evidence.usage.input.completeness\", seen_output=\"evidence.usage.output.completeness\", seen_cache_read=\"evidence.usage.cache_read.completeness\", seen_cache_write=\"evidence.usage.cache_write.completeness\" | ((result=~\"delivered|upstream_error\" and failure!=\"missing_terminal\") or seen_input=\"known\" or seen_output=\"known\" or seen_cache_read=\"known\" or seen_cache_write=\"known\") | json output=\"evidence.usage.output.tokens\", output_quality=\"evidence.usage.output.completeness\" | (output_quality!=\"known\" or output!~\"[0-9]+\")  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name [$__range]))) or (sum(count_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\", failure=\"evidence.transport.failure\", seen_input=\"evidence.usage.input.completeness\", seen_output=\"evidence.usage.output.completeness\", seen_cache_read=\"evidence.usage.cache_read.completeness\", seen_cache_write=\"evidence.usage.cache_write.completeness\" | ((result=~\"delivered|upstream_error\" and failure!=\"missing_terminal\") or seen_input=\"known\" or seen_output=\"known\" or seen_cache_read=\"known\" or seen_cache_write=\"known\")  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name [$__range])) * 0)) or (vector(0) / vector(0))",
           "legendFormat": "Output",
           "editorMode": "code",
           "queryType": "instant"
@@ -3797,7 +3986,7 @@
             "type": "loki",
             "uid": "loki"
           },
-          "expr": "((sum(count_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\" | result=~\"delivered|upstream_error\" | json cache_read=\"evidence.usage.cache_read.tokens\", cache_read_quality=\"evidence.usage.cache_read.completeness\" | (cache_read_quality!=\"known\" or cache_read!~\"[0-9]+\")  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name [$__range]))) or (sum(count_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\" | result=~\"delivered|upstream_error\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name [$__range])) * 0)) or (vector(0) / vector(0))",
+          "expr": "((sum(count_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\", failure=\"evidence.transport.failure\", seen_input=\"evidence.usage.input.completeness\", seen_output=\"evidence.usage.output.completeness\", seen_cache_read=\"evidence.usage.cache_read.completeness\", seen_cache_write=\"evidence.usage.cache_write.completeness\" | ((result=~\"delivered|upstream_error\" and failure!=\"missing_terminal\") or seen_input=\"known\" or seen_output=\"known\" or seen_cache_read=\"known\" or seen_cache_write=\"known\") | json cache_read=\"evidence.usage.cache_read.tokens\", cache_read_quality=\"evidence.usage.cache_read.completeness\" | (cache_read_quality!=\"known\" or cache_read!~\"[0-9]+\")  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name [$__range]))) or (sum(count_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\", failure=\"evidence.transport.failure\", seen_input=\"evidence.usage.input.completeness\", seen_output=\"evidence.usage.output.completeness\", seen_cache_read=\"evidence.usage.cache_read.completeness\", seen_cache_write=\"evidence.usage.cache_write.completeness\" | ((result=~\"delivered|upstream_error\" and failure!=\"missing_terminal\") or seen_input=\"known\" or seen_output=\"known\" or seen_cache_read=\"known\" or seen_cache_write=\"known\")  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name [$__range])) * 0)) or (vector(0) / vector(0))",
           "legendFormat": "Cache read",
           "editorMode": "code",
           "queryType": "instant"
@@ -3808,7 +3997,7 @@
             "type": "loki",
             "uid": "loki"
           },
-          "expr": "((sum(count_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\" | result=~\"delivered|upstream_error\" | json cache_write=\"evidence.usage.cache_write.tokens\", cache_write_quality=\"evidence.usage.cache_write.completeness\" | (cache_write_quality!=\"known\" or cache_write!~\"[0-9]+\")  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name [$__range]))) or (sum(count_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\" | result=~\"delivered|upstream_error\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name [$__range])) * 0)) or (vector(0) / vector(0))",
+          "expr": "((sum(count_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\", failure=\"evidence.transport.failure\", seen_input=\"evidence.usage.input.completeness\", seen_output=\"evidence.usage.output.completeness\", seen_cache_read=\"evidence.usage.cache_read.completeness\", seen_cache_write=\"evidence.usage.cache_write.completeness\" | ((result=~\"delivered|upstream_error\" and failure!=\"missing_terminal\") or seen_input=\"known\" or seen_output=\"known\" or seen_cache_read=\"known\" or seen_cache_write=\"known\") | json cache_write=\"evidence.usage.cache_write.tokens\", cache_write_quality=\"evidence.usage.cache_write.completeness\" | (cache_write_quality!=\"known\" or cache_write!~\"[0-9]+\")  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name [$__range]))) or (sum(count_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\", failure=\"evidence.transport.failure\", seen_input=\"evidence.usage.input.completeness\", seen_output=\"evidence.usage.output.completeness\", seen_cache_read=\"evidence.usage.cache_read.completeness\", seen_cache_write=\"evidence.usage.cache_write.completeness\" | ((result=~\"delivered|upstream_error\" and failure!=\"missing_terminal\") or seen_input=\"known\" or seen_output=\"known\" or seen_cache_read=\"known\" or seen_cache_write=\"known\")  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name [$__range])) * 0)) or (vector(0) / vector(0))",
           "legendFormat": "Cache write",
           "editorMode": "code",
           "queryType": "instant"
@@ -3858,7 +4047,80 @@
           ],
           "decimals": 0
         },
-        "overrides": []
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "A"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Release authorized"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "B"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Framework handoff"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "C"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "First body frame"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "D"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "First model content"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "E"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Body completed"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "F"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Body dropped"
+              }
+            ]
+          }
+        ]
       },
       "options": {
         "textMode": "value_and_name",

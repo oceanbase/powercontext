@@ -160,23 +160,14 @@ def test_evidence_upgrade_accepts_upstream_history_and_preserves_data(tmp_path, 
     assert plan.state == "migration_required"
     assert plan.source_revision == "v1_4_1_004"
     assert plan.target_revision == current.head
-    assert plan.revisions == (
-        "v1_4_1_005",
-        "v1_4_1_006",
-        "v1_5_0_001",
-        EVIDENCE_REVISION,
-        PROJECTION_REVISION,
-        "v1_5_0_004",
-        "v1_5_0_005",
-        "v1_5_0_006",
-        "v1_6_0",
-    )
+    assert previous.revisions + plan.revisions == current.revisions
     assert plan.domain_steps == (
         "artifact_storage",
         "atomic_memory_evidence",
         "atomic_memory_evidence_projection",
         "plugin_artifacts",
         "source_collection",
+        "vector_backfill",
     )
     assert upgraded.evidence_path.read_bytes() == old_evidence_bytes
     result = upgraded.apply(plan_id=plan.plan_id, accepted=True, maintenance_confirmed=True)
@@ -191,18 +182,7 @@ def test_evidence_upgrade_accepts_upstream_history_and_preserves_data(tmp_path, 
     completed_evidence = json.loads(completed_evidence_bytes)
     assert completed_evidence["state"] == "complete"
     assert {revision: completed_evidence["release_checksums"][revision] for revision in expected} == expected
-    assert set(completed_evidence["release_checksums"]) == {
-        *expected,
-        "v1_4_1_005",
-        "v1_4_1_006",
-        "v1_5_0_001",
-        EVIDENCE_REVISION,
-        PROJECTION_REVISION,
-        "v1_5_0_004",
-        "v1_5_0_005",
-        "v1_5_0_006",
-        "v1_6_0",
-    }
+    assert set(completed_evidence["release_checksums"]) == set(current.revisions)
     ready = reopened.plan()
     assert ready.state == "ready"
     assert ready.revisions == ()
@@ -255,8 +235,14 @@ def test_evidence_projection_upgrade_preserves_registered_evidence_revision(tmp_
     before = old.evidence_path.read_bytes()
     upgraded = SQLiteMigrationRunner(database, current, configuration=config)
     plan = upgraded.plan()
-    assert plan.revisions == (PROJECTION_REVISION, "v1_5_0_004", "v1_5_0_005", "v1_5_0_006", "v1_6_0")
-    assert plan.domain_steps == ("atomic_memory_evidence_projection", "plugin_artifacts", "source_collection")
+    assert plan.revisions[0] == PROJECTION_REVISION
+    assert previous.revisions + plan.revisions == current.revisions
+    assert plan.domain_steps == (
+        "atomic_memory_evidence_projection",
+        "plugin_artifacts",
+        "source_collection",
+        "vector_backfill",
+    )
     assert old.evidence_path.read_bytes() == before
     assert upgraded.apply(plan_id=plan.plan_id, accepted=True, maintenance_confirmed=True).revision == current.head
     assert upgraded.verify().state == "ready"

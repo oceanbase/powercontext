@@ -19,6 +19,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, expect, test, vi } from "vitest";
 import { CreateSpaceDialog } from "../src/app/App";
 import { previewDesktopState } from "../src/app/preview-data";
+import { pasteInto } from "./paste";
 
 afterEach(cleanup);
 
@@ -35,7 +36,7 @@ test("rejects a duplicate space name in the active connection", async () => {
     />,
   );
 
-  await user.type(screen.getByLabelText("空间名称"), "  默认空间  ");
+  await pasteInto(user, screen.getByLabelText("空间名称"), "  默认空间  ");
   await user.click(screen.getByRole("button", { name: "创建空间" }));
 
   expect(screen.getByText("当前连接下已存在同名空间")).toBeTruthy();

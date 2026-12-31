@@ -34,6 +34,7 @@ from pydantic import (
 )
 
 from powercontext.builtin.artifacts.memory.prompts import MemoryExtractionProfile
+from powercontext.builtin.artifacts.prompt.models import SYSTEM_PROMPT_ID_PATTERN, SystemPromptEntry
 from powercontext.builtin.artifacts.search import RecallChannelWeights
 from powercontext.builtin.artifacts.skill import AgentSkillTarget, CodexSkillRoot
 from powercontext.builtin.artifacts.topic_memory import MAX_TOPIC_MEMORY_SEARCH_LIMIT
@@ -302,9 +303,30 @@ class RuntimeConfig(BaseModel):
     atomic_memory_preview_signing_key_id: str = Field(default="atomic-memory-v1", min_length=1, max_length=128)
     atomic_memory_preview_ttl_seconds: int = Field(default=300, ge=1, le=3600)
     generation_concurrency: int = Field(default=4, ge=1, le=64)
+    vector_backfill_batch_size: int | None = Field(default=None, ge=1, le=1000)
+    vector_backfill_concurrency: int | None = Field(default=None, ge=1, le=32)
+    vector_backfill_requests_per_second: float | None = Field(default=None, gt=0, allow_inf_nan=False)
+    vector_backfill_commit_max_vectors: int | None = Field(default=None, ge=1, le=1000)
+    vector_backfill_write_pause_ms: int | None = Field(default=None, ge=0, le=10000)
+
+    @field_validator(
+        "vector_backfill_batch_size",
+        "vector_backfill_concurrency",
+        "vector_backfill_requests_per_second",
+        "vector_backfill_commit_max_vectors",
+        "vector_backfill_write_pause_ms",
+        mode="before",
+    )
+    @classmethod
+    def reject_boolean_vector_backfill_controls(cls, value: Any) -> Any:
+        if isinstance(value, bool):
+            raise ValueError("vector backfill controls must be numbers, not booleans")  # noqa: TRY003, TRY004
+        return value
+
     dream_budget: DreamBudget = Field(default_factory=DreamBudget)
     topic_memory_schedule_seconds: float | None = Field(default=None, gt=0)
     topic_memory_source_window_limit: int = Field(default=10, ge=1)
+    topic_memory_generation_concurrency: int = Field(default=1, ge=1, le=64)
     topic_memory_history_max_candidates: int = Field(default=20, ge=1, le=MAX_TOPIC_MEMORY_SEARCH_LIMIT)
     topic_memory_history_rrf_threshold: int = Field(default=70, ge=0, le=100)
     topic_memory_history_min_candidates: int = Field(default=5, ge=1, le=MAX_TOPIC_MEMORY_SEARCH_LIMIT)
@@ -313,6 +335,12 @@ class RuntimeConfig(BaseModel):
     artifact_processing_role: Literal["all", "api", "background"] = "all"
     artifact_processing_supervisor_mode: Literal["global", "dedicated"] = "global"
     artifact_processing_families: tuple[str, ...] | None = None
+    worker_reuse: bool = False
+    artifact_processing_queue: Literal["memory", "database", "redis"] = "memory"
+    artifact_processing_queue_redis_url: SecretStr | None = Field(default=None, repr=False)
+    artifact_processing_queue_limit: int = Field(default=100, ge=1)
+    artifact_processing_scan_interval_seconds: float = Field(default=1, gt=0)
+    artifact_processing_pop_interval_seconds: float = Field(default=1, gt=0)
     memory_max_workers: int = Field(default=1, ge=1)
     topic_memory_max_workers: int = Field(default=10, ge=1)
     experience_max_workers: int = Field(default=1, ge=1)
@@ -345,6 +373,8 @@ class RuntimeConfig(BaseModel):
             len(set(families)) != len(families) or any(not family or family != family.strip() for family in families)
         ):
             raise ValueError("artifact_processing_families must contain unique, nonempty Family names")  # noqa: TRY003
+        if self.artifact_processing_queue == "redis" and self.artifact_processing_queue_redis_url is None:
+            raise ValueError("artifact_processing_queue=redis requires artifact_processing_queue_redis_url")  # noqa: TRY003
         return self
 
 
@@ -481,7 +511,6 @@ class InferenceConfig(BaseModel):
     embedding_batch_size: int = Field(default=10, ge=1)
     embedding_input_tokens_per_text_limit: _OptionalPositiveCount = None
     embedding_input_tokens_per_batch_limit: _OptionalPositiveCount = None
-    embedding_batch_items_limit: _OptionalPositiveCount = None
     embedding_estimator: str = "character:weighted"
     rerank_model: str | None = None
     rerank_base_url: AnyHttpUrl | None = None
@@ -507,6 +536,16 @@ class InferenceConfig(BaseModel):
         if operation in {"atomic_memory.extract", "atomic_memory.reconcile"}:
             return self.atomic_memory_input_encoding
         return "off"
+
+    @model_validator(mode="before")
+    @classmethod
+    def _reject_retired_embedding_batch_items_limit(cls, data: object) -> object:
+        if isinstance(data, Mapping) and "embedding_batch_items_limit" in data:
+            raise ValueError(  # noqa: TRY003
+                "embedding_batch_items_limit was removed; set embedding_batch_size "
+                "(POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_BATCH_SIZE) instead"
+            )
+        return data
 
     @model_validator(mode="after")
     def _validate_generation_budgets(self) -> Self:
@@ -686,7 +725,6 @@ class InferenceConfig(BaseModel):
         return EmbeddingBudget(
             max_input_tokens_per_text=self.embedding_input_tokens_per_text_limit,
             max_input_tokens_per_batch=self.embedding_input_tokens_per_batch_limit,
-            max_batch_items=self.embedding_batch_items_limit,
             estimator=estimator.profile,
         )
 
@@ -943,6 +981,9 @@ class BuiltinConfig(BaseModel):
     handoff_report: HandoffReportConfig = Field(default_factory=HandoffReportConfig)
     inference: InferenceConfig = Field(default_factory=InferenceConfig)
     external_skills: ExternalSkillsConfig = Field(default_factory=ExternalSkillsConfig)
+    system_prompts: dict[Annotated[str, Field(pattern=SYSTEM_PROMPT_ID_PATTERN)], SystemPromptEntry] = Field(
+        default_factory=dict
+    )
 
     @model_validator(mode="before")
     @classmethod

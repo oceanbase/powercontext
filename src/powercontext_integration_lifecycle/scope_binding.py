@@ -23,16 +23,21 @@ from dataclasses import dataclass, field
 from hashlib import sha256
 from http.client import HTTPException
 from pathlib import Path
-from time import monotonic
+from time import monotonic, sleep
 from typing import Any, Protocol
 from urllib.error import HTTPError
 from urllib.request import Request
 
-from .git_worktree import workspace_paths
+from .git_worktree import (
+    SHARED_WORKSPACE_INTEGRATION,
+    workspace_identity,
+    workspace_locations,
+)
 from .host_profile import HostProfile
 from .scope_binding_errors import (
     ScopeBindingError,
     ScopeBindingRejectedError,
+    ScopeBindingResponseError,
     ScopeBindingStatusError,
     ScopeBindingUnavailableError,
 )
@@ -54,6 +59,14 @@ class ScopeBindingSettings:
     request_timeout_seconds: float
 
 
+class _IncompleteErrorResponse(ScopeBindingUnavailableError):
+    """The body failed in transit. Keep the HTTP status for retry decisions only."""
+
+    def __init__(self, response_status: int) -> None:
+        super().__init__()
+        self.response_status = response_status
+
+
 class _Response(Protocol):
     def read(self, amount: int = -1, /) -> bytes: ...
 
@@ -66,25 +79,42 @@ def resolve_scope_id(
     settings: ScopeBindingSettings,
     deadline: float,
     persist_session: bool = False,
+    retry_transient: bool = False,
 ) -> str:
     """Resolve explicit, session, workspace, then server-default binding.
 
     With ``persist_session``, the resolved Scope is then bound to the session, unless the settings name a Scope.
+    With ``retry_transient``, retry the lookup once on a transport failure or HTTP 502, 503 or 504.
     """
 
-    response = _request_json(
-        "/v1/scope-bindings/resolve",
-        {
-            "explicit_scope_id": settings.scope_id,
-            "binding_keys": binding_keys(host, cwd, session_id=session_id, deadline=deadline),
-        },
-        host=host,
-        settings=settings,
-        deadline=deadline,
-    )
+    payload = {
+        "explicit_scope_id": settings.scope_id,
+        "binding_keys": binding_keys(host, cwd, session_id=session_id, deadline=deadline),
+    }
+
+    def lookup() -> Mapping[str, object]:
+        return _request_json("/v1/scope-bindings/resolve", payload, host=host, settings=settings, deadline=deadline)
+
+    try:
+        response = lookup()
+    except (ScopeBindingUnavailableError, ScopeBindingStatusError) as error:
+        # Only repeat the read, with the original keys and deadline. Never replay the Session binding below.
+        status = error.response_status if isinstance(error, _IncompleteErrorResponse) else error.status
+        if not retry_transient or status not in {None, 502, 503, 504}:
+            raise
+        backoff = 0.3
+        min_retry_budget = 0.5
+        if deadline - monotonic() <= backoff + min_retry_budget:
+            raise
+        sleep(backoff)
+        # Scheduling delays can consume the time reserved for the lookup.
+        if deadline - monotonic() <= min_retry_budget:
+            raise
+        response = lookup()
+
     scope_id = response.get("scope_id")
     if not isinstance(scope_id, str) or not scope_id.strip() or scope_id != scope_id.strip():
-        raise ScopeBindingError
+        raise ScopeBindingResponseError
     if persist_session and session_id is not None and settings.scope_id is None:
         _request_json(
             "/v1/scope-bindings",
@@ -130,19 +160,91 @@ def clear_scope_binding(
     settings: ScopeBindingSettings,
     deadline: float,
 ) -> bool:
-    """Remove the durable workspace binding from the Scope service."""
+    """Remove the shared workspace binding and, when enabled, this host's legacy workspace binding."""
 
+    shared_root, host_path = workspace_locations(cwd, git_root=True, timeout=_git_timeout(deadline))[0]
+    keys: list[dict[str, str]] = []
+    shared_key = shared_workspace_key(shared_root)
+    if shared_key is not None:
+        keys.append(shared_key)
+    if host.legacy_workspace_binding and host_path is not None:
+        keys.append(_workspace_key(host, host_path))
+    cleared_any = False
+    for key in keys:
+        response = _request_json(
+            "/v1/scope-bindings/clear",
+            {"key": key},
+            host=host,
+            settings=settings,
+            deadline=deadline,
+        )
+        cleared = response.get("cleared")
+        if not isinstance(cleared, bool):
+            raise ScopeBindingError
+        cleared_any = cleared_any or cleared
+    return cleared_any
+
+
+_DIAGNOSE_KEY_PROBE_BUDGET_SECONDS = 1.5
+
+
+def diagnose_scope_binding(
+    host: HostProfile,
+    cwd: str,
+    *,
+    session_id: str | None,
+    settings: ScopeBindingSettings,
+    deadline: float,
+) -> dict[str, Any]:
+    """Resolve the active Scope first, then optionally probe which candidate key matched under a separate budget."""
+
+    if settings.scope_id is not None:
+        scope_id = resolve_scope_id(host, cwd, session_id=session_id, settings=settings, deadline=deadline)
+        return {
+            "scope_id": scope_id,
+            "source": "explicit",
+            "matched_key": "explicit",
+        }
+    candidates = binding_keys(host, cwd, session_id=session_id, deadline=deadline)
     response = _request_json(
-        "/v1/scope-bindings/clear",
-        {"key": workspace_binding_key(host, cwd, deadline=deadline)},
+        "/v1/scope-bindings/resolve",
+        {"explicit_scope_id": None, "binding_keys": candidates},
         host=host,
         settings=settings,
         deadline=deadline,
     )
-    cleared = response.get("cleared")
-    if not isinstance(cleared, bool):
+    scope_id = response.get("scope_id")
+    if not isinstance(scope_id, str) or not scope_id.strip() or scope_id != scope_id.strip():
         raise ScopeBindingError
-    return cleared
+
+    probe_deadline = monotonic() + min(settings.request_timeout_seconds, _DIAGNOSE_KEY_PROBE_BUDGET_SECONDS)
+    for key in candidates:
+        try:
+            probe = _request_json(
+                "/v1/scope-bindings/resolve",
+                {"explicit_scope_id": None, "binding_keys": [key], "allow_default": False},
+                host=host,
+                settings=settings,
+                deadline=probe_deadline,
+            )
+        except ScopeBindingStatusError as error:
+            if error.status == 404 and error.code == "scope_not_found":
+                continue
+            return {"scope_id": scope_id, "source": "unknown"}
+        except ScopeBindingError:
+            return {"scope_id": scope_id, "source": "unknown"}
+        probed_scope = probe.get("scope_id")
+        if isinstance(probed_scope, str) and probed_scope.strip() and probed_scope == probed_scope.strip():
+            return {
+                "scope_id": scope_id,
+                "source": "binding",
+                "matched_key": f"{key['integration']}:{key['kind']}:{key['external_id']}",
+            }
+    return {
+        "scope_id": scope_id,
+        "source": "default",
+        "matched_key": "default",
+    }
 
 
 def binding_keys(
@@ -154,15 +256,19 @@ def binding_keys(
 ) -> list[dict[str, str]]:
     """Return the keys that resolution tries in order.
 
-    They are the session's, the workspace's, and, in a linked worktree, its main checkout's.
+    At each checkout level (the current checkout first, then a linked worktree's main checkout), the shared workspace
+    key precedes this host's legacy workspace key.
     """
 
     keys: list[dict[str, str]] = []
     if session_id is not None:
         keys.append(session_binding_key(host, session_id))
-    keys.extend(
-        _workspace_key(host, path) for path in workspace_paths(cwd, git_root=True, timeout=_git_timeout(deadline))
-    )
+    for shared_root, host_path in workspace_locations(cwd, git_root=True, timeout=_git_timeout(deadline)):
+        shared_key = shared_workspace_key(shared_root)
+        if shared_key is not None:
+            keys.append(shared_key)
+        if host.legacy_workspace_binding and host_path is not None:
+            keys.append(_workspace_key(host, host_path))
     return keys
 
 
@@ -174,13 +280,25 @@ def session_binding_key(host: HostProfile, session_id: str) -> dict[str, str]:
 
 
 def workspace_binding_key(host: HostProfile, cwd: str, *, deadline: float | None = None) -> dict[str, str]:
-    """Return the key of the workspace's own Git top level, the only key that binding and clearing write."""
+    """Return the shared key of the workspace's own Git top level, the key that binding writes."""
 
-    return _workspace_key(host, workspace_paths(cwd, git_root=True, timeout=_git_timeout(deadline))[0])
+    del host
+    shared_root, _host_path = workspace_locations(cwd, git_root=True, timeout=_git_timeout(deadline))[0]
+    key = shared_workspace_key(shared_root)
+    if key is None:
+        raise ScopeBindingError
+    return key
+
+
+def shared_workspace_key(path: str) -> dict[str, str] | None:
+    identity = workspace_identity(path)
+    if identity is None:
+        return None
+    return {"integration": SHARED_WORKSPACE_INTEGRATION, "kind": "workspace", "external_id": identity}
 
 
 def _workspace_key(host: HostProfile, path: str) -> dict[str, str]:
-    external_id = sha256(os.fsencode(Path(path).resolve(strict=False))).hexdigest()
+    external_id = sha256(os.fsencode(Path(path).expanduser().resolve())).hexdigest()
     return {"integration": host.integration, "kind": "workspace", "external_id": external_id}
 
 
@@ -214,7 +332,12 @@ def _request_json(
             raise ScopeBindingRejectedError from error
         if error.code == 503:
             raise ScopeBindingUnavailableError(503) from error
-        raise ScopeBindingStatusError(error.code, path, read_error_code(error, deadline=request_deadline)) from error
+        try:
+            code = read_error_code(error, deadline=request_deadline)
+        except ScopeBindingUnavailableError as failure:
+            # A truncated error body must not turn a known 4xx into a retryable connection failure.
+            raise _IncompleteErrorResponse(error.code) from failure
+        raise ScopeBindingStatusError(error.code, path, code) from error
     except (OSError, TimeoutError, HTTPException) as error:
         # http.client reports a truncated or malformed response as HTTPException, not OSError.
         raise ScopeBindingUnavailableError from error
@@ -222,9 +345,9 @@ def _request_json(
         value: Any = json.loads(raw)
     except (ValueError, RecursionError) as error:
         # Besides JSONDecodeError, json raises ValueError for an over-long integer and RecursionError for deep nesting.
-        raise ScopeBindingError from error
+        raise ScopeBindingResponseError from error
     if not isinstance(value, dict):
-        raise ScopeBindingError
+        raise ScopeBindingResponseError
     return value
 
 
@@ -248,7 +371,7 @@ def read_error_code(error: HTTPError, *, deadline: float) -> str | None:
 def _remaining_time(deadline: float) -> float:
     remaining = deadline - monotonic()
     if remaining <= 0:
-        raise ScopeBindingUnavailableError
+        raise ScopeBindingUnavailableError from TimeoutError
     return remaining
 
 
@@ -273,7 +396,7 @@ def _read_bounded(response: _Response, *, deadline: float) -> bytes:
             return complete_body(response, b"".join(chunks))
         size += len(chunk)
         if size > _MAX_RESPONSE_BYTES:
-            raise ScopeBindingError
+            raise ScopeBindingResponseError
         chunks.append(chunk)
 
 

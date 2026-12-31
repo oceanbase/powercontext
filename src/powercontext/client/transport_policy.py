@@ -20,13 +20,13 @@ import json
 import os
 from pathlib import Path
 from typing import Any, ClassVar
-from urllib.parse import urlsplit
 
-from pydantic import HttpUrl, ModelWrapValidatorHandler, PrivateAttr, TypeAdapter, ValidationError, model_validator
+from pydantic import ModelWrapValidatorHandler, PrivateAttr, model_validator
 from pydantic_settings import BaseSettings, InitSettingsSource, PydanticBaseSettingsSource
 from typing_extensions import override
 
-_HTTP_URL = TypeAdapter(HttpUrl)
+from powercontext.transport import normalize_client_url
+
 _DEFAULT_SERVER_URL = "http://127.0.0.1:8000"
 
 
@@ -35,21 +35,6 @@ def client_config_file() -> Path:
 
     override = os.environ.get("POWERCONTEXT_CLIENT_CONFIG_FILE")
     return Path(override).expanduser() if override else Path.home() / ".config" / "powercontext" / "clients.json"
-
-
-def normalize_client_url(value: str) -> str:
-    """Validate an HTTP(S) endpoint without deciding whether plaintext is allowed."""
-
-    try:
-        normalized = str(_HTTP_URL.validate_python(value)).rstrip("/")
-    except ValidationError as error:
-        raise ValueError("PowerContext Server URL must be a valid HTTP or HTTPS URL") from error  # noqa: TRY003
-    parsed = urlsplit(normalized)
-    if parsed.username is not None or parsed.password is not None:
-        raise ValueError("PowerContext Server URL must not contain credentials")  # noqa: TRY003
-    if parsed.query or parsed.fragment:
-        raise ValueError("PowerContext Server URL must not contain a query or fragment")  # noqa: TRY003
-    return normalized
 
 
 def _endpoint(value: str) -> str:
@@ -101,9 +86,22 @@ def load_client_settings(host: str) -> dict[str, Any]:
 
 def _host_target_settings(host: str, saved: dict[str, Any]) -> dict[str, Any]:
     """Keep saved target identity separate from connection and credential settings."""
-    if host == "dsh" and "profile" in saved:
-        return {"profile": saved["profile"], "dsh_command": saved.get("dsh_command")}
-    result = {}
+    result: dict[str, Any] = {}
+    if host == "dsh":
+        # The top-level record belongs to the default DSH home; ``homes`` holds one record per other home.
+        homes = saved.get("homes", {})
+        if not isinstance(homes, dict) or not all(
+            isinstance(record, dict) and isinstance(record.get("profile"), str) for record in homes.values()
+        ):
+            raise ValueError("Saved DSH homes must map each home to an object with a profile")  # noqa: TRY003
+        if "profile" in saved:
+            result.update(profile=saved["profile"], dsh_command=saved.get("dsh_command"))
+        if homes:
+            result["homes"] = {
+                key: {"profile": record["profile"], "dsh_command": record.get("dsh_command")}
+                for key, record in homes.items()
+            }
+        return result
     if host == "minimax":
         for name in ("minimax_data_dir", "minimax_command"):
             value = saved.get(name)

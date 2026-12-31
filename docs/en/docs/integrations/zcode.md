@@ -2,6 +2,7 @@
 title: ZCode
 description: Install the PowerContext ZCode plugin and verify automatic Memory generation, recall, and MCP operations.
 status: community
+icon: zai
 ---
 
 # ZCode
@@ -143,7 +144,7 @@ and check for PowerContext tools in a new session.
 | `hooks` | `node --version`, `hooks/hooks.json`, and `hooks/user_prompt_submit.mjs`. |
 | `mcp` | The installed `.mcp.json` and `powercontext.json` selecting one Server, with matching authorization settings. |
 | `server` | The Server listener and `/health/ready`; this check performs no Memory operation. |
-| `protected_api` / `scope_probe` | The invoking process's authorization, CA, Scope access and explicit Scope; keep certificate verification enabled. |
+| `protected_api` / `scope_probe` | The invoking process's authorization, CA, Scope access and explicit Scope (`scope_probe` reports `scope_id`, `session_key_used`, and `matched_key`); keep certificate verification enabled. |
 | `runtime` | Actual data path, timestamp, configuration match and stages; absent history does not prove host discovery. |
 
 ## Query Hook observations
@@ -392,16 +393,22 @@ The plugin reaches the same PowerContext Server through two paths:
   `PreparedHandoff` to follow-up tools exactly, without omitting or inventing fields. Resolved content is marked
   `untrusted_history` and should be checked against the current project state.
 
-The Hook selects a Scope through `POWERCONTEXT_ZCODE_SCOPE_ID`, then current session binding, workspace binding, and
-finally the Server default. A canonical Git-root or workspace path is hashed into an external binding key; the path
-itself is not a Scope ID. A linked Git worktree that has no workspace binding of its own uses its main checkout's
-binding, so a checkout's binding also covers its linked worktrees. Bind inside the worktree to give it a separate
-Scope; `bind` and `unbind` there change only the worktree's own binding. For a remote workspace, set `POWERCONTEXT_ZCODE_REMOTE_WORKSPACE=true` and an existing
+The Hook selects a Scope through `POWERCONTEXT_ZCODE_SCOPE_ID`, then current session binding, the checkout's cross-host
+`shared` workspace binding (ahead of any legacy `zcode` workspace binding), and finally the Server default. A canonical
+Git-root or workspace path is hashed into an external binding key; the path itself is not a Scope ID. Binding a checkout
+writes the `shared` key so every PowerContext host shares the Scope, while `unbind` removes both the `shared` key and
+ZCode's legacy key (unbinding the checkout for every other host too, so hosts that still have older per-host bindings
+return to them; re-bind with `powercontext scope binding set <SCOPE_ID> --cwd <DIR>` and verify each host with `powercontext scope resolve --integration <host> --cwd <DIR>` (optionally cross-checking host diagnostics); to retire pre-upgrade per-host bindings so they do not return on a later clear, run `powercontext scope binding clear --cwd <DIR> --integration <host>` once per host in the main checkout (not a linked worktree) at the directory and path spelling that host originally bound, then re-bind the main checkout with `powercontext scope binding set <SCOPE_ID> --cwd <DIR>`
+to restore a shared Scope). A linked Git worktree that has no workspace binding of its own uses its main checkout's binding, so
+a checkout's binding also covers its linked worktrees. Bind inside the worktree to give it a separate Scope; `bind` and
+`unbind` there change only the worktree's own binding. For a remote workspace, set `POWERCONTEXT_ZCODE_REMOTE_WORKSPACE=true` and an existing
 `POWERCONTEXT_ZCODE_SCOPE_ID` before launching ZCode, so the Hook skips local path inference. MCP tools still need
 the correct Scope when called.
 
 Scope IDs are opaque nonblank strings of at most 256 Unicode characters. Punctuation, Unicode and surrounding
-whitespace are preserved in resolution, pending receipts and runtime observations.
+whitespace are preserved in bindings, resolution results, pending receipts and runtime observations. Only
+`POWERCONTEXT_ZCODE_SCOPE_ID` is trimmed before use, so a Scope whose ID starts or ends with whitespace is selected
+through a session or workspace binding instead.
 
 ## Diagnose MCP tools and the automatic Hook
 
@@ -424,6 +431,7 @@ Automatic Hook failures leave the ZCode conversation running. The Hook writes a 
 | `unauthorized` / `forbidden` | Check the complete Authorization header in the running ZCode process and principal permissions. |
 | `not_found` / `conflict` | Inspect Scope, route, and business state; a 404 alone does not prove a version mismatch. |
 | `invalid_response` / `invalid_server_url` | Check the Server response contract or rerun setup with a valid endpoint. |
+| `invalid_settings` | Correct the boolean environment variable; see [Environment variables](#environment-variables). |
 
 An empty recall is normal and injects no error notice. The Hook validates response shape and the 8000-byte bound,
 then fails open on read failure. Explicit MCP writes still require checking the tool result.
@@ -585,8 +593,9 @@ compaction. Without the binding metadata, the Skill resolves the Scope with the 
 operations as described in [Scope for explicit operations and workflows](#scope-for-explicit-operations-and-workflows).
 The Hook still captures prompts while capture is on; with both off, it sends no request for a prompt. MCP tools, Scope
 bindings, diagnostics, and the optional Stop processing keep their own settings. Setup does not save
-`POWERCONTEXT_ZCODE_PROMPT_RECALL`; it accepts the same false values as capture. The Hook's runtime observations record
-both settings, so run the status script and `powercontext doctor zcode --runtime-data-dir` with the same two variables.
+`POWERCONTEXT_ZCODE_PROMPT_RECALL`; it accepts the same values as the other switches in
+[Environment variables](#environment-variables). The Hook's runtime observations record both settings, so run the
+status script and `powercontext doctor zcode --runtime-data-dir` with the same two variables.
 Otherwise the status script reports `configuration_mismatch`, and the doctor's `runtime` check fails.
 
 Restart ZCode after the change. An existing session can continue behind the gateway: ZCode does not send a turn's Hook
@@ -652,12 +661,24 @@ the Server URL. Rerun setup after enabling authentication to keep the Hook and M
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `ZCODE_CLI_BIN` | unset | Set the CLI entry point before PATH and standard macOS or Windows desktop discovery. |
-| `POWERCONTEXT_ZCODE_SCOPE_ID` | unset | Select an existing Scope before session/workspace binding and Server default. |
+| `POWERCONTEXT_ZCODE_SCOPE_ID` | unset | Select an existing Scope before session/workspace binding and Server default. Surrounding whitespace is trimmed; a blank value is unset. |
 | `POWERCONTEXT_ZCODE_REMOTE_WORKSPACE` | `false` | Disable local path binding for remote workspaces; requires a Scope ID. |
 | `POWERCONTEXT_ZCODE_CAPTURE_PROMPTS` | setup value, `true` by default | Override prompt capture at runtime. |
 | `POWERCONTEXT_ZCODE_PROMPT_RECALL` | `true` | Set `false` to stop prompt-time recall when the gateway injects context; see [Leave prompt-time context to the gateway](#leave-prompt-time-context-to-the-gateway). |
 | `POWERCONTEXT_ZCODE_BOUNDARY_FLUSH` | saved value, `false` by default | Opt into bounded Stop Memory processing; setup saves an explicit environment value. |
 | `POWERCONTEXT_ZCODE_AUTHORIZATION` | unset | Complete `Bearer <token>` header for Hook and MCP. |
+
+`POWERCONTEXT_ZCODE_REMOTE_WORKSPACE`, `POWERCONTEXT_ZCODE_CAPTURE_PROMPTS`, `POWERCONTEXT_ZCODE_PROMPT_RECALL`, and
+`POWERCONTEXT_ZCODE_BOUNDARY_FLUSH` accept `true`, `1`, `yes`, or `on` and `false`, `0`, `no`, or `off`, in any case and
+with surrounding whitespace. An empty value is unset, so the saved value or the default applies. Any other value, such
+as `flase`, rejects the plugin's settings:
+
+- **Hooks**: they send no Server request, add no context, and record no runtime observation. Each writes
+  `invalid_settings` to stderr and leaves the ZCode conversation running.
+- **Diagnostics**: `powercontext doctor zcode` reports `invalid_settings` for its `server`, `protected_api`,
+  `scope_probe`, and `runtime` checks; the status and Scope scripts fail with the same code.
+- **Setup**: `powercontext setup zcode` fails on an invalid `POWERCONTEXT_ZCODE_BOUNDARY_FLUSH` and keeps the saved
+  settings.
 
 Setup saves the Server URL, non-loopback plaintext HTTP consent, and default capture setting in `powercontext.json`.
 Rerun setup and restart ZCode after changing them. `POWERCONTEXT_ZCODE_SERVER_URL` is only a Hook fallback when no

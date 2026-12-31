@@ -16,7 +16,7 @@ telemetry 系统。
 | 字段 | 含义 | 取值 |
 |---|---|---|
 | `processing_stage` | 失败所属的处理阶段 | `generation`、`embedding`、`output_parsing`、`business_validation`、`persistence`、`usage_accounting`（模型用量上报和记录） |
-| `failure_reason` | 有证据支持时才给出的有界原因 | `context_overflow`、`output_truncated`、`rate_limit`、`timeout`、`schema_invalid`、`provider_unavailable`、`configuration`、`invalid_output`、`storage_failure`、`usage_limit` |
+| `failure_reason` | 有证据支持时才给出的有界原因 | `context_overflow`、`output_truncated`、`rate_limit`、`timeout`、`schema_invalid`、`json_invalid`、`provider_unavailable`、`configuration`、`invalid_output`、`storage_failure`、`usage_limit` |
 | `input_item_count` | 失败调用涉及的输入条目数 | 非负整数 |
 | `estimated_input_tokens` | 估算的输入 token 数；window token 上限触发时为已计费或已预留的 token 数 | 非负整数 |
 | `token_estimator_id` | 产生估算值的估算器标识 | 有界字符串 |
@@ -24,6 +24,8 @@ telemetry 系统。
 | `provider_request_id` | provider 返回的请求标识 | 有界字符串 |
 | `finish_reason` | provider 返回的结束原因 | 有界字符串 |
 | `failure_location` | 稳定的内部位置或操作标识 | 有界字符串 |
+| `validation_rule` | 首个被拒绝的 schema 规则或业务规则码 | 有界标识符 |
+| `invalid_fields` | 逗号分隔的已声明顶层输出字段，未知位置记为 `<unknown>` | 有界字符串 |
 | `cause_exception_type` | 映射前的原始 provider/库异常类型 | 有界字符串 |
 
 `processing_stage` 与既有的 `stage` 字段不同：`stage` 表示发出失败的位置或领域位置，包括
@@ -126,9 +128,12 @@ Provider 的 `InferenceTimeoutError` 保留操作对应的 stage 和 `timeout` �
 ## 提供方响应证据
 
 结构化生成在 Agent 输出解析结束时使用最后一次响应的元数据。提供方明确报告长度限制时归为
-`generation / output_truncated`，否则保留原有分类。发起下一次提供方请求时清除前一次响应的证据。
-配置的重试与续写规则保持不变，业务校验、用量限制和提供方异常仍采用各自的分类。
-流在缺少结束信号时仍然失败，省略无法确定的原因。
+`generation / output_truncated`，否则保留原有分类。JSON 本身不合法时归为
+`output_parsing / json_invalid`；JSON 可解析但不匹配 schema 时归为
+`output_parsing / schema_invalid`，并附带受长度限制的 `validation_rule` 与 `invalid_fields`；
+输出校验中的模型级业务规则拒绝归为 `business_validation / invalid_output`，并记录规则码。
+发起下一次提供方请求时清除前一次响应的证据。配置的重试与续写规则保持不变，业务校验、用量限制
+和提供方异常仍采用各自的分类。流在缺少结束信号时仍然失败，省略无法确定的原因。
 
 诊断只保留受支持的结束原因和有界、符合标识符格式的提供方响应 ID。上下文溢出需要提供方专用异常、
 受支持的上下文限制错误码，或明确指向输入上下文的提供方消息。输出 token 配置被拒绝时不会推断输入溢出。
@@ -162,6 +167,16 @@ Dream attempt 日志使用相同的限额，并按 Family、操作、错误码�
 每个进程对相同 Family、操作、错误码及原因，在任意一秒内最多发出 16 条日志。限流不影响丢弃和写入失败的计数。
 日志不包含用量载荷、SQL 或异常原文。独立的召回 token 测量和各 Family 自有的模型预算计数不在此范围。
 Prompt 示例生成目前没有接入共享记录器。
+
+## 召回 token 记账
+
+某次上下文准备无法计入统计时，已返回的上下文不受影响。无法读取或估算证据时，Runtime 记录
+`statistics.recall_tokens.estimation_failed`，其他失败记录 `statistics.recall_tokens.failed`，
+`unit` 均为 `statistics`。
+
+`input_item_count` 是这次失败使召回统计少计的上下文准备次数。把两个事件的计数相加，就是该进程丢失的数量；
+进程结束时尚未处理完的任务不会上报。提交结果不确定时不重复写入，计数包含整个批次，但数据库可能已经写入。
+flush 或关闭时的等待超时本身不丢弃任务，因此没有计数。
 
 ## 落地顺序
 

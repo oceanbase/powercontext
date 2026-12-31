@@ -44,7 +44,6 @@ BudgetDimension = Literal[
     "deadline",
     "embedding_item_tokens",
     "embedding_batch_tokens",
-    "embedding_batch_items",
     "input_bytes",
 ]
 
@@ -379,7 +378,6 @@ class EmbeddingBudget(BaseModel):
 
     max_input_tokens_per_text: int | None = Field(default=None, ge=1)
     max_input_tokens_per_batch: int | None = Field(default=None, ge=1)
-    max_batch_items: int | None = Field(default=None, ge=1)
     estimator: TokenEstimatorProfile = Field(
         default_factory=lambda: TokenEstimatorProfile(estimator_id="character:weighted", version="1")
     )
@@ -388,11 +386,7 @@ class EmbeddingBudget(BaseModel):
     def has_limits(self) -> bool:
         """Report whether this deployment declared any limit to admit against."""
 
-        return (
-            self.max_input_tokens_per_text is not None
-            or self.max_input_tokens_per_batch is not None
-            or self.max_batch_items is not None
-        )
+        return self.max_input_tokens_per_text is not None or self.max_input_tokens_per_batch is not None
 
 
 def _embedding_decision(
@@ -411,7 +405,7 @@ def _embedding_decision(
         dimension=dimension,
         estimated_value=estimated_value,
         limit_value=limit_value,
-        unit="items" if dimension == "embedding_batch_items" else "tokens",
+        unit="tokens",
         estimator_id=budget.estimator.estimator_id,
         estimator_version=budget.estimator.version,
         phase=phase,
@@ -434,16 +428,6 @@ def admit_embedding_request(
     estimator = resolve_token_estimator(budget.estimator)
     counted = tuple(estimator.estimate(text) for text in texts)
 
-    if budget.max_batch_items is not None and len(texts) > budget.max_batch_items:
-        return _embedding_decision(
-            allowed=False,
-            dimension="embedding_batch_items",
-            estimated_value=len(texts),
-            limit_value=budget.max_batch_items,
-            budget=budget,
-            operation=operation,
-            phase=phase,
-        )
     if budget.max_input_tokens_per_text is not None:
         largest = max(counted, default=0)
         if largest > budget.max_input_tokens_per_text:
@@ -478,7 +462,7 @@ def admit_embedding_request(
         estimated = max(counted, default=0)
         limit = budget.max_input_tokens_per_text
     else:
-        dimension, estimated, limit = "embedding_batch_items", len(texts), budget.max_batch_items or 0
+        dimension, estimated, limit = "embedding_batch_tokens", total, 0
     return _embedding_decision(
         allowed=True,
         dimension=dimension,
@@ -490,11 +474,35 @@ def admit_embedding_request(
     )
 
 
-def validate_embedding_batches(budget: EmbeddingBudget, texts: tuple[str, ...], batch_size: int) -> None:
-    """Reject every locally predictable batch violation before the first send."""
+def plan_embedding_batches(
+    budget: EmbeddingBudget | None, texts: tuple[str, ...], batch_size: int
+) -> tuple[tuple[str, ...], ...]:
+    """Validate texts against ``budget`` and slice them into contiguous batches."""
 
-    for start in range(0, len(texts), batch_size):
-        raise_if_rejected(admit_embedding_request(budget, texts[start : start + batch_size], operation="embed"))
+    if not texts:
+        return ()
+    if batch_size < 1:
+        raise ValueError("batch_size must be at least 1")  # noqa: TRY003
+    if budget is None or not budget.has_limits:
+        return tuple(texts[start : start + batch_size] for start in range(0, len(texts), batch_size))
+    estimator = resolve_token_estimator(budget.estimator)
+    counted = tuple(estimator.estimate(text) for text in texts)
+    per_text, per_batch = budget.max_input_tokens_per_text, budget.max_input_tokens_per_batch
+    for text, tokens in zip(texts, counted, strict=True):
+        if (per_text is not None and tokens > per_text) or (per_batch is not None and tokens > per_batch):
+            raise_if_rejected(admit_embedding_request(budget, (text,), operation="embed"))
+    batches: list[tuple[str, ...]] = []
+    current: list[str] = []
+    current_tokens = 0
+    for text, tokens in zip(texts, counted, strict=True):
+        if current and (len(current) >= batch_size or (per_batch is not None and current_tokens + tokens > per_batch)):
+            batches.append(tuple(current))
+            current, current_tokens = [], 0
+        current.append(text)
+        current_tokens += tokens
+    if current:
+        batches.append(tuple(current))
+    return tuple(batches)
 
 
 def raise_if_rejected(decision: AdmissionDecision) -> AdmissionDecision:
@@ -519,7 +527,7 @@ __all__ = [
     "RequestEstimate",
     "admit_embedding_request",
     "admit_request",
+    "plan_embedding_batches",
     "raise_if_rejected",
     "resolve_request_budget",
-    "validate_embedding_batches",
 ]

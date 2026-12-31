@@ -24,7 +24,7 @@ notebooks-test: ## Execute provider-free tutorials in fresh kernels; use ARGS fo
 .PHONY: check check-quality
 check: upgrade-policy-check check-quality ## Run all repository quality checks.
 
-check-quality: schema-check version-check workflow-actions-check ci-runners-check integration-manifest-check integration-guidance-check integration-lifecycle-check ## Run schema, version, workflow, runner, and integration checks.
+check-quality: schema-check version-check workflow-actions-check ci-runners-check ci-paths-check integration-manifest-check integration-guidance-check integration-lifecycle-check ## Run schema, version, workflow, runner, CI path ownership, and integration checks.
 
 .PHONY: integration-guidance integration-guidance-check
 integration-guidance: ## Copy shared Skills into native packages.
@@ -40,9 +40,12 @@ integration-lifecycle: ## Write the lifecycle helper copies that plugins and SDK
 integration-lifecycle-check: ## Reject a lifecycle helper copy that has drifted from its source.
 	@uv run python scripts/generate_integration_lifecycle.py --check
 
-.PHONY: ci-runners-check
+.PHONY: ci-runners-check ci-paths-check
 ci-runners-check: ## Verify actual Linux job routing and shared CI examples.
 	@uv run python scripts/check_ci_runners.py
+
+ci-paths-check: ## Verify every tracked file has explicit CI scope ownership.
+	@uv run python scripts/ci_changes.py --check-ownership
 
 .PHONY: workflow-actions-check
 workflow-actions-check: ## Verify third-party GitHub Actions use immutable commit pins.
@@ -62,8 +65,8 @@ workflow-actions-check: ## Verify third-party GitHub Actions use immutable commi
 PYTEST_WORKERS ?= auto
 PYTEST_ARGS ?=
 
-# Fixed Hook deadlines must not compete with unrelated xdist CPU and disk work.
-SERIAL_E2E_TESTS := tests/e2e/test_zcode_service_chain.py
+# Keep native Hook, subprocess, and live Server startup deadlines isolated from xdist contention.
+SERIAL_E2E_TESTS := tests/e2e/test_zcode_service_chain.py tests/e2e/test_artifact_supervisor_real.py tests/e2e/test_local_model_persistence_e2e.py
 
 .PHONY: test
 test: ## Test the code with pytest
@@ -85,7 +88,7 @@ e2e-test-parallel: ## Run end-to-end tests that can share xdist workers.
 	@uv run python -m pytest -n $(PYTEST_WORKERS) tests/e2e $(addprefix --ignore=,$(SERIAL_E2E_TESTS)) $(PYTEST_ARGS)
 
 .PHONY: e2e-test-serial
-e2e-test-serial: ## Run service-chain tests with native Hook deadlines without xdist contention.
+e2e-test-serial: ## Run deadline-sensitive end-to-end tests without xdist contention.
 	@uv run python -m pytest -n 0 $(SERIAL_E2E_TESTS) $(PYTEST_ARGS)
 
 .PHONY: gateway-tck
@@ -327,6 +330,9 @@ docs-install: ## Install the website dependencies.
 
 .PHONY: docs-build
 docs-build: docs-install ## Build the static website, including HTTP and Python API references.
+ifeq ($(PC_REFRESH_CONTRIBUTORS),1)
+	@cd website && node --import tsx scripts/refresh-contributors.ts
+endif
 	@cd website && CI=true pnpm build
 
 .PHONY: docs-test

@@ -76,6 +76,8 @@ If you edit `.env`, including adding Scope IDs, rerun `powercontext service inst
 
 For development, debugging, or systems without a native user-service manager, use the [foreground Server instructions](#run-the-local-server).
 
+To add the optional knowledge-base plugin to an existing Server, follow [Enable on an existing Server](../workflows/knowledge-base.md#enable-on-an-existing-server). The plugin is copy-installed and is not part of the default installation; that section covers version matching, environment setup, verification, and first retrieval.
+
 ## Install Agent integrations
 
 Install each Agent's CLI first, then add its PowerContext integration. For Codex:
@@ -90,15 +92,15 @@ To install an integration with the package, pass `--host codex` to the installer
 
 ## Installer version selection
 
-Without `--version`, the default installs or upgrades to the newest compatible stable release on the selected index, equivalent to `--version latest`. Specify a version only when you need a pinned release, for example PowerContext 1.6.2:
+Without `--version`, the default installs or upgrades to the newest compatible stable release on the selected index, equivalent to `--version latest`. Specify a version only when you need a pinned release, for example PowerContext 1.6.4:
 
 ```bash tab="macOS / Linux"
-curl -fsSL https://powercontext.oceanbase.io/install.sh | bash -s -- --version 1.6.2
+curl -fsSL https://powercontext.oceanbase.io/install.sh | bash -s -- --version 1.6.4
 ```
 
 ```powershell tab="Windows"
 irm https://powercontext.oceanbase.io/install.ps1 -OutFile install.ps1
-powershell -ExecutionPolicy Bypass -File .\install.ps1 --version 1.6.2
+powershell -ExecutionPolicy Bypass -File .\install.ps1 --version 1.6.4
 ```
 
 You can also request an explicit prerelease, such as `1.3.0rc1`. If the selected index lacks that version, installation fails and preserves the installed tool. `latest` excludes prereleases. A mirror may lag PyPI, so its latest available release may differ.
@@ -131,7 +133,7 @@ Existing uv settings take precedence over automatic mirrors. `--index-url` chang
 
 An unavailable automatic mirror can fall back to an official source. A reachable package mirror that lacks the requested version returns an installation error. Select `--region global` or an explicit index to retry elsewhere. Explicit sources stay selected when they fail.
 
-On macOS and Linux, file downloads through `curl` retry timeouts, connection refusals and temporary HTTP errors up to three times at the selected source. Each connection attempt allows up to 15 seconds for DNS, TCP and TLS setup. These retries fetch the file again; they do not rerun an installer that has already started.
+On macOS and Linux, file downloads through `curl` retry timeouts, connection refusals and temporary HTTP errors up to three times at the selected source. Each connection attempt allows up to 15 seconds for DNS, TCP and TLS setup. If `curl` reports a TLS connection error (exit 35) while fetching the uv installer script, the bootstrap allows one extra download attempt from the same URL within the 120-second retry window. Certificate verification stays enabled. The bootstrap never reruns an installer that has already started.
 
 ## Recover a failed installation
 
@@ -159,11 +161,11 @@ powercontext setup codex --ref "powercontext-v$(powercontext --version)"
 
 ### Choose a version
 
-To pin a release, for example PowerContext 1.6.2, keep the package and Agent integration on the same version: package `1.6.2` and Git tag `powercontext-v1.6.2`.
+To pin a release, for example PowerContext 1.6.4, keep the package and Agent integration on the same version: package `1.6.4` and Git tag `powercontext-v1.6.4`.
 
 ```bash
-uv tool install --force "powercontext[cli,server]==1.6.2"
-powercontext setup codex --ref powercontext-v1.6.2
+uv tool install --force "powercontext[cli,server]==1.6.4"
+powercontext setup codex --ref powercontext-v1.6.4
 ```
 
 Check the [capability matrix](../integrations/capabilities.md) for host support and maintenance status. Capabilities marked `experimental` remain experimental in this release.
@@ -176,10 +178,10 @@ You need Python 3.11 or newer, Git, and [`uv`](https://docs.astral.sh/uv/) on ma
 uv tool install --upgrade --force "powercontext[cli,server]"
 ```
 
-For a source installation of a pinned release, for example PowerContext 1.6.2:
+For a source installation of a pinned release, for example PowerContext 1.6.4:
 
 ```bash
-uv tool install --force "powercontext[cli,server] @ git+https://github.com/oceanbase/powercontext.git@powercontext-v1.6.2"
+uv tool install --force "powercontext[cli,server] @ git+https://github.com/oceanbase/powercontext.git@powercontext-v1.6.4"
 ```
 
 For a machine that only connects to a remote Server, the `cli` extra includes `setup`, `doctor`, and remote content commands. Add `server` to run a local Server or use the `service` commands. If a command provider has a missing dependency, the CLI reports the provider and missing module so the installation can be repaired.
@@ -237,7 +239,7 @@ This minimal launch does not enable model-backed extraction or vector search. To
 Embedded seekDB is available on Linux and macOS when a compatible `pylibseekdb` wheel is available. Windows does not support this embedded backend. Install or replace the tool with the optional seekDB extra:
 
 ```bash
-uv tool install --force "powercontext[cli,server,seekdb]==1.6.2"
+uv tool install --force "powercontext[cli,server,seekdb]==1.6.4"
 ```
 
 When switching from SQLite, remove `POWERCONTEXT_SERVER_DATABASE_URL` from the Server process environment. An explicit SQLAlchemy database URL is not valid for seekDB. Then select the backend and start the Server:
@@ -289,6 +291,8 @@ export POWERCONTEXT_SERVER_DATABASE_URL='mysql+aoceanbase://user%40tenant:encode
 ```
 
 Use the tenant account and the actual direct-connection or OBProxy endpoint and port. Percent-encode reserved characters in the URL username and password; for example, `user@tenant` becomes `user%40tenant`. The URL requires the `mysql+aoceanbase` driver, an explicit port, and `charset=utf8mb4`.
+
+PowerContext configures its managed OceanBase sessions to use OceanBase's default `READ COMMITTED` transaction isolation level, even if the tenant default was changed to `REPEATABLE READ`; callers attaching a custom SQLAlchemy engine must likewise keep session isolation at `READ COMMITTED`. `READ COMMITTED` lets concurrent writes wait on row locks rather than aborting with OceanBase snapshot-isolation serialization errors (`6235`), while read operations that need a multi-statement snapshot automatically open a one-transaction consistent snapshot without losing read consistency.
 
 The example omits the database name and therefore selects `powercontext`. To select a custom database, put its name in the URL path, for example `/team_context?charset=utf8mb4`. Existing URLs with an explicit database continue to select that database. Select the database only in the URL path; `db` and `database` query parameters are rejected. Database identifiers support 1–64 BMP characters, excluding control characters, slash, backslash, dot, backticks, leading/trailing whitespace, and system database names; names are never silently trimmed or renamed by PowerContext. The server's identifier case rules still apply. Names containing backticks are rejected during configuration validation, before connecting or creating a database. Choose a name such as `powercontext`, `team_context`, or a Chinese name without backticks.
 
@@ -347,11 +351,18 @@ release or Git ref before resuming capability reads. This endpoint does not nego
 disabling protection does not restore compatibility. This client requirement is additional to the database upgrade
 gates above.
 
-To install 1.6.2 in a separate environment for a fresh deployment:
+When upgrading the Server to a build that returns channel scores from
+`POST /v1/atomic-memory/search`, upgrade the Python SDK to a matching release or Git ref
+before resuming calls to `search_atomic_memory()`. The 1.6.4 SDK rejects the new response
+fields with `InvalidResponseError`. The updated SDK can read responses from a 1.6.4
+Server when the request omits `min_similarity`. Older Servers reject that request
+field with HTTP 422.
+
+To install 1.6.4 in a separate environment for a fresh deployment:
 
 ```bash
 uv venv /path/to/powercontext-preview
-uv pip install --python /path/to/powercontext-preview/bin/python "powercontext[cli,server]==1.6.2"
+uv pip install --python /path/to/powercontext-preview/bin/python "powercontext[cli,server]==1.6.4"
 ```
 
 To install another Git ref in the separate environment:
@@ -367,7 +378,7 @@ Use the matching ref for clients and Agent integrations connected to the fresh d
 An application that imports the async Client SDK should add it to that application's environment:
 
 ```bash
-uv add "powercontext[client]==1.6.2"
+uv add "powercontext[client]==1.6.4"
 ```
 
 Use `builtin` for in-process Python composition, `server` for the service, `client` for the Python SDK, or `cli` for the Server-backed command line. An extra that is only present in the isolated `uv tool` environment is not importable by an unrelated Python project.

@@ -174,7 +174,10 @@ test('hook resolves Scope, injects prepared context and captures one Source', as
   assert.deepEqual(requests.map(request => request.path), [
     '/v1/scope-bindings/resolve', '/v1/context/prepare', '/v1/sources/content',
   ])
-  assert.deepEqual(requests[0].body.binding_keys.map(key => key.kind), ['session', 'workspace'])
+  assert.deepEqual(
+    requests[0].body.binding_keys.map(key => `${key.integration}:${key.kind}`),
+    ['zcode:session', 'shared:workspace', 'zcode:workspace'],
+  )
   assert.equal(requests[1].body.scope_id, 'scope-test')
   assert.equal(requests[2].body.scope_id, 'scope-test')
   assert.match(requests[2].body.source_id, /^zcode-user-prompt:[0-9a-f]{64}$/)
@@ -218,7 +221,7 @@ test('prompt recall can be turned off while capture continues', async () => {
   assert.equal(observation.stages.prepare.reason, 'prompt_recall_disabled')
   assert.equal(observation.stages.capture.state, 'accepted')
   assert.equal(observation.stages.context_output.reason, 'prompt_recall_disabled')
-  for (const value of ['true', 'on', 'unexpected']) {
+  for (const value of ['true', 'on', '']) {
     requests.length = 0
     const result = await invoke({ ...payload, sessionId: 'session-recall-on' }, { POWERCONTEXT_ZCODE_PROMPT_RECALL: value })
     assert.match(JSON.parse(result.stdout).hookSpecificOutput.additionalContext, /current-request binding[\s\S]*blue deployment/)

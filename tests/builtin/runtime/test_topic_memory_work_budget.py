@@ -37,7 +37,6 @@ from powercontext.builtin.persistence.cursors import SourceCursorRepository
 from powercontext.builtin.persistence.processing import ArtifactProcessingPendingRepository
 from powercontext.builtin.persistence.sources import SourceRepository
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
-from powercontext.builtin.persistence.supervision import ArtifactProcessingLeaseRepository
 from powercontext.builtin.persistence.tables import TOPIC_MEMORY_WORK_BUDGETS_TABLE
 from powercontext.builtin.persistence.topic_memory_budget import (
     MAX_TOPIC_MEMORY_WORK_ATTEMPTS,
@@ -77,6 +76,7 @@ from powercontext.builtin.sources import (
 from powercontext.sources import SourceMaterialization
 from tests.builtin.persistence.contract import SOURCE_ADAPTERS
 from tests.builtin.runtime.test_topic_memory_processing import _assignment, _repositories, _stages
+from tests.processing_claims import claim_intent, hold_claim
 
 
 class _FastProbe:
@@ -129,8 +129,8 @@ async def _capture_all(profile, items):
         await ArtifactProcessingPendingRepository().raise_source(
             connection, "scope-a", TOPIC_MEMORY_SOURCE_WINDOW_BINDING, len(items)
         )
-        term = await ArtifactProcessingLeaseRepository().start_single_process_term(connection, "holder")
-    return sources, _assignment(term.fence("single-process"))
+        await hold_claim(connection, "scope-a", TOPIC_MEMORY_SOURCE_WINDOW_BINDING, "worker-a")
+    return sources, _assignment()
 
 
 async def _cursor(profile):
@@ -346,6 +346,8 @@ def test_fast_provider_stops_before_cumulative_request_or_token_ceiling(ceiling,
             assert fake.calls == allowance
             # New processor, wider window, new flush and worker cannot reset it.
             replacement = _processor(profile, sources, topics, fake)
+            async with profile.database.transaction() as connection:
+                await claim_intent(connection, "scope-a", TOPIC_MEMORY_SOURCE_WINDOW_BINDING, "replacement")
             with pytest.raises(TopicMemoryGenerationError, match="window_provider_budget_exceeded"):
                 await replacement.process(
                     replace(
@@ -370,10 +372,8 @@ def _crash_worker(database_path):
         try:
             sources = SourceRepository((*SOURCE_ADAPTERS, CONTENT_SOURCE_ADAPTER))
             async with profile.database.transaction() as connection:
-                term = await ArtifactProcessingLeaseRepository().start_single_process_term(connection, "restarted")
-            await _processor(profile, sources, topics, _FastProbe("crash")).process(
-                _assignment(term.fence("single-process"))
-            )
+                await hold_claim(connection, "scope-a", TOPIC_MEMORY_SOURCE_WINDOW_BINDING, "worker-a")
+            await _processor(profile, sources, topics, _FastProbe("crash")).process(_assignment())
         finally:
             await manager.__aexit__(None, None, None)
 
@@ -410,16 +410,14 @@ def test_process_death_and_leader_restart_cannot_repeat_the_window_forever(tmp_p
             assert before["tokens"] == MAX_TOPIC_MEMORY_WORK_ATTEMPTS * 250_000
             sources = SourceRepository((*SOURCE_ADAPTERS, CONTENT_SOURCE_ADAPTER))
             async with profile.database.transaction() as connection:
-                term = await ArtifactProcessingLeaseRepository().start_single_process_term(connection, "new-leader")
+                await hold_claim(connection, "scope-a", TOPIC_MEMORY_SOURCE_WINDOW_BINDING, "worker-a")
             fake = _FastProbe()
             processor = _processor(profile, sources, topics, fake)
             with pytest.raises(TopicMemoryGenerationError, match="window_attempt_limit"):
-                await processor.process(
-                    replace(_assignment(term.fence("single-process"), through=2), claimed_flush_generation=99)
-                )
+                await processor.process(replace(_assignment(through=2), claimed_flush_generation=99))
             # Forging a later frontier without Cursor progress also cannot skip.
             assert (
-                await processor.process(replace(_assignment(term.fence("single-process"), through=2), source_after=1))
+                await processor.process(replace(_assignment(through=2), source_after=1))
             ).outcome is ArtifactProcessingWorkerOutcome.CURSOR_CONFLICT
             assert fake.calls == 0
             selector = TopicMemoryWindowSelector(
@@ -728,6 +726,7 @@ def test_embedding_shares_exhausted_generation_budget_and_other_scope_can_progre
                         ContentCapture(source_id="healthy", content="ordinary source")
                     ),
                 )
+                await hold_claim(connection, "scope-b", TOPIC_MEMORY_SOURCE_WINDOW_BINDING, "worker-a")
             healthy = _processor(profile, sources, topics, _FastProbe())
             assert (
                 await healthy.process(replace(assignment, scope_id="scope-b"))
@@ -760,7 +759,7 @@ def test_rejected_reservation_readback_does_not_invent_token_evidence(dimension)
                 source_after=0,
                 source_through=2,
                 cursor_generation=None,
-                fence=assignment.fence,
+                claim_token=assignment.worker_id,
             )
             await budget.begin()
             initial_requests = MAX_TOPIC_MEMORY_WORK_REQUESTS if dimension == "exact_requests" else 510
@@ -865,6 +864,64 @@ def test_single_request_admission_rejection_does_not_reset_the_work_ledger():
             async with profile.database.transaction() as connection:
                 cursor = await SourceCursorRepository().load(connection, "scope-a", TOPIC_MEMORY_SOURCE_WINDOW_BINDING)
                 assert cursor is None or cursor.cursor.sequence == 0
+            await _assert_unpublished(profile, topics)
+        finally:
+            await manager.__aexit__(None, None, None)
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("allowance", [4, 5])
+def test_history_batch_reserves_every_probe_before_embedding_and_keeps_cancelled_charge(monkeypatch, allowance):
+    from powercontext.builtin.artifacts.memory import EmbeddingProfile
+    from powercontext.builtin.artifacts.topic_memory.generation import TopicMemoryProbe
+    from powercontext.builtin.persistence import topic_memory_budget
+
+    async def scenario():
+        manager, profile, _, topics = await _repositories()
+        calls = []
+        try:
+            sources, assignment = await _capture(profile)
+            assignment = replace(assignment, source_through=2, wave_target=2)
+            monkeypatch.setattr(topic_memory_budget, "MAX_TOPIC_MEMORY_WORK_REQUESTS", allowance)
+            probes = (
+                TopicMemoryProbe(query="first probe", evidence_ids=("evidence-0001",)),
+                TopicMemoryProbe(query="second probe", evidence_ids=("evidence-0002",)),
+                TopicMemoryProbe(query="first probe", evidence_ids=("evidence-0002",)),
+            )
+
+            class CancelledEmbedding:
+                profile = EmbeddingProfile(profile_id="test", model="test", dimension=2)
+
+                async def embed(self, texts, /):
+                    pytest.fail("history must use query embeddings")
+
+                async def embed_query(self, texts, /):
+                    calls.append((texts, await _row(profile)))
+                    raise asyncio.CancelledError
+
+            stages = _stages(probe=TopicMemoryProbeOutput(probes=probes), global_output=None)
+            processor = TopicMemoryProcessor(
+                database=profile.database,
+                sources=sources,
+                topics=topics,
+                stages=stages,
+                embedding_model=CancelledEmbedding(),
+                publisher=TopicMemoryAtomicPublisher(profile.database, sources, topics),
+            )
+            if allowance == 4:
+                with pytest.raises(TopicMemoryGenerationError, match="window_provider_budget_exceeded"):
+                    await processor.process(assignment)
+                assert calls == []
+                assert (await _row(profile))["requests"] == 2
+            else:
+                with pytest.raises(asyncio.CancelledError):
+                    await processor.process(assignment)
+                [(texts, reserved)] = calls
+                assert texts == ("first probe", "second probe")
+                assert reserved["requests"] == 5
+                assert reserved["tokens"] == 250_000 + sum(stages.estimator.estimate(probe.query) for probe in probes)
+                assert await _row(profile) == reserved
             await _assert_unpublished(profile, topics)
         finally:
             await manager.__aexit__(None, None, None)

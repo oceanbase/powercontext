@@ -17,6 +17,8 @@
 from __future__ import annotations
 
 import argparse
+import os
+import signal
 import sys
 from pathlib import Path
 from typing import Any
@@ -33,9 +35,35 @@ def _emit(message: dict[str, Any]) -> None:
     sys.stdout.buffer.flush()
 
 
+def _server_request(args: argparse.Namespace, request: dict[str, Any]) -> dict[str, Any]:
+    from powercontext.ops.runtime import Ops, TargetBinding
+
+    if args.catalog_file is not None:
+        if args.catalog_sha256 is None or args.state_dir is not None:
+            raise OpsError("invalid_managed_binding")
+        from powercontext.ops.installer import ManagedInstaller, ManagedLayout
+        from powercontext.ops.resources import ResourceCatalog
+
+        catalog = ResourceCatalog.read(args.catalog_file, args.catalog_sha256)
+        installer = ManagedInstaller(catalog, catalog.select_current(), ManagedLayout.current_user())
+        ops = Ops(installer.target(), installer.layout.state, installer=installer)
+    else:
+        if args.state_dir is None or args.catalog_sha256 is not None:
+            raise OpsError("invalid_target_binding")
+        ops = Ops(TargetBinding.read(args.target_file), args.state_dir)
+    return ops.handle(request, emit=_emit)
+
+
+def _interrupt_verifier(signum: int, _frame: object) -> None:
+    # Unwind the group guard immediately. On KeyboardInterrupt, Popen.wait()
+    # first waits for a child that never received SIGINT in its separate session.
+    raise SystemExit(128 + signum)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Explicitly authorized local PowerContext service operations")
     binding = parser.add_mutually_exclusive_group(required=True)
+    binding.add_argument("--host-only", action="store_true", help="Inspect local Agent Hosts without a Server binding")
     binding.add_argument("--target-file", type=Path, help="Private operator-owned target binding")
     binding.add_argument("--catalog-file", type=Path, help="Private producer catalog for fixed managed installation")
     parser.add_argument("--catalog-sha256", help="Catalog digest pinned by the trusted distribution")
@@ -44,31 +72,37 @@ def main() -> int:
     )
     args = parser.parse_args()
     request_id = None
+    version = protocol.PROTOCOL_VERSION
     try:
         data = sys.stdin.buffer.readline(protocol.MAX_MESSAGE_BYTES + 1)
         if len(data) > protocol.MAX_MESSAGE_BYTES:
             raise OpsError("request_too_large")  # noqa: TRY301
-        request = protocol.request(protocol.decode(data))
+        value = protocol.decode(data)
+        if (
+            isinstance(value, dict)
+            and type(value.get("protocol_version")) is int
+            and value.get("protocol_version") == protocol.AGENT_PROTOCOL_VERSION
+        ):
+            version = protocol.AGENT_PROTOCOL_VERSION
+            request_id = protocol.identifier(value.get("request_id"))
+        request = protocol.request(value)
         request_id = request["request_id"]
-        from powercontext.ops.runtime import Ops, TargetBinding
+        if version == protocol.AGENT_PROTOCOL_VERSION:
+            if os.name == "posix" and request["action"] == "agent_verify":
+                # A launcher may ignore or block SIGINT. Install the handler before
+                # unblocking pending cancellation and before any native probe.
+                signal.signal(signal.SIGINT, _interrupt_verifier)
+                signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGINT})
+            from powercontext.ops import agents
 
-        if args.catalog_file is not None:
-            if args.catalog_sha256 is None or args.state_dir is not None:
-                raise OpsError("invalid_managed_binding")  # noqa: TRY301
-            from powercontext.ops.installer import ManagedInstaller, ManagedLayout
-            from powercontext.ops.resources import ResourceCatalog
-
-            catalog = ResourceCatalog.read(args.catalog_file, args.catalog_sha256)
-            installer = ManagedInstaller(catalog, catalog.select_current(), ManagedLayout.current_user())
-            ops = Ops(installer.target(), installer.layout.state, installer=installer)
+            result = agents.handle(request)
+        elif args.host_only:
+            raise OpsError("invalid_target_binding")  # noqa: TRY301
         else:
-            if args.state_dir is None or args.catalog_sha256 is not None:
-                raise OpsError("invalid_target_binding")  # noqa: TRY301
-            ops = Ops(TargetBinding.read(args.target_file), args.state_dir)
-        result = ops.handle(request, emit=_emit)
+            result = _server_request(args, request)
     except OpsError as error:
         result = {
-            "protocol_version": 1,
+            "protocol_version": version,
             "request_id": request_id,
             "type": "result",
             "outcome": "rejected",
@@ -76,7 +110,7 @@ def main() -> int:
         }
     except (OSError, ValueError):
         result = {
-            "protocol_version": 1,
+            "protocol_version": version,
             "request_id": request_id,
             "type": "result",
             "outcome": "rejected",

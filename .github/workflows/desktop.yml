@@ -7,6 +7,11 @@ on:
         description: Scope already selected by the Main orchestrator
         required: true
         type: string
+      macos:
+        description: Hosted macOS scope selected by the Main orchestrator
+        required: false
+        type: string
+        default: ''
   push:
     branches: [codex/desktop-preview]
   workflow_dispatch:
@@ -50,7 +55,7 @@ jobs:
           if ((git rev-parse refs/tags/powercontext-v1.0.0) -ne 'ec97efba5f26fc972e9d8bf5027d8233acab3ca1') {
             throw 'Unexpected Server version baseline tag'
           }
-      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+      - uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
         with:
           working_directory: desktop
       - name: Install pinned Windows Rust toolchain
@@ -103,10 +108,7 @@ jobs:
       - name: Build Server wheel for isolated acceptance
         working-directory: .
         run: uv build --wheel --out-dir desktop/.artifacts/server-wheel
-      - name: Qualify the disposable checkout and built-wheel fixture
-        working-directory: .
-        run: uv run --no-sync python desktop/tests/fixture_qualification.py --server-commit $env:GITHUB_SHA
-      - name: Check fixture qualification regressions
+      - name: Check native harness and contract regressions
         working-directory: .
         run: uv run --no-sync python -m pytest tests/test_desktop_fixture_qualification.py
       - name: Build native API acceptance client
@@ -134,7 +136,6 @@ jobs:
           name: desktop-windows-failure-diagnostics
           include-hidden-files: true
           path: |
-            desktop/.artifacts/ci-compatibility.json
             desktop/.artifacts/real-server.json
             desktop/.artifacts/real-server-*/
             desktop/.artifacts/installed-ui-failure.png
@@ -145,7 +146,9 @@ jobs:
     needs: changes
     if: >-
       ${{ !cancelled() &&
-          ((inputs.suites == '' && needs.changes.result != 'success') || fromJSON(inputs.suites || needs.changes.outputs.suites || '{}').desktop) }}
+          ((inputs.suites == '' && needs.changes.result != 'success') ||
+           (fromJSON(inputs.suites || needs.changes.outputs.suites || '{}').desktop &&
+            fromJSON(inputs.macos || needs.changes.outputs.macos || '{"desktop":true}').desktop)) }}
     strategy:
       fail-fast: false
       matrix:
@@ -159,7 +162,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+      - uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
         with:
           working_directory: desktop
       - run: rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy

@@ -23,8 +23,17 @@ use std::{
     fs,
     io::{Read, Write},
     path::{Component, Path, PathBuf},
+    sync::{
+        Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
+    thread,
 };
 mod security;
+#[cfg(windows)]
+mod windows_install;
+#[cfg(windows)]
+pub use windows_install::install_windows_ops;
 
 const MAX_MANIFEST: usize = 16 * 1024 * 1024;
 const MAX_FILES: usize = 100_000;
@@ -46,6 +55,33 @@ struct Provision {
     binding_mode: Mode,
     #[serde(default)]
     catalog_sha256: Option<String>,
+    #[serde(default)]
+    bundle_archive_sha256: Option<String>,
+}
+impl Provision {
+    fn read(resources: &Path) -> Result<Self, Error> {
+        let bytes = read(&resources.join("ops-provision.json"), 16 * 1024)?;
+        let provision: Self =
+            serde_json::from_slice(&bytes).map_err(|_| Error::IntegrityFailure)?;
+        if provision.format_version != 1
+            || !is_digest(&provision.bundle_manifest_sha256)
+            || match provision.binding_mode {
+                Mode::TargetFile => provision.catalog_sha256.is_some(),
+                Mode::ManagedCatalog => !provision.catalog_sha256.as_deref().is_some_and(is_digest),
+            }
+            || provision
+                .bundle_archive_sha256
+                .as_deref()
+                .is_some_and(|digest| {
+                    !cfg!(windows)
+                        || provision.binding_mode != Mode::ManagedCatalog
+                        || !is_digest(digest)
+                })
+        {
+            return Err(Error::IntegrityFailure);
+        }
+        Ok(provision)
+    }
 }
 #[derive(Clone, Copy, Deserialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
@@ -77,21 +113,7 @@ impl Trust {
         let provision = resources
             .as_ref()
             .ok_or(Error::Unavailable)
-            .and_then(|r| read(&r.join("ops-provision.json"), 16 * 1024))
-            .and_then(|bytes| {
-                let p: Provision =
-                    serde_json::from_slice(&bytes).map_err(|_| Error::IntegrityFailure)?;
-                if p.format_version != 1
-                    || !is_digest(&p.bundle_manifest_sha256)
-                    || match p.binding_mode {
-                        Mode::TargetFile => p.catalog_sha256.is_some(),
-                        Mode::ManagedCatalog => !p.catalog_sha256.as_deref().is_some_and(is_digest),
-                    }
-                {
-                    return Err(Error::IntegrityFailure);
-                }
-                Ok(p)
-            });
+            .and_then(|path| Provision::read(path));
         Self {
             support: local_data.as_ref().map(|d| d.join("PowerContext/Ops")),
             resources,
@@ -159,11 +181,10 @@ impl Trust {
             digest,
         })
     }
-    pub fn connection_qualification(
+    pub fn connection_server_version(
         &self,
         components: &super::OpsComponents,
-        qualifications: &[crate::connections::session::CompatibilityProfile],
-    ) -> Result<(String, String), Error> {
+    ) -> Result<String, Error> {
         let binding = self.binding()?;
         if binding.catalog_digest.is_none() {
             return Err(Error::Unavailable);
@@ -195,47 +216,64 @@ impl Trust {
         }
         let qualification = resource["qualification_ref"]
             .as_str()
+            .filter(|value| !value.is_empty())
             .ok_or(Error::IntegrityFailure)?;
+        let lowered = qualification.to_ascii_lowercase();
+        if ["ci-", "fixture", "unqualified", "candidate"]
+            .iter()
+            .any(|prefix| lowered.starts_with(prefix))
+        {
+            return Err(Error::IntegrityFailure);
+        }
         let version = resource["server_version"]
             .as_str()
+            .filter(|value| !value.is_empty())
             .ok_or(Error::IntegrityFailure)?;
-        if let Some(record) = qualifications
-            .iter()
-            .find(|record| record.id == qualification)
-        {
-            let sources = resource["source_refs"]
-                .as_array()
-                .ok_or(Error::IntegrityFailure)?;
-            let commit_suffix = format!("@{}", record.server_commit);
-            let wheel = format!("wheel-sha256:{}", record.artifact_sha256);
-            let source_matches = sources
-                .iter()
-                .filter_map(serde_json::Value::as_str)
-                .any(|source| source.starts_with("git+") && source.ends_with(&commit_suffix));
-            if !source_matches || !sources.iter().any(|source| source.as_str() == Some(&wheel)) {
-                return Err(Error::IntegrityFailure);
-            }
-        }
-        Ok((qualification.to_owned(), version.to_owned()))
+        Ok(version.to_owned())
     }
-    pub fn launch(&self, binding: &Binding) -> Result<Launch, Error> {
-        if self.binding()?.fingerprint != binding.fingerprint {
-            return Err(Error::StaleApproval);
+    fn launch_bundle(
+        &self,
+        support: &Path,
+        provision: &Provision,
+        host_only: bool,
+    ) -> Result<(PathBuf, PathBuf), Error> {
+        let pin = &provision.bundle_manifest_sha256;
+        if provision.bundle_archive_sha256.is_some() {
+            let bundles = support.join("bundles");
+            private_directory(&bundles, false)?;
+            let root = bundles.join(pin);
+            private_directory(&root, false)?;
+            let executable = verify_bundle(&root, pin)?;
+            return Ok((root, executable));
         }
-        let p = self.provision.as_ref().map_err(|e| *e)?;
-        let support = self.support.as_ref().ok_or(Error::Unavailable)?;
-        private_directory(support, true)?;
         let packaged = self
             .resources
             .as_ref()
             .ok_or(Error::Unavailable)?
             .join("ops");
-        let root = match fs::symlink_metadata(&packaged) {
-            Ok(_) => provision_bundle(&packaged, support, &p.bundle_manifest_sha256)?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => support.join("bundle"),
-            Err(_) => return Err(Error::Unavailable),
-        };
-        let executable = verify_bundle(&root, &p.bundle_manifest_sha256)?;
+        match fs::symlink_metadata(&packaged) {
+            // Short-lived host reads need no deployed Server runtime.
+            Ok(_) if host_only => {
+                let executable = verify_bundle(&packaged, pin)?;
+                Ok((packaged, executable))
+            }
+            Ok(_) => provision_bundle(&packaged, support, pin),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                let root = support.join("bundle");
+                let executable = verify_bundle(&root, pin)?;
+                Ok((root, executable))
+            }
+            Err(_) => Err(Error::Unavailable),
+        }
+    }
+
+    pub fn launch(&self, binding: &Binding) -> Result<Launch, Error> {
+        if self.binding()?.fingerprint != binding.fingerprint {
+            return Err(Error::StaleApproval);
+        }
+        let mut launch = self.verified_launch(false)?;
+        let support = &launch.cwd;
+        let p = self.provision.as_ref().map_err(|e| *e)?;
         // Digest-named copies remain immutable across concurrent operations and catalog updates.
         let mode = if p.binding_mode == Mode::TargetFile {
             "target"
@@ -250,26 +288,50 @@ impl Trust {
         } else {
             atomic(support, &file, &binding.bytes)?;
         }
-        let mut args = vec![
-            "-I".into(),
-            "-S".into(),
-            "-B".into(),
-            path_string(&root.join("entry.py"))?,
-        ];
         match p.binding_mode {
-            Mode::TargetFile => args.extend([
+            Mode::TargetFile => launch.args.extend([
                 "--target-file".into(),
                 path_string(&file)?,
                 "--state-dir".into(),
                 path_string(&support.join("state"))?,
             ]),
-            Mode::ManagedCatalog => args.extend([
+            Mode::ManagedCatalog => launch.args.extend([
                 "--catalog-file".into(),
                 path_string(&file)?,
                 "--catalog-sha256".into(),
                 binding.digest.clone(),
             ]),
         }
+        Ok(launch)
+    }
+
+    // Agent discovery requires the pinned bundle, but no Server catalog or target.
+    pub fn host_launch(&self) -> Result<Launch, Error> {
+        if !cfg!(all(
+            any(target_os = "macos", target_os = "linux"),
+            any(target_arch = "aarch64", target_arch = "x86_64")
+        )) {
+            return Err(Error::UnsupportedPlatform);
+        }
+        let mut launch = self.verified_launch(true)?;
+        launch.args.push("--host-only".into());
+        Ok(launch)
+    }
+
+    fn verified_launch(&self, host_only: bool) -> Result<Launch, Error> {
+        if !cfg!(any(windows, target_os = "macos", target_os = "linux")) {
+            return Err(Error::UnsupportedPlatform);
+        }
+        let p = self.provision.as_ref().map_err(|e| *e)?;
+        let support = self.support.as_ref().ok_or(Error::Unavailable)?;
+        private_directory(support, true)?;
+        let (root, executable) = self.launch_bundle(support, p, host_only)?;
+        let args = vec![
+            "-I".into(),
+            "-S".into(),
+            "-B".into(),
+            path_string(&root.join("entry.py"))?,
+        ];
         let home = self
             .home
             .as_ref()
@@ -438,10 +500,39 @@ struct Manifest {
 // Only the application's pinned helper is copied here; Server installation and
 // service mutation remain approved Ops operations. Never overwrite the legacy
 // user-provisioned bundle, journals, configuration or Server data.
-fn provision_bundle(source: &Path, support: &Path, pin: &str) -> Result<PathBuf, Error> {
+fn provision_bundle(source: &Path, support: &Path, pin: &str) -> Result<(PathBuf, PathBuf), Error> {
     verify_bundle(source, pin)?;
+    deploy_bundle(support, pin, |temporary| {
+        let mut files = BTreeSet::new();
+        inventory(source, source, &mut files)?;
+        for name in files {
+            let target = temporary.join(relative(&name)?);
+            if let Some(parent) = target.parent() {
+                fs::create_dir_all(parent).map_err(|_| Error::Storage)?;
+            }
+            #[cfg(all(test, target_os = "linux"))]
+            let _write = super::tests::HELPER_ACCESS.write().unwrap();
+            fs::copy(source.join(&name), &target).map_err(|_| Error::Storage)?;
+        }
+        Ok(())
+    })
+}
+
+fn deploy_bundle(
+    support: &Path,
+    pin: &str,
+    populate: impl FnOnce(&Path) -> Result<(), Error>,
+) -> Result<(PathBuf, PathBuf), Error> {
     let bundles = support.join("bundles");
     private_directory(&bundles, true)?;
+    let destination = bundles.join(pin);
+    // An intact pinned cache can serve reads and plans concurrently. Only
+    // publication or repair needs to take the provisioning lock.
+    if let Ok(executable) =
+        private_directory(&destination, false).and_then(|()| verify_bundle(&destination, pin))
+    {
+        return Ok((destination, executable));
+    }
     let lock_path = bundles.join("provision.lock");
     no_links(&lock_path)?;
     let lock = fs::OpenOptions::new()
@@ -456,25 +547,23 @@ fn provision_bundle(source: &Path, support: &Path, pin: &str) -> Result<PathBuf,
         std::fs::TryLockError::WouldBlock => Error::Busy,
         std::fs::TryLockError::Error(_) => Error::Storage,
     })?;
-    let destination = bundles.join(pin);
-    if verify_bundle(&destination, pin).is_ok() {
-        return Ok(destination);
+    if let Ok(executable) =
+        private_directory(&destination, false).and_then(|()| verify_bundle(&destination, pin))
+    {
+        return Ok((destination, executable));
     }
     let temporary = tempfile::Builder::new()
         .prefix("prepare-")
         .tempdir_in(&bundles)
         .map_err(|_| Error::Storage)?;
     security::restrict(temporary.path(), true)?;
-    let mut files = BTreeSet::new();
-    inventory(source, source, &mut files)?;
-    for name in files {
-        let target = temporary.path().join(relative(&name)?);
-        if let Some(parent) = target.parent() {
-            fs::create_dir_all(parent).map_err(|_| Error::Storage)?;
-        }
-        fs::copy(source.join(&name), &target).map_err(|_| Error::Storage)?;
-    }
-    verify_bundle(temporary.path(), pin)?;
+    populate(temporary.path())?;
+    let executable = verify_bundle(temporary.path(), pin)?;
+    let executable = destination.join(
+        executable
+            .strip_prefix(temporary.path())
+            .map_err(|_| Error::IntegrityFailure)?,
+    );
     // A broken cache is preserved for diagnosis. A failed copy leaves it intact;
     // only a completely verified replacement can move it aside.
     if fs::symlink_metadata(&destination).is_ok() {
@@ -486,7 +575,7 @@ fn provision_bundle(source: &Path, support: &Path, pin: &str) -> Result<PathBuf,
         .map_err(|_| Error::Storage)?;
     }
     fs::rename(temporary.path(), &destination).map_err(|_| Error::Storage)?;
-    Ok(destination)
+    Ok((destination, executable))
 }
 
 fn verify_bundle(root: &Path, pin: &str) -> Result<PathBuf, Error> {
@@ -535,24 +624,98 @@ fn verify_bundle(root: &Path, pin: &str) -> Result<PathBuf, Error> {
     }
     let mut actual = BTreeSet::new();
     inventory(root, root, &mut actual)?;
-    let expected = m
-        .files_sha256
-        .keys()
-        .cloned()
-        .chain(["bundle.json".into()])
-        .collect::<BTreeSet<_>>();
-    if actual != expected {
+    if !actual.remove("bundle.json") || !actual.iter().eq(m.files_sha256.keys()) {
         return Err(Error::IntegrityFailure);
     }
-    let mut bytes = 0u64;
-    for (name, digest) in &m.files_sha256 {
-        relative(name)?;
-        if !is_digest(digest) {
+    verify_files(root, &m)?;
+    let executable = root.join(relative(&m.python_relative)?);
+    #[cfg(windows)]
+    no_links(&executable)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if fs::metadata(&executable)
+            .map_err(|_| Error::Unavailable)?
+            .permissions()
+            .mode()
+            & 0o111
+            == 0
+        {
             return Err(Error::IntegrityFailure);
         }
-        let path = root.join(name);
+    }
+    Ok(executable)
+}
+
+// Share the work queue only within this launch. Re-read every byte even if a
+// previous invocation verified the same pin, sizes and modification times.
+fn verify_files(root: &Path, manifest: &Manifest) -> Result<(), Error> {
+    let remaining = AtomicU64::new(manifest.installed_bytes);
+    let files = Mutex::new(manifest.files_sha256.iter());
+    let verify = || -> Result<(), Error> {
+        let mut buffer = [0u8; 64 * 1024];
+        loop {
+            let next = files.lock().map_err(|_| Error::Storage)?.next();
+            let Some((name, digest)) = next else {
+                return Ok(());
+            };
+            verify_file(root, manifest, name, digest, &remaining, &mut buffer)?;
+        }
+    };
+
+    // Limit file I/O contention when two discovery requests run together.
+    // A small bundle does not need extra workers.
+    let workers = thread::available_parallelism()
+        .map_or(1, usize::from)
+        .min(4)
+        .min(manifest.files_sha256.len().div_ceil(1024));
+    thread::scope(|scope| {
+        let mut threads = Vec::new();
+        for _ in 1..workers {
+            let Ok(worker) = thread::Builder::new().spawn_scoped(scope, verify) else {
+                break;
+            };
+            threads.push(worker);
+        }
+        let mut result = verify();
+        for worker in threads {
+            result = result.and(worker.join().unwrap_or(Err(Error::Storage)));
+        }
+        result
+    })?;
+    if remaining.into_inner() != 0 {
+        return Err(Error::IntegrityFailure);
+    }
+    Ok(())
+}
+
+fn verify_file(
+    root: &Path,
+    #[cfg_attr(windows, allow(unused_variables))] m: &Manifest,
+    name: &str,
+    digest: &str,
+    remaining: &AtomicU64,
+    buffer: &mut [u8],
+) -> Result<(), Error> {
+    relative(name)?;
+    if !is_digest(digest) {
+        return Err(Error::IntegrityFailure);
+    }
+    let path = root.join(name);
+    #[cfg(windows)]
+    let mut file = {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x00200000;
+        fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(&path)
+            .map_err(|_| Error::Unavailable)?
+    };
+    #[cfg(not(windows))]
+    let resolved = {
         let meta = fs::symlink_metadata(&path).map_err(|_| Error::Unavailable)?;
-        let resolved = if meta.file_type().is_symlink() {
+        if meta.file_type().is_symlink() {
             // The original builder inventories file aliases by their dereferenced content.
             // Allow only runtime-local relative aliases to a separately inventoried regular file.
             if !name.starts_with("runtime/")
@@ -573,63 +736,63 @@ fn verify_bundle(root: &Path, pin: &str) -> Result<PathBuf, Error> {
                 .to_str()
                 .ok_or(Error::IntegrityFailure)?
                 .replace('\\', "/");
-            if m.files_sha256.get(&dest) != Some(digest) {
+            if m.files_sha256.get(&dest).map(String::as_str) != Some(digest) {
                 return Err(Error::IntegrityFailure);
             }
-            no_links(&resolved)?;
             resolved
         } else {
-            no_links(&path)?;
             path
-        };
-        let mut file = fs::File::open(&resolved).map_err(|_| Error::Unavailable)?;
-        let meta = file.metadata().map_err(|_| Error::Unavailable)?;
-        if !meta.is_file() || meta.len() > MAX_BUNDLE_BYTES {
-            return Err(Error::IntegrityFailure);
         }
-        bytes = bytes
-            .checked_add(meta.len())
-            .filter(|b| *b <= MAX_BUNDLE_BYTES)
-            .ok_or(Error::IntegrityFailure)?;
-        let mut hasher = Sha256::new();
-        let mut buffer = [0u8; 64 * 1024];
-        let mut size = 0u64;
-        loop {
-            let n = file
-                .read(&mut buffer)
-                .map_err(|_| Error::IntegrityFailure)?;
-            if n == 0 {
-                break;
-            }
-            size += n as u64;
-            if size > meta.len() {
-                return Err(Error::IntegrityFailure);
-            }
-            hasher.update(&buffer[..n]);
-        }
-        if size != meta.len() || format!("{:x}", hasher.finalize()) != *digest {
-            return Err(Error::IntegrityFailure);
-        }
-    }
-    if bytes != m.installed_bytes {
+    };
+    #[cfg(target_os = "macos")]
+    let mut file = {
+        // Reject links in every path component at open time. Walking all
+        // ancestors again for each package file is expensive on macOS.
+        use std::os::unix::fs::OpenOptionsExt;
+        fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW_ANY | libc::O_NONBLOCK)
+            .open(&resolved)
+            .map_err(|error| match error.raw_os_error() {
+                Some(libc::ELOOP) => Error::IntegrityFailure,
+                _ => Error::Unavailable,
+            })?
+    };
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let mut file = {
+        no_links(&resolved)?;
+        fs::File::open(&resolved).map_err(|_| Error::Unavailable)?
+    };
+    let meta = file.metadata().map_err(|_| Error::Unavailable)?;
+    #[cfg(windows)]
+    reject_reparse_point(&meta)?;
+    if !meta.is_file() || meta.len() > MAX_BUNDLE_BYTES {
         return Err(Error::IntegrityFailure);
     }
-    let executable = root.join(relative(&m.python_relative)?);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if fs::metadata(&executable)
-            .map_err(|_| Error::Unavailable)?
-            .permissions()
-            .mode()
-            & 0o111
-            == 0
-        {
+    remaining
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, |total| {
+            total.checked_sub(meta.len())
+        })
+        .map_err(|_| Error::IntegrityFailure)?;
+    let mut hasher = Sha256::new();
+    let mut size = 0u64;
+    loop {
+        let n = file.read(buffer).map_err(|_| Error::IntegrityFailure)?;
+        if n == 0 {
+            break;
+        }
+        size += n as u64;
+        if size > meta.len() {
             return Err(Error::IntegrityFailure);
         }
+        hasher.update(&buffer[..n]);
     }
-    Ok(executable)
+    if size != meta.len() || format!("{:x}", hasher.finalize()) != digest {
+        return Err(Error::IntegrityFailure);
+    }
+    Ok(())
 }
+
 fn inventory(root: &Path, path: &Path, files: &mut BTreeSet<String>) -> Result<(), Error> {
     if path.components().count() - root.components().count() > 32 {
         return Err(Error::IntegrityFailure);
@@ -637,14 +800,9 @@ fn inventory(root: &Path, path: &Path, files: &mut BTreeSet<String>) -> Result<(
     for entry in fs::read_dir(path).map_err(|_| Error::Unavailable)? {
         let entry = entry.map_err(|_| Error::Unavailable)?;
         let p = entry.path();
-        let m = fs::symlink_metadata(&p).map_err(|_| Error::Unavailable)?;
+        let m = entry.metadata().map_err(|_| Error::Unavailable)?;
         #[cfg(windows)]
-        {
-            use std::os::windows::fs::MetadataExt;
-            if m.file_attributes() & 0x400 != 0 {
-                return Err(Error::IntegrityFailure);
-            }
-        }
+        reject_reparse_point(&m)?;
         if m.is_dir() {
             inventory(root, &p, files)?;
         } else if m.is_file() || m.file_type().is_symlink() {
@@ -697,6 +855,18 @@ pub(super) fn is_digest(s: &str) -> bool {
         && s.bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
+#[cfg(windows)]
+fn reject_reparse_point(metadata: &fs::Metadata) -> Result<(), Error> {
+    use std::os::windows::fs::MetadataExt;
+
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+
+    if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err(Error::IntegrityFailure);
+    }
+    Ok(())
+}
+
 fn no_links(path: &Path) -> Result<(), Error> {
     if !path.is_absolute() || path.components().any(|p| matches!(p, Component::ParentDir)) {
         return Err(Error::IntegrityFailure);
@@ -708,12 +878,7 @@ fn no_links(path: &Path) -> Result<(), Error> {
                     return Err(Error::IntegrityFailure);
                 }
                 #[cfg(windows)]
-                {
-                    use std::os::windows::fs::MetadataExt;
-                    if m.file_attributes() & 0x400 != 0 {
-                        return Err(Error::IntegrityFailure);
-                    }
-                }
+                reject_reparse_point(&m)?;
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(_) => return Err(Error::Unavailable),

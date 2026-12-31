@@ -33,6 +33,7 @@ pub struct RawSseEvent {
 #[derive(Default)]
 pub struct SseFramer {
     buf: Vec<u8>,
+    scan_from: usize,
 }
 
 impl SseFramer {
@@ -42,19 +43,21 @@ impl SseFramer {
 
     /// 取出所有完整事件（以空行分隔）。
     pub fn take_events(&mut self) -> Vec<RawSseEvent> {
-        let mut events = Vec::new();
-        while let Some((pos, sep_len)) = find_blank_line_with_len(&self.buf) {
-            let block: Vec<u8> = self.buf.drain(..pos).collect();
-            self.buf.drain(..sep_len);
-            if let Some(ev) = parse_block(&block) {
-                events.push(ev);
-            }
-        }
+        let mut blocks = EventBlocks {
+            rest: &self.buf,
+            scan_from: self.scan_from,
+        };
+        let events = blocks.by_ref().collect();
+        let consumed = self.buf.len() - blocks.rest.len();
+        // 最长的分隔符是 CRLF CRLF，跨块时最多只需回看三个字节。
+        self.scan_from = blocks.rest.len().saturating_sub(3);
+        self.buf.drain(..consumed);
         events
     }
 
     /// 结束流时收尾（缓冲中残余的最后一个块）。
     pub fn finish(&mut self) -> Vec<RawSseEvent> {
+        self.scan_from = 0;
         let rest = std::mem::take(&mut self.buf);
         match parse_block(&rest) {
             Some(ev) => vec![ev],
@@ -63,20 +66,42 @@ impl SseFramer {
     }
 }
 
-fn find_blank_line_with_len(buf: &[u8]) -> Option<(usize, usize)> {
-    // 返回最早出现的完整分隔符（不按类型排序，按位置排序）。
-    // CRLF(\r\n\r\n) 和 LF(\n\n) 同时搜索，取位置更靠前的那个——
-    // 混合行尾流中 LF 分隔符可能出现在 CRLF 之前。
-    let crlf = buf
-        .windows(4)
-        .position(|w| w == b"\r\n\r\n")
-        .map(|p| (p, 4));
-    let lf = buf.windows(2).position(|w| w == b"\n\n").map(|p| (p, 2));
-    match (crlf, lf) {
-        (Some(a), Some(b)) => Some(if a.0 < b.0 { a } else { b }),
-        (Some(a), None) => Some(a),
-        (None, Some(b)) => Some(b),
-        (None, None) => None,
+/// 从借用的字节切片逐个解析完整事件，保留末尾未完成的块。
+struct EventBlocks<'a> {
+    rest: &'a [u8],
+    scan_from: usize,
+}
+
+pub(crate) fn complete_events(bytes: &[u8]) -> impl Iterator<Item = RawSseEvent> + '_ {
+    EventBlocks {
+        rest: bytes,
+        scan_from: 0,
+    }
+}
+
+impl Iterator for EventBlocks<'_> {
+    type Item = RawSseEvent;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        // 按出现顺序匹配两种分隔符，找到第一个就停止扫描。
+        while self.scan_from < self.rest.len() {
+            let i = self.scan_from;
+            let len = match self.rest[i] {
+                b'\n' if self.rest[i..].starts_with(b"\n\n") => 2,
+                b'\r' if self.rest[i..].starts_with(b"\r\n\r\n") => 4,
+                _ => {
+                    self.scan_from += 1;
+                    continue;
+                }
+            };
+            let block = &self.rest[..i];
+            self.rest = &self.rest[i + len..];
+            self.scan_from = 0;
+            if let Some(event) = parse_block(block) {
+                return Some(event);
+            }
+        }
+        None
     }
 }
 

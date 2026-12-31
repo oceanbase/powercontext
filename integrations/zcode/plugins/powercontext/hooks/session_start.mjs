@@ -29,7 +29,12 @@ function diagnostic(stage, code) {
 async function sessionStart(input, signal) {
   if ((input.hookEventName ?? input.hook_event_name) !== 'SessionStart' ||
       !['startup', 'clear', 'compact', 'resume'].includes(input.source)) return
-  const settings = loadSettings()
+  let settings
+  try { settings = loadSettings() } catch (error) {
+    // Rejected settings send no request, record no observation and add no context.
+    diagnostic('settings', failureCode(error))
+    return
+  }
   let observation, scope, keys
   const observe = async (name, result, scopeId) => {
     try { await observation?.stage(name, result, scopeId) }

@@ -21,6 +21,12 @@ use std::{
     sync::mpsc,
 };
 
+// A fork in another test can inherit a writable helper until exec closes the
+// descriptor. Linux rejects execution of that helper with ETXTBSY in the meantime.
+// Spawns can overlap each other, but must not overlap writes to executables.
+#[cfg(target_os = "linux")]
+pub(super) static HELPER_ACCESS: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
 fn fixture_dir() -> tempfile::TempDir {
     #[cfg(target_os = "macos")]
     return tempfile::Builder::new()
@@ -36,6 +42,8 @@ fn fixture_dir() -> tempfile::TempDir {
 #[cfg(unix)]
 fn executable(path: &Path, bytes: &[u8]) {
     use std::os::unix::fs::PermissionsExt;
+    #[cfg(target_os = "linux")]
+    let _write = HELPER_ACCESS.write().unwrap();
     fs::write(path, bytes).unwrap();
     fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
 }
@@ -50,7 +58,28 @@ fn private(path: &Path) {
         .unwrap();
     }
 }
+// A new executable script per fixture can take several seconds to launch
+// concurrently on macOS, before Python even receives the test request.
+// Share only the immutable helper inode. Each test retains its own paths,
+// pin, working directory, subprocesses and deadline.
+#[cfg(target_os = "macos")]
+fn fixture_runtime() -> Arc<tempfile::TempDir> {
+    use std::sync::Weak;
+    static RUNTIME: Mutex<Weak<tempfile::TempDir>> = Mutex::new(Weak::new());
+    let mut runtime = RUNTIME.lock().unwrap();
+    if let Some(dir) = runtime.upgrade() {
+        return dir;
+    }
+    let dir = Arc::new(fixture_dir());
+    let helper = dir.path().join("helper");
+    executable(&helper, HELPER.as_bytes());
+    *runtime = Arc::downgrade(&dir);
+    dir
+}
+
 struct Fixture {
+    #[cfg(target_os = "macos")]
+    _runtime: Arc<tempfile::TempDir>,
     _dir: tempfile::TempDir,
     resources: PathBuf,
     local: PathBuf,
@@ -69,7 +98,13 @@ impl Fixture {
             fs::create_dir_all(d).unwrap();
         }
         private(&support);
-        executable(&support.join("bundle/runtime/helper"), HELPER.as_bytes());
+        let helper = support.join("bundle/runtime/helper");
+        #[cfg(target_os = "macos")]
+        let runtime = fixture_runtime();
+        #[cfg(target_os = "macos")]
+        fs::hard_link(runtime.path().join("helper"), &helper).unwrap();
+        #[cfg(not(target_os = "macos"))]
+        executable(&helper, HELPER.as_bytes());
         fs::write(support.join("bundle/entry.py"), b"# synthetic test entry\n").unwrap();
         let files = ["runtime/helper", "entry.py"]
             .map(|p| {
@@ -99,6 +134,8 @@ impl Fixture {
         private(&support.join("target.json"));
         Self {
             _dir: dir,
+            #[cfg(target_os = "macos")]
+            _runtime: runtime,
             resources,
             local,
             home,
@@ -118,9 +155,16 @@ impl Fixture {
                 operation: OpsOperation::RemoveRegistration,
                 options: OpsOptions::default(),
                 resume: None,
+                setup: None,
+                previous_operation_id: None,
             })
             .unwrap();
-        let a = reply.approval.expect("validated preflight");
+        let a = reply.approval.unwrap_or_else(|| {
+            panic!(
+                "expected preflight approval, bridge error: {:?}",
+                reply.bridge_error
+            )
+        });
         OpsApprovalInput {
             approval_id: a.approval_id,
             plan_id: a.plan_id,
@@ -140,7 +184,34 @@ def digest(v): return hashlib.sha256(json.dumps(v,sort_keys=True,separators=(','
 components=dict(support='supported',registration='not_installed',definition='unknown',manager_ownership='not_loaded',manager='inactive',liveness='unreachable',readiness='not_probed',endpoint=None,maintenance=None,resources='missing_executable',configuration='missing_or_invalid')
 action=request['action']
 behavior=(root/'behavior').read_text() if (root/'behavior').exists() else ''
-if action=='inspect':
+if behavior in ('owned','replaced'):
+ components.update(registration='installed',definition='current',manager_ownership='owned' if behavior=='owned' else 'foreign',manager='active',liveness='live',resources='present',configuration='valid',endpoint='http://127.0.0.1:8000',installation_id='personal-a',resource_id='resource-a',resource_digest='1a41e4f4b604815d6b6ed2a76679786a1f5795aed2549542aeeb643094f12c7e')
+if action=='agent_discover':
+ assert sys.argv[-1]=='--host-only' and '--target-file' not in sys.argv
+ assert request['protocol_version']==2 and request['hosts']==['codex','minimax']
+ with (pathlib.Path.cwd()/'reads').open('a') as out: print(request['refresh_host_versions'],file=out)
+ if behavior=='slow': time.sleep(15)
+ print(json.dumps(dict(protocol_version=2,request_id=request['request_id'],type='result',outcome='succeeded',schema_version=1,hosts=[],other_configurations=[])))
+elif action=='agent_verify':
+ assert sys.argv[-1]=='--host-only' and '--target-file' not in sys.argv
+ assert request['protocol_version']==2 and request['host_id']=='codex'
+ assert request['options']==dict(probe_native_mcp=True,probe_server=True)
+ assert set(request)=={'protocol_version','action','request_id','host_id','instance_ref','endpoint_digest','options'}
+ assert len(request['endpoint_digest'])==64 and set(request['endpoint_digest'])<=set('0123456789abcdef')
+ if request['endpoint_digest']!=hashlib.sha256(b'https://service.example/Team-a').hexdigest():
+  print(json.dumps(dict(protocol_version=2,request_id=request['request_id'],type='result',outcome='rejected',error=dict(code='instance_changed'))))
+  sys.exit(1)
+ (root/'verifying').write_text(str(os.getpid()))
+ if behavior=='slow':
+  try: time.sleep(30)
+  finally: (root/'stopped').write_text('done')
+ rows=[dict(id=i,status='ok',code=c) for i,c in [('host_binary','host_found'),('plugin','plugin_installed'),('plugin_enabled','plugin_enabled'),('mcp_configuration','mcp_configured'),('authorization','no_credential'),('mcp_tools','tools_discovered'),('server_liveness','server_live')]]
+ rows[5]['count']=63
+ if behavior=='raw': rows[5]['stdout']='private'
+ if behavior=='malformed': rows[1]['code']='private'
+ if behavior=='missing': rows.pop()
+ print(json.dumps(dict(protocol_version=2,request_id=request['request_id'],type='result',outcome='succeeded',host_id='codex',instance_ref='a'*64 if behavior=='stale' else request['instance_ref'],host_version='0.174.0',plugin_version='1.1.0',verification_status='verified',checks=rows,diagnostic_code=None,repairable=False,repair_codes=[])))
+elif action=='inspect':
  emit(outcome='succeeded',components=components)
 elif action=='config_validate':
  emit(outcome='rejected',error=dict(code='configuration_invalid'));sys.exit(1)
@@ -590,7 +661,7 @@ fn packaged_ops_repairs_only_its_cache_and_preserves_it_when_app_resources_are_r
 }
 
 #[test]
-fn concurrent_packaged_provisioning_returns_busy_and_can_retry() {
+fn an_intact_ops_installation_is_usable_while_repairs_wait_for_provisioning() {
     let f = Fixture::new();
     fs::rename(f.support.join("bundle"), f.resources.join("ops")).unwrap();
     let host = f.host();
@@ -601,8 +672,17 @@ fn concurrent_packaged_provisioning_returns_busy_and_can_retry() {
         .open(f.support.join("bundles/provision.lock"))
         .unwrap();
     lock.lock().unwrap();
+    assert_eq!(host.inspect().outcome, OpsOutcome::Succeeded);
+    let provision: Value =
+        serde_json::from_slice(&fs::read(f.resources.join("ops-provision.json")).unwrap()).unwrap();
+    let cache = f
+        .support
+        .join("bundles")
+        .join(provision["bundle_manifest_sha256"].as_str().unwrap());
+    fs::write(cache.join("entry.py"), b"damaged").unwrap();
     assert_eq!(host.inspect().bridge_error, Some(OpsBridgeError::Busy));
-    drop(lock);
+    // A forked child may still hold a duplicate of the open file description.
+    lock.unlock().unwrap();
     assert_eq!(host.inspect().outcome, OpsOutcome::Succeeded);
 }
 
@@ -788,13 +868,22 @@ fn real_current_ops_inspect_and_preflight_with_missing_server_runtime() {
     let python = PathBuf::from(
         std::env::var_os("POWERCONTEXT_OPS_TEST_PYTHON").expect("set explicit prepared Python"),
     );
-    let probe = std::process::Command::new(&python)
-        .args([
-            "-c",
-            "import sysconfig;print(sysconfig.get_path('purelib'))",
-        ])
-        .output()
-        .unwrap();
+    let probe = {
+        #[cfg(target_os = "linux")]
+        let _spawn = HELPER_ACCESS.read().unwrap();
+        std::process::Command::new(&python)
+            .args([
+                "-c",
+                "import sysconfig;print(sysconfig.get_path('purelib'))",
+            ])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap()
+    }
+    .wait_with_output()
+    .unwrap();
     assert!(probe.status.success());
     let site = String::from_utf8(probe.stdout).unwrap().trim().to_owned();
     let dir = fixture_dir();
@@ -891,6 +980,8 @@ fn fresh_resume_approval_retains_operation_identity_and_advances_attempt() {
                 operation_id: e.operation_id.clone(),
                 expected_attempt: 1,
             }),
+            setup: None,
+            previous_operation_id: None,
         })
         .unwrap()
         .approval
@@ -1186,6 +1277,9 @@ fn actual_independent_bundle_runs_through_native_trust_and_read_only_bridge() {
     )
     .unwrap();
     let host = f.host();
+    // The same artifact must accept host-only v2 requests and bound v1
+    // Server requests. Exercise the packaged entry before Server provisioning.
+    assert_host_discovery(&host, host.0.trust.host_launch().unwrap());
     let inspection = host.inspect();
     assert_eq!(inspection.outcome, OpsOutcome::Succeeded, "{inspection:?}");
     assert_eq!(
@@ -1197,6 +1291,8 @@ fn actual_independent_bundle_runs_through_native_trust_and_read_only_bridge() {
             operation: OpsOperation::RemoveRegistration,
             options: OpsOptions::default(),
             resume: None,
+            setup: None,
+            previous_operation_id: None,
         })
         .unwrap();
     assert!(preflight.bridge_error.is_none(), "{preflight:?}");
@@ -1248,7 +1344,9 @@ fn reopening_preserves_approved_action_and_rejects_different_recovery_options() 
             resume: Some(OpsResumeReference {
                 operation_id: result.operation_id,
                 expected_attempt: 1
-            })
+            }),
+            setup: None,
+            previous_operation_id: None,
         }),
         Err(OpsBridgeError::InvalidInput)
     ));
@@ -1307,7 +1405,7 @@ fn local_handoff_requires_independent_positive_ownership_and_service_facts() {
 }
 
 #[test]
-fn local_qualification_is_bound_to_the_pinned_catalog_and_observed_resource_digest() {
+fn local_handoff_is_bound_to_the_pinned_catalog_and_observed_resource_digest() {
     let f = Fixture::new();
     // This valid catalog omits ResourceFile.executable=false. Python's ResourceCatalog accepts it.
     let catalog = include_bytes!("../../tests/fixtures/local-setup-catalog.json").to_vec();
@@ -1323,43 +1421,23 @@ fn local_qualification_is_bound_to_the_pinned_catalog_and_observed_resource_dige
         serde_json::from_value(json!({"resourceId":"resource-a", "resourceDigest":digest}))
             .unwrap();
     let host = f.host();
-    let mut qualifications = vec![crate::connections::session::CompatibilityProfile {
-        authenticated_clients: None,
-        loopback_clients: None,
-        id: "qualified-profile-a".into(),
-        server_commit: "d".repeat(40),
-        artifact_sha256: "e".repeat(64),
-        contract_sha256: "synthetic-fixture".into(),
-        operations: vec![],
-    }];
     assert_eq!(
-        host.0
-            .trust
-            .connection_qualification(&components, &qualifications)
-            .unwrap(),
-        ("qualified-profile-a".into(), "1.4.2".into())
+        host.0.trust.connection_server_version(&components).unwrap(),
+        "1.4.2"
     );
-    qualifications[0].artifact_sha256 = "f".repeat(64);
+    f.behavior("owned");
+    assert_eq!(
+        host.connection_target().unwrap(),
+        ("http://127.0.0.1:8000".into(), "1.4.2".into())
+    );
+    f.behavior("replaced");
     assert!(matches!(
-        host.0
-            .trust
-            .connection_qualification(&components, &qualifications),
-        Err(OpsBridgeError::IntegrityFailure)
+        host.connection_target(),
+        Err(OpsBridgeError::Unavailable)
     ));
-    qualifications[0].artifact_sha256 = "e".repeat(64);
-    qualifications[0].server_commit = "f".repeat(40);
-    assert!(matches!(
-        host.0
-            .trust
-            .connection_qualification(&components, &qualifications),
-        Err(OpsBridgeError::IntegrityFailure)
-    ));
-    qualifications[0].server_commit = "d".repeat(40);
     components.resource_digest = Some("a".repeat(64));
     assert!(matches!(
-        host.0
-            .trust
-            .connection_qualification(&components, &qualifications),
+        host.0.trust.connection_server_version(&components),
         Err(OpsBridgeError::IntegrityFailure)
     ));
 }
@@ -1683,4 +1761,394 @@ fn agent_model_check_handles_unchanged_staged_rejected_and_applied() {
         |_| {},
     );
     assert_eq!(staged_matching.status, OpsAgentModelCheckStatus::Unchanged);
+}
+
+fn discovery_fixture(endpoint: &str) -> Value {
+    json!({
+        "protocol_version":2,"request_id":"req","type":"result","outcome":"succeeded","schema_version":1,
+        "hosts":[{
+            "host_id":"codex","instance_ref":"b".repeat(64),"display_name":"Codex",
+            "declared_availability":"master_only","install_state":"installed",
+            "integration_status":"configured","plugin_enabled":true,"configured_endpoint":endpoint,
+            "allow_insecure_http":false,"credential_status":"configured","binding_scope_kind":"workspace_dynamic",
+            "configured_scope_id":null,"capture_prompts":true,"host_version":"0.174.0","plugin_version":"1.6.1",
+            "bundled_plugin_version":"1.6.2","update_available":true,"host_guidance_code":null,
+            "diagnostic_code":null,"supported_actions":["verify"]
+        }],
+        "other_configurations":[{"host_id":"minimax","source":"known_override","location_hint":null}]
+    })
+}
+
+#[test]
+fn discovery_requires_capture_prompts_and_preserves_unknown_in_ipc() {
+    let mut frame = discovery_fixture("https://service.example");
+    for capture in [json!(true), json!(false), Value::Null] {
+        frame["hosts"][0]["capture_prompts"] = capture.clone();
+        let reply = wire::agent_discovery(&frame, 0).unwrap();
+        assert_eq!(
+            json!(reply)["hosts"][0].get("capturePrompts"),
+            Some(&capture)
+        );
+    }
+    frame["hosts"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("capture_prompts");
+    assert!(wire::agent_discovery(&frame, 0).is_err());
+}
+
+#[test]
+fn discovery_rejects_untrusted_or_incomplete_frames() {
+    let valid = discovery_fixture("https://service.example/Team");
+    let request = json!({"action":"agent_discover","protocol_version":2,"request_id":"req"});
+    for line in [
+        valid
+            .to_string()
+            .replace("\"host_id\":", "\"host_id\":\"codex\",\"host_id\":"),
+        valid
+            .to_string()
+            .replace("\"protocol_version\":2", "\"protocol_version\":1"),
+        valid.to_string().replace("\"req\"", "\"other\""),
+    ] {
+        assert!(
+            wire::Stream::new(&request)
+                .unwrap()
+                .line(line.as_bytes())
+                .is_err()
+        );
+    }
+    assert!(wire::agent_discovery(&valid, 1).is_err());
+    for (key, value) in [
+        ("host_id", json!("other")),
+        ("supported_actions", json!(["apply"])),
+        ("instance_ref", Value::Null),
+        ("instance_ref", json!("B".repeat(64))),
+        ("extra", json!(false)),
+        ("host_version", json!("/private/path")),
+        ("plugin_enabled", json!("false")),
+        ("capture_prompts", json!("false")),
+        ("diagnostic_code", json!("unexpected")),
+    ] {
+        let mut frame = valid.clone();
+        frame["hosts"][0][key] = value;
+        assert!(wire::agent_discovery(&frame, 0).is_err(), "{key}");
+    }
+    for endpoint in [
+        "https://user@host",
+        "https://host?x",
+        "https://host#x",
+        "http://remote",
+        "ftp://host",
+        "https://host/\n",
+        "https://host/../team",
+    ] {
+        assert!(wire::agent_discovery(&discovery_fixture(endpoint), 0).is_err());
+    }
+    let mut frame = valid.clone();
+    frame["hosts"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("host_version");
+    assert!(wire::agent_discovery(&frame, 0).is_err());
+    let mut frame = valid.clone();
+    frame["hosts"] = json!([valid["hosts"][0], valid["hosts"][0]]);
+    assert!(wire::agent_discovery(&frame, 0).is_err());
+    let mut frame = valid.clone();
+    frame["other_configurations"][0]["instance_ref"] = json!("b".repeat(64));
+    assert!(wire::agent_discovery(&frame, 0).is_err());
+    let mut http = discovery_fixture("http://remote/Team");
+    http["hosts"][0]["allow_insecure_http"] = json!(true);
+    assert!(wire::agent_discovery(&http, 0).is_ok());
+}
+
+#[test]
+fn discovery_preserves_actionable_diagnostics_without_exposing_a_target() {
+    for code in [
+        "insecure_endpoint",
+        "multiple_plugin_versions",
+        "plugin_state_unknown",
+        "unsupported_record_version",
+        "unsupported_transport",
+    ] {
+        let mut frame = discovery_fixture("https://service.example");
+        let host = &mut frame["hosts"][0];
+        host["configured_endpoint"] = Value::Null;
+        host["instance_ref"] = Value::Null;
+        host["plugin_enabled"] = Value::Null;
+        host["integration_status"] = json!("needs_repair");
+        host["diagnostic_code"] = json!(code);
+        host["supported_actions"] = json!([]);
+        let reply = wire::agent_discovery(&frame, 0).unwrap();
+        let card = &reply.hosts[0];
+        assert_eq!(json!(card.diagnostic_code), code);
+        assert!(card.configured_endpoint.is_none() && card.supported_actions.is_empty());
+    }
+}
+
+#[test]
+fn discovery_correlates_complete_bases_without_selecting_credentials() {
+    use crate::connections::profiles::{Authentication, CredentialState, ProfileView};
+    let profile = |id: &str, endpoint: &str| ProfileView {
+        id: id.into(),
+        revision: 1,
+        name: id.into(),
+        endpoint: endpoint.into(),
+        authentication: Authentication::Bearer,
+        ca_pem: None,
+        credential_state: CredentialState::Stored,
+    };
+    let mut reply =
+        wire::agent_discovery(&discovery_fixture("HTTPS://EXAMPLE.org:443/Team/mcp/"), 0).unwrap();
+    reply.correlate(
+        &[
+            profile("wrong", "https://example.org/team/mcp/"),
+            profile("short", "https://example.org/Team/"),
+            profile("a", "https://example.org/Team/mcp/"),
+            profile("b", "https://example.org/Team/mcp/"),
+        ],
+        Some("b"),
+    );
+    assert_eq!(reply.hosts[0].matched_profile_ids, ["a", "b"]);
+    assert_eq!(
+        reply.hosts[0].service_relation,
+        AgentServiceRelation::ActiveService
+    );
+    for (base, alias) in [
+        ("http://localhost:9000/Team", true),
+        ("http://localhost:9000/team", false),
+        ("http://localhost/Team", false),
+        ("https://localhost:9000/Team", false),
+    ] {
+        let mut reply = wire::agent_discovery(&discovery_fixture(base), 0).unwrap();
+        reply.correlate(&[profile("a", "http://127.0.0.1:9000/Team/")], Some("a"));
+        assert!(reply.hosts[0].matched_profile_ids.is_empty());
+        assert_eq!(
+            reply.hosts[0].service_relation,
+            AgentServiceRelation::OtherService
+        );
+        assert_eq!(
+            reply.hosts[0].endpoint_match_kind,
+            alias.then_some(AgentEndpointMatch::LoopbackAlias)
+        );
+    }
+}
+
+#[tokio::test]
+async fn discovery_shares_only_equivalent_reads_and_reserves_control_slots() {
+    let fixture = Fixture::new();
+    fs::remove_file(fixture.support.join("target.json")).unwrap();
+    let host = fixture.host();
+    let _ordinary = (0..4)
+        .map(|_| host.enter(OpsAction::Inspect).unwrap())
+        .collect::<Vec<_>>();
+    let read = |refresh_host_versions| {
+        host.agent_discover(AgentDiscoverInput {
+            refresh_host_versions,
+        })
+    };
+    let (one, two, manual, control) = tokio::join!(read(false), read(false), read(true), async {
+        (
+            host.enter(OpsAction::OperationStatus),
+            host.enter(OpsAction::Cancel),
+        )
+    });
+    assert!(one.unwrap().hosts.is_empty());
+    assert!(two.is_ok() && manual.is_ok() && control.0.is_ok() && control.1.is_ok());
+    let reads = fs::read_to_string(fixture.support.join("reads")).unwrap();
+    let mut flags = reads.lines().collect::<Vec<_>>();
+    flags.sort();
+    assert_eq!(flags, ["False", "True"]);
+    fs::write(fixture.support.join("bundle/entry.py"), "changed").unwrap();
+    assert_eq!(
+        read(false).await.unwrap_err(),
+        OpsBridgeError::IntegrityFailure
+    );
+}
+
+#[tokio::test]
+async fn discovery_timeout_is_shared_and_does_not_block_cancel() {
+    let fixture = Fixture::new();
+    fixture.behavior("slow");
+    let mut host = fixture.host();
+    Arc::get_mut(&mut host.0).unwrap().deadline = Some(Duration::from_millis(250));
+    let read = || {
+        host.agent_discover(AgentDiscoverInput {
+            refresh_host_versions: false,
+        })
+    };
+    let (first, second) = tokio::join!(read(), read());
+    assert_eq!(first.unwrap_err(), OpsBridgeError::Timeout);
+    assert_eq!(second.unwrap_err(), OpsBridgeError::Timeout);
+    assert!(host.enter(OpsAction::Cancel).is_ok());
+}
+
+#[test]
+#[ignore = "requires a prepared Python with Ops v2 installed"]
+fn real_agent_discovery_without_a_server() {
+    let dir = fixture_dir();
+    let home = dir.path().join("home");
+    fs::create_dir(&home).unwrap();
+    private(&home);
+    let python = PathBuf::from(
+        std::env::var_os("POWERCONTEXT_OPS_TEST_PYTHON").expect("set explicit prepared Python"),
+    );
+    let host = OpsHost::new(None, None, None);
+    assert_host_discovery(
+        &host,
+        trust::Launch {
+            executable: python,
+            args: ["-I", "-B", "-m", "powercontext.ops", "--host-only"]
+                .map(String::from)
+                .to_vec(),
+            env: std::collections::BTreeMap::from([
+                ("HOME".into(), home.to_str().unwrap().into()),
+                ("PATH".into(), "/usr/bin:/bin:/usr/sbin:/sbin".into()),
+            ]),
+            cwd: dir.path().into(),
+        },
+    );
+}
+
+fn assert_host_discovery(host: &OpsHost, launch: trust::Launch) {
+    let (value, code) = process::run(
+        launch,
+        request(
+            OpsAction::AgentDiscover,
+            json!({"hosts":["codex","minimax"],"refresh_host_versions":false}),
+        ),
+        Duration::from_secs(5),
+        host.enter(OpsAction::AgentDiscover).unwrap(),
+        |_| {},
+    )
+    .unwrap();
+    let reply = wire::agent_discovery(&value, code).unwrap();
+    assert_eq!(reply.hosts.len(), 2);
+    assert!(reply.hosts.iter().all(|h| h.configured_endpoint.is_none()));
+}
+
+fn verify_input() -> AgentVerifyInput {
+    let frame = discovery_fixture("https://service.example/Team-a");
+    let card = wire::agent_discovery(&frame, 0).unwrap().hosts.remove(0);
+    AgentVerifyInput {
+        host_id: card.host_id,
+        instance_ref: card.instance_ref.unwrap(),
+        endpoint_digest: card.endpoint_digest,
+        probe_native_mcp: true,
+        probe_server: true,
+    }
+}
+
+#[tokio::test]
+async fn agent_verify_binds_reply_to_target_and_accepts_only_structured_checks() {
+    let fixture = Fixture::new();
+    fs::remove_file(fixture.support.join("target.json")).unwrap();
+    let host = fixture.host();
+    let mut forged = verify_input();
+    forged.instance_ref = "/other".into();
+    assert_eq!(
+        host.agent_verify(forged).await.unwrap_err(),
+        OpsBridgeError::InvalidInput
+    );
+    for binding in [
+        "https://service.example/Team-a".into(),
+        "A".repeat(64),
+        "a".repeat(63),
+        trust::sha256(b"https://service.example/Team-b"),
+    ] {
+        let mut stale = verify_input();
+        stale.endpoint_digest = binding;
+        assert_eq!(
+            host.agent_verify(stale).await.unwrap_err(),
+            OpsBridgeError::InvalidInput
+        );
+    }
+    assert!(!fixture.support.join("verifying").exists());
+    let reply = host.agent_verify(verify_input()).await.unwrap();
+    assert_eq!(reply.checks[5].count, Some(63));
+    for behavior in ["raw", "malformed", "missing", "stale"] {
+        fixture.behavior(behavior);
+        assert_eq!(
+            host.agent_verify(verify_input()).await.unwrap_err(),
+            OpsBridgeError::InvalidResponse
+        );
+    }
+}
+
+#[tokio::test]
+async fn agent_verify_cancel_interrupts_only_the_active_verification() {
+    let fixture = Fixture::new();
+    fixture.behavior("slow");
+    let host = fixture.host();
+    let (result, ()) = tokio::join!(host.agent_verify(verify_input()), async {
+        let start = Instant::now();
+        while !fixture.support.join("verifying").exists() {
+            assert!(start.elapsed() < Duration::from_secs(5));
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(
+            host.agent_verify(verify_input()).await.unwrap_err(),
+            OpsBridgeError::Busy
+        );
+        let mut unrelated = verify_input();
+        unrelated.host_id = AgentHostId::Minimax;
+        host.cancel_agent_verify(unrelated).unwrap();
+        let mut old_card = verify_input();
+        old_card.endpoint_digest = trust::sha256(b"https://service.example/Team-b");
+        host.cancel_agent_verify(old_card).unwrap();
+        assert_eq!(
+            host.agent_verify(verify_input()).await.unwrap_err(),
+            OpsBridgeError::Busy
+        );
+        assert!(host.enter(OpsAction::Cancel).is_ok());
+        host.cancel_agent_verify(verify_input()).unwrap();
+    });
+    assert_eq!(result.unwrap_err(), OpsBridgeError::ShuttingDown);
+    let start = Instant::now();
+    while !fixture.support.join("stopped").exists() {
+        assert!(start.elapsed() < Duration::from_secs(3));
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+#[tokio::test]
+async fn agent_verify_enforces_the_overall_deadline() {
+    let fixture = Fixture::new();
+    fixture.behavior("slow");
+    let mut host = fixture.host();
+    Arc::get_mut(&mut host.0).unwrap().deadline = Some(Duration::from_millis(250));
+    assert_eq!(
+        host.agent_verify(verify_input()).await.unwrap_err(),
+        OpsBridgeError::Timeout
+    );
+    host.shutdown();
+}
+
+#[tokio::test]
+async fn packaged_discovery_verifies_in_place_without_provisioning_a_server_copy() {
+    let fixture = Fixture::new();
+    fs::remove_file(fixture.support.join("target.json")).unwrap();
+    let source = fixture.resources.join("ops");
+    fs::rename(fixture.support.join("bundle"), &source).unwrap();
+    let host = fixture.host();
+    let read = || {
+        host.agent_discover(AgentDiscoverInput {
+            refresh_host_versions: false,
+        })
+    };
+    assert!(read().await.unwrap().hosts.is_empty());
+    assert!(fixture.support.join("reads").is_file());
+    assert!(!fixture.support.join("bundles").exists());
+    // A repeated read must check contents, even when size and mtime match.
+    let entry = source.join("entry.py");
+    let modified = entry.metadata().unwrap().modified().unwrap();
+    let mut contents = fs::read(&entry).unwrap();
+    contents[0] ^= 1;
+    fs::write(&entry, contents).unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&entry)
+        .unwrap()
+        .set_modified(modified)
+        .unwrap();
+    assert_eq!(read().await.unwrap_err(), OpsBridgeError::IntegrityFailure);
 }

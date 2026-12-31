@@ -16,6 +16,44 @@ Ops is not an HTTP API and does not add a daemon.
 Managed registrations carrying `isolated_runtime=true` require the bundled Ops or a matching-version service tool;
 an older CLI that does not support this definition field rejects it instead of managing the registration.
 
+## Offline Agent discovery (protocol v2)
+
+Run `python -m powercontext.ops --host-only` to inspect the current user's default Codex and MiniMax Code configurations without a Server, target file, catalog or state directory. Send one UTF-8 JSON line on stdin.
+
+```json
+{"protocol_version":2,"request_id":"discover-1","action":"agent_discover","hosts":["codex","minimax"],"refresh_host_versions":false}
+```
+
+Both optional fields are shown. Each host may appear once. Omitting `hosts` selects both on macOS and Linux (arm64 or x86_64) and none on other platforms. An explicitly requested host on another platform returns `unsupported_on_platform`. Discovery rereads static version metadata even on refresh. It never launches an Agent or contacts a Server.
+
+A successful `result` has `schema_version: 1`, `hosts` and `other_configurations`. Read each host separately.
+
+| Field | Meaning |
+| --- | --- |
+| `install_state` | `installed`, `config_only_cli_not_found`, `not_installed` or `unsupported_on_platform`. The search only covers known locations. |
+| `integration_status` | `not_installed`, `installed_not_configured`, `configured`, `disabled`, `needs_repair`, `unreadable_config` or `unsupported_on_platform`. Configuration alone cannot establish successful use. |
+| `credential_status` | `configured`, `not_configured`, `invalid`, `unsafe_permissions`, `url_mismatch` or `not_applicable`. For the Codex plugin, an enabled native entry must select the saved credential and match the helper’s URL binding, including host spelling and explicit ports. For MiniMax and MCP-only entries, this field describes the header independently of enablement. |
+| `plugin_enabled` | Boolean or `null` if absent or unknown. A separate private MiniMax MCP connection can remain active while the plugin is disabled. |
+| `capture_prompts` | `false` when capture is unavailable or disabled. For an enabled Codex hook this reflects the explicit setting visible to Ops, or `null` when unknown. Desktop clears the helper environment. This field does not prove that a prompt was captured. |
+| `supported_actions` | Empty or `["verify"]` for an eligible target. Recheck the opaque `instance_ref` before acting. Discovery grants no permission to modify configuration. |
+
+Unknown versions remain `null`. A malformed file for one host does not prevent inspection of the other. A nonempty MiniMax WAL, a zero-byte state database or a database larger than 2 MiB leaves plugin enablement unknown. For a closed, nonempty database up to 2 MiB without pending WAL data, Ops queries only a private in-memory copy when SQLite deserialization is available. If enablement is unknown, an enabled private MCP entry can still provide the connection. Otherwise the helper reports `needs_repair` with `plugin_state_unknown`.
+
+When falling back to macOS application bundles, Ops selects the newest numeric version with a usable embedded Codex CLI. A bundle without a usable CLI does not hide another installation. For npm Codex and MiniMax launchers, Ops resolves Node from known installation prefixes without using the shell's PATH. If Node is unavailable, the installation remains visible without a verification action.
+
+### Verify one Agent
+
+Only an explicit health check uses `agent_verify` in host-only mode. Supply the selected `host_id`,
+the discovered `instance_ref`, the SHA-256 digest of the exact UTF-8 service base as `endpoint_digest`,
+and `options` with both `probe_native_mcp` and `probe_server` set to `true`. Use `protocol_version: 2`
+and a fresh `request_id`. Verification rechecks the target, runs an isolated native probe and checks
+Server liveness. On `instance_changed`, refresh discovery before retrying. Check `verification_status`
+(`verified` or `failed`) and the individual `checks` even when the operation succeeded.
+
+On POSIX, the verifier handles SIGINT even when its launcher ignored or blocked it. Cancelling a check
+unwinds the probe and cleans up its process group. Server lifecycle commands retain their own cancellation
+protocol. A successful check provides no evidence of a memory save or lookup.
+
 ## Operator binding and invocation
 
 The trusted operator supplies `--target-file` and `--state-dir` when launching Ops. JSON requests cannot substitute
@@ -63,21 +101,27 @@ Never treat process exit alone as evidence that an operation had no side effects
 
 ## Requests and confirmation
 
-Every request supplies `protocol_version: 1`, a `request_id`, and an `action`.
+Every Server operation request supplies `protocol_version: 1`, a `request_id`, and an `action`.
 
 | Action | Additional input | Behavior |
 | --- | --- | --- |
 | `inspect` | None | Observe the bound service without mutating it or actively probing readiness. |
 | `config_validate` | None | Validate the bound configuration without applying it. |
-| `preflight` | `operation`, `options` | Return a plan, including its `plan_id`, without performing the mutation. |
+| `preflight` | `operation`, `options`, optional `setup` | Return a plan with its `plan_id`. Managed setup can use `setup: true` with `install` to prepare the appropriate action. If supplied, `operation_id` identifies a prior attempt to check before preparing a new action. |
 | `apply` | `operation_id`, complete `plan`, `authorization` | Recheck and execute the exact approved plan, or return the existing operation for a repeated request. |
-| `operation_status` | `operation_id` | Read the persisted attempt and result without resuming it. |
+| `operation_status` | `operation_id`, optional `observe` | Read the persisted attempt and result without resuming it. `observe: false` skips a fresh service inspection and returns a null `observation`. |
 | `cancel` | `operation_id`, `attempt` | Request cancellation of that attempt at a safe boundary. |
 | `resume` | `operation_id`, `expected_attempt`, complete recovery `plan`, `authorization` | Continue supported remaining work after checking the previous attempt and current facts. |
 
 Supported operations are `register`, `start`, `stop`, `restart`, `remove_registration`, and `config_apply`.
 Registration includes startup; display the plan's startup effect before approval. Removal unregisters the service and
 preserves configuration and user data. It does not remove Desktop or delete the Server environment.
+
+Removal records a fingerprint of the last registered configuration file's identity. Repeating `service uninstall`
+after removal preserves that fingerprint. If the original configuration
+cannot be matched to that fingerprint, including when the removal record lacks it, inspection reports the
+configuration as `unknown` and re-registration returns `configuration_conflict`. Saved revisions are preserved.
+Ops does not automatically choose a revision or revert model settings to the initial configuration.
 
 For example, request a stop plan:
 
@@ -109,12 +153,25 @@ and `service start` commands cannot finish an Ops configuration switch.
 
 Registration, process state, and readiness are separate facts. A registered process is not proof of a ready Server.
 Startup failure cleanup applies only to the owned target started by the operation. An uncertain stop must remain
-uncertain rather than being reported as stopped.
+uncertain rather than being reported as stopped. Automatic connection requires the definition loaded by the
+service manager to match the registered definition. A live listener at the registered address is insufficient.
+
+If setup preflight returns `operation_missing` for a retained operation ID, check the preceding reference for the
+same target. Reconcile an interrupted stop before approving a new start. Completing the stop does not authorize a start.
+
+If `restart` was interrupted during `executing`, Ops cannot confirm whether it stopped or started the service.
+After the native command has settled, review and approve a separate `stop` plan, then review the new `start` plan.
+If the configuration cannot be read, Desktop still offers Stop for a running service with verified native ownership.
 
 Cancellation requests do not immediately terminate a service-management critical section and do not promise rollback.
 An already persisted success or failure is not replaced by a late cancellation. After a lost response or forced exit,
 query the saved operation first; do not automatically repeat the mutation. Read-only status and cancellation remain
 available while another operation holds the mutation lock.
+
+If an install ends with `cancelled` before configuration is prepared, setup can request a different `http_port`
+with the previous `operation_id`. Review the new plan and use a new operation ID for `apply`. Keeping the same
+port or continuing after configuration was prepared uses the original recovery path. A cancellation request
+alone does not authorize a new attempt.
 
 An interrupted operation can leave a native service-manager command running. Recovery must confirm that the recorded
 command process has exited before performing another mutation. If interruption occurs between spawning the command
@@ -162,6 +219,8 @@ Run `uv run python scripts/ci_ops_bundle_smoke.py --bundle C:\artifacts\ops` aga
 corresponding absolute directory on macOS). This launches real subprocesses outside the checkout, with poisoned Python
 environment variables and a missing Server interpreter. Entry/protocol checks use an empty `PATH`; read-only inspection
 uses only OS utility directories for native service and ACL commands. Loaded module paths must remain inside the bundle.
+The check also sends Desktop setup preflights with and without a previous operation ID and polls status with
+`observe: false`. A helper that rejects these fields fails candidate validation.
 The check does not register, start, stop, or remove any service. It is not a native lifecycle test.
 
 The output contains `runtime/`, `packages/`, `entry.py`, and `bundle.json`. The manifest records the runtime identity,
@@ -220,7 +279,7 @@ validated before exposure. No raw stderr, provider exception, configuration cont
 
 ### Provisioning the bridge
 
-Product builds can embed the helper and deploy it automatically to `PowerContext/Ops/bundles/<manifest-sha256>` using [Desktop product resources](../../development/desktop-product-resources.md). The following fixed `bundle` directory is the legacy fallback for packages that omit `ops/`; invalid packaged resources never select it. Both layouts preserve Ops independently of Desktop removal.
+Product builds deploy the embedded helper to `PowerContext/Ops/bundles/<manifest-sha256>` using [Desktop product resources](../../development/desktop-product-resources.md). Windows deploys during NSIS setup, and macOS deploys on first use. Externally provisioned builds use the fixed `bundle` directory described below. Both layouts preserve Ops independently of Desktop removal.
 
 A trusted native installer/packager publishes the independent Ops bundle at the fixed current-user location:
 

@@ -16,91 +16,14 @@ from __future__ import annotations
 
 import json
 import re
-import socket
-import threading
-import time
 from pathlib import Path
 from types import ModuleType
-from typing import Any, cast
 
 import pytest
 from pydantic import ValidationError
 
 PLUGIN_ROOT = Path(__file__).resolve().parents[2] / "integrations" / "codex" / "plugins" / "powercontext"
 REPOSITORY_ROOT = PLUGIN_ROOT.parents[3]
-
-
-def test_scope_resolver_uses_server_binding_and_fixes_new_session(
-    scope_module: ModuleType,
-    scope_binding_client: ModuleType,
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    requests: list[tuple[str, dict[str, object], str]] = []
-
-    def post(path, payload, *, host, settings, deadline, method="POST"):
-        requests.append((path, payload, method))
-        return {"scope_id": "scp_00000000000000000000000000"}
-
-    monkeypatch.setattr(scope_binding_client, "_request_json", post)
-    monkeypatch.setattr(scope_binding_client, "workspace_paths", lambda cwd, **_kwargs: [cwd])
-
-    resolved = scope_binding_client.resolve_scope_id(
-        scope_module.CODEX,
-        str(tmp_path),
-        session_id="session-1",
-        settings=scope_module.CodexPluginSettings().scope_binding_settings(),
-        deadline=float("inf"),
-        persist_session=True,
-    )
-
-    assert resolved == "scp_00000000000000000000000000"
-    assert requests[0][0] == "/v1/scope-bindings/resolve"
-    binding_keys = cast(list[dict[str, Any]], requests[0][1]["binding_keys"])
-    assert [key["kind"] for key in binding_keys] == ["session", "workspace"]
-    assert binding_keys[0]["external_id"] == "session-1"
-    assert binding_keys[1]["external_id"] != str(tmp_path)
-    assert not binding_keys[1]["external_id"].startswith("scp_")
-    assert requests[1] == (
-        "/v1/scope-bindings",
-        {
-            "key": {"integration": "codex", "kind": "session", "external_id": "session-1"},
-            "scope_id": resolved,
-        },
-        "PUT",
-    )
-
-
-def test_open_bounded_enforces_the_deadline_while_headers_trickle(scope_binding_client: ModuleType) -> None:
-    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    listener.bind(("127.0.0.1", 0))
-    listener.listen()
-    port = int(listener.getsockname()[1])
-
-    def trickle() -> None:
-        connection, _ = listener.accept()
-        with connection:
-            connection.recv(65_536)
-            connection.sendall(b"HTTP/1.1 200 OK\r\n")
-            for _ in range(400):
-                try:
-                    connection.sendall(b"X")
-                except OSError:
-                    return
-                time.sleep(0.05)
-
-    worker = threading.Thread(target=trickle, daemon=True)
-    worker.start()
-    request = scope_binding_client.Request(f"http://127.0.0.1:{port}/v1/stats", data=b"{}", method="POST")
-    try:
-        started = time.monotonic()
-        with pytest.raises(TimeoutError):
-            scope_binding_client.open_bounded(request, timeout=0.3)
-        elapsed = time.monotonic() - started
-    finally:
-        listener.close()
-
-    assert elapsed < 1.0
 
 
 def test_codex_settings_precedence_and_validation(

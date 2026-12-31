@@ -22,7 +22,6 @@ from sqlalchemy import event
 
 from powercontext.builtin.persistence.processing_intents import ArtifactProcessingIntentRepository
 from powercontext.builtin.persistence.supervision import ArtifactProcessingBindingStateRepository
-from powercontext.builtin.runtime import artifact_processing as processing
 from powercontext.builtin.runtime.artifact_processing import ArtifactProcessingBinding, ArtifactProcessingSupervisor
 from tests.builtin.runtime.test_processing_scheduler import _intent, _Launcher, _profile, _request
 
@@ -34,14 +33,13 @@ class _InjectedRollback(Exception):
 class _FailingIntents(ArtifactProcessingIntentRepository):
     boundary: str | None = None
 
-    async def admit(self, connection, scope_id, binding_name, scan_generation, /):
-        result = await super().admit(connection, scope_id, binding_name, scan_generation)
-        if self.boundary is not None and scope_id in {"b", "d"}:
+    async def admit_many(self, connection, scope_ids, binding_name, scan_generation, /):
+        await super().admit_many(connection, scope_ids, binding_name, scan_generation)
+        if self.boundary is not None and {"b", "d"}.intersection(scope_ids):
             boundary, self.boundary = self.boundary, None
             if boundary == "cancel":
                 raise asyncio.CancelledError
             raise _InjectedRollback
-        return result
 
 
 class _FailingBindingStates(ArtifactProcessingBindingStateRepository):
@@ -55,9 +53,7 @@ class _FailingBindingStates(ArtifactProcessingBindingStateRepository):
 
 
 @pytest.mark.parametrize("boundary", ["start", "eligibility", "admit", "finish", "commit", "cancel"])
-def test_automatic_page_rollback_retains_frontier_and_resumes_same_scan(tmp_path, monkeypatch, boundary):  # noqa: C901
-    monkeypatch.setattr(processing, "_DISCOVERY_PAGE_SIZE", 2)
-
+def test_automatic_page_rollback_retains_frontier_and_resumes_same_scan(tmp_path, boundary):  # noqa: C901
     async def scenario():  # noqa: C901 - exercise transaction failure boundaries
         async with _profile(tmp_path, "scan-rollback") as profile:
             scopes = ("a", "b", "c", "d", "e")
@@ -90,6 +86,7 @@ def test_automatic_page_rollback_retains_frontier_and_resumes_same_scan(tmp_path
                 lease_mode="single-process",
                 intents=intents,
                 binding_states=states,
+                discovery_page_size=2,
             )
             await supervisor._acquire()
             state = supervisor._families["memory-binding"]
@@ -99,8 +96,9 @@ def test_automatic_page_rollback_retains_frontier_and_resumes_same_scan(tmp_path
                     return await states.load(connection, "memory-binding")
 
             async def page_and_dispatch():
-                await supervisor._discover_automatic(state)
-                await supervisor._dispatch(state)
+                # One produce pass advances the automatic scan by a page and puts what it admitted.
+                await supervisor._produce(state)
+                await supervisor._consume(state)
                 await asyncio.gather(*(running.task for running in state.running.values()))
                 await supervisor._reap(state)
 
@@ -111,8 +109,6 @@ def test_automatic_page_rollback_retains_frontier_and_resumes_same_scan(tmp_path
                     state.scan_in_progress,
                     state.next_schedule_at,
                     state.next_discovery_at,
-                    tuple(state.ready),
-                    frozenset(state.queued),
                 )
 
             try:
@@ -171,10 +167,8 @@ def test_automatic_page_rollback_retains_frontier_and_resumes_same_scan(tmp_path
     asyncio.run(scenario())
 
 
-def test_failed_admission_recovers_in_running_supervisor_without_waiting_for_next_interval(tmp_path, monkeypatch):
+def test_failed_admission_recovers_in_running_supervisor_without_waiting_for_next_interval(tmp_path):
     from tests.builtin.runtime.test_processing_scheduler import _wait, _wait_scan_finished
-
-    monkeypatch.setattr(processing, "_DISCOVERY_PAGE_SIZE", 2)
 
     async def scenario():
         async with _profile(tmp_path, "live-scan-rollback") as profile:
@@ -199,7 +193,8 @@ def test_failed_admission_recovers_in_running_supervisor_without_waiting_for_nex
                 ),
                 lease_mode="single-process",
                 intents=intents,
-                oceanbase_tick_seconds=0.01,
+                scan_interval_seconds=0.01,
+                discovery_page_size=2,
             ) as supervisor:
                 await _wait(lambda: supervisor.family_status["memory"]["completed"] == 5)
                 assert [work.scope_id for work in launcher.assignments] == ["a", "b", "c", "d", "e"]

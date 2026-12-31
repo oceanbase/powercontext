@@ -32,6 +32,13 @@ class SetupError(RuntimeError):
     """Report a failed installation or external setup command."""
 
 
+def codex_cache(marketplace: str) -> Path:
+    """Select the PowerContext cache relative to the caller's chosen Codex home."""
+    if marketplace in {"", ".", ".."} or "/" in marketplace or "\\" in marketplace:
+        raise SetupError("Invalid Codex plugin cache location")  # noqa: TRY003
+    return Path("plugins/cache") / marketplace / "powercontext"
+
+
 def _remove(path: Path) -> None:
     if path.is_symlink() or path.is_file():
         path.unlink(missing_ok=True)
@@ -117,6 +124,7 @@ class PluginSource:
 
 
 def installers():
+    from powercontext.cli.antigravity import AntigravityInstaller
     from powercontext.cli.dsh import DshInstaller
     from powercontext.cli.hermes import HermesInstaller
     from powercontext.cli.kimi_code import KimiInstaller
@@ -129,6 +137,7 @@ def installers():
     from powercontext.cli.zcode import ZCodeInstaller
 
     return {
+        "antigravity": AntigravityInstaller,
         "codex": CodexInstaller,
         "claude-code": ClaudeInstaller,
         "dsh": DshInstaller,
@@ -174,11 +183,12 @@ def setup(
             )
             if installer is None:
                 installer = installers()[host](**options)
-            report = (
-                installer.install(source_package, connection=connection, package=package)
-                if host == "minimax"
-                else installer.install(source_package)
-            )
+            if host == "minimax":
+                report = installer.install(source_package, connection=connection, package=package)
+            elif host == "opencode" or getattr(installer, "checks_shared_server_url", False):
+                report = installer.install(source_package, connection=connection)
+            else:
+                report = installer.install(source_package)
         try:
             report.update(installer.configure(connection))
         except Exception as error:

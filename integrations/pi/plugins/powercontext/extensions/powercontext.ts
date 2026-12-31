@@ -18,6 +18,7 @@ import type { ExtensionAPI } from '@earendil-works/pi-coding-agent'
 import { PowerContextClient } from '../src/client.ts'
 import { registerCommands } from '../src/commands.ts'
 import { resolveConfig } from '../src/config.ts'
+import { configurationWarning, showConfigurationWarning } from '../src/config-notice.ts'
 import { createPendingSourceFlusher } from '../src/flush.ts'
 import { createDiagnosticEmitter, diagnosticWriter, failureEvent } from '../src/diagnostics.ts'
 import { recallBeforeAgentStart, type PluginRuntime } from '../src/recall.ts'
@@ -80,8 +81,18 @@ export default function powercontextPi(pi: ExtensionAPI): void {
   let runtime: PluginRuntime | undefined
   try {
     runtime = createRuntime()
-  } catch {
-    // Invalid local configuration must not prevent Pi from starting.
+  } catch (error) {
+    // Invalid local configuration must not prevent Pi from starting. Pi's UI is not available yet while it loads
+    // extensions, so the warning waits for the session to start.
+    const warning = configurationWarning(error)
+    // Pi loads the extension again for every session, so this flag lasts for one session. Pi 0.82.1 in RPC mode sends
+    // session_start twice for a session that replaces another.
+    let shown = false
+    pi.on('session_start', (_event, ctx) => {
+      if (shown) return
+      shown = true
+      showConfigurationWarning(ctx, warning)
+    })
   }
 
   if (runtime) {
@@ -124,8 +135,8 @@ export default function powercontextPi(pi: ExtensionAPI): void {
     }
     const workspaceScope = (cwd: string): Promise<string | undefined> => {
       if (gatewayScope?.cwd !== cwd) {
-        // Without the header the gateway uses its default Scope; the request itself still proceeds. Diagnostics are best
-        // effort and must not affect the request.
+        // An unresolved or unsupported Scope yields undefined, and the request is then marked internal. Diagnostics are
+        // best effort and must not affect the request.
         const scopeId = active.resolveScope(cwd).then(
           (resolved) => {
             if (GATEWAY_SCOPE_ID.test(resolved)) return resolved
@@ -162,11 +173,18 @@ export default function powercontextPi(pi: ExtensionAPI): void {
         toGateway = true
         event.headers[name] = null
       }
+      let unscoped = false
       if (toGateway) {
         const scopeId = await workspaceScope(ctx.cwd)
-        if (scopeId !== undefined) event.headers[SCOPE_HEADER] = scopeId
+        if (scopeId !== undefined) {
+          event.headers[SCOPE_HEADER] = scopeId
+        } else {
+          // Without the header the gateway would prepare and capture the turn in its default Scope, not the
+          // workspace's. An internal request is still checked by Core, but is neither prepared nor captured.
+          unscoped = true
+        }
       }
-      if (summarizing) {
+      if (unscoped || summarizing) {
         event.headers[TURN_HEADER] = 'internal'
         return
       }

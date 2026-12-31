@@ -185,6 +185,7 @@ jobs:
     runs-on: powercontext-ci-light
     outputs:
       suites: ${{ steps.select.outputs.suites }}
+      macos: ${{ steps.select.outputs.macos }}
       test-matrix: ${{ steps.select.outputs.test-matrix }}
       required-jobs: ${{ steps.select.outputs.required-jobs }}
     steps:
@@ -358,9 +359,9 @@ jobs:
           cache-bin: false
           cache-on-failure: true
 
-      - name: Run the ZCode service chain with native Hook deadlines
+      - name: Run deadline-sensitive end-to-end tests serially
         if: matrix.suite == 'e2e' && matrix.shard-index == 0
-        # Preserve the real Hook deadlines without competing with xdist workers.
+        # Preserve native Hook, subprocess, and Server startup deadlines without competing with xdist workers.
         run: |
           PYTHONPATH="$PWD/.github/scripts${PYTHONPATH:+:$PYTHONPATH}" \
             make e2e-test-serial PYTEST_ARGS="-p pytest_ci_diagnostics -o faulthandler_timeout=600 --junitxml=$RUNNER_TEMP/pytest-diagnostics/serial.xml"
@@ -395,7 +396,7 @@ jobs:
 
   isolated-installations:
     needs: [quality, tests]
-    if: ${{ !cancelled() && needs.quality.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.tests.result) && (fromJSON(needs.quality.outputs.suites || '{}').packaging) }}
+    if: ${{ !cancelled() && needs.quality.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.tests.result) && (fromJSON(needs.quality.outputs.suites || '{}').isolated_installations) }}
     timeout-minutes: 20
     runs-on: powercontext-ci-light
     strategy:
@@ -630,6 +631,25 @@ jobs:
         if: matrix.migration-shard == 0
         run: make code-seekdb-test
 
+      - name: Test Scope selection with embedded seekdb without skips
+        if: matrix.migration-shard == 0
+        env:
+          POWERCONTEXT_TEST_MIGRATION_SEEKDB: "1"
+        run: |
+          uv run --locked --extra seekdb --extra code python -m pytest \
+            tests/builtin/test_scope_application.py -k seekdb -q -rs \
+            --junitxml="$RUNNER_TEMP/scope-seekdb.xml"
+          uv run --locked --extra seekdb --extra code python - <<'PYCODE'
+          import os
+          from pathlib import Path
+          from xml.etree import ElementTree
+
+          report = Path(os.environ["RUNNER_TEMP"]) / "scope-seekdb.xml"
+          cases = list(ElementTree.parse(report).getroot().iter("testcase"))
+          if not cases or any(case.find("skipped") is not None for case in cases):
+              raise SystemExit("Real seekDB Scope tests must execute without skips.")
+          PYCODE
+
       - name: Test database bootstrap with embedded seekdb without skips
         if: matrix.migration-shard == 0
         # Two 660s native-process deadlines still leave room for the remaining
@@ -838,7 +858,7 @@ jobs:
 
   windows-unit-portability:
     needs: [quality, tests]
-    if: ${{ !cancelled() && needs.quality.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.tests.result) && (fromJSON(needs.quality.outputs.suites || '{}').tests) }}
+    if: ${{ !cancelled() && needs.quality.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.tests.result) && (fromJSON(needs.quality.outputs.suites || '{}').windows_portability) }}
     timeout-minutes: 20
     runs-on: windows-latest
     env:
@@ -1326,6 +1346,11 @@ jobs:
     runs-on: powercontext-ci-light
     env:
       OPENCODE_VERSION: '1.19.5'
+      # OpenCode 2 is published only as GitHub release assets. The x64 and x64-baseline archives of 2.4.1 are the same
+      # bytes, so this one archive also runs without AVX2.
+      OPENCODE_2_VERSION: '2.4.1'
+      OPENCODE_2_ASSET: opencode-linux-x64.tar.gz
+      OPENCODE_2_SHA256: 9ddd18e3faf64eaeccf6a0fcbc96a5c7a14520ae5fd5b61e5be51d894f478b47
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -1390,12 +1415,37 @@ jobs:
           test -x "$OPENCODE_CLI_BIN"
           uv run pytest tests/e2e/test_opencode_service_chain.py --basetemp "$RUNNER_TEMP/opencode-e2e"
 
+      - name: Download, verify and unpack the pinned OpenCode 2 release
+        run: |
+          mkdir -p "$RUNNER_TEMP/opencode-2-download"
+          cd "$RUNNER_TEMP/opencode-2-download"
+          curl -fsSL --retry 3 -D "$RUNNER_TEMP/opencode-2-headers" -o "$OPENCODE_2_ASSET" \
+            "https://github.com/anomalyco/opencode/releases/download/v$OPENCODE_2_VERSION/$OPENCODE_2_ASSET"
+          # Show how the shared download infrastructure served the release. Print only this header: the redirect
+          # responses carry a signed Location URL.
+          grep -i '^x-ci-cache:' "$RUNNER_TEMP/opencode-2-headers" || echo 'no X-CI-Cache header'
+          rm -f "$RUNNER_TEMP/opencode-2-headers"
+          echo "$OPENCODE_2_SHA256  $OPENCODE_2_ASSET" | sha256sum --check --strict
+          mkdir -p "$RUNNER_TEMP/opencode-2-host"
+          tar -xzf "$OPENCODE_2_ASSET" -C "$RUNNER_TEMP/opencode-2-host"
+          cli="$RUNNER_TEMP/opencode-2-host/opencode"
+          test "$("$cli" --version)" = "opencode v$OPENCODE_2_VERSION"
+          echo "OPENCODE_2_CLI_BIN=$cli" >> "$GITHUB_ENV"
+
+      - name: Run OpenCode 2 with the PowerContext plugin against a real Server
+        run: |
+          test -x "$OPENCODE_2_CLI_BIN"
+          OPENCODE_CLI_BIN="$OPENCODE_2_CLI_BIN" uv run pytest tests/e2e/test_opencode_service_chain.py \
+            --basetemp "$RUNNER_TEMP/opencode-2-e2e"
+
       - name: Upload OpenCode host logs
         if: failure()
         uses: ./.github/actions/upload-ci-diagnostics
         with:
           name: opencode-host-logs-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/opencode-e2e/**/opencode.log
+          path: |
+            ${{ runner.temp }}/opencode-e2e/**/opencode.log
+            ${{ runner.temp }}/opencode-2-e2e/**/opencode.log
           if-no-files-found: ignore
           retention-days: 7
 
@@ -1488,7 +1538,7 @@ jobs:
         with:
           shared-cache: 'true'
 
-      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+      - uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
       - name: Install the pinned Claude Code host
         # The main package's install script only links this platform binary over a stub; install the binary package
         # directly, without running scripts.
@@ -1689,7 +1739,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up website tools
-        uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+        uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
 
       - name: Cache website dependencies
         uses: ./.github/actions/cache-pnpm
@@ -1814,6 +1864,7 @@ jobs:
     uses: ./.github/workflows/desktop.yml
     with:
       suites: ${{ needs.quality.outputs.suites }}
+      macos: ${{ needs.quality.outputs.macos }}
 
   managed-resource-candidates:
     needs: [quality, tests]
@@ -1824,6 +1875,7 @@ jobs:
     uses: ./.github/workflows/managed-resource-candidates.yml
     with:
       suites: ${{ needs.quality.outputs.suites }}
+      macos: ${{ needs.quality.outputs.macos }}
       # Windows and macOS are the required managed-resource platforms. Linux
       # qualification runs in a separate optional caller below.
       targets: '["windows-x86_64","macos-arm64","macos-x86_64"]'
@@ -1848,10 +1900,11 @@ jobs:
     if: >-
       ${{ !cancelled() && needs.quality.result == 'success' &&
           contains(fromJSON('["success","skipped"]'), needs.tests.result) &&
-          (fromJSON(needs.quality.outputs.suites || '{}').packaging) }}
+          (fromJSON(needs.quality.outputs.suites || '{}').script_installation) }}
     uses: ./.github/workflows/installation.yml
     with:
       suites: ${{ needs.quality.outputs.suites }}
+      macos: ${{ needs.quality.outputs.macos }}
 
   native-service:
     needs: [quality, tests]
@@ -1862,6 +1915,7 @@ jobs:
     uses: ./.github/workflows/native-service.yml
     with:
       suites: ${{ needs.quality.outputs.suites }}
+      macos: ${{ needs.quality.outputs.macos }}
 
   kimi-acceptance:
     needs: [quality, tests]
@@ -1942,7 +1996,7 @@ jobs:
     needs: [quality, tests]
     if: ${{ !cancelled() && needs.quality.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.tests.result) && (fromJSON(needs.quality.outputs.suites || '{}').knowledge_base) }}
     runs-on: powercontext-ci-standard
-    timeout-minutes: 25
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:

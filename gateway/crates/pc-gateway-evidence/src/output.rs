@@ -52,7 +52,13 @@ fn operational_outcome(event: &EvidenceEvent) -> Option<OperationalOutcome> {
             AttemptOutcome::Delivered => Some(Success),
             AttemptOutcome::PossiblySent => None,
             AttemptOutcome::UpstreamError
+            | AttemptOutcome::TlsUntrusted
+            | AttemptOutcome::TlsExpired
+            | AttemptOutcome::TlsHostname
+            | AttemptOutcome::TlsHandshake
+            | AttemptOutcome::ProxyFailed
             | AttemptOutcome::ConnectRefused
+            | AttemptOutcome::ConnectFailed
             | AttemptOutcome::RejectedLocally
             | AttemptOutcome::LostAfterHandoff
             | AttemptOutcome::TimeoutAwaitingResponse

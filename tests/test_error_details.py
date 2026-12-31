@@ -16,9 +16,10 @@
 
 from __future__ import annotations
 
+from powercontext.builtin.authz.errors import AccessInvalidRequestError
 from powercontext.builtin.review.errors import InvalidCandidateError
 from powercontext.builtin.runtime.errors import InvalidRuntimeRequestError
-from powercontext.server.app import _invalid_request_details, _map_candidate_error
+from powercontext.server.app import _invalid_request_details, _map_access_error, _map_candidate_error
 
 
 def test_candidate_errors_name_the_public_request_field() -> None:
@@ -77,3 +78,25 @@ def test_runtime_request_details_expose_the_reason_code() -> None:
     assert _invalid_request_details(InvalidRuntimeRequestError("context-binding-required")) == {
         "reason": "context-binding-required"
     }
+
+
+def test_access_request_details_expose_the_reason_code() -> None:
+    mapped = _map_access_error(AccessInvalidRequestError("artifact-family"))
+
+    assert mapped == (
+        422,
+        "invalid_access_request",
+        "The Access request is invalid.",
+        {"reason": "artifact-family"},
+    )
+
+
+def test_access_request_details_omit_the_generic_resource_reason() -> None:
+    mapped = _map_access_error(AccessInvalidRequestError("resource"))
+
+    assert mapped == (
+        422,
+        "invalid_access_request",
+        "The Access request is invalid.",
+        None,
+    )

@@ -19,7 +19,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from contextlib import asynccontextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from functools import lru_cache
@@ -30,7 +30,7 @@ from uuid import uuid4
 
 import rfc8785
 from pydantic import BaseModel
-from sqlalchemy import LargeBinary, Text, and_, bindparam, func, literal, or_, select
+from sqlalchemy import LargeBinary, Text, and_, bindparam, func, literal, or_, select, tuple_
 from sqlalchemy import cast as sql_cast
 from sqlalchemy.ext.asyncio import AsyncConnection
 from typing_extensions import override
@@ -42,6 +42,7 @@ from powercontext.artifacts import (
     ArtifactRef,
     ArtifactSearchContractError,
     ArtifactSearchMatch,
+    ArtifactSearchUnsupported,
 )
 from powercontext.artifacts.search import ArtifactSearchExecutionContext
 from powercontext.builtin.artifacts.atomic_memory.errors import (
@@ -61,7 +62,7 @@ from powercontext.builtin.artifacts.atomic_memory.models import (
 from powercontext.builtin.artifacts.atomic_memory.restoration import AtomicMemoryPreviewSigner
 from powercontext.builtin.artifacts.atomic_memory.search import AtomicArtifactSearchRequest, plan_atomic_search
 from powercontext.builtin.artifacts.atomic_memory.service import AtomicMemoryService
-from powercontext.builtin.artifacts.memory.canonical import canonical_embedding, canonical_json, normalize_query
+from powercontext.builtin.artifacts.memory.canonical import canonical_embedding, canonical_model_json, normalize_query
 from powercontext.builtin.artifacts.memory.models import MemoryQueryEmbedding
 from powercontext.builtin.artifacts.memory.reranking import MemoryReranker
 from powercontext.builtin.artifacts.search import (
@@ -69,10 +70,10 @@ from powercontext.builtin.artifacts.search import (
     AdmissionCounts,
     AdmissionFloor,
     RecallChannelWeights,
-    analyze_text,
     unit_l2_cosine_similarity,
 )
 from powercontext.builtin.inference import (
+    InferenceError,
     InferenceTimeoutError,
     InferenceUnavailableError,
     InferenceUsage,
@@ -94,7 +95,6 @@ from powercontext.builtin.persistence.atomic_memory_index import (
     AtomicMemoryProjectionPublisher,
     AtomicMemorySearchMode,
     AtomicMemorySearchRequest,
-    atomic_memory_embedding_input,
     atomic_memory_embedding_input_hash,
     combine_atomic_memory_channels,
 )
@@ -104,6 +104,11 @@ from powercontext.builtin.persistence.database import SELECTION_BATCH_SIZE, Asyn
 from powercontext.builtin.persistence.errors import RepositoryNotFoundError
 from powercontext.builtin.persistence.tables import ARTIFACT_HEADS_TABLE, ARTIFACTS_TABLE, MYSQL_IDENTITY_COLLATION
 from powercontext.builtin.persistence.tags import tag_predicate
+from powercontext.builtin.processing_diagnostics import (
+    is_context_overflow,
+    safe_classify_processing_error,
+    safe_log_fields,
+)
 from powercontext.builtin.records import BaseOperationNotSupportedError, InvalidBaseAccessRequestError
 from powercontext.builtin.runtime.artifact_merge import ArtifactMergeAccess, merge_artifact_tags
 from powercontext.builtin.runtime.diagnostic_text import memory_text
@@ -140,7 +145,6 @@ _SEARCH_HIT_COLUMNS = (
     "kind",
     "text",
     "content_hash",
-    "searchable_text",
     "embedding_input_hash",
     "profile_fingerprint",
     "projection_format",
@@ -211,7 +215,8 @@ def _fallback_reason(error: Exception) -> str:
 
     This is RFC 1435's ``fallback_reason`` vocabulary and the ``memory.search.embedding_fallback``
     ``error_code`` at once: one classification, one spelling, so the event and the response cannot
-    describe the same lost channel differently.
+    describe the same lost channel differently. A query too long to embed is ``inference_unavailable``
+    here; the event's ``failure_reason`` tells it from an outage.
     """
 
     return "inference_timeout" if isinstance(error, (InferenceTimeoutError, TimeoutError)) else "inference_unavailable"
@@ -230,6 +235,7 @@ def _log_embedding_fallback(error: Exception) -> None:
             "mode": "text",
             "error_code": _fallback_reason(error),
             "unit": "memory",
+            **safe_log_fields(safe_classify_processing_error(error)),
         },
     )
 
@@ -384,6 +390,9 @@ class AtomicMemoryApplication:
         self.index = index
         self.security = AtomicMemoryAccess()
         self.embedding_model = embedding_model
+        from .vector_readiness import VectorReadiness
+
+        self.vector_readiness = VectorReadiness(enabled=embedding_model is not None)
         self.restore_retry_budget = restore_retry_budget
         self.id_factory = id_factory or (lambda _kind: f"art_{uuid4().hex}")
         self.cursor = SignedCursorCodec(secret=cursor_secret)
@@ -403,6 +412,66 @@ class AtomicMemoryApplication:
 
     def for_scope(self, scope_id: str) -> ScopedAtomicMemory:
         return ScopedAtomicMemory(self, scope_id)
+
+    async def _authorize_candidate_scopes(self, connection, scopes: tuple[str, ...], context) -> None:
+        # Prefetch only snapshot-bound policy inputs. External providers still see ordered point checks.
+        if len(scopes) > 1 and context is not None and context.access is not None:
+            from powercontext.builtin.authz import ResourceRef
+
+            policy = context.access.for_read(connection).prefetch_point_decisions(
+                connection,
+                context.principal,
+                tuple(ResourceRef.scope(scope) for scope in scopes),
+                context=context.audit,
+            )
+        else:
+            policy = nullcontext()
+        async with policy:
+            for scope in scopes:
+                await self.security.authorize(connection, scope, context, "read")
+
+    async def current_candidates(
+        self,
+        groups: dict[str, tuple[AtomicMemorySearchHit, ...]],
+        *,
+        context: ArtifactSearchExecutionContext | None,
+    ) -> dict[str, tuple[AtomicMemorySearchHit, ...]]:
+        """Pin the exact heads and reauthorize each nonempty Scope in one fresh snapshot."""
+        keys = [(scope, item.hit.artifact_ref.artifact_id) for scope, hits in groups.items() for item in hits]
+        if not keys:
+            return groups
+        columns = ARTIFACT_HEADS_TABLE.c
+        async with deferred_decision_audit(context), self.database.transaction(consistent_snapshot=True) as connection:
+            rows = (
+                await connection.execute(
+                    select(ARTIFACT_HEADS_TABLE).where(
+                        columns.family == "atomic-memory", tuple_(columns.scope_id, columns.artifact_id).in_(keys)
+                    )
+                )
+            ).mappings()
+            heads = {(row["scope_id"], row["artifact_id"]): row for row in rows}
+            await self._authorize_candidate_scopes(
+                connection, tuple(scope for scope, hits in groups.items() if hits), context
+            )
+        current = {}
+        for scope_id, hits in groups.items():
+            available = []
+            for candidate in hits:
+                artifact_id = candidate.hit.artifact_ref.artifact_id
+                head = heads.get((scope_id, artifact_id))
+                if head is None:
+                    raise RepositoryNotFoundError("artifact", (scope_id, "atomic-memory", artifact_id))
+                if head["replacement_artifact_id"] is not None:
+                    raise AtomicMemoryRelationError("Atomic Memory does not use generic governance replacements")  # noqa: TRY003
+                if (
+                    head["revision"] == candidate.hit.artifact_ref.revision
+                    and head["governance_generation"] == candidate.hit.state_version
+                    and head["lifecycle_state"] == "active"
+                    and head["merged_into_id"] is None
+                ):
+                    available.append(candidate)
+            current[scope_id] = tuple(available)
+        return current
 
     async def merge_tags(self, connection, scope_id: str, result_id: str, input_ids: tuple[str, ...]) -> None:
         await merge_artifact_tags(
@@ -886,8 +955,17 @@ class ScopedAtomicMemory:
         embedding_timeout_seconds: float | None = None,
         allow_embedding: bool = True,
         artifact_request: AtomicArtifactSearchRequest | None = None,
+        _on_query_embedding: Callable[[MemoryQueryEmbedding], None] | None = None,
     ) -> AtomicMemorySearchPage:
         application = self.application
+        from .vector_readiness import VectorNotReadyError
+
+        readiness = application.vector_readiness.snapshot.atomic_memory
+        requested_mode = mode if artifact_request is None else artifact_request.mode
+        if readiness.pending and requested_mode in {"vector", "hybrid"}:
+            raise VectorNotReadyError("atomic-memory")
+        if readiness.pending and mode == "auto":
+            mode = "text"
         plan = None
         if artifact_request is not None:
             model = application.embedding_model
@@ -921,6 +999,8 @@ class ScopedAtomicMemory:
             public_search=artifact_request is not None,
         )
         embedding_wait_seconds = asyncio.get_running_loop().time() - started
+        if _on_query_embedding is not None and query_embedding is not None:
+            _on_query_embedding(query_embedding)
         channel_weights = application.recall_channel_weights if mode == "hybrid" else None
         profile = application.index.capabilities.embedding_profile if vector is not None else None
         # Inference finishes before the business snapshot opens. Builtin policy
@@ -1021,6 +1101,7 @@ class ScopedAtomicMemory:
         The current projection still supplies the body and filters before LIMIT.
         An inconsistent candidate fails the search; it is never silently dropped
         or replaced with authority content. Every authority read is batched.
+        Lexical text is maintained by projection publication and analyzer upgrades.
         """
         if not hits:
             return ()
@@ -1063,7 +1144,7 @@ class ScopedAtomicMemory:
                 raise ArtifactSearchContractError("atomic-memory", "Selected result has another Artifact Family")
             projection = projected[hit.artifact_ref.artifact_id]
             content = artifact.content
-            payload_hash = sha256(canonical_json(content.model_dump(mode="json", by_alias=True))).hexdigest()
+            payload_hash = sha256(canonical_model_json(content)).hexdigest()
             input_hash = (
                 None if profile_fingerprint is None else atomic_memory_embedding_input_hash(content.kind, content.text)
             )
@@ -1073,8 +1154,6 @@ class ScopedAtomicMemory:
                 or projection["kind"] != content.kind
                 or projection["text"] != content.text
                 or projection["content_hash"] != payload_hash
-                or projection["searchable_text"]
-                != analyze_text(atomic_memory_embedding_input(content.kind, content.text))
                 or (verify_vectors and projection["embedding_input_hash"] != input_hash)
                 or (verify_vectors and projection["profile_fingerprint"] != profile_fingerprint)
                 or projection["projection_format"] != ATOMIC_MEMORY_PROJECTION_FORMAT
@@ -1100,16 +1179,18 @@ class ScopedAtomicMemory:
             return mode, None, None, 0, None
         model = application.embedding_model
         if profile is None or model is None or model.profile != profile:
-            raise AtomicMemoryIndexError("embedding-profile", "Requested vector retrieval is unavailable")
+            raise ArtifactSearchUnsupported("atomic-memory", field="mode")
         if reuse is not None and reusable:
             return mode, reuse.query_vector, reuse, 0, None
         try:
             async with asyncio.timeout(embedding_timeout_seconds):
                 result = await embed_query(model, (query,))
-        except (InferenceUnavailableError, InferenceTimeoutError, TimeoutError) as exc:
+        except (InferenceError, TimeoutError) as exc:
             if public_search and isinstance(exc, TimeoutError) and not isinstance(exc, InferenceTimeoutError):
                 raise InferenceUnavailableError("embedding", "Atomic query embedding timed out") from exc
-            if requested_mode != "auto" or not capabilities.fts:
+            # Text search still answers when the provider is away or the query is too long to embed.
+            only_vectors_lost = isinstance(exc, (InferenceUnavailableError, TimeoutError)) or is_context_overflow(exc)
+            if requested_mode != "auto" or not capabilities.fts or not only_vectors_lost:
                 raise
             _log_embedding_fallback(exc)
             return "text", None, None, 1, _fallback_reason(exc)
@@ -1119,47 +1200,6 @@ class ScopedAtomicMemory:
             result.vectors[0], dimension=profile.dimension, normalization=profile.normalization
         )
         return mode, vector, MemoryQueryEmbedding(vector, profile), 1, None
-
-    async def _filter_current_candidates(
-        self,
-        candidates: tuple[AtomicMemorySearchHit, ...],
-        *,
-        context: ArtifactSearchExecutionContext | None = None,
-    ) -> tuple[AtomicMemorySearchHit, ...]:
-        """Recheck Scope read and retain exact, active candidates from current authority."""
-        if not candidates:
-            return ()
-        application = self.application
-        available: list[AtomicMemorySearchHit] = []
-        async with self._read(context) as connection:
-            await application.security.authorize(connection, self.scope_id, context, "read")
-            rows = (
-                await connection.execute(
-                    select(ARTIFACT_HEADS_TABLE).where(
-                        ARTIFACT_HEADS_TABLE.c.scope_id == self.scope_id,
-                        ARTIFACT_HEADS_TABLE.c.family == "atomic-memory",
-                        ARTIFACT_HEADS_TABLE.c.artifact_id.in_(
-                            tuple(candidate.hit.artifact_ref.artifact_id for candidate in candidates)
-                        ),
-                    )
-                )
-            ).mappings()
-            heads = {str(row["artifact_id"]): row for row in rows}
-            for candidate in candidates:
-                artifact_id = candidate.hit.artifact_ref.artifact_id
-                head = heads.get(artifact_id)
-                if head is None:
-                    raise RepositoryNotFoundError("artifact", (self.scope_id, "atomic-memory", artifact_id))
-                if head["replacement_artifact_id"] is not None:
-                    raise AtomicMemoryRelationError("Atomic Memory does not use generic governance replacements")  # noqa: TRY003
-                if (
-                    head["revision"] == candidate.hit.artifact_ref.revision
-                    and head["governance_generation"] == candidate.hit.state_version
-                    and head["lifecycle_state"] == "active"
-                    and head["merged_into_id"] is None
-                ):
-                    available.append(candidate)
-        return tuple(available)
 
     async def _rerank(  # noqa: C901 -- Keep authorization, one rank call and its observed result together.
         self,
@@ -1193,7 +1233,8 @@ class ScopedAtomicMemory:
             )
         # Reauthorize the exact candidate bodies immediately before an external rank model.
         try:
-            candidates = await self._filter_current_candidates(candidates, context=context)
+            current = await application.current_candidates({self.scope_id: candidates}, context=context)
+            candidates = current[self.scope_id]
         except RepositoryNotFoundError as exc:
             if artifact_request is None:
                 raise

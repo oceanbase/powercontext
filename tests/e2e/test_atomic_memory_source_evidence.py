@@ -123,6 +123,21 @@ def test_batched_revisions_keep_their_own_evidence_after_reopen(migration_backen
 
         async with open_builtin_contexts(config) as contexts:
             memory = contexts.atomic_memory.for_scope("batch-evidence")
+            async with contexts.database.transaction() as connection:
+                reads = 0
+
+                @event.listens_for(connection.sync_connection, "before_cursor_execute")
+                def count_reads(*_args):
+                    nonlocal reads
+                    reads += 1
+
+                report = await verify_atomic_memory_current(
+                    connection, contexts.atomic_memory.index, batch_size=100, require_evidence_projection=True
+                )
+                assert report.ready and report.counts["historical_revisions"] == count, report.errors
+                # Include metadata and Source lookups, but never pay a round trip per revision.
+                assert reads < count // 2
+                event.remove(connection.sync_connection, "before_cursor_execute", count_reads)
             found = []
             cursor = None
             while True:

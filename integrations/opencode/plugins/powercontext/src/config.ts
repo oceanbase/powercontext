@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+import { contextAssembly, envBoolean, envInteger, envString } from './host-config.ts'
 import { resolveTransport, storedAuthorization } from './transport.ts'
 
 export interface ResolvedConfig {
@@ -27,6 +28,8 @@ export interface ResolvedConfig {
   gatewayProvider: string | undefined
   capturePrompts: boolean
   requestTimeoutMs: number
+  /** Generation calls run a Server-side model and need a longer bound than ordinary operations. */
+  generationTimeoutMs: number
   httpBudgetMs: number
   maxBytes: number
   flushOnCapture: boolean
@@ -42,47 +45,11 @@ const DEFAULTS: ResolvedConfig = {
   gatewayProvider: undefined,
   capturePrompts: true,
   requestTimeoutMs: 3000,
+  generationTimeoutMs: 60_000,
   httpBudgetMs: 6000,
   maxBytes: 8000,
   flushOnCapture: false,
   flushMaxCalls: 4,
-}
-
-function envString(env: NodeJS.ProcessEnv, name: string): string | undefined {
-  const value = env[name]?.trim()
-  return value || undefined
-}
-
-function contextAssembly(raw: string | undefined): Record<string, unknown> | undefined {
-  if (raw === undefined) return undefined
-  let value: unknown
-  try {
-    value = JSON.parse(raw)
-  } catch {
-    throw new Error('PowerContext context assembly must be a JSON object')
-  }
-  if (!value || typeof value !== 'object' || Array.isArray(value)) {
-    throw new Error('PowerContext context assembly must be a JSON object')
-  }
-  return value as Record<string, unknown>
-}
-
-function envBoolean(env: NodeJS.ProcessEnv, name: string): boolean | undefined {
-  const value = envString(env, name)?.toLowerCase()
-  if (!value) return undefined
-  if (['1', 'true', 'yes', 'on'].includes(value)) return true
-  if (['0', 'false', 'no', 'off'].includes(value)) return false
-  throw new Error(`${name} must be a boolean`)
-}
-
-function envInteger(env: NodeJS.ProcessEnv, name: string, fallback: number, minimum: number, maximum: number): number {
-  const raw = envString(env, name)
-  if (!raw) return fallback
-  const value = Number(raw)
-  if (!Number.isInteger(value) || value < minimum || value > maximum) {
-    throw new Error(`${name} must be an integer between ${minimum} and ${maximum}`)
-  }
-  return value
 }
 
 export function resolveConfig(env: NodeJS.ProcessEnv = process.env): ResolvedConfig {
@@ -93,6 +60,13 @@ export function resolveConfig(env: NodeJS.ProcessEnv = process.env): ResolvedCon
     DEFAULTS.requestTimeoutMs,
     50,
     30_000,
+  )
+  const generationTimeoutMs = envInteger(
+    env,
+    'POWERCONTEXT_OPENCODE_GENERATION_TIMEOUT_MS',
+    DEFAULTS.generationTimeoutMs,
+    1000,
+    300_000,
   )
   const httpBudgetMs = envInteger(
     env,
@@ -115,6 +89,7 @@ export function resolveConfig(env: NodeJS.ProcessEnv = process.env): ResolvedCon
     gatewayProvider: envString(env, 'POWERCONTEXT_OPENCODE_GATEWAY_PROVIDER'),
     capturePrompts: envBoolean(env, 'POWERCONTEXT_OPENCODE_CAPTURE_PROMPTS') ?? DEFAULTS.capturePrompts,
     requestTimeoutMs,
+    generationTimeoutMs,
     httpBudgetMs,
     maxBytes: envInteger(env, 'POWERCONTEXT_OPENCODE_MAX_BYTES', DEFAULTS.maxBytes, 512, 32_768),
     flushOnCapture: envBoolean(env, 'POWERCONTEXT_OPENCODE_FLUSH_ON_CAPTURE') ?? DEFAULTS.flushOnCapture,

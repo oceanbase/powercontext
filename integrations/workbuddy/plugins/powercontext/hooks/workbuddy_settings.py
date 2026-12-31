@@ -41,6 +41,7 @@ class WorkBuddyPluginSettings:
     authorization: str | None = None
     scope_id: str | None = None
     context_assembly: dict[str, object] | None = None
+    prompt_recall: bool = True
     capture_prompts: bool = True
     flush_on_capture: bool = False
     request_timeout_seconds: float = 3.0
@@ -76,6 +77,7 @@ class WorkBuddyPluginSettings:
             authorization=_first_environment("POWERCONTEXT_WORKBUDDY_AUTHORIZATION"),
             scope_id=_first_environment("POWERCONTEXT_WORKBUDDY_SCOPE_ID"),
             context_assembly=_environment_object("POWERCONTEXT_WORKBUDDY_CONTEXT_ASSEMBLY"),
+            prompt_recall=_environment_bool("POWERCONTEXT_WORKBUDDY_PROMPT_RECALL", default=True),
             capture_prompts=_environment_bool(
                 "POWERCONTEXT_WORKBUDDY_CAPTURE_PROMPTS",
                 default=True,

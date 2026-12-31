@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-//! Native-only approvals and durable references for independent Ops v1 invocations.
+//! Native-only approvals and durable references for independent Ops invocations.
 
 use crate::{
     credentials::StorageChoice,
@@ -36,11 +36,18 @@ use std::{
 };
 use uuid::Uuid;
 
+mod agent_verify;
+pub use agent_verify::*;
+mod agents;
+pub use agents::*;
 mod process;
 mod trust;
 mod types;
 mod wire;
 pub use types::*;
+
+#[cfg(windows)]
+pub use trust::install_windows_ops;
 
 const APPROVAL_TTL: Duration = Duration::from_secs(600);
 const MAX_APPROVALS: usize = 32;
@@ -81,6 +88,8 @@ struct Host {
     trust: trust::Trust,
     approvals: Mutex<HashMap<String, Approval>>,
     references: Mutex<trust::References>,
+    discovery: agents::DiscoveryFlights,
+    verification: agent_verify::Verification,
     active: Arc<Active>,
     #[cfg(test)]
     deadline: Option<Duration>,
@@ -95,13 +104,23 @@ struct Approval {
 }
 #[derive(Default)]
 struct Active {
-    counts: Mutex<[usize; 2]>,
+    counts: Mutex<[usize; 3]>,
     ready: Condvar,
     closing: AtomicBool,
 }
 struct CallGuard {
+    verification: Option<Arc<AtomicBool>>,
     active: Arc<Active>,
     lane: usize,
+}
+impl CallGuard {
+    fn cancelled(&self) -> bool {
+        self.active.closing.load(Ordering::Acquire)
+            || self
+                .verification
+                .as_ref()
+                .is_some_and(|v| v.load(Ordering::Acquire))
+    }
 }
 impl Drop for CallGuard {
     fn drop(&mut self) {
@@ -124,6 +143,8 @@ impl OpsHost {
                 references: Mutex::new(trust::References::new(trust.support.clone())),
                 trust,
                 approvals: Mutex::new(HashMap::new()),
+                discovery: Default::default(),
+                verification: Default::default(),
                 active: Arc::new(Active::default()),
                 #[cfg(test)]
                 deadline: None,
@@ -149,10 +170,11 @@ impl OpsHost {
         }
     }
     fn enter(&self, action: OpsAction) -> Result<CallGuard, OpsBridgeError> {
-        let lane = usize::from(matches!(
-            action,
-            OpsAction::OperationStatus | OpsAction::Cancel
-        ));
+        let lane = match action {
+            OpsAction::OperationStatus | OpsAction::Cancel => 1,
+            OpsAction::AgentDiscover => 2,
+            _ => 0,
+        };
         let mut counts = self
             .0
             .active
@@ -163,11 +185,12 @@ impl OpsHost {
             return Err(OpsBridgeError::ShuttingDown);
         }
         // Two reserved control slots stay available while ordinary requests are running.
-        if counts[lane] >= [4, 2][lane] {
+        if counts[lane] >= [4, 2, 2][lane] {
             return Err(OpsBridgeError::Busy);
         }
         counts[lane] += 1;
         Ok(CallGuard {
+            verification: None,
             active: self.0.active.clone(),
             lane,
         })
@@ -221,10 +244,8 @@ impl OpsHost {
             },
         }
     }
-    pub fn connection_target(
-        &self,
-        qualifications: &[crate::connections::session::CompatibilityProfile],
-    ) -> Result<(String, String, String), OpsBridgeError> {
+    pub fn connection_target(&self) -> Result<(String, String), OpsBridgeError> {
+        // A different process can take the port between startup and discovery.
         let reply = self.inspect();
         if reply.outcome != OpsOutcome::Succeeded {
             return Err(reply.bridge_error.unwrap_or(OpsBridgeError::ProcessFailure));
@@ -234,11 +255,8 @@ impl OpsHost {
             .as_ref()
             .ok_or(OpsBridgeError::InvalidResponse)?;
         let endpoint = Self::owned_endpoint(components)?;
-        let (qualification, version) = self
-            .0
-            .trust
-            .connection_qualification(components, qualifications)?;
-        Ok((endpoint, qualification, version))
+        let version = self.0.trust.connection_server_version(components)?;
+        Ok((endpoint, version))
     }
     fn owned_endpoint(components: &OpsComponents) -> Result<String, OpsBridgeError> {
         if components.manager_ownership != Some(OpsManagerOwnership::Owned)
@@ -279,8 +297,18 @@ impl OpsHost {
     }
     pub fn preflight(&self, input: OpsPreflightInput) -> Result<OpsPreflightReply, OpsBridgeError> {
         input.options.validate(input.operation)?;
+        let setup = input.setup.unwrap_or_default();
+        if setup && (input.operation != OpsOperation::Install || input.resume.is_some()) {
+            return Err(OpsBridgeError::InvalidInput);
+        }
         let guard = self.enter(OpsAction::Preflight)?;
         let binding = self.0.trust.binding()?;
+        if let Some(previous) = input.previous_operation_id.as_deref() {
+            if !setup {
+                return Err(OpsBridgeError::InvalidInput);
+            }
+            self.require_reference(previous, &binding.fingerprint)?;
+        }
         if let Some(resume) = &input.resume {
             if !(1..64).contains(&resume.expected_attempt) {
                 return Err(OpsBridgeError::InvalidInput);
@@ -307,10 +335,15 @@ impl OpsHost {
                 return Err(OpsBridgeError::InvalidInput);
             }
         }
-        let body = request(
-            OpsAction::Preflight,
-            json!({"operation":input.operation.wire_name(), "options":input.options.wire_value()}),
-        );
+        let mut fields =
+            json!({"operation":input.operation.wire_name(), "options":input.options.wire_value()});
+        if setup {
+            fields["setup"] = true.into();
+            if let Some(previous) = input.previous_operation_id.as_deref() {
+                fields["operation_id"] = previous.into();
+            }
+        }
+        let body = request(OpsAction::Preflight, fields);
         let response = self.invoke(&binding, OpsAction::Preflight, body, guard, |_| {});
         let (message, code) = match response {
             Ok(value) => value,
@@ -318,6 +351,8 @@ impl OpsHost {
                 return Ok(OpsPreflightReply {
                     outcome: OpsOutcome::Unknown,
                     approval: None,
+                    connect: None,
+                    previous: None,
                     error: None,
                     bridge_error: Some(error),
                     exit_code: None,
@@ -328,13 +363,42 @@ impl OpsHost {
             return Ok(OpsPreflightReply {
                 outcome: OpsOutcome::Rejected,
                 approval: None,
+                connect: None,
+                previous: None,
                 error: Some(wire::error(&message["error"])?),
                 bridge_error: None,
                 exit_code: Some(code),
             });
         }
+        if setup && (message["connect"] == true || message.get("previous").is_some()) {
+            let previous = match message.get("previous") {
+                Some(value) => Some(wire::operation(
+                    value,
+                    input
+                        .previous_operation_id
+                        .as_deref()
+                        .ok_or(OpsBridgeError::InvalidResponse)?,
+                    code,
+                )?),
+                None => None,
+            };
+            return Ok(OpsPreflightReply {
+                outcome: OpsOutcome::Succeeded,
+                approval: None,
+                connect: message["connect"].as_bool(),
+                previous,
+                error: None,
+                bridge_error: None,
+                exit_code: Some(code),
+            });
+        }
         let plan = &message["plan"];
-        let mut summary = wire::plan(plan, input.operation, &input.options)?;
+        let (operation, options) = if setup && plan["operation"] == "start" {
+            (OpsOperation::Start, OpsOptions::default())
+        } else {
+            (input.operation, input.options)
+        };
+        let mut summary = wire::plan(plan, operation, &options)?;
         if binding
             .target_digest
             .as_ref()
@@ -371,8 +435,8 @@ impl OpsHost {
             id,
             Approval {
                 plan: plan.clone(),
-                operation: input.operation,
-                options: input.options,
+                operation,
+                options,
                 binding: binding.fingerprint,
                 resume: input.resume,
                 created: Instant::now(),
@@ -381,6 +445,8 @@ impl OpsHost {
         Ok(OpsPreflightReply {
             outcome: OpsOutcome::Succeeded,
             approval: Some(summary),
+            connect: None,
+            previous: None,
             error: None,
             bridge_error: None,
             exit_code: Some(code),
@@ -474,7 +540,7 @@ impl OpsHost {
             &binding,
             OpsAction::OperationStatus,
             input.operation_id.clone(),
-            json!({"operation_id":input.operation_id}),
+            json!({"operation_id":input.operation_id, "observe":false}),
             guard,
             |_| {},
         )
@@ -858,6 +924,8 @@ impl OpsHost {
             operation: OpsOperation::ConfigApply,
             options,
             resume: None,
+            setup: None,
+            previous_operation_id: None,
         }) {
             Ok(reply) => reply,
             Err(err) => {
@@ -1159,7 +1227,7 @@ fn map_credential_error_to_check_reply(error: crate::error::SafeError) -> OpsLoc
     }
 }
 fn request(action: OpsAction, mut fields: Value) -> Value {
-    fields["protocol_version"] = 1.into();
+    fields["protocol_version"] = action.protocol_version().into();
     fields["request_id"] = Uuid::new_v4().to_string().into();
     fields["action"] = action.wire_name().into();
     fields

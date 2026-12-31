@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 from pathlib import Path
 from subprocess import CompletedProcess
 from typing import Any
@@ -63,6 +64,11 @@ def client_config(tmp_path: Path, monkeypatch) -> Path:
     # Removal deletes each host's stored credential; keep those paths off the real home too.
     monkeypatch.setenv("OPENCODE_CONFIG_DIR", str(tmp_path / "opencode"))
     monkeypatch.setenv("PI_CODING_AGENT_DIR", str(tmp_path / "pi"))
+    # A saved DSH record without a home belongs to the default ~/.dsh; tests use that home under tmp_path.
+    # Windows resolves the home from USERPROFILE and ignores HOME.
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.setattr("powercontext.cli.antigravity.antigravity_home", lambda: tmp_path / "antigravity")
     # Removal consults OpenCode whenever its CLI is on PATH; tests that use OpenCode fake the CLI themselves.
     monkeypatch.setattr("powercontext.cli.opencode.which", lambda _name: None)
     monkeypatch.chdir(tmp_path)
@@ -336,6 +342,63 @@ def test_kimi_remove_keeps_other_registrations(tmp_path: Path, monkeypatch, clie
     assert _doctor("kimi-code")["checks"]["plugin"]["detail"] == "not installed"
 
 
+def test_antigravity_remove_undoes_setup_and_keeps_other_plugins(
+    tmp_path: Path, monkeypatch, client_config: Path, server_checks
+) -> None:
+    import os
+
+    from powercontext.cli import antigravity
+    from powercontext.cli.authorization import credential_path
+
+    home = tmp_path / "home" / ".gemini" / "config"
+    monkeypatch.setattr(antigravity, "antigravity_home", lambda: home)
+    monkeypatch.setattr(antigravity, "antigravity_executable", lambda: "agy")
+    monkeypatch.setenv("POWERCONTEXT_ANTIGRAVITY_AUTHORIZATION", "test-token")
+    other_plugin = home / "plugins" / "other-plugin"
+    other_plugin.mkdir(parents=True)
+    (other_plugin / "plugin.json").write_text('{"name": "other"}\n', encoding="utf-8")
+    (home / "config.json").write_text(json.dumps({"theme": "dark"}), encoding="utf-8")
+
+    setup = CliRunner().invoke(create_cli([setup_app]), ["setup", "antigravity", "--source", str(REPOSITORY)])
+    assert setup.exit_code == 0, setup.output
+    assert antigravity.antigravity_plugin_dir().is_dir()
+    assert credential_path("antigravity").is_file()
+    assert "antigravity" in _saved_hosts(client_config)
+
+    for removal in ("removed", "not_set_up"):
+        code, payload = _remove("antigravity")
+        assert code == 0
+        assert payload["hosts"]["antigravity"]["removal"] == removal
+
+    assert not antigravity.antigravity_plugin_dir().exists()
+    assert not credential_path("antigravity").exists()
+    assert "antigravity" not in _saved_hosts(client_config)
+    assert (other_plugin / "plugin.json").is_file()
+    assert json.loads((home / "config.json").read_text(encoding="utf-8")) == {"theme": "dark"}
+    assert _doctor("antigravity")["checks"]["plugin"]["status"] == "failed"
+
+    # Leftover credential + saved connection after `agy plugin uninstall` (or alongside a dev symlink) still clean up.
+    _save_connection(client_config, "antigravity")
+    dev_target = tmp_path / "dev-plugin"
+    dev_target.mkdir()
+    (dev_target / "antigravity_host.py").write_text("# dev\n", encoding="utf-8")
+    has_symlink = False
+    try:
+        antigravity.antigravity_plugin_dir().symlink_to(dev_target, target_is_directory=True)
+        has_symlink = True
+    except OSError:
+        if os.name != "nt":
+            raise
+    code, payload = _remove("antigravity")
+    assert code == 0
+    assert payload["hosts"]["antigravity"]["removal"] == "removed"
+    assert not credential_path("antigravity").exists()
+    assert _saved_hosts(client_config) == {"zcode": {}}
+    if has_symlink:
+        assert antigravity.antigravity_plugin_dir().is_symlink()
+        assert (dev_target / "antigravity_host.py").is_file()
+
+
 def test_zcode_remove_keeps_other_plugin_directories(
     tmp_path: Path, monkeypatch, client_config: Path, server_checks
 ) -> None:
@@ -511,6 +574,278 @@ def test_opencode_remove_keeps_user_tui_entries_and_deletes_its_checkout(
     assert "opencode" not in _saved_hosts(client_config)
 
 
+def _migrate_to_opencode_2(config: Path) -> str:
+    """Copy the tui.json plugin entries into cli.json, as OpenCode 2's first start does."""
+    import powercontext.cli.opencode as opencode_cli
+
+    entries = json.loads(opencode_cli._strip_jsonc((config / "tui.json").read_text(encoding="utf-8")))["plugin"]
+    text = f'{{\n  // migrated by OpenCode\n  "plugins": {json.dumps(["@mem9/opencode", *entries])},\n}}\n'
+    (config / "cli.json").write_text(text, encoding="utf-8")
+    return text
+
+
+def test_opencode_2_setup_and_removal_leave_no_checkout_or_tui_entry(
+    tmp_path: Path, monkeypatch, client_config: Path
+) -> None:
+    import powercontext.cli.opencode as opencode_cli
+
+    config = tmp_path / "config"
+    config.mkdir()
+    monkeypatch.setattr(git_source, "clone_github_source", lambda _source, _ref, target: write_opencode_plugin(target))
+    _patch_opencode_runtime(tmp_path, monkeypatch, tmp_path / "unused", config, "1.19.6")
+    first = install_plugin("opencode", source="oceanbase/powercontext", ref="master")
+    old_checkout = git_source.linked_checkout(Path(first["plugin_path"]))
+    assert old_checkout is not None
+    assert old_checkout.is_dir()
+    _migrate_to_opencode_2(config)
+
+    _patch_opencode_runtime(tmp_path, monkeypatch, tmp_path / "unused", config, "2.4.1")
+    install_plugin("opencode", source="oceanbase/powercontext", ref="master")
+
+    # The copies in the plugin directory are all OpenCode 2 loads, so no checkout stays behind.
+    assert not old_checkout.exists()
+    assert list((tmp_path / "data" / "checkouts").iterdir()) == []
+    assert (config / "plugins" / "powercontext-opencode" / "tui.js").is_file()
+    assert json.loads(opencode_cli._strip_jsonc((config / "cli.json").read_text(encoding="utf-8"))) == {
+        "plugins": ["@mem9/opencode"]
+    }
+    assert "plugin" not in json.loads((config / "tui.json").read_text(encoding="utf-8"))
+
+    code, payload = _remove("opencode")
+
+    assert code == 0
+    assert payload["hosts"]["opencode"]["removal"] == "removed"
+    assert list((config / "plugins").iterdir()) == []
+    assert not (config / "skills" / "powercontext-project-context").exists()
+    assert "// migrated by OpenCode" in (config / "cli.json").read_text(encoding="utf-8")
+    assert "opencode" not in _saved_hosts(client_config)
+
+
+def test_opencode_2_setup_reports_a_checkout_it_keeps_for_another_agent(
+    tmp_path: Path, monkeypatch, client_config: Path, server_checks
+) -> None:
+    config = tmp_path / "config"
+    config.mkdir()
+    monkeypatch.setattr(git_source, "clone_github_source", lambda _source, _ref, target: write_opencode_plugin(target))
+    _patch_opencode_runtime(tmp_path, monkeypatch, tmp_path / "unused", config, "1.19.6")
+    first = install_plugin("opencode", source="oceanbase/powercontext", ref="master")
+    checkout = git_source.linked_checkout(Path(first["plugin_path"]))
+    assert checkout is not None
+    # DSH was set up with --source pointing into OpenCode 1's checkout.
+    plugin = checkout / "integrations" / "dsh" / "plugins" / "powercontext"
+    plugin.mkdir(parents=True)
+    _dsh_profiles(monkeypatch, tmp_path / "dsh", {"web": {"powercontext-dsh": plugin}})
+    _patch_opencode_runtime(tmp_path, monkeypatch, tmp_path / "unused", config, "2.4.1")
+
+    result = CliRunner().invoke(
+        create_cli([setup_app]), ["setup", "opencode", "--source", "oceanbase/powercontext", "--ref", "master"]
+    )
+
+    assert result.exit_code == 0, result.output
+    assert plugin.is_dir()
+    assert (
+        f"  note: Kept the source checkout {checkout} because it is still linked from DSH profile web."
+        in result.output.splitlines()
+    )
+
+
+def test_opencode_removal_after_an_upgrade_to_opencode_2_drops_migrated_entries(
+    tmp_path: Path, monkeypatch, client_config: Path
+) -> None:
+    import powercontext.cli.opencode as opencode_cli
+
+    config = tmp_path / "config"
+    config.mkdir()
+    monkeypatch.setattr(git_source, "clone_github_source", lambda _source, _ref, target: write_opencode_plugin(target))
+    _patch_opencode_runtime(tmp_path, monkeypatch, tmp_path / "unused", config, "1.19.6")
+    result = install_plugin("opencode", source="oceanbase/powercontext", ref="master")
+    checkout = git_source.linked_checkout(Path(result["plugin_path"]))
+    assert checkout is not None
+    _migrate_to_opencode_2(config)
+    _patch_opencode_runtime(tmp_path, monkeypatch, tmp_path / "unused", config, "2.4.1")
+
+    code, payload = _remove("opencode")
+
+    assert code == 0
+    assert payload["hosts"]["opencode"]["removal"] == "removed"
+    removed = payload["hosts"]["opencode"]["result"]["removed"]
+    assert f"{config / 'tui.json'} plugin" in removed
+    assert f"{config / 'cli.json'} plugins" in removed
+    assert not (config / "plugins" / "powercontext-opencode.js").exists()
+    text = (config / "cli.json").read_text(encoding="utf-8")
+    assert "// migrated by OpenCode" in text
+    assert json.loads(opencode_cli._strip_jsonc(text)) == {"plugins": ["@mem9/opencode"]}
+    assert not checkout.exists()
+
+
+def _setup_opencode(checkout: Path):
+    return CliRunner().invoke(create_cli([setup_app]), ["setup", "opencode", "--source", str(checkout)])
+
+
+def test_opencode_2_setup_refuses_a_plugin_directory_beside_an_opencode_1_installation(
+    tmp_path: Path, monkeypatch, client_config: Path, installed_agent_checks
+) -> None:
+    config = tmp_path / "config"
+    config.mkdir()
+    checkout = tmp_path / "checkout"
+    plugin = write_opencode_plugin(checkout)
+    _patch_opencode_runtime(tmp_path, monkeypatch, plugin, config, "1.19.6")
+    assert _setup_opencode(checkout).exit_code == 0
+    # The OpenCode 1 installation never created this directory, although its manifest sits beside it.
+    directory = config / "plugins" / "powercontext-opencode"
+    directory.mkdir()
+    (directory / "custom-settings.json").write_text('{"mine": true}\n', encoding="utf-8")
+    _patch_opencode_runtime(tmp_path, monkeypatch, plugin, config, "2.4.1")
+
+    result = _setup_opencode(checkout)
+
+    assert result.exit_code == 1
+    assert f"OpenCode plugin path {directory} already exists and is not owned by PowerContext" in (
+        " ".join(result.output.split())
+    )
+    assert sorted(path.name for path in directory.iterdir()) == ["custom-settings.json"]
+    assert (directory / "custom-settings.json").read_text(encoding="utf-8") == '{"mine": true}\n'
+    assert (config / "plugins" / "powercontext-opencode.js").is_file()
+
+
+def test_opencode_1_setup_and_removal_keep_a_plugin_directory_they_did_not_create(
+    tmp_path: Path, monkeypatch, client_config: Path, installed_agent_checks
+) -> None:
+    config = tmp_path / "config"
+    config.mkdir()
+    checkout = tmp_path / "checkout"
+    plugin = write_opencode_plugin(checkout)
+    _patch_opencode_runtime(tmp_path, monkeypatch, plugin, config, "1.19.6")
+    assert _setup_opencode(checkout).exit_code == 0
+    directory = config / "plugins" / "powercontext-opencode"
+    directory.mkdir()
+    (directory / "index.js").write_text("mine\n", encoding="utf-8")
+
+    result = _setup_opencode(checkout)
+
+    assert result.exit_code == 0, result.output
+    assert (directory / "index.js").read_text(encoding="utf-8") == "mine\n"
+
+    code, payload = _remove("opencode")
+
+    assert code == 0
+    assert payload["hosts"]["opencode"]["removal"] == "removed"
+    assert not (config / "plugins" / "powercontext-opencode.js").exists()
+    assert not (config / "plugins" / ".powercontext-opencode.json").exists()
+    assert (directory / "index.js").read_text(encoding="utf-8") == "mine\n"
+
+
+def test_opencode_2_setup_and_removal_keep_user_files_in_the_plugin_directory(
+    tmp_path: Path, monkeypatch, client_config: Path, installed_agent_checks
+) -> None:
+    config = tmp_path / "config"
+    config.mkdir()
+    checkout = tmp_path / "checkout"
+    plugin = write_opencode_plugin(checkout)
+    _patch_opencode_runtime(tmp_path, monkeypatch, plugin, config, "2.4.1")
+    assert _setup_opencode(checkout).exit_code == 0
+    directory = config / "plugins" / "powercontext-opencode"
+    (directory / "custom-settings.json").write_text('{"mine": true}\n', encoding="utf-8")
+    (plugin / "lib" / "index.js").write_text("export default {server, setup}\n", encoding="utf-8")
+
+    result = _setup_opencode(checkout)
+
+    assert result.exit_code == 0, result.output
+    assert sorted(path.name for path in directory.iterdir()) == ["custom-settings.json", "index.js", "tui.js"]
+    assert (directory / "index.js").read_text(encoding="utf-8") == "export default {server, setup}\n"
+
+    code, payload = _remove("opencode")
+
+    assert code == 0
+    row = payload["hosts"]["opencode"]
+    assert row["removal"] == "removed"
+    assert sorted(path.name for path in directory.iterdir()) == ["custom-settings.json"]
+    assert row["result"]["notes"] == [
+        f"Kept {directory} because it holds files that PowerContext did not install: custom-settings.json."
+    ]
+
+
+def test_opencode_2_setup_and_removal_follow_the_files_an_earlier_release_recorded(
+    tmp_path: Path, monkeypatch, client_config: Path, installed_agent_checks
+) -> None:
+    config = tmp_path / "config"
+    config.mkdir()
+    checkout = tmp_path / "checkout"
+    plugin = write_opencode_plugin(checkout)
+    _patch_opencode_runtime(tmp_path, monkeypatch, plugin, config, "2.4.1")
+    assert _setup_opencode(checkout).exit_code == 0
+    # An earlier release installed index.js and a helper, and recorded both; the user then added a file.
+    directory = config / "plugins" / "powercontext-opencode"
+    manifest_path = config / "plugins" / ".powercontext-opencode.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest_path.write_text(json.dumps({**manifest, "plugin_directory": ["index.js", "helper.js"]}), encoding="utf-8")
+    (directory / "tui.js").unlink()
+    (directory / "helper.js").write_text("earlier release\n", encoding="utf-8")
+    (directory / "custom-settings.json").write_text('{"mine": true}\n', encoding="utf-8")
+
+    result = _setup_opencode(checkout)
+
+    assert result.exit_code == 0, result.output
+    assert sorted(path.name for path in directory.iterdir()) == ["custom-settings.json", "index.js", "tui.js"]
+    assert json.loads(manifest_path.read_text(encoding="utf-8"))["plugin_directory"] == ["index.js", "tui.js"]
+
+    manifest_path.write_text(json.dumps({**manifest, "plugin_directory": ["index.js"]}), encoding="utf-8")
+    refused = _setup_opencode(checkout)
+
+    # The current release installs tui.js, which that release did not record, so the file is the user's.
+    assert refused.exit_code == 1
+    assert f"OpenCode plugin directory {directory} holds tui.js, which PowerContext did not install" in (
+        " ".join(refused.output.split())
+    )
+    assert (directory / "tui.js").is_file()
+
+    code, payload = _remove("opencode")
+
+    assert code == 0
+    assert sorted(path.name for path in directory.iterdir()) == ["custom-settings.json", "tui.js"]
+    assert payload["hosts"]["opencode"]["result"]["notes"] == [
+        f"Kept {directory} because it holds files that PowerContext did not install: custom-settings.json, tui.js."
+    ]
+
+
+def test_opencode_2_setup_and_removal_leave_a_plugin_directory_whose_files_were_not_recorded(
+    tmp_path: Path, monkeypatch, client_config: Path, installed_agent_checks
+) -> None:
+    config = tmp_path / "config"
+    config.mkdir()
+    checkout = tmp_path / "checkout"
+    plugin = write_opencode_plugin(checkout)
+    _patch_opencode_runtime(tmp_path, monkeypatch, plugin, config, "2.4.1")
+    assert _setup_opencode(checkout).exit_code == 0
+    # A manifest beside the directory that does not record the directory's files.
+    directory = config / "plugins" / "powercontext-opencode"
+    manifest_path = config / "plugins" / ".powercontext-opencode.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    del manifest["plugin_directory"]
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    refused = _setup_opencode(checkout)
+
+    assert refused.exit_code == 1
+    assert (
+        f"OpenCode plugin path {directory} already exists and is not owned by PowerContext. "
+        "Move or delete it, then run setup again."
+    ) in " ".join(refused.output.split())
+    assert sorted(path.name for path in directory.iterdir()) == ["index.js", "tui.js"]
+
+    code, payload = _remove("opencode")
+
+    assert code == 0
+    assert payload["hosts"]["opencode"]["removal"] == "removed"
+    assert sorted(path.name for path in directory.iterdir()) == ["index.js", "tui.js"]
+
+    shutil.rmtree(directory)
+    result = _setup_opencode(checkout)
+
+    assert result.exit_code == 0, result.output
+    assert sorted(path.name for path in directory.iterdir()) == ["index.js", "tui.js"]
+
+
 class _FakeClaude:
     """Model the plugin state that the Claude Code CLI keeps, failing like it does on missing entries."""
 
@@ -676,7 +1011,7 @@ def test_dsh_remove_keeps_shared_state_while_another_profile_uses_it(
     from powercontext.cli import dsh, dsh_runtime
     from powercontext.cli.authorization import credential_path, write_stored_authorization
 
-    home = tmp_path / "dsh"
+    home = tmp_path / ".dsh"
     monkeypatch.setenv("DSH_HOME", str(home))
     web, desktop = home / "profiles" / "web", home / "profiles" / "desktop"
     _register_dsh(web, "powercontext-dsh", "powercontext-dsh-pet")
@@ -923,7 +1258,7 @@ def test_dsh_remove_keeps_a_checkout_that_another_profile_links_into(
     plugin.mkdir(parents=True)
     _dsh_profiles(
         monkeypatch,
-        tmp_path / "dsh",
+        tmp_path / ".dsh",
         {
             "web": {"powercontext-dsh": plugin, "powercontext-dsh-pet": plugin.parent / "dsh-pet"},
             "desktop": {"powercontext-dsh": plugin},
@@ -953,6 +1288,40 @@ def test_dsh_remove_keeps_a_checkout_that_another_profile_links_into(
     assert not any(note.startswith("Kept the source checkout") for note in row["result"]["notes"])
 
 
+def test_dsh_remove_keeps_a_checkout_that_another_dsh_home_links_into(
+    tmp_path: Path, monkeypatch, client_config: Path
+) -> None:
+    # The default home was set up from a GitHub source; a provider home then pointed --source into that checkout.
+    checkout = tmp_path / "data" / "checkouts" / "0123abcd"
+    plugin = checkout / "integrations" / "dsh" / "plugins" / "powercontext"
+    plugin.mkdir(parents=True)
+    provider = tmp_path / "Lody" / "dsh" / "providers" / "powercontext"
+    _register_dsh(provider / "profiles" / "lody-acp", "powercontext-dsh")
+    manifest = provider / "profiles" / "lody-acp" / "package.json"
+    manifest.write_text(
+        json.dumps({**json.loads(manifest.read_text()), "dependencies": {"powercontext-dsh": f"link:{plugin}"}}),
+        encoding="utf-8",
+    )
+    _dsh_profiles(monkeypatch, tmp_path / ".dsh", {"web": {"powercontext-dsh": plugin}})
+    monkeypatch.delenv("DSH_HOME")
+    settings = json.loads(client_config.read_text(encoding="utf-8"))
+    settings["hosts"]["dsh"]["homes"] = {str(provider.resolve()): {"profile": "lody-acp"}}
+    client_config.write_text(json.dumps(settings), encoding="utf-8")
+
+    code, payload = _remove("dsh")
+
+    assert code == 0
+    row = payload["hosts"]["dsh"]
+    assert row["removal"] == "removed"
+    assert checkout.is_dir()
+    assert str(checkout) not in row["result"]["removed"]
+    assert (
+        f"Kept the source checkout {checkout} because it is still linked from DSH profile lody-acp in DSH home "
+        f"{provider.resolve()}." in row["result"]["notes"]
+    )
+    assert _saved_hosts(client_config)["dsh"]["homes"] == {str(provider.resolve()): {"profile": "lody-acp"}}
+
+
 def test_opencode_remove_keeps_a_checkout_that_a_dsh_profile_links_into(
     tmp_path: Path, monkeypatch, client_config: Path
 ) -> None:
@@ -960,7 +1329,7 @@ def test_opencode_remove_keeps_a_checkout_that_a_dsh_profile_links_into(
     # DSH was set up with --source pointing into OpenCode's checkout.
     plugin = checkout / "integrations" / "dsh" / "plugins" / "powercontext"
     plugin.mkdir(parents=True)
-    _dsh_profiles(monkeypatch, tmp_path / "dsh", {"web": {"powercontext-dsh": plugin}})
+    _dsh_profiles(monkeypatch, tmp_path / ".dsh", {"web": {"powercontext-dsh": plugin}})
 
     code, payload = _remove("opencode")
 
@@ -982,7 +1351,7 @@ def test_dsh_remove_keeps_a_checkout_that_opencodes_tui_entry_links_into(
     _config, checkout = _install_opencode_from_github(tmp_path, monkeypatch)
     plugin = checkout / "integrations" / "dsh" / "plugins" / "powercontext"
     plugin.mkdir(parents=True)
-    _dsh_profiles(monkeypatch, tmp_path / "dsh", {"web": {"powercontext-dsh": plugin}})
+    _dsh_profiles(monkeypatch, tmp_path / ".dsh", {"web": {"powercontext-dsh": plugin}})
 
     code, payload = _remove("dsh")
 
@@ -1044,7 +1413,7 @@ def test_dsh_remove_after_opencode_keeps_a_checkout_that_a_remaining_tui_entry_l
     tui.write_text(json.dumps(payload), encoding="utf-8")
     plugin = checkout / "integrations" / "dsh" / "plugins" / "powercontext"
     plugin.mkdir(parents=True)
-    _dsh_profiles(monkeypatch, tmp_path / "dsh", {"web": {"powercontext-dsh": plugin}})
+    _dsh_profiles(monkeypatch, tmp_path / ".dsh", {"web": {"powercontext-dsh": plugin}})
 
     code, payload = _remove("opencode")
 
@@ -1072,7 +1441,7 @@ def test_dsh_remove_keeps_a_checkout_while_a_saved_opencode_cannot_be_located(
     checkout = tmp_path / "data" / "checkouts" / "0123abcd"
     plugin = checkout / "integrations" / "dsh" / "plugins" / "powercontext"
     plugin.mkdir(parents=True)
-    _dsh_profiles(monkeypatch, tmp_path / "dsh", {"web": {"powercontext-dsh": plugin}})
+    _dsh_profiles(monkeypatch, tmp_path / ".dsh", {"web": {"powercontext-dsh": plugin}})
     settings = json.loads(client_config.read_text(encoding="utf-8"))
     settings["hosts"]["opencode"] = {"server_url": "http://127.0.0.1:8000"}
     client_config.write_text(json.dumps(settings), encoding="utf-8")
@@ -1102,7 +1471,7 @@ def test_remove_keeps_a_checkout_that_another_dsh_package_links_into(
         packages = {"powercontext-dsh": plugin}
     other = checkout / "other-dsh-plugin"
     other.mkdir()
-    _dsh_profiles(monkeypatch, tmp_path / "dsh", {"web": {**packages, "other-plugin": other}})
+    _dsh_profiles(monkeypatch, tmp_path / ".dsh", {"web": {**packages, "other-plugin": other}})
 
     code, payload = _remove(removed)
 
@@ -1115,7 +1484,7 @@ def test_remove_keeps_a_checkout_that_another_dsh_package_links_into(
         f"Kept the source checkout {checkout} because it is still linked from DSH profile web."
         in (row["result"]["notes"])
     )
-    manifest = json.loads((tmp_path / "dsh" / "profiles" / "web" / "package.json").read_text(encoding="utf-8"))
+    manifest = json.loads((tmp_path / ".dsh" / "profiles" / "web" / "package.json").read_text(encoding="utf-8"))
     assert manifest["dependencies"] == {"other-plugin": f"link:{other}"}
 
 
@@ -1127,7 +1496,7 @@ def test_dsh_remove_keeps_a_checkout_that_a_local_marketplace_points_into(
     checkout = tmp_path / "data" / "checkouts" / "0123abcd"
     plugin = checkout / "integrations" / "dsh" / "plugins" / "powercontext"
     plugin.mkdir(parents=True)
-    _dsh_profiles(monkeypatch, tmp_path / "dsh", {"web": {"powercontext-dsh": plugin}})
+    _dsh_profiles(monkeypatch, tmp_path / ".dsh", {"web": {"powercontext-dsh": plugin}})
     if host == "codex":
         (tmp_path / "codex").mkdir()
         (tmp_path / "codex" / "config.toml").write_text(
@@ -1165,7 +1534,7 @@ def test_remove_keeps_a_checkout_when_another_agents_state_cannot_be_read(
         config, checkout = tmp_path / "config", tmp_path / "data" / "checkouts" / "0123abcd"
     plugin = checkout / "integrations" / "dsh" / "plugins" / "powercontext"
     plugin.mkdir(parents=True)
-    home = tmp_path / "dsh"
+    home = tmp_path / ".dsh"
     _dsh_profiles(monkeypatch, home, {"web": {"powercontext-dsh": plugin} if removed == "dsh" else {}, "desktop": {}})
     unreadable = config / "tui.json" if broken == "opencode-tui" else home / "profiles" / "desktop" / "package.json"
     unreadable.write_text("[]" if broken == "dsh-profile-array" else "{not json", encoding="utf-8")
@@ -1195,7 +1564,7 @@ def test_dsh_remove_keeps_shared_state_while_another_profile_manifest_cannot_be_
 
     source = tmp_path / "source" / "integrations" / "dsh" / "plugins" / "powercontext"
     source.mkdir(parents=True)
-    home = tmp_path / "dsh"
+    home = tmp_path / ".dsh"
     _dsh_profiles(monkeypatch, home, {"web": {"powercontext-dsh": source}, "desktop": {"powercontext-dsh": source}})
     manifest = home / "profiles" / "desktop" / "package.json"
     manifest.write_text(content, encoding="utf-8")
@@ -1229,7 +1598,7 @@ def test_dsh_remove_without_its_command_forgets_the_connection(
     from powercontext.cli import dsh
     from powercontext.cli.authorization import credential_path, write_stored_authorization
 
-    home = tmp_path / "dsh"
+    home = tmp_path / ".dsh"
     monkeypatch.setenv("DSH_HOME", str(home))
     web = home / "profiles" / "web"
     _register_dsh(web, "powercontext-dsh", "powercontext-dsh-pet")
@@ -1288,7 +1657,7 @@ def test_dsh_desktop_remove_without_its_command_points_at_the_desktop_command(
     from powercontext.cli import dsh, dsh_runtime
     from powercontext.cli.authorization import credential_path, write_stored_authorization
 
-    home = tmp_path / "dsh"
+    home = tmp_path / ".dsh"
     monkeypatch.setenv("DSH_HOME", str(home))
     _register_dsh(home / "profiles" / "desktop", "powercontext-dsh")
     client_config.write_text(json.dumps({"version": 1, "hosts": {"dsh": {"profile": "desktop"}}}), encoding="utf-8")
@@ -1335,7 +1704,7 @@ def test_unsupported_agent_fails_without_blocking_other_removals(
         ["setup", "kimi-code", "--remove", "--workspace-scope"],
         ["setup", "codex", "--remove", "--env-file", ".env"],
         ["setup", "codex", "--remove", "--profile", "web"],
-        ["setup", "dsh", "--remove", "--profile", "mobile"],
+        ["setup", "dsh", "--remove", "--profile", "../web"],
     ],
 )
 def test_remove_rejects_missing_agents_and_setup_options(arguments: list[str], client_config: Path) -> None:

@@ -13,11 +13,13 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-import { TuiPlugin } from "@opencode-ai/plugin/tui";
+import { TuiPlugin, TuiPluginModule } from "@opencode-ai/plugin/tui";
 
+//#region src/request-construction.d.ts
+type FetchFn = (input: string, init: RequestInit) => Promise<Response>;
+//#endregion
 //#region src/client.d.ts
 type JsonObject = Record<string, unknown>;
-type FetchFn = (input: string, init: RequestInit) => Promise<Response>;
 type ClientSuccess = {
   kind: 'json';
   value: unknown;
@@ -53,6 +55,8 @@ interface ResolvedConfig {
   gatewayProvider: string | undefined;
   capturePrompts: boolean;
   requestTimeoutMs: number;
+  /** Generation calls run a Server-side model and need a longer bound than ordinary operations. */
+  generationTimeoutMs: number;
   httpBudgetMs: number;
   maxBytes: number;
   flushOnCapture: boolean;
@@ -64,6 +68,75 @@ interface PcCommandRuntime {
   client: PowerContextClient;
   config: ResolvedConfig;
 }
+//#endregion
+//#region src/opencode-v2.d.ts
+
+type TuiContext = {
+  readonly location?: {
+    directory?: string;
+  };
+  readonly theme: {
+    success: unknown;
+    error: unknown;
+    textMuted: unknown;
+  };
+  readonly data: {
+    session: {
+      get(sessionID: string): {
+        location?: {
+          directory?: string;
+        };
+      } | undefined;
+    };
+  };
+  readonly keymap: {
+    layer(factory: () => {
+      mode?: string;
+      commands: Array<{
+        id: string;
+        title: string;
+        group?: string;
+        palette?: true;
+        slash?: {
+          name: string;
+          aliases?: string[];
+        };
+        run: () => void;
+      }>;
+    }): void;
+  };
+  readonly ui: {
+    readonly dialog: {
+      alert(options: {
+        title: string;
+        message: string;
+      }): Promise<void>;
+      prompt(options: {
+        title: string;
+        placeholder?: string;
+      }): Promise<string | undefined>;
+    };
+    readonly toast: {
+      show(options: {
+        title?: string;
+        message: string;
+        variant?: 'info' | 'success' | 'warning' | 'error';
+      }): void;
+    };
+    readonly router: {
+      current(): {
+        type: string;
+        sessionID?: string;
+      };
+    };
+    readonly slot: (claim: {
+      append: 'prompt.footer.status';
+      render: (input: {
+        sessionID?: string;
+      }) => unknown;
+    }) => () => void;
+  };
+};
 //#endregion
 //#region src/tui.d.ts
 type StatuslineState = {
@@ -78,9 +151,9 @@ declare function failureLabel(outcome: FailureOutcome): string;
 declare function withTimeout<Value>(promise: Promise<Value>, timeoutMs: number): Promise<Value>;
 declare function loadStatuslineStatus(runtime: PcCommandRuntime, sessionID: string, cwd: string | undefined, signal?: AbortSignal): Promise<StatuslineState>;
 declare const PowerContextTuiPlugin: TuiPlugin;
-declare const plugin: {
-  id: string;
-  tui: TuiPlugin;
+declare function PowerContextTuiSetup(context: TuiContext): Promise<(() => void) | void>;
+declare const plugin: TuiPluginModule & {
+  setup: typeof PowerContextTuiSetup;
 };
 //#endregion
-export { FailureOutcome, PowerContextTuiPlugin, plugin as default, failureLabel, formatPowerContextStatus, loadStatuslineStatus, withTimeout };
+export { FailureOutcome, PowerContextTuiPlugin, PowerContextTuiSetup, plugin as default, failureLabel, formatPowerContextStatus, loadStatuslineStatus, withTimeout };

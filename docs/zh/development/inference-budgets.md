@@ -66,7 +66,7 @@ Atomic Memory 缓存前缀抽取通过 Gateway 的 `/gateway/v1/extract` 调用 
 | --- | --- | --- |
 | Atomic extraction / reconciliation | 保留连续窗口、比较批次；选材同时检查旧业务上限和新增 request allowance；最终 SDK 请求另行检查 | 只有尚未调用模型的可缩减输入拒绝接入既有窗口缩减；单条或最小比较输入不能放下时明确拒绝；不推进未处理 cursor |
 | Profile 普通生成 | 保留已有 Profile，按 Source 连续前缀缩小 | 所有本地选材共用一个截止时间；已发生调用或重试上下文超限后不重开生成；成功只提交已处理前缀 |
-| Experience 自动 incubation | 保留完整 Task Outcome；超长单条不再切片；完整请求检查 | 失败不发布不完整案例，不推进未处理输入 |
+| Experience 自动 incubation | 保留完整 Task Outcome，按 Source 连续前缀缩小；超长单条不再切片；完整请求检查 | 只有尚未发出任何请求的拒绝才缩小窗口；成功只提交已处理前缀；失败不发布不完整案例，不推进未处理输入 |
 | Experience / Skill 显式生成 | 调用者选择的证据必需；单条字符边界及完整请求均检查 | 放不下就拒绝，不删证据凑预算，不创建降级 Candidate |
 | Handoff | objective、rollover reasons、必要证据和输出说明均计量 | 不为通过准入省略必要交接信息 |
 | Topic 七个 stage | 保留 probe、planner、temporary、reduce 等策略；各阶段绑定自身 operation，最终检查重试历史 | 沿用同一权威 work budget、预留、fence、cursor CAS 与原子发布；不因重试创建新账本或重置额度 |
@@ -84,9 +84,13 @@ Topic 的容量判断、证据分批、规划回退和缩减使用各阶段收�
 
 ## Embedding 独立限制
 
-两个 embedding adapter 分别检查单条 token、每批 token、每批条数。未声明的维度不设限；generation 的窗口不保护
-embedding。保留 `embedding_batch_size` 的连续分批，首次发送前验证所有计划批次；超限批次明确拒绝，不自动拆开单条
-文本，也不改变向量数量、顺序或 profile。这不是 token 自适应分批算法。
+两个 embedding adapter 在发送前检查单条 token 和每批 token 上限。未声明的 token 维度不设限；generation 的窗口不保护
+embedding。`embedding_batch_size` 控制单次请求的条数上限，声明 `embedding_input_tokens_per_batch_limit` 时，adapter
+会按两个上限切分连续输入，使每个请求都不超限。首次发送前会先校验每条文本：若单条文本本身超过单条上限或整批 token 上限，
+会直接拒绝且不发出任何请求，不自动拆开单条文本，也不改变向量数量、顺序或 profile。
+
+查询超过这些上限或服务商自己的上限时，默认检索不会失败：上下文准备和 `auto` 检索改用文本检索，报告
+`inference_unavailable`，并在降级日志中记录 `failure_reason=context_overflow`。显式的向量和混合检索仍会报错。
 
 Embedding 不支持 `extra_body.input` 覆盖，包括 null 或空值。配置会拒绝该字段；直接注入的 Pydantic AI embedder
 也会在首次发送前检查生效的模型与 Embedder 设置，即使未显式设置 token 上限。其他扩展字段仍可使用。
@@ -132,7 +136,7 @@ HTTP/MCP 的 `inference.budget.rejected` 日志通过 allowlist 输出到 JSON�
 
 Embedding (independent limits; unset means unbounded):
 
-- items per batch: not set
+- batch size (items): 10
 - input tokens per text: not set
 - input tokens per batch: not set
 - estimator: `character:weighted@1`

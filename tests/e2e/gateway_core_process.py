@@ -22,8 +22,57 @@ import sys
 from pathlib import Path
 
 
+def _observe_audit_batches():
+    """Measure SQLite audit batches on the disposable Core, including driver scheduling."""
+    from contextvars import ContextVar
+    from time import perf_counter_ns
+
+    from sqlalchemy import event
+    from sqlalchemy.engine import Engine
+
+    # Runtime checks flush in a child task. Share only timing data with its HTTP parent.
+    current: ContextVar[list[list[int]] | None] = ContextVar("audit_batches", default=None)
+
+    @event.listens_for(Engine, "before_cursor_execute")
+    def start(connection, _cursor, _statement, _parameters, context, executemany):
+        batches = current.get()
+        if (
+            batches is not None
+            and executemany
+            and context.isinsert
+            and context.compiled.statement.table.name == "pc_access_audit"
+        ):
+            sample = [perf_counter_ns()]
+            batches.append(sample)
+            connection.info["benchmark_audit_batch"] = sample
+
+    @event.listens_for(Engine, "after_cursor_execute")
+    def finish(connection, _cursor, _statement, _parameters, _context, _executemany):
+        sample = connection.info.get("benchmark_audit_batch")
+        if sample is not None and len(sample) == 1:
+            sample.append(perf_counter_ns())
+
+    @event.listens_for(Engine, "commit")
+    def commit(connection):
+        sample = connection.info.get("benchmark_audit_batch")
+        if sample is not None:
+            sample.append(perf_counter_ns())
+
+    @event.listens_for(Engine, "checkin")
+    def checkin(_driver, record):
+        sample = record.info.pop("benchmark_audit_batch", None)
+        if sample is not None:
+            sample.append(perf_counter_ns())
+
+    @event.listens_for(Engine, "rollback")
+    def rollback(connection):
+        connection.info.pop("benchmark_audit_batch", None)
+
+    return current
+
+
 def main() -> None:
-    source, workspace, port, target = sys.argv[1:]
+    source, workspace, port, target, *options = sys.argv[1:]
     source_path = Path(source).resolve()
     if not (source_path / "src/powercontext").is_dir():
         raise SystemExit(f"Core source tree is missing src/powercontext: {source_path}")  # noqa: TRY003
@@ -70,12 +119,28 @@ def main() -> None:
     )
     print(json.dumps({"event": "core_starting", "port": int(port)}), flush=True)
     app = create_server_app(settings=settings)
+    timing = _observe_audit_batches() if "--audit-timing" in options else None
+
+    @app.get("/__benchmark/asyncio-debug")
+    async def benchmark_asyncio_debug() -> dict[str, bool]:
+        import asyncio
+
+        return {"debug": asyncio.get_running_loop().get_debug()}
 
     @app.middleware("http")
     async def observe_context_checks(request, call_next):
-        response = await call_next(request)
-        if request.method == "POST" and request.url.path == "/v1/context/check":
-            print(json.dumps({"event": "core_context_check", "status": response.status_code}), flush=True)
+        if request.method != "POST" or request.url.path != "/v1/context/check":
+            return await call_next(request)
+        token = timing.set([]) if timing is not None else None
+        try:
+            response = await call_next(request)
+            record = {"event": "core_context_check", "status": response.status_code}
+            if timing is not None:
+                record["audit_batches_ns"] = timing.get()
+            print(json.dumps(record), flush=True)
+        finally:
+            if timing is not None and token is not None:
+                timing.reset(token)
         return response
 
     uvicorn.run(app, host="127.0.0.1", port=int(port), access_log=False, log_level="warning")

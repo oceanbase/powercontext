@@ -190,7 +190,11 @@ def test_import_sessions_resolves_scope_and_captures_sources(tmp_path: Path, mon
     )
     assert len(client.resolve_scope_requests) == 1
     assert client.resolve_scope_requests[0].allow_default is False
-    assert [key.kind for key in client.resolve_scope_requests[0].binding_keys] == ["session", "workspace"]
+    assert [(key.integration, key.kind) for key in client.resolve_scope_requests[0].binding_keys] == [
+        ("codex", "session"),
+        ("shared", "workspace"),
+        ("codex", "workspace"),
+    ]
     assert len(client.capture_requests) == 1
     assert client.capture_requests[0].source_id.startswith("codex-user-prompt:")
     assert client.capture_requests[0].content == "[REDACTED]"
@@ -343,12 +347,18 @@ def test_import_sessions_resolves_a_linked_worktree_to_its_checkouts_binding(
     result = _run(import_sessions(client, host="codex", destination_id=_DESTINATION_ID, codex_home=codex_home))
 
     assert result.imported == 1
-    # The worktree's own key, the hash of its Git top level as before, comes first, so its own binding would win.
-    assert [key.external_id for key in client.resolve_scope_requests[0].binding_keys] == [
-        hashlib.sha256(os.fsencode(layout.worktree)).hexdigest(),
-        checkout_key,
+    worktree_key = hashlib.sha256(os.fsencode(layout.worktree)).hexdigest()
+    assert [(key.integration, key.external_id) for key in client.resolve_scope_requests[0].binding_keys] == [
+        ("shared", worktree_key),
+        ("codex", worktree_key),
+        ("shared", checkout_key),
+        ("codex", checkout_key),
     ]
     assert client.capture_requests[0].scope_id == "checkout-scope"
+    bindings.set({"integration": "shared", "kind": "workspace", "external_id": checkout_key}, "shared-checkout-scope")
+    client_shared = BoundClient()
+    _run(import_sessions(client_shared, host="codex", destination_id=_DESTINATION_ID, codex_home=codex_home))
+    assert client_shared.capture_requests[0].scope_id == "shared-checkout-scope"
 
 
 def test_import_sessions_uses_live_hook_source_identity(tmp_path: Path) -> None:

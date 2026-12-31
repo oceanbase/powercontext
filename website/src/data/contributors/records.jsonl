@@ -4565,3 +4565,575 @@
 {"id": "6e76761f205f831c4207ced8ef1751f58a817c14", "kind": "commit", "title": "fix(pc-mate): close the restart, worktree and operator gaps, and report failures truthfully (#3059)", "date": "2026-12-07T03:47:31Z"}
 {"id": "c5c4707169de1e911f73c02439352013e5195242", "kind": "commit", "title": "docs(website): shorten homepage CTA label to Quickstart (#3031)", "date": "2026-12-07T06:08:27Z"}
 {"id": "68b0ededcf5f6d82095ba59f35eef06d88057bc6", "kind": "commit", "title": "perf(recall): queue prepared-context recall token accounting (#2844)", "date": "2026-12-07T12:43:23Z"}
+{"id": "3123", "kind": "pull", "title": "fix(seekdb): allow read-only diagnostics of empty targets on read-only parents", "date": "2026-12-07T14:22:35Z"}
+{"id": "3124", "kind": "pull", "title": "fix(docker): include declared third-party license files in image builds", "date": "2026-12-07T14:31:01Z"}
+{"id": "3125", "kind": "pull", "title": "docs(docker): document building images from source archives", "date": "2026-12-07T15:01:11Z"}
+{"id": "3126", "kind": "pull", "title": "perf(scope): load only selected subtree descriptors", "date": "2026-12-07T15:10:04Z"}
+{"id": "3127", "kind": "pull", "title": "feat(openclaw): trust a plugin-scoped CA bundle", "date": "2026-12-07T15:10:06Z"}
+{"id": "3128", "kind": "pull", "title": "fix(docker): include declared license files in images", "date": "2026-12-07T15:10:09Z"}
+{"id": "3129", "kind": "pull", "title": "docs(docker): explain permissions for bind mounts", "date": "2026-12-07T15:10:12Z"}
+{"id": "3130", "kind": "pull", "title": "fix(seekdb): inspect empty targets without writing a lock", "date": "2026-12-07T15:10:15Z"}
+{"id": "3131", "kind": "pull", "title": "docs(docker): build images from source archives", "date": "2026-12-07T15:10:17Z"}
+{"id": "3132", "kind": "pull", "title": "feat(docker): record OCI version and revision labels", "date": "2026-12-07T15:10:19Z"}
+{"id": "3133", "kind": "pull", "title": "fix(runtime): reap artifact workers when initializer cleanup fails", "date": "2026-12-07T15:27:52Z"}
+{"id": "3134", "kind": "pull", "title": "feat(prompt): support deployment-owned system prompts per scope", "date": "2026-12-07T17:26:09Z"}
+{"id": "3135", "kind": "pull", "title": "feat(gateway): support native Windows 11 x64 (#3000)", "date": "2026-12-08T01:41:25Z"}
+{"id": "3136", "kind": "pull", "title": "fix(privacy): add versioned credential detection rules with Python/TS parity tests (#2887)", "date": "2026-12-08T01:50:29Z"}
+{"id": "3138", "kind": "issue", "title": "ci: exempt tests/fixtures/loopback_localhost_test_ca.pem in .licenserc.yaml", "date": "2026-12-08T09:12:11Z"}
+{"id": "3139", "kind": "issue", "title": "feat(pc-mate): file a tracking issue when triage classifies a bug report or feature request", "date": "2026-12-08T09:16:30Z"}
+{"id": "3140", "kind": "pull", "title": "ci: exempt test PEM fixtures in .licenserc.yaml", "date": "2026-12-08T09:16:36Z"}
+{"id": "3141", "kind": "issue", "title": "bug(pc-mate): explicit Feishu request to create a GitHub issue only gets a text reply", "date": "2026-12-08T09:22:32Z"}
+{"id": "3142", "kind": "pull", "title": "fix(pc-mate): queue explicit Feishu issue requests for approval", "date": "2026-12-08T09:30:15Z"}
+{"id": "3143", "kind": "issue", "title": "feat: support OceanSeek as a PowerContext Server database backend", "date": "2026-12-08T10:05:03Z"}
+{"id": "3144", "kind": "pull", "title": "test(kimi-code): expect gate_rejected for a resumed prompt-recall session", "date": "2026-12-08T10:06:46Z"}
+{"id": "3145", "kind": "pull", "title": "test(server): patch background metrics at its defining module", "date": "2026-12-08T10:27:48Z"}
+{"id": "3146", "kind": "pull", "title": "docs(readme): add v1.6.2 release news", "date": "2026-12-08T11:38:24Z"}
+{"id": "3147", "kind": "issue", "title": "bug(desktop): distinguish 503 server_overloaded from invalid responses in ServerApi::readiness()", "date": "2026-12-08T12:58:05Z"}
+{"id": "3148", "kind": "pull", "title": "fix(desktop): distinguish readiness 503 overload from invalid response", "date": "2026-12-08T13:17:48Z"}
+{"id": "3149", "kind": "pull", "title": "feat(knowledge-base): add reliable PDF parsing with page coverage", "date": "2026-12-08T16:20:57Z"}
+{"id": "3150", "kind": "issue", "title": "feat(desktop): support creating and renaming memory spaces", "date": "2026-12-08T17:50:47Z"}
+{"id": "3151", "kind": "issue", "title": "feat(desktop): support editing and forgetting Atomic Memories", "date": "2026-12-08T17:50:53Z"}
+{"id": "3152", "kind": "issue", "title": "RFC: native Agent discovery and connection status in Desktop", "date": "2026-12-08T17:50:59Z"}
+{"id": "3153", "kind": "pull", "title": "fix(desktop): harden managed local service polling and restart recovery", "date": "2026-12-08T17:53:22Z"}
+{"id": "3154", "kind": "issue", "title": "feat(desktop): add progressive Runtime status and session diagnostics", "date": "2026-12-08T17:58:17Z"}
+{"id": "3155", "kind": "pull", "title": "feat(desktop): replace compatibility table with server capability discovery", "date": "2026-12-08T18:13:34Z"}
+{"id": "3156", "kind": "pull", "title": "feat(desktop): add progressive Runtime status and session diagnostics", "date": "2026-12-09T01:07:45Z"}
+{"id": "3157", "kind": "pull", "title": "feat(desktop): support creating and renaming memory spaces", "date": "2026-12-09T01:14:45Z"}
+{"id": "3158", "kind": "pull", "title": "feat(desktop): support editing and forgetting Atomic Memories", "date": "2026-12-09T01:23:58Z"}
+{"id": "3159", "kind": "pull", "title": "feat(recall): session-level injection dedup and stale snapshot cleanup (#3095)", "date": "2026-12-09T01:51:24Z"}
+{"id": "3160", "kind": "pull", "title": "docs(kimi-code): describe the gateway's 400 gate_rejected for prompt recall", "date": "2026-12-09T03:51:54Z"}
+{"id": "3161", "kind": "pull", "title": "docs(rfc): propose deployment-owned prompt guidance", "date": "2026-12-09T04:43:41Z"}
+{"id": "3162", "kind": "pull", "title": "perf(persistence): remove redundant online re-tokenization and serialization on search and source paths", "date": "2026-12-09T06:14:54Z"}
+{"id": "3163", "kind": "pull", "title": "perf(authz): batch decision audit commits and prune redundant reconciliation checks", "date": "2026-12-09T06:18:13Z"}
+{"id": "3164", "kind": "pull", "title": "perf(runtime): defer imports and open inference lazily in spawned workers", "date": "2026-12-09T06:20:18Z"}
+{"id": "3165", "kind": "pull", "title": "perf(inference): share embedding batching and deduplication across artifact families", "date": "2026-12-09T06:21:40Z"}
+{"id": "3166", "kind": "issue", "title": "perf(server): reassess excessive validation during Server startup", "date": "2026-12-09T07:11:02Z"}
+{"id": "3167", "kind": "pull", "title": "feat(knowledge-base): add bounded TXT and CSV parsers", "date": "2026-12-09T08:08:09Z"}
+{"id": "3168", "kind": "issue", "title": "bug(dream): improve generation failure diagnostics and align list API responses", "date": "2026-12-09T08:58:24Z"}
+{"id": "3169", "kind": "pull", "title": "fix(dream): narrow generation output and clarify failure diagnostics", "date": "2026-12-09T08:59:15Z"}
+{"id": "3171", "kind": "pull", "title": "fix(atomic-memory): reject fabricated ISO timestamps when cited Sources carry no time qualifiers", "date": "2026-12-09T09:22:35Z"}
+{"id": "3173", "kind": "pull", "title": "perf(server): reuse completed data audit within one startup", "date": "2026-12-09T11:05:23Z"}
+{"id": "3175", "kind": "pull", "title": "docs(rfc): propose multi-node consumption for Artifact background processing", "date": "2026-12-09T19:44:21Z"}
+{"id": "3176", "kind": "pull", "title": "fix(pi): mark a gateway request internal when its Scope is unresolved", "date": "2026-12-09T20:30:45Z"}
+{"id": "3177", "kind": "issue", "title": "feat: support multi-turn coalesced prefix extraction across artifact families", "date": "2026-12-10T01:32:09Z"}
+{"id": "3178", "kind": "pull", "title": "feat(atomic-memory): reuse one prefix across consecutive conversation turns", "date": "2026-12-10T01:55:14Z"}
+{"id": "3179", "kind": "issue", "title": "feat(gateway): expose an OpenAI-compatible GET /models endpoint (currently 404 in both deployment modes)", "date": "2026-12-10T04:52:05Z"}
+{"id": "3180", "kind": "pull", "title": "feat(persistence): support OceanSeek backup detection and test coverage", "date": "2026-12-10T04:52:15Z"}
+{"id": "3181", "kind": "pull", "title": "feat(gateway): serve OpenAI-compatible model discovery", "date": "2026-12-10T05:07:27Z"}
+{"id": "3182", "kind": "pull", "title": "fix(gateway): log and record Core 401/403 check rejections", "date": "2026-12-10T05:40:35Z"}
+{"id": "3183", "kind": "pull", "title": "docs(rfc): propose native Agent discovery and one-click management in Desktop", "date": "2026-12-10T06:02:17Z"}
+{"id": "3184", "kind": "issue", "title": "bug(gateway): Gateway captures Base64 audio and generated images in turn Sources", "date": "2026-12-10T08:01:07Z"}
+{"id": "3185", "kind": "pull", "title": "fix(gateway): omit Base64 audio and image data from captured Sources", "date": "2026-12-10T08:12:38Z"}
+{"id": "3186", "kind": "issue", "title": "perf(ci): speed up knowledge-base CI job (avoid copying frontend/node_modules and parallelize e2e)", "date": "2026-12-10T08:26:11Z"}
+{"id": "3187", "kind": "pull", "title": "perf(ci): speed up knowledge-base CI staging and e2e execution", "date": "2026-12-10T08:32:21Z"}
+{"id": "3188", "kind": "issue", "title": "feat: online historical vector backfill for single-Server deployments", "date": "2026-12-10T08:53:34Z"}
+{"id": "3189", "kind": "issue", "title": "feat: bundle Gateway in the production image and manage its lifecycle with Core", "date": "2026-12-10T09:42:13Z"}
+{"id": "3190", "kind": "pull", "title": "feat(ci): notify image publisher after verified PowerContext releases", "date": "2026-12-10T11:07:07Z"}
+{"id": "3191", "kind": "pull", "title": "ci: publish tested Docker images directly from PowerContext releases", "date": "2026-12-10T11:46:36Z"}
+{"id": "3192", "kind": "pull", "title": "docs: add bilingual product overview before getting started", "date": "2026-12-10T13:01:09Z"}
+{"id": "3193", "kind": "pull", "title": "docs(blog): add OpenClaw PowerContext integration article", "date": "2026-12-10T13:25:34Z"}
+{"id": "3194", "kind": "pull", "title": "Design Scope-owned Source sharing and subscriptions", "date": "2026-12-10T16:50:37Z"}
+{"id": "3195", "kind": "pull", "title": "fix(ci): isolate Pages artifacts across deployment attempts", "date": "2026-12-11T01:46:05Z"}
+{"id": "3196", "kind": "pull", "title": "docs(rfc): propose online Artifact vector backfill", "date": "2026-12-11T02:32:19Z"}
+{"id": "3197", "kind": "issue", "title": "bug: missing cache-read token reporting for OpenAI-compatible providers using `prompt_cache_hit_tokens` (e.g. DeepSeek)", "date": "2026-12-11T02:48:12Z"}
+{"id": "3198", "kind": "issue", "title": "feat(knowledge-base): add optional L2 cross-encoder reranker for retrieval", "date": "2026-12-11T02:59:57Z"}
+{"id": "3199", "kind": "pull", "title": "perf(persistence): defer vector drivers and cap owned OpenBLAS threads across SQLite, SeekDB, and OceanBase", "date": "2026-12-11T03:48:59Z"}
+{"id": "3200", "kind": "issue", "title": "bug: test_local_model_persistence_e2e fails intermittently in CI", "date": "2026-12-11T04:47:59Z"}
+{"id": "3201", "kind": "pull", "title": "test(e2e): make local model persistence startup reliable and diagnosable", "date": "2026-12-11T05:52:08Z"}
+{"id": "3202", "kind": "pull", "title": "fix: record OpenAI chat cache hits from provider usage", "date": "2026-12-11T06:02:24Z"}
+{"id": "3203", "kind": "issue", "title": "Expose sanitized field diagnostics for pre-authorization request validation errors", "date": "2026-12-11T06:54:02Z"}
+{"id": "3204", "kind": "pull", "title": "fix(server): expose safe task outcome validation details", "date": "2026-12-11T07:05:13Z"}
+{"id": "3205", "kind": "pull", "title": "fix(migrations): run the Processing configuration switch on vector storage", "date": "2026-12-11T07:26:45Z"}
+{"id": "3206", "kind": "pull", "title": "feat(server): adopt a capability widening at startup on SQLite and embedded seekDB", "date": "2026-12-11T07:27:06Z"}
+{"id": "3207", "kind": "issue", "title": "bug: managed startup validation takes row locks while verifying Atomic Memory tags on OceanBase", "date": "2026-12-11T09:00:07Z"}
+{"id": "3208", "kind": "pull", "title": "feat(processing): mark pending intents with indexed columns", "date": "2026-12-11T09:05:32Z"}
+{"id": "3209", "kind": "issue", "title": "feat(gateway): persist Harness sessions and pass through usage for host compaction", "date": "2026-12-11T09:19:23Z"}
+{"id": "3210", "kind": "issue", "title": "docs(knowledge-base): make the guide discoverable and document the path to first retrieval", "date": "2026-12-11T09:45:34Z"}
+{"id": "3211", "kind": "issue", "title": "fix(knowledge-base): follow-up edge cases from structured retrieval (#2943)", "date": "2026-12-11T09:50:58Z"}
+{"id": "3212", "kind": "pull", "title": "fix(persistence): avoid FOR UPDATE and batch tag reads during atomic memory verification", "date": "2026-12-11T09:59:42Z"}
+{"id": "3213", "kind": "pull", "title": "docs(knowledge-base): add first-retrieval walkthrough and expose the guide", "date": "2026-12-11T10:01:13Z"}
+{"id": "3214", "kind": "pull", "title": "perf(runtime): skip domain business-table validation on spawned worker cold starts", "date": "2026-12-11T10:12:49Z"}
+{"id": "3215", "kind": "pull", "title": "fix(migrations): classify transient storage errors separately from domain corruption", "date": "2026-12-11T10:20:09Z"}
+{"id": "3216", "kind": "issue", "title": "bug(gateway): gateway reports pending background Responses as completed and captures an empty turn", "date": "2026-12-11T12:55:24Z"}
+{"id": "3217", "kind": "issue", "title": "bug(gateway): gateway drops Chat refusal text from captured Sources for JSON and SSE replies", "date": "2026-12-11T12:55:27Z"}
+{"id": "3218", "kind": "pull", "title": "fix(gateway): preserve pending Responses state and skip turn capture", "date": "2026-12-11T13:17:06Z"}
+{"id": "3219", "kind": "pull", "title": "fix(gateway): preserve Chat refusal text in captured turns", "date": "2026-12-11T13:18:01Z"}
+{"id": "3220", "kind": "issue", "title": "feat: add opt-in, out-of-band turn capture to Codex and OpenClaw plugins", "date": "2026-12-11T15:50:34Z"}
+{"id": "3221", "kind": "issue", "title": "feat: add configurable out-of-band turn capture to the Codex and OpenClaw plugins", "date": "2026-12-11T15:53:30Z"}
+{"id": "3222", "kind": "issue", "title": "feat: add opt-in intent-based capture to the Codex and OpenClaw plugins", "date": "2026-12-11T16:01:11Z"}
+{"id": "3223", "kind": "issue", "title": "feat: add session-aware extraction and reconciliation for Atomic Memory", "date": "2026-12-11T16:26:26Z"}
+{"id": "3224", "kind": "issue", "title": "Frozen migration validation and the historical conversion run current repository code on older schemas", "date": "2026-12-11T18:23:36Z"}
+{"id": "3225", "kind": "pull", "title": "fix(dsh): reject invalid config values and report the saved credential source", "date": "2026-12-11T20:03:27Z"}
+{"id": "3226", "kind": "pull", "title": "fix(zcode): reject invalid environment booleans and trim the Scope ID", "date": "2026-12-11T21:57:59Z"}
+{"id": "3227", "kind": "pull", "title": "docs(rfc): propose coalesced prefix extraction (#3177)", "date": "2026-12-11T23:44:45Z"}
+{"id": "3228", "kind": "pull", "title": "docs: plan session-aware Atomic Memory extraction and reconciliation", "date": "2026-12-12T01:10:55Z"}
+{"id": "3229", "kind": "pull", "title": "fix(knowledge-base): resolve SQLite FTS rowids once per lexical upgrade", "date": "2026-12-12T02:08:56Z"}
+{"id": "3230", "kind": "pull", "title": "test(zcode): compare real temp paths so the plugin tests pass on macOS", "date": "2026-12-12T06:05:08Z"}
+{"id": "3231", "kind": "pull", "title": "docs: drop stale zh 503 sentences and say when adapters add a prepared-context block", "date": "2026-12-12T06:20:07Z"}
+{"id": "3232", "kind": "pull", "title": "docs(blog): add AAIF Beijing Meetup Context Runtime recap", "date": "2026-12-12T07:56:17Z"}
+{"id": "3233", "kind": "issue", "title": "Experience and Skill generation tools accept invalid inputs and time out in OpenCode and Hermes", "date": "2026-12-12T09:00:31Z"}
+{"id": "3234", "kind": "pull", "title": "fix(integrations): align generation inputs, timeouts, and 422 details", "date": "2026-12-12T09:02:14Z"}
+{"id": "3235", "kind": "pull", "title": "test(e2e): expose server startup failure diagnostics", "date": "2026-12-12T14:03:27Z"}
+{"id": "3236", "kind": "issue", "title": "bug: contributor cards sometimes snap back when scrolling horizontally", "date": "2026-12-12T16:11:27Z"}
+{"id": "3237", "kind": "pull", "title": "fix(website): stop contributor cards from snapping back on horizontal scroll", "date": "2026-12-12T16:30:02Z"}
+{"id": "3238", "kind": "issue", "title": "feat(migrations): reassess pre-upgrade backups when Fork cannot preserve the full PowerContext schema", "date": "2026-12-12T18:20:24Z"}
+{"id": "3239", "kind": "issue", "title": "bug: GET /v1/capabilities returns 422 after a Memory worker fails at the authorization or completion boundary", "date": "2026-12-12T18:48:28Z"}
+{"id": "3240", "kind": "pull", "title": "fix(runtime): keep capabilities extraction failure stages within the public enum", "date": "2026-12-12T18:48:34Z"}
+{"id": "3241", "kind": "issue", "title": "bug(codex): a transient Scope lookup failure denies a tool call even when time remains", "date": "2026-12-13T00:43:25Z"}
+{"id": "3242", "kind": "issue", "title": "bug(codex): Scope binding denials hide timeouts, missing targets and invalid responses", "date": "2026-12-13T00:46:54Z"}
+{"id": "3243", "kind": "pull", "title": "fix(codex): retry transient Scope lookups within the hook deadline", "date": "2026-12-13T00:48:54Z"}
+{"id": "3244", "kind": "pull", "title": "fix(codex): explain why the Scope binding hook denied a tool call", "date": "2026-12-13T00:50:02Z"}
+{"id": "3245", "kind": "issue", "title": "bug(antigravity): a transient Scope lookup failure denies a tool call even when time remains", "date": "2026-12-13T03:26:36Z"}
+{"id": "3246", "kind": "pull", "title": "fix(antigravity): retry transient Scope lookups within the PreToolUse budget", "date": "2026-12-13T04:57:18Z"}
+{"id": "3247", "kind": "issue", "title": "bug(mcp): hosts truncate the Server's MCP instructions, cutting off the write, secret, Handoff and review rules", "date": "2026-12-13T04:57:46Z"}
+{"id": "3248", "kind": "pull", "title": "fix(mcp): keep server instructions within host truncation limits", "date": "2026-12-13T04:58:04Z"}
+{"id": "3249", "kind": "pull", "title": "perf(memory): batch atomic projection and evidence verification", "date": "2026-12-13T05:42:38Z"}
+{"id": "3251", "kind": "pull", "title": "feat(gateway): add Server session persistence foundation", "date": "2026-12-13T11:03:35Z"}
+{"id": "3252", "kind": "issue", "title": "bug（ci）: Topic Memory retry recovery test races on worker completion", "date": "2026-12-13T12:35:07Z"}
+{"id": "3253", "kind": "pull", "title": "test(memory): wait for retry generation acknowledgement in Topic Memory e2e", "date": "2026-12-13T12:59:16Z"}
+{"id": "3254", "kind": "issue", "title": "bug: Antigravity denies scoped tool calls after a single transient lookup failure", "date": "2026-12-13T13:21:23Z"}
+{"id": "3255", "kind": "pull", "title": "fix(antigravity): retry transient Scope lookups within the PreToolUse budget", "date": "2026-12-13T13:24:11Z"}
+{"id": "3257", "kind": "pull", "title": "docs(rfc): propose indexed subject search for structured Profiles", "date": "2026-12-13T17:17:58Z"}
+{"id": "3258", "kind": "pull", "title": "feat(migrations): reassess pre-upgrade backups when Fork cannot preserve PowerContext schema (#3238)", "date": "2026-12-13T23:40:01Z"}
+{"id": "3259", "kind": "pull", "title": "perf: share immutable MySQL layout definitions and opt in to bounded worker reuse", "date": "2026-12-14T01:58:28Z"}
+{"id": "3260", "kind": "pull", "title": "fix(memory): prevent lease and journal deadlocks during concurrent publication", "date": "2026-12-14T03:19:25Z"}
+{"id": "3264", "kind": "pull", "title": "perf(context): fan out independent prepare_context reads, deduplicate validation, and unblock HTTP edge", "date": "2026-12-14T05:41:12Z"}
+{"id": "3265", "kind": "pull", "title": "perf(processing): parallelize memory pipelines, reuse window embeddings, and batch source writes", "date": "2026-12-14T05:41:15Z"}
+{"id": "3266", "kind": "pull", "title": "feat(knowledge-base): add remote HTTP reranker adapter", "date": "2026-12-14T05:50:42Z"}
+{"id": "3267", "kind": "pull", "title": "feat(gateway): stream model calls independently and reuse cached prefixes", "date": "2026-12-14T05:52:58Z"}
+{"id": "3268", "kind": "pull", "title": "feat(processing): claim Scopes on their intent rows and run them through a queue", "date": "2026-12-14T06:04:25Z"}
+{"id": "3269", "kind": "pull", "title": "test(e2e): improve local server startup reliability", "date": "2026-12-14T06:35:00Z"}
+{"id": "3270", "kind": "issue", "title": "bug: uv bootstrap stops on a dropped TLS handshake (curl exit 35)", "date": "2026-12-14T08:38:42Z"}
+{"id": "3271", "kind": "pull", "title": "fix(installer): retry a dropped TLS handshake when fetching uv", "date": "2026-12-14T08:44:04Z"}
+{"id": "3272", "kind": "pull", "title": "fix(observability): upgrade bundled Grafana to 12.4.17", "date": "2026-12-14T09:18:16Z"}
+{"id": "3273", "kind": "issue", "title": "feat(prompt): extend deployment-owned guidance to the remaining six built-in keys", "date": "2026-12-14T10:19:26Z"}
+{"id": "3274", "kind": "pull", "title": "feat(prompt): extend deployment guidance to all built-in prompt keys", "date": "2026-12-14T10:31:43Z"}
+{"id": "e1dc57bde66153fafbeebc4c35c0cb0e83f840df", "kind": "commit", "title": "chore(release): prepare PowerContext v1.6.2 (#3111)", "date": "2026-12-07T14:55:12Z"}
+{"id": "ae86f2eb8acdc5b76faacefcc82e8068e4024516", "kind": "commit", "title": "Expose Rust Gateway telemetry in the reference stack", "date": "2026-11-26T05:51:20Z"}
+{"id": "6557bdc24b940be3e5bcbd7a12ab2353c02b01b1", "kind": "commit", "title": "Merge master into fix/issue-2833-4f829cb-28c44f32", "date": "2026-11-26T16:20:40Z"}
+{"id": "41fb8facac33a214930682002b165b7b7dc00e9a", "kind": "commit", "title": "fix(gateway): reuse the executor turn_kind in gateway telemetry", "date": "2026-11-27T00:10:36Z"}
+{"id": "5eaeef1654331f60dc344da65ef3d1a972602d08", "kind": "commit", "title": "fix(gateway): apply rustfmt to telemetry and prepare_turn", "date": "2026-11-27T00:47:22Z"}
+{"id": "2b936c80dcfc8b2e38637ed4eb4cad662f6621b1", "kind": "commit", "title": "fix(gateway): adopt standard telemetry libraries", "date": "2026-11-27T02:29:13Z"}
+{"id": "092ffac39b3726a3aad95b3735fa002fabac2fdf", "kind": "commit", "title": "fix(observability): verify all gateway dashboard metrics", "date": "2026-11-27T08:23:31Z"}
+{"id": "25e06604bd7affa302361f81fcee245536961a6e", "kind": "commit", "title": "fix(gateway): count cold continuation preparation skips", "date": "2026-11-27T15:41:48Z"}
+{"id": "f610fbfcd6c9631931db12ff34d955fd3881881a", "kind": "commit", "title": "Merge upstream master into Gateway observability", "date": "2026-11-28T10:29:44Z"}
+{"id": "127d176103bf8cf29211ead98e57b2567164fc6f", "kind": "commit", "title": "Merge upstream approved targeting with Gateway observability", "date": "2026-11-28T16:38:05Z"}
+{"id": "dca17a27afc0167f8b4f860504127e77ac562375", "kind": "commit", "title": "merge: reconcile Gateway telemetry with upstream master", "date": "2026-12-01T14:43:22Z"}
+{"id": "435a1c5dcc57b8bd04294be86e1006bd5db255ad", "kind": "commit", "title": "fix(gateway): preserve the OTLP service resource", "date": "2026-12-01T22:53:45Z"}
+{"id": "20af305cb31db999a5efb8ad5ac8b24a60be3c91", "kind": "commit", "title": "feat(gateway): export evidence logs to Loki", "date": "2026-12-02T02:59:36Z"}
+{"id": "b74bc4e94b3e6004f217f10f4520aaeaa6402194", "kind": "commit", "title": "merge: sync Gateway observability with latest master", "date": "2026-12-02T03:38:43Z"}
+{"id": "6d4b252ee1cd4498acfc23ee22bd4e941c7593dc", "kind": "commit", "title": "fix(desktop): require explicit saved-service context", "date": "2026-12-01T13:08:41Z"}
+{"id": "2643d6a11d9afbe8da435f4f69627a4a4539f2da", "kind": "commit", "title": "fix(desktop): guide saved-service reconnection from Memories", "date": "2026-12-01T13:14:35Z"}
+{"id": "0b906572eb3e25b4f6a078c16bb21d8324aa252c", "kind": "commit", "title": "refactor(desktop): localize saved connection guidance", "date": "2026-12-01T13:16:40Z"}
+{"id": "7e5eebacfc37d373b5d2df2c1e680a1c8e5a2585", "kind": "commit", "title": "fix(desktop): restore exact scope access for restricted connections", "date": "2026-12-01T14:48:20Z"}
+{"id": "b717fa1a0d472480c90551e90b6b78ffc61ec688", "kind": "commit", "title": "fix(desktop): restore verified startup context and show connection failure retry", "date": "2026-12-02T08:41:10Z"}
+{"id": "bcb42f4c4223c1e91c4a12b5aaeb396be912d83f", "kind": "commit", "title": "Merge upstream master into Gateway telemetry branch", "date": "2026-12-02T09:13:54Z"}
+{"id": "6bbac1dd287ebe14656fc51bacf7c7d40cae7d4e", "kind": "commit", "title": "feat(gateway): compare upstream telemetry by session", "date": "2026-12-02T09:19:55Z"}
+{"id": "91b22a872f641fd30fb128551c152732dbc275cc", "kind": "commit", "title": "merge: integrate the latest Gateway telemetry author head", "date": "2026-12-02T09:21:26Z"}
+{"id": "b3703e9ec375bff21779bc6f2fd0f7aae185cf98", "kind": "commit", "title": "merge: preserve the existing Gateway repair PR ancestry", "date": "2026-12-02T09:22:09Z"}
+{"id": "995c5166224fe94adf95273cc20879515e895d13", "kind": "commit", "title": "test(observability): include the Gateway Session dashboard", "date": "2026-12-02T09:24:46Z"}
+{"id": "17713c4880977db253c2c69ba09e6e5c1f12c3e0", "kind": "commit", "title": "fix(desktop): harden startup retry, superseded load cleanup, and native state sync", "date": "2026-12-02T11:56:49Z"}
+{"id": "8066d69abed34b15fed8e9d35a0babb7ca037817", "kind": "commit", "title": "feat(gateway): unify model and session observability dashboard", "date": "2026-12-02T12:43:27Z"}
+{"id": "30beb9a0a62c0ed99785fdb8fb141e374467ad1d", "kind": "commit", "title": "feat(gateway): add prefix cache trends to the native dashboard", "date": "2026-12-02T15:50:39Z"}
+{"id": "d35c8c9b2a25410d1899b50b90f1f2727124296e", "kind": "commit", "title": "fix(gateway): align dashboard views and upstream metrics", "date": "2026-12-03T00:57:31Z"}
+{"id": "0404bf77bed79604736a53cadba33e95a847503b", "kind": "commit", "title": "fix(desktop): recheck native activation after defaultScope fallback", "date": "2026-12-03T04:43:32Z"}
+{"id": "adffb7119ae5889df5023c2773bb4b360a1ba94c", "kind": "commit", "title": "Merge upstream master and retain the Gateway evidence fixture import", "date": "2026-12-04T06:33:04Z"}
+{"id": "650701de6c3fbd5f6ac0bc1c010abb6867bce74e", "kind": "commit", "title": "fix(cli): defer server runtime imports for offline commands", "date": "2026-12-04T14:43:50Z"}
+{"id": "88431897711c1a6daf644e4e48b9d1e090b97c3e", "kind": "commit", "title": "test(cli): patch background metrics at its defining module", "date": "2026-12-04T15:23:11Z"}
+{"id": "735ed82f354ac45a058619ebda3846425b434f23", "kind": "commit", "title": "feat(knowledge-base): parse DOCX with optional page renderer", "date": "2026-12-05T05:36:41Z"}
+{"id": "925a6d6967f1aee0a0022ad1ac7ce1d900c76a4d", "kind": "commit", "title": "test(knowledge-base): handle DOCX optional dependencies in CI", "date": "2026-12-05T09:04:55Z"}
+{"id": "c0c55095deafbe7fbbaf75e7eb162008a8582565", "kind": "commit", "title": "merge: reconcile Gateway telemetry with follow-up recall", "date": "2026-12-06T07:11:32Z"}
+{"id": "8f0f6787eff919c7f164b9ec26940b29f4e1e2a1", "kind": "commit", "title": "merge: resolve master conflicts and guard superseded startup cleanup against newer user actions", "date": "2026-12-06T07:38:10Z"}
+{"id": "caf9f7f2f227286a75e5a1e7f73ce221bc6129e1", "kind": "commit", "title": "fix(knowledge-base): address DOCX parser review findings", "date": "2026-12-06T07:49:01Z"}
+{"id": "433ac55df560da2f936e2598aa94d28f3b466992", "kind": "commit", "title": "feat(gateway): summarize user query recall paths in Grafana", "date": "2026-12-06T08:11:31Z"}
+{"id": "902e5d7515ca4bc978576dcaed3be71e89c45ae4", "kind": "commit", "title": "feat(gateway): add request drilldown to recall dashboard", "date": "2026-12-06T10:53:49Z"}
+{"id": "8ecd5807bfa4c4f0c3802e653f5c4e49156e77f1", "kind": "commit", "title": "refactor(gateway): simplify telemetry and dashboard configuration", "date": "2026-12-06T11:06:39Z"}
+{"id": "d46950678cd97a82b215e7b9c780ca48ee879271", "kind": "commit", "title": "test(dsh): control automatic status deadline clock", "date": "2026-12-06T11:35:40Z"}
+{"id": "226b782b66aaf8eb6d06917b026277555ac9a0e6", "kind": "commit", "title": "feat(desktop): verify and persist local server model settings", "date": "2026-12-06T08:51:22Z"}
+{"id": "2c58957c85893be6457cb40d59e011475a796874", "kind": "commit", "title": "fix(docker): probe the configured server port", "date": "2026-12-07T12:58:14Z"}
+{"id": "fca4d27e43259ccfdc57be79471d5701cb840de0", "kind": "commit", "title": "fix(openclaw): resume truncated memory lines", "date": "2026-12-07T12:58:16Z"}
+{"id": "430f3206d8d18e7c14c3fe4ee89705717457309a", "kind": "commit", "title": "fix(knowledge-base): address DOCX compatibility review findings", "date": "2026-12-07T13:19:36Z"}
+{"id": "d8a09385a13faffbe8fb58b2ea4490e5c769f8e2", "kind": "commit", "title": "test(knowledge-base): avoid static optional XML import", "date": "2026-12-07T13:31:33Z"}
+{"id": "d0b06089caf30c1035f52807568eb80f6159f499", "kind": "commit", "title": "fix(knowledge-base): make install docs idempotent and drop stale fronten", "date": "2026-12-07T13:37:04Z"}
+{"id": "1c1b0db7716af4992e3a67889d2c6235da9e2b5e", "kind": "commit", "title": "feat(openclaw): trust a plugin-scoped CA bundle", "date": "2026-12-07T15:08:31Z"}
+{"id": "8d078b27c096433bddaac3187f4422aea4e60083", "kind": "commit", "title": "fix(docker): include declared license files in images", "date": "2026-12-07T15:08:35Z"}
+{"id": "154a28c999eb0486fc66e2711ca46827fb1475c3", "kind": "commit", "title": "docs(docker): explain permissions for bind mounts", "date": "2026-12-07T15:08:36Z"}
+{"id": "3e0b445f4b6f624868de08137b28369892fd4f57", "kind": "commit", "title": "fix(openclaw): retain effective CA trust on Node 20", "date": "2026-12-08T02:26:20Z"}
+{"id": "dfbe0e6f825f8aae97f2ce67b371e00c9e5ead92", "kind": "commit", "title": "merge: reconcile Desktop app imports with master", "date": "2026-12-08T02:40:11Z"}
+{"id": "64b7b154ee0393ea14376164ca12c0f7dbbd7e2c", "kind": "commit", "title": "fix(desktop): preserve model identity and apply saved service preferences", "date": "2026-12-08T02:42:19Z"}
+{"id": "0f201945450a57c050e1ef6ad0f33979263c7eb8", "kind": "commit", "title": "fix(desktop): preserve navigation after a dismissed connection completes", "date": "2026-12-08T02:43:26Z"}
+{"id": "b3bea24bf21333cb2d528374640d7d66f0675793", "kind": "commit", "title": "docs(knowledge-base): scope follow-up to repeatable plugin installs", "date": "2026-12-08T02:44:26Z"}
+{"id": "de3de5b3dab6463f6a8ce0fbcc49db748f05f203", "kind": "commit", "title": "feat(inference): enforce request budgets before provider dispatch (#2631)", "date": "2026-12-08T04:11:24Z"}
+{"id": "72728dedda395514fd969721b89e086b16ce33a7", "kind": "commit", "title": "feat(kimi-code): let the gateway own prompt-time context (#2890)", "date": "2026-12-08T04:14:32Z"}
+{"id": "f00168074155d093c360abddbeb089d64a82d59c", "kind": "commit", "title": "feat(pi): send the workspace Scope to the gateway provider (#2893)", "date": "2026-12-08T04:16:26Z"}
+{"id": "9847fe7bd41e9f66e47126ee8ed7be3ac20b5fae", "kind": "commit", "title": "docs(zh): refactor docs readability, style guide, and native Mermaid/Callout/icon rendering", "date": "2026-12-03T15:24:15Z"}
+{"id": "7978e7fcb678ea4d4f21a2e34766b131178d1a37", "kind": "commit", "title": "docs(website): use official Cindy logo SVG icon instead of Ghost", "date": "2026-12-04T02:47:24Z"}
+{"id": "f0b70adc1fa3bb4d3da187afde09ed549c5cae75", "kind": "commit", "title": "docs(zh): restore full environment variable names in configuration and ops docs", "date": "2026-12-07T03:29:57Z"}
+{"id": "fedda50099a78648bd3f8efe6180d5f7cb7588a0", "kind": "commit", "title": "style(website): ensure trailing newlines in platform SVG icons", "date": "2026-12-07T06:46:13Z"}
+{"id": "be13f660a744683cc1db83a5aae4a810bb1435a3", "kind": "commit", "title": "fix(gateway): report Core check rejections with their reason (#2934)", "date": "2026-12-08T04:18:38Z"}
+{"id": "7228c21b69a8d1a1861d46cca2131555da355ede", "kind": "commit", "title": "fix(desktop): correct Memory receipts, drafts, recovery, and search (#2956)", "date": "2026-12-08T04:25:04Z"}
+{"id": "8191da00ed103f051e5b4925ab49895438cc1633", "kind": "commit", "title": "Merge branch 'master' into fix/issue-2833-4f829cb-28c44f32", "date": "2026-12-08T05:49:06Z"}
+{"id": "babca7032ecd0fd919edd961ddfcba5306aba3fb", "kind": "commit", "title": "fix(gateway): label the gate_rejected execution terminal in telemetry", "date": "2026-12-08T05:49:24Z"}
+{"id": "7ad4627b18d3d40442f2d8ba6bdb785675874013", "kind": "commit", "title": "refactor(knowledge-base): keep frontend out of plugin versions with .pluginignore (#2967)", "date": "2026-12-08T06:05:27Z"}
+{"id": "34253d697fc2c085c4e891dfbf3a8ff3df129e5a", "kind": "commit", "title": "fix(desktop): simplify existing service connection (#2979)", "date": "2026-12-08T06:08:24Z"}
+{"id": "b98eb2558e2a6587a4278f67509229436d786dd9", "kind": "commit", "title": "fix(server): keep the API ready when local artifact processing degrades (#2984)", "date": "2026-12-08T06:11:52Z"}
+{"id": "d62452d358001595393a1ee9b8c6f266fee22407", "kind": "commit", "title": "feat(evaluation): add seeded black-box chaos and load drill suite (#2991)", "date": "2026-12-08T06:13:28Z"}
+{"id": "40020c1fee4751ffc0830bb1cd123d501ce84510", "kind": "commit", "title": "chore(governance): add CLI module ownership", "date": "2026-12-06T15:49:42Z"}
+{"id": "2993e1e47ca3b81f001d6e8471bc3443257dfc20", "kind": "commit", "title": "fix(access): align publication owner idempotency key with migration (#2992)", "date": "2026-12-08T06:15:43Z"}
+{"id": "3f299c26e827f1e03135330db4e56c99f2f1f55d", "kind": "commit", "title": "fix(desktop): sync login state with macOS BTM, offload I/O, and add retry recovery (#3061)", "date": "2026-12-08T06:16:08Z"}
+{"id": "3f3531bde4f029327cfd4edb2cdc88cafeaa5cef", "kind": "commit", "title": "docs(rfc): propose a PowerContext gateway model route for DSH (#3003)", "date": "2026-12-08T06:17:16Z"}
+{"id": "341ff64e9ee31b0cfea659b7c7eae5cbd19b1384", "kind": "commit", "title": "fix(desktop): de-duplicate scopes appended across pages (#3081)", "date": "2026-12-08T06:17:27Z"}
+{"id": "abd5fb92db4c45e9b7d85278ed17652c53e35b03", "kind": "commit", "title": "fix(website): stabilize contributor card action button layouts (#3017)", "date": "2026-12-08T06:19:40Z"}
+{"id": "028f2a2ce2353aa4c4e71e8949c15b8f427b9697", "kind": "commit", "title": "fix(desktop): guard ServiceAgentWorkspace and reconcile Quick Connect retryProfile (#3079)", "date": "2026-12-08T06:20:32Z"}
+{"id": "ee246c34317e01c3e900e7caba952d6c4fb7ae66", "kind": "commit", "title": "fix(ops): tolerate resource device renumbering (#3060)", "date": "2026-12-08T06:26:43Z"}
+{"id": "b94a757ed9b4b666fb7a40133c64586aa12e8157", "kind": "commit", "title": "merge: resolve master conflict in lazy CLI imports", "date": "2026-12-08T06:28:05Z"}
+{"id": "64094c577d93d70fe2a23c64174268a6376f7e56", "kind": "commit", "title": "Merge remote-tracking branch 'origin/master' into HEAD", "date": "2026-12-08T06:28:23Z"}
+{"id": "6ea3fe464fa46c18c918b0ea975e0571826970ed", "kind": "commit", "title": "fix(zcode): detect the macOS bundled CLI (#3089)", "date": "2026-12-08T06:28:27Z"}
+{"id": "6e08b3e456195f89e01012034ca23edd6851204b", "kind": "commit", "title": "feat(desktop): package Ubuntu Linux Desktop preview (#2911)", "date": "2026-12-08T06:28:31Z"}
+{"id": "aa4684d14c426774b4e0644a3e983757ad916071", "kind": "commit", "title": "Merge pull request #3050 from oceanbase/codex/fix-windows-cli-startup", "date": "2026-12-08T06:29:53Z"}
+{"id": "fcb41a78fc4a2913ec6460c7318148310c361ce1", "kind": "commit", "title": "Merge pull request #3093 from oceanbase/dependabot/github_actions/softprops/action-gh-release-3.0.5", "date": "2026-12-08T06:31:15Z"}
+{"id": "a6eb22645f771d73d9464542f294f1b10ebe9ab8", "kind": "commit", "title": "Merge remote-tracking branch 'origin/master' into HEAD", "date": "2026-12-08T06:31:44Z"}
+{"id": "3abca0159329b6829542592a8145245d6b053bed", "kind": "commit", "title": "Merge pull request #3112 from Linux2010/fix/docker-readiness-openclaw-memory-read", "date": "2026-12-08T06:33:15Z"}
+{"id": "59a583c36bb50af20321f9bcd1468c46f6a0e319", "kind": "commit", "title": "Merge pull request #3092 from oceanbase/dependabot/github_actions/jdx/mise-action-5.5.0", "date": "2026-12-08T06:34:44Z"}
+{"id": "baafc8e35b2e12123f7a2b272ce38ef5811da594", "kind": "commit", "title": "Merge pull request #3127 from Linux2010/feat/3110-openclaw-private-ca", "date": "2026-12-08T06:36:14Z"}
+{"id": "6fea7367ef4302fdcc71c2735d8a4e59da90bb73", "kind": "commit", "title": "Merge pull request #3128 from Linux2010/fix/3113-docker-license-files", "date": "2026-12-08T06:37:07Z"}
+{"id": "890ef9776d9fda9dbe6db5a6012d5e6e07c1467c", "kind": "commit", "title": "Merge pull request #3129 from Linux2010/docs/3114-docker-bind-mounts", "date": "2026-12-08T06:37:57Z"}
+{"id": "7fb662bba2de6013bf44cd8b3fecbda97d61fd6f", "kind": "commit", "title": "Merge pull request #3090 from oceanbase/dependabot/github_actions/astral-sh/setup-uv-10.4.2", "date": "2026-12-08T06:41:42Z"}
+{"id": "d918b56086d7ae5f4c1d238897350fc5e6fed766", "kind": "commit", "title": "fix(desktop): handle interrupted state consistently across Home and Memories (#3083)", "date": "2026-12-08T06:49:48Z"}
+{"id": "46ffe45a05c7db48df3978c3cdccf2636123059b", "kind": "commit", "title": "Merge upstream master into knowledge-base install docs", "date": "2026-12-08T07:37:12Z"}
+{"id": "81390d29224d2d335bf6874c48a7a1fb13f0a3c9", "kind": "commit", "title": "feat(docker): record OCI version and revision labels (#3132)", "date": "2026-12-08T09:02:25Z"}
+{"id": "fbe83bdab8d6751fb022b80f5431ff4e3bd433e5", "kind": "commit", "title": "ci: exempt test PEM fixtures in .licenserc.yaml", "date": "2026-12-08T09:16:11Z"}
+{"id": "e15685e627c7fa617c9a46962e490dd5cb530791", "kind": "commit", "title": "fix(gateway): count Core-rejected calls as Core blocks", "date": "2026-12-08T09:23:01Z"}
+{"id": "be2cebd474fa8d02cbcde4a365302b217b9d3084", "kind": "commit", "title": "Merge pull request #3140 from oceanbase/ci/exempt-loopback-localhost-pem", "date": "2026-12-08T09:29:47Z"}
+{"id": "0f5e13e0940f5c8f6c85ef4d6d0ec830164eae66", "kind": "commit", "title": "Merge upstream master to pick up the PEM fixture CI fix", "date": "2026-12-08T09:34:38Z"}
+{"id": "62a3fe89d978846032b942838df05e61d50e71eb", "kind": "commit", "title": "test(server): patch background metrics at its defining module", "date": "2026-12-08T10:27:42Z"}
+{"id": "4922e8fe0352287d193490a8560d54b2c2e8b62b", "kind": "commit", "title": "Merge pull request #3145 from AsperforMias/test/patch-background-metrics-at-definition", "date": "2026-12-08T11:10:13Z"}
+{"id": "25e56875816fba43a8dec0369ce86721f1612b45", "kind": "commit", "title": "test(kimi-code): expect gate_rejected for a resumed prompt-recall session", "date": "2026-12-08T10:06:27Z"}
+{"id": "8159bd15410b8990edb8c36fc5ab419b493e4a51", "kind": "commit", "title": "docs(readme): add v1.6.2 release news", "date": "2026-12-08T11:38:01Z"}
+{"id": "822582e69c2a3722a7800e98b06c3af11dffa78b", "kind": "commit", "title": "Merge pull request #3146 from oceanbase/codex/readme-news-v1.6.2", "date": "2026-12-08T11:39:42Z"}
+{"id": "d819b75cf509a79ae6d18eb48ad4a28814e9d3b2", "kind": "commit", "title": "fix(desktop): distinguish readiness 503 overload from invalid response", "date": "2026-12-08T13:17:45Z"}
+{"id": "03b98981837aaf5e5261d043149309b67de5919f", "kind": "commit", "title": "Merge pull request #3144 from AsperforMias/test/fix-kimi-gateway-rejection-assertion", "date": "2026-12-08T13:21:08Z"}
+{"id": "8c5a634336d436beeb97671a1b6558e68067dcfa", "kind": "commit", "title": "Merge branch 'oceanbase:master' into chore/add-cli-distribution-module-owner", "date": "2026-12-08T14:04:47Z"}
+{"id": "cd3a2201f5efbb2090ea9ac736fe3104fb1224ae", "kind": "commit", "title": "fix(desktop): reconcile connection recovery with current master", "date": "2026-12-08T15:14:20Z"}
+{"id": "82bf264b2b2ab804458afe9b1e142b6682fe2079", "kind": "commit", "title": "Merge upstream master into knowledge-base install documentation branch", "date": "2026-12-08T16:06:33Z"}
+{"id": "4b2c0be063ea9c52fd9874436acf8c254a62abfc", "kind": "commit", "title": "Merge remote-tracking branch 'oceanbase/master' into docs/stripe-style-refactor", "date": "2026-12-08T16:37:49Z"}
+{"id": "7270103f033243901e2ae22a75c41e95ef3b6b96", "kind": "commit", "title": "fix(desktop): respect explicit connection and space choices during restore", "date": "2026-12-08T16:48:04Z"}
+{"id": "370477aef45103fbe1d357fa9aca4e1c98f47119", "kind": "commit", "title": "merge: resolve master conflicts in local model settings", "date": "2026-12-08T17:11:44Z"}
+{"id": "bd7b56557e6929867d6654f7d0d6126030a4b55b", "kind": "commit", "title": "feat(zcode): let the gateway own prompt-time context (#2891)", "date": "2026-12-09T06:19:06Z"}
+{"id": "180d1d28cd0541316249f54c4d84e1e50e0498bf", "kind": "commit", "title": "feat(dsh): send the prompt's Scope on both gateway paths (#2965)", "date": "2026-12-09T06:21:20Z"}
+{"id": "c1ba94eeae01cb419c0025450269cb94eb031c67", "kind": "commit", "title": "fix(dsh): honor native bundle selection during setup (#3106)", "date": "2026-12-09T06:28:00Z"}
+{"id": "6c9098bc0629e8f67196800647d93bb331ef93be", "kind": "commit", "title": "Merge remote-tracking branch 'oceanbase/master' into docs/stripe-style-refactor", "date": "2026-12-09T06:42:56Z"}
+{"id": "5b5f652591aada1fac25c4ab947e458a78a32f62", "kind": "commit", "title": "Merge upstream master into Gateway observability", "date": "2026-12-09T07:24:11Z"}
+{"id": "828285222fd1153f603fa9636c54406b68617698", "kind": "commit", "title": "fix(knowledge-base): preserve table branches and report math gaps", "date": "2026-12-09T09:18:15Z"}
+{"id": "3adfede585e2bddff1d95d174a2625eba94ef771", "kind": "commit", "title": "Merge pull request #3121 from xixi-box/fix/issue-3109-68b0ede-8c3bf2a9", "date": "2026-12-09T10:47:56Z"}
+{"id": "49131394eb562f070fa7688427ebb8ec6e4d767c", "kind": "commit", "title": "fix(docs): preserve disclosures and readable diagrams", "date": "2026-12-09T13:54:01Z"}
+{"id": "517713f8abf52481d0b3b1059d67d417c6a6e08f", "kind": "commit", "title": "Merge pull request #2843 from xixi-box/fix/issue-2833-4f829cb-28c44f32", "date": "2026-12-10T03:05:51Z"}
+{"id": "24b136cd8d29148b87dc24b67689b5d1e6339081", "kind": "commit", "title": "Merge pull request #3148 from xixi-box/fix/issue-3147-822582e-070ba2c8", "date": "2026-12-10T06:39:55Z"}
+{"id": "e8e40ecccd2adf6657007ecd2968f62f4f45a2de", "kind": "commit", "title": "Merge pull request #3082 from oceanbase/feat/desktop-model-settings-2818", "date": "2026-12-10T06:40:19Z"}
+{"id": "dfc8341d84e05a1ca0a94e608027e16c3e0f6c3b", "kind": "commit", "title": "Merge pull request #2960 from knqiufan/codex/fix-desktop-issue-2945", "date": "2026-12-10T06:40:44Z"}
+{"id": "35e95493458f3a3896371f0aa3f23b68ca1f1c18", "kind": "commit", "title": "Merge remote-tracking branch 'oceanbase/master' into docs/stripe-style-refactor", "date": "2026-12-10T06:52:12Z"}
+{"id": "ce4e2fc52e1ae8054d04efd9835cd7e7c998fcea", "kind": "commit", "title": "Merge pull request #3056 from Qiao-yq/feat/knowledge-base-docx", "date": "2026-12-10T08:15:53Z"}
+{"id": "6ced88d5c1f9777392688e6798deda34e584c4ab", "kind": "commit", "title": "feat(gateway): forward a streamed Chat reply while it arrives when Core permits early release (#3035)", "date": "2026-12-10T08:27:49Z"}
+{"id": "0bb7f245f2367dbfe540e0969738e4a3334ee080", "kind": "commit", "title": "docs(kimi-code): describe the gateway's 400 gate_rejected for prompt recall (#3160)", "date": "2026-12-10T08:29:14Z"}
+{"id": "9169c032febd01be06fe4f3dfb863eb3c51040f6", "kind": "commit", "title": "feat(knowledge-base): add bounded TXT and CSV parsers (#3167)", "date": "2026-12-10T08:54:08Z"}
+{"id": "14e2d5f09193b209ea34d82f13cacdce3529e39e", "kind": "commit", "title": "Merge remote-tracking branch 'oceanbase/master' into docs/stripe-style-refactor", "date": "2026-12-10T08:59:13Z"}
+{"id": "9910f6485335bb902001f5885a732d627ecf9e3f", "kind": "commit", "title": "docs: add bilingual product overview before getting started (#3192)", "date": "2026-12-10T13:36:04Z"}
+{"id": "03457d97b2a52e2c338b15cb01ee7f6a15bf53af", "kind": "commit", "title": "ci: publish tested Docker images directly from PowerContext releases (#3191)", "date": "2026-12-10T16:17:26Z"}
+{"id": "967ad4f1c01a9c6243c30a3dd40db28ff5d5022c", "kind": "commit", "title": "feat(desktop): browse memories in the active space (#3034)", "date": "2026-12-10T16:33:47Z"}
+{"id": "31eb7ea20c092efea0e25bbaed3f7d314c76e75d", "kind": "commit", "title": "feat(knowledge-base): add standalone PPTX parsing with slide provenance (#2980)", "date": "2026-12-10T16:34:57Z"}
+{"id": "74d6f331981a6772cfc809a8bb87f04a281128af", "kind": "commit", "title": "docs(rfc): propose PC-Mate community collaboration bot (#2919)", "date": "2026-12-11T02:12:26Z"}
+{"id": "78fd8a0b4945da9fcbf9e208734015799e8bd844", "kind": "commit", "title": "perf(ci): speed up knowledge-base CI staging and e2e execution (#3187)", "date": "2026-12-11T02:57:00Z"}
+{"id": "e53d76f03da993f33dea03bcceeb87c8450c317d", "kind": "commit", "title": "docs(minimax): add illustrated desktop setup guide (#3057)", "date": "2026-12-11T03:07:29Z"}
+{"id": "37b924f22497dceedf228a14e244092ca87b79e5", "kind": "commit", "title": "fix(runtime): reap artifact workers when initializer cleanup fails (#3133)", "date": "2026-12-11T03:11:00Z"}
+{"id": "dbdd0a9ceaf839a15f9f30073f6d9cdd57170492", "kind": "commit", "title": "Merge remote-tracking branch 'oceanbase/master' into docs/stripe-style-refactor", "date": "2026-12-11T03:35:01Z"}
+{"id": "6e43b1edee3673c7f278514a54beae9da54618fb", "kind": "commit", "title": "docs(zh): restore Codex hook settings and fix review notes", "date": "2026-12-11T05:05:00Z"}
+{"id": "2dd8c77f2b8676180eba01bc9ce999aca315c74d", "kind": "commit", "title": "Merge pull request #3014 from stvlynn/docs/stripe-style-refactor", "date": "2026-12-11T09:24:37Z"}
+{"id": "bfd1a029c07169b643634275fbcff417b913c6a0", "kind": "commit", "title": "docs(rfc): propose multi-node consumption for Artifact background processing (#3175)", "date": "2026-12-11T12:39:18Z"}
+{"id": "5364e994e03530ae2121a18087dc7203165e5cdc", "kind": "commit", "title": "fix(persistence): avoid FOR UPDATE and batch tag reads during atomic memory verification (#3212)", "date": "2026-12-11T15:19:28Z"}
+{"id": "7c59c70bb2323ce0b4166dc9232c1ac3b10b3e9c", "kind": "commit", "title": "feat(integrations): add Antigravity (AGY) host plugin support (#2876)", "date": "2026-12-12T07:47:24Z"}
+{"id": "0dd89c0247f1c74a4c5e88099b65bcf5aff4499d", "kind": "commit", "title": "perf(runtime): skip domain business-table validation on spawned worker cold starts (#3214)", "date": "2026-12-12T15:12:02Z"}
+{"id": "5947ab555a6d40fb6043264dd468d504a01884e9", "kind": "commit", "title": "fix(migrations): classify transient storage errors separately from domain corruption (#3215)", "date": "2026-12-12T16:10:34Z"}
+{"id": "fbcc6aa38fab8e0fa3af06f27e1086111b3062d4", "kind": "commit", "title": "Merge pull request #3087 from AsperforMias/chore/add-cli-distribution-module-owner", "date": "2026-12-13T05:58:26Z"}
+{"id": "be0d1f766c233331b18418f6e958a5426114d513", "kind": "commit", "title": "perf(persistence): defer vector drivers and cap owned OpenBLAS threads (#3199)", "date": "2026-12-13T07:44:05Z"}
+{"id": "eea1115f8162e19aaf57b3e7466d1ff8c704a402", "kind": "commit", "title": "fix(atomic-memory): let one-pass recheck cite every Source of the window (#2839)", "date": "2026-12-13T07:45:36Z"}
+{"id": "c1bf56ffc5b1fe337d882dcf7332bd1a2efa9f0a", "kind": "commit", "title": "fix(dream): narrow generation output and clarify failure diagnostics (#3169)", "date": "2026-12-13T07:45:53Z"}
+{"id": "64b7acdff40f7f63ee3bb869844c23987cc963a9", "kind": "commit", "title": "test(e2e): expose server startup failure diagnostics (#3235)", "date": "2026-12-13T07:46:08Z"}
+{"id": "9cc33eaa84f54389a4577c4d925642700ea56783", "kind": "commit", "title": "perf(runtime): defer imports and open inference lazily in spawned workers (#3164)", "date": "2026-12-13T08:28:18Z"}
+{"id": "040bb7a80f69d224f6a68f50e5ad9bb921ef6a36", "kind": "commit", "title": "perf(persistence): remove redundant online re-tokenization and serialization on search and source paths (#3162)", "date": "2026-12-13T08:29:11Z"}
+{"id": "d6a2443a11c10da249202b7b654fb6df8970db0f", "kind": "commit", "title": "perf(inference): share embedding batching and unify adapter batch slicing (#3165)", "date": "2026-12-13T08:45:12Z"}
+{"id": "a376645b5904b6e96d6323f0b5437aa51cd5b76d", "kind": "commit", "title": "perf(authz): batch decision audit commits and prune redundant reconciliation checks (#3163)", "date": "2026-12-13T08:51:13Z"}
+{"id": "2e2169117d9ac2ea3258cdcb9ba712548b676da6", "kind": "commit", "title": "perf(memory): batch atomic projection and evidence verification (#3249)", "date": "2026-12-13T10:41:40Z"}
+{"id": "cb363b15316afe7c806caacb06c1a3d40b1d9ba2", "kind": "commit", "title": "fix(pi): mark a gateway request internal when its Scope is unresolved (#3176)", "date": "2026-12-13T14:12:42Z"}
+{"id": "c79f3e5d6e1aa0ba4fd6fdc401cb09fe007a4044", "kind": "commit", "title": "docs(blog): add OpenClaw PowerContext integration article (#3193)", "date": "2026-12-13T14:14:22Z"}
+{"id": "e05b68c586cb999b079f8626ed5c0cc5bf0f0e69", "kind": "commit", "title": "fix(zcode): reject invalid environment booleans and trim the Scope ID (#3226)", "date": "2026-12-13T14:16:23Z"}
+{"id": "c4204700ec38c86fb789f4585d12d50f51b7ba5a", "kind": "commit", "title": "test(zcode): compare real temp paths so the plugin tests pass on macOS (#3230)", "date": "2026-12-13T14:17:18Z"}
+{"id": "95e8664fcb365a2958b52670d6a3ffa39f304c29", "kind": "commit", "title": "fix(website): stop contributor cards from snapping back on horizontal scroll (#3237)", "date": "2026-12-13T14:19:25Z"}
+{"id": "f7042fb3a584da3018c7b622773a725ae80387f8", "kind": "commit", "title": "feat(processing): mark pending intents with indexed columns (#3208)", "date": "2026-12-14T04:53:52Z"}
+{"id": "c9300af3559d9b3edffb7fed9fbe12ab985d6326", "kind": "commit", "title": "fix(memory): prevent lease and journal deadlocks during concurrent publication (#3260)", "date": "2026-12-14T05:05:30Z"}
+{"id": "aa05ca28ad2e3bc4ea7b77aa4e4bbbbc55b7d008", "kind": "commit", "title": "fix(observability): upgrade bundled Grafana to 12.4.17 (#3272)", "date": "2026-12-14T09:22:20Z"}
+{"id": "3207e50d694cf73452aae90dec6ff56a3a097a58", "kind": "commit", "title": "feat(prompt): support deployment-owned system prompts per scope (#3134)", "date": "2026-12-14T09:56:42Z"}
+{"id": "4f1b1df7ae33374ef73a9934f2772f5f16cc97f1", "kind": "commit", "title": "perf: share immutable MySQL layout definitions and opt in to bounded worker reuse (#3259)", "date": "2026-12-14T10:33:45Z"}
+{"id": "3275", "kind": "pull", "title": "chore(release): prepare PowerContext v1.6.3", "date": "2026-12-14T10:58:31Z"}
+{"id": "3276", "kind": "issue", "title": "bug(sqlite): concurrent memory retrieval and writes cause SQLITE_BUSY and HTTP 503", "date": "2026-12-14T12:58:39Z"}
+{"id": "3277", "kind": "pull", "title": "fix(sqlite): serialize same-scope memory writes and compact journal-head lock acquisition", "date": "2026-12-14T13:19:09Z"}
+{"id": "3278", "kind": "pull", "title": "docs(blog): add Lody PowerContext shared memory article", "date": "2026-12-15T01:37:33Z"}
+{"id": "3279", "kind": "issue", "title": "test(migrations): renamed-check upgrade fails with stale_ack after recovery on real OceanBase", "date": "2026-12-15T03:16:06Z"}
+{"id": "3280", "kind": "pull", "title": "test(migrations): use fresh runner after acknowledged recovery", "date": "2026-12-15T03:30:04Z"}
+{"id": "3281", "kind": "issue", "title": "refactor(persistence): remove built-in backup and restore orchestration from database upgrades", "date": "2026-12-15T03:45:24Z"}
+{"id": "3282", "kind": "issue", "title": "perf(inference): cache and coalesce identical embedding inputs", "date": "2026-12-15T05:36:15Z"}
+{"id": "3283", "kind": "pull", "title": "perf(inference): cache and coalesce identical embedding inputs", "date": "2026-12-15T05:43:05Z"}
+{"id": "3284", "kind": "issue", "title": "bug(website): blog code blocks, diagrams, and tables protrude beyond the article text column", "date": "2026-12-15T06:13:53Z"}
+{"id": "3285", "kind": "pull", "title": "feat(integrations): 为 Codex 和 OpenClaw 增加按意图采集模式", "date": "2026-12-15T06:16:36Z"}
+{"id": "3286", "kind": "issue", "title": "bug(dashboard): avoid built-in prompt fallback for deployment-managed Auto prompts", "date": "2026-12-15T06:19:46Z"}
+{"id": "3287", "kind": "pull", "title": "feat: backfill historical Artifact vectors online", "date": "2026-12-15T06:31:12Z"}
+{"id": "3288", "kind": "pull", "title": "fix(website): align blog code blocks, diagrams, and tables to the reading column", "date": "2026-12-15T06:31:58Z"}
+{"id": "3289", "kind": "pull", "title": "fix(dashboard): keep deployment prompt defaults out of Custom", "date": "2026-12-15T06:37:58Z"}
+{"id": "3290", "kind": "pull", "title": "docs(rfc): propose multi-turn coalesced prefix extraction for gateway-captured sessions", "date": "2026-12-15T07:53:42Z"}
+{"id": "3291", "kind": "pull", "title": "RFC: stable device identity", "date": "2026-12-15T10:23:17Z"}
+{"id": "3292", "kind": "pull", "title": "docs(rfc): propose vector and hybrid search for Experience", "date": "2026-12-15T13:01:46Z"}
+{"id": "3293", "kind": "pull", "title": "perf(gateway): preserve prompt prefixes and share managed context preparation", "date": "2026-12-15T16:37:48Z"}
+{"id": "3294", "kind": "issue", "title": "docs(readme): list Antigravity in the Ecosystem table for the next release", "date": "2026-12-15T21:09:42Z"}
+{"id": "3295", "kind": "pull", "title": "docs(website): add the Antigravity platform icon", "date": "2026-12-15T21:52:57Z"}
+{"id": "3296", "kind": "issue", "title": "Tracking: pc 命令行入口、Core/Gateway 服务托管（本机与 Docker）及 Agent 标准接入", "date": "2026-12-16T00:00:47Z"}
+{"id": "3297", "kind": "issue", "title": "feat(gateway): 支持 PC_GATEWAY_INJECTION=conversations 显式按会话注入", "date": "2026-12-16T00:01:01Z"}
+{"id": "3298", "kind": "issue", "title": "feat(cli): 新增独立 pc 命令入口与只读 pc status", "date": "2026-12-16T00:01:05Z"}
+{"id": "3299", "kind": "issue", "title": "feat(docker): 新增 Gateway distroless 镜像与 Core/Gateway UDS docker-compose", "date": "2026-12-16T00:01:11Z"}
+{"id": "3300", "kind": "issue", "title": "feat(cli): 新增只读零侵入 pc link（标准配置输出、--prompt 与 --skill）", "date": "2026-12-16T00:01:15Z"}
+{"id": "3301", "kind": "issue", "title": "feat(cli): 新增 pc gateway 极简上游配置与可选共享给 Core", "date": "2026-12-16T00:01:21Z"}
+{"id": "3302", "kind": "issue", "title": "feat(cli): 旧插件安装命令增加 pc link 终端提示与 install.sh pc 重名保护", "date": "2026-12-16T00:01:26Z"}
+{"id": "3303", "kind": "issue", "title": "feat(cli): 在 CLI 内实现 Gateway 本机服务托管及 pc up / pc down / pc dashboard", "date": "2026-12-16T00:01:31Z"}
+{"id": "3304", "kind": "issue", "title": "feat(cli): 新增 pc link --write 与 pc unlink 精确撤销", "date": "2026-12-16T00:01:35Z"}
+{"id": "3305", "kind": "issue", "title": "feat(cli): 新增整体升级命令 pc update（含 db-migrate 确认与回退）", "date": "2026-12-16T00:01:40Z"}
+{"id": "3306", "kind": "pull", "title": "feat(gateway): accept PC_GATEWAY_INJECTION=conversations", "date": "2026-12-16T00:54:19Z"}
+{"id": "3307", "kind": "pull", "title": "feat(cli): add isolated pc entry point and read-only pc status", "date": "2026-12-16T00:54:36Z"}
+{"id": "3308", "kind": "pull", "title": "feat(docker): add Gateway Dockerfile and Core+Gateway UDS compose", "date": "2026-12-16T00:54:48Z"}
+{"id": "3309", "kind": "pull", "title": "feat(cli): add TTY-only deprecation notices and install.sh pc collision check", "date": "2026-12-16T01:38:18Z"}
+{"id": "3310", "kind": "pull", "title": "feat(cli): add zero-invasive pc link with prompt and skill templates", "date": "2026-12-16T02:21:22Z"}
+{"id": "3311", "kind": "pull", "title": "feat(cli): add pc gateway config with optional Core sharing", "date": "2026-12-16T02:22:10Z"}
+{"id": "3312", "kind": "pull", "title": "feat(cli): add Gateway service manager and pc up/down/dashboard", "date": "2026-12-16T02:23:13Z"}
+{"id": "3313", "kind": "pull", "title": "feat(cli): add pc link --write, pc unlink and reversible ledger", "date": "2026-12-16T02:23:58Z"}
+{"id": "3314", "kind": "pull", "title": "feat(cli): add coordinated pc update with db-migrate confirmation and rollback", "date": "2026-12-16T02:24:56Z"}
+{"id": "3315", "kind": "pull", "title": "fix(openclaw): restart the Gateway when a repeat setup replaces the plugin", "date": "2026-12-16T05:35:25Z"}
+{"id": "3316", "kind": "pull", "title": "docs(rfc): keep CodeGraph excerpts stable across Managed tool calls", "date": "2026-12-16T05:47:04Z"}
+{"id": "3317", "kind": "issue", "title": "[RFC] Keep CodeGraph excerpts stable across tool calls in a Managed user turn", "date": "2026-12-16T05:54:28Z"}
+{"id": "3321", "kind": "pull", "title": "docs(blog): add WorkBuddy PowerContext integration post (draft)", "date": "2026-12-16T10:38:31Z"}
+{"id": "3322", "kind": "pull", "title": "feat(sources): share Scope-owned Sources and subscribe to updates", "date": "2026-12-16T15:25:41Z"}
+{"id": "3323", "kind": "issue", "title": "perf(code): avoid re-rendering the entire code block for every line removed", "date": "2026-12-16T15:53:02Z"}
+{"id": "3324", "kind": "pull", "title": "perf(code): fit code snippets in one pass and reuse rendered lines", "date": "2026-12-16T16:06:53Z"}
+{"id": "3325", "kind": "pull", "title": "fix(ci): make Docker publication and installation role tests portable on macOS", "date": "2026-12-16T16:17:29Z"}
+{"id": "3326", "kind": "issue", "title": "feat(desktop): show Agent cards and host-specific setup prompts", "date": "2026-12-16T16:20:01Z"}
+{"id": "3327", "kind": "issue", "title": "feat(ops): discover default Codex and MiniMax Code configurations offline", "date": "2026-12-16T16:20:05Z"}
+{"id": "3328", "kind": "issue", "title": "feat(desktop): show live Agent status independently of service availability", "date": "2026-12-16T16:20:08Z"}
+{"id": "3329", "kind": "issue", "title": "feat(desktop): verify one Agent in isolation and explain the next step", "date": "2026-12-16T16:20:12Z"}
+{"id": "3330", "kind": "issue", "title": "feat(core): attribute memory operations to verified Agent installations", "date": "2026-12-16T16:20:16Z"}
+{"id": "3331", "kind": "pull", "title": "docs(rfc): attribute memory operations to verified Agent installations", "date": "2026-12-16T16:26:13Z"}
+{"id": "3332", "kind": "pull", "title": "feat(desktop): show Agent cards and host-specific setup prompts", "date": "2026-12-16T16:32:35Z"}
+{"id": "3333", "kind": "pull", "title": "feat(ops): discover default Codex and MiniMax Code configurations offline", "date": "2026-12-16T16:32:54Z"}
+{"id": "3334", "kind": "pull", "title": "feat(desktop): show live Agent status independently of service availability", "date": "2026-12-16T16:35:25Z"}
+{"id": "3335", "kind": "pull", "title": "feat(desktop): verify one Agent in isolation and explain the next step", "date": "2026-12-16T16:38:47Z"}
+{"id": "3336", "kind": "pull", "title": "fix(pi): report a rejected configuration", "date": "2026-12-16T16:57:01Z"}
+{"id": "3337", "kind": "pull", "title": "perf(core): reduce artifact startup costs and supervisor contention", "date": "2026-12-17T02:10:46Z"}
+{"id": "3338", "kind": "pull", "title": "fix(atomic-memory): reject ISO dates when cited evidence contains no calendar date", "date": "2026-12-17T02:32:00Z"}
+{"id": "3339", "kind": "issue", "title": "feat: overlap full-text search with query embedding for hybrid Atomic and Topic Memory recall", "date": "2026-12-17T04:12:04Z"}
+{"id": "3340", "kind": "pull", "title": "Overlap hybrid lexical recall with query embedding", "date": "2026-12-17T04:36:51Z"}
+{"id": "3341", "kind": "issue", "title": "feat(experience): support custom scalar metadata and filtering in Experience search", "date": "2026-12-17T06:33:22Z"}
+{"id": "3342", "kind": "pull", "title": "fix(catalog-changes): short-circuit approval of terminal tag candidates", "date": "2026-12-17T07:09:07Z"}
+{"id": "3343", "kind": "pull", "title": "fix(claude-code): roll back newly added plugin and marketplace on install failure", "date": "2026-12-17T07:32:16Z"}
+{"id": "3344", "kind": "issue", "title": "Tracking: prune low-value and implementation-coupled tests", "date": "2026-12-17T09:34:56Z"}
+{"id": "3345", "kind": "pull", "title": "chore(governance): add Junkrat77 as a CLI Active Committer", "date": "2026-12-17T11:26:06Z"}
+{"id": "3346", "kind": "pull", "title": "test(atomic-memory): cover stale restore previews across clients", "date": "2026-12-17T11:44:35Z"}
+{"id": "3347", "kind": "pull", "title": "test(evaluation): move offline harness tests into evaluation suites", "date": "2026-12-17T12:03:41Z"}
+{"id": "3348", "kind": "pull", "title": "test(processing): advance the blocked recheck interval in service flow tests", "date": "2026-12-17T13:36:50Z"}
+{"id": "3349", "kind": "pull", "title": "fix(topic-memory): prevent avoidable window blocks from generation validation", "date": "2026-12-17T14:59:39Z"}
+{"id": "3350", "kind": "pull", "title": "docs(gateway): define durable replay and compaction design", "date": "2026-12-17T15:45:09Z"}
+{"id": "3351", "kind": "issue", "title": "perf(gateway): preserve user prompt prefixes across turns on independent routes", "date": "2026-12-17T15:59:26Z"}
+{"id": "3352", "kind": "issue", "title": "bug(ci): service flow recovery fixture times out after policy unblock", "date": "2026-12-17T16:03:11Z"}
+{"id": "3353", "kind": "pull", "title": "test: synchronize service flow block recovery fixture with block recheck interval", "date": "2026-12-17T16:12:05Z"}
+{"id": "3354", "kind": "pull", "title": "perf(gateway): preserve user prompt prefixes across independent turns", "date": "2026-12-17T17:32:15Z"}
+{"id": "3356", "kind": "pull", "title": "feat(gateway): configure output token ceilings per channel and model", "date": "2026-12-18T01:41:03Z"}
+{"id": "3357", "kind": "pull", "title": "perf(core): reduce hybrid query round trips and overlap atomic and topic recall", "date": "2026-12-18T01:56:13Z"}
+{"id": "3358", "kind": "pull", "title": "perf(context): overlap experience search and bound multi-scope recall", "date": "2026-12-18T03:16:17Z"}
+{"id": "3359", "kind": "pull", "title": "fix(processing): close the review notes left open by the processing claims change", "date": "2026-12-18T07:22:38Z"}
+{"id": "3360", "kind": "pull", "title": "fix(dream): lift a Source window block when a Dream request is accepted", "date": "2026-12-18T07:22:46Z"}
+{"id": "3361", "kind": "issue", "title": "bug(gateway): Kimi subscription streams reach clients only after generation finishes on independent routes", "date": "2026-12-18T07:35:18Z"}
+{"id": "3362", "kind": "issue", "title": "feat(gateway): let clients discover configured models on Kimi subscription routes", "date": "2026-12-18T07:35:20Z"}
+{"id": "3363", "kind": "issue", "title": "feat(gateway): expose missing Kimi subscription credentials separately from route readiness", "date": "2026-12-18T07:35:22Z"}
+{"id": "3364", "kind": "pull", "title": "fix(gateway): stream Kimi, Copilot, Grok and Qwen replies on independent routes", "date": "2026-12-18T08:09:02Z"}
+{"id": "3365", "kind": "pull", "title": "test(pc-mate): wait for each push to finish before checking review state", "date": "2026-12-18T09:03:54Z"}
+{"id": "3366", "kind": "pull", "title": "docs(rfc): propose unified configuration management and updates", "date": "2026-12-18T09:40:02Z"}
+{"id": "3367", "kind": "pull", "title": "fix(gateway): keep recalled context stable through long tool turns", "date": "2026-12-18T11:41:26Z"}
+{"id": "3368", "kind": "pull", "title": "test(desktop): control the local connection check and restore UI spies after each test", "date": "2026-12-18T13:27:42Z"}
+{"id": "3369", "kind": "pull", "title": "feat(gateway): expose configured models for subscription channels", "date": "2026-12-18T13:47:28Z"}
+{"id": "3370", "kind": "issue", "title": "Doc: add Anthropic Python SDK example for native SDK usage", "date": "2026-12-18T14:10:02Z"}
+{"id": "3371", "kind": "pull", "title": "docs(examples): add Anthropic Python SDK PreparedContext example", "date": "2026-12-18T14:19:29Z"}
+{"id": "3372", "kind": "pull", "title": "feat(gateway): report local subscription credential status per channel", "date": "2026-12-18T14:50:40Z"}
+{"id": "3373", "kind": "pull", "title": "docs(rfc): propose the pc command and local service management", "date": "2026-12-18T21:54:43Z"}
+{"id": "3374", "kind": "pull", "title": "feat(processing): add a database-table processing queue", "date": "2026-12-19T06:12:17Z"}
+{"id": "3375", "kind": "issue", "title": "feat(artifacts): evaluate publication during embedding outages (low priority)", "date": "2026-12-19T09:43:23Z"}
+{"id": "3376", "kind": "pull", "title": "test(desktop): prevent file descriptor races in Linux Ops tests", "date": "2026-12-19T15:33:23Z"}
+{"id": "3377", "kind": "issue", "title": "perf(gateway): avoid quadratic SSE decoding for buffered subscription Responses", "date": "2026-12-19T15:45:03Z"}
+{"id": "3378", "kind": "issue", "title": "perf(gateway): avoid copying assembled Chat and Responses histories during JSON rendering", "date": "2026-12-19T15:45:04Z"}
+{"id": "3379", "kind": "issue", "title": "bug(gateway): mixed subscription tests fail to compile and the capture retry test times out on macOS", "date": "2026-12-19T15:45:10Z"}
+{"id": "3380", "kind": "issue", "title": "bug(processing): slow admission checks can starve runnable Scopes at the end of a batch", "date": "2026-12-19T16:02:15Z"}
+{"id": "3381", "kind": "pull", "title": "perf(gateway): decode buffered Responses SSE in one pass", "date": "2026-12-19T16:14:34Z"}
+{"id": "3382", "kind": "pull", "title": "fix(gateway): stabilize subscription fixture tests on macOS", "date": "2026-12-19T16:27:00Z"}
+{"id": "3383", "kind": "pull", "title": "perf(gateway): avoid copying assembled Chat and Responses histories", "date": "2026-12-19T16:35:47Z"}
+{"id": "3384", "kind": "pull", "title": "fix(ci): validate migrations against the first parent of the tested PR merge", "date": "2026-12-19T18:07:25Z"}
+{"id": "3385", "kind": "pull", "title": "test(knowledge-base): wait for dialog focus before confirming document actions", "date": "2026-12-20T04:32:54Z"}
+{"id": "3386", "kind": "pull", "title": "test(hooks): cover JSON decoder limits in the shared lifecycle", "date": "2026-12-20T09:10:06Z"}
+{"id": "3387", "kind": "pull", "title": "feat(processing): add a Redis processing queue", "date": "2026-12-20T12:21:30Z"}
+{"id": "3389", "kind": "issue", "title": "feat(pi): allow disabling per-write confirmation, including headless sessions", "date": "2026-12-20T18:56:14Z"}
+{"id": "3390", "kind": "pull", "title": "feat(pi): allow trusted interactive sessions to skip write confirmation", "date": "2026-12-20T19:03:30Z"}
+{"id": "3391", "kind": "pull", "title": "feat(pi): allow trusted sessions to disable durable write confirmation", "date": "2026-12-20T19:22:26Z"}
+{"id": "3392", "kind": "pull", "title": "docs(rfc): keep recalled context stable within a user turn and centralize model routing in Gateway", "date": "2026-12-20T19:34:05Z"}
+{"id": "3396", "kind": "issue", "title": "feat: Support configurable automatic persistence of assistant replies for OpenClaw", "date": "2026-12-21T06:42:14Z"}
+{"id": "3397", "kind": "pull", "title": "feat(openclaw): optionally capture assistant replies with user questions", "date": "2026-12-21T06:50:41Z"}
+{"id": "3398", "kind": "issue", "title": "feat: Add OpenClaw system-message filtering before memory capture", "date": "2026-12-21T06:51:47Z"}
+{"id": "3399", "kind": "pull", "title": "Filter OpenClaw operational messages before Source capture", "date": "2026-12-21T07:04:12Z"}
+{"id": "3400", "kind": "issue", "title": "[Bug] macOS arm64: PowerContext 1.6.3 installer fails at pc-gateway --version on M1 Max", "date": "2026-12-21T07:21:55Z"}
+{"id": "3401", "kind": "issue", "title": "Tracking: Simplify the database migration framework", "date": "2026-12-21T07:29:04Z"}
+{"id": "3402", "kind": "pull", "title": "fix(install): report Gateway probe failure status and stderr", "date": "2026-12-21T07:29:51Z"}
+{"id": "3403", "kind": "pull", "title": "feat(helm): select the processing queue of background Pods", "date": "2026-12-21T07:48:43Z"}
+{"id": "3404", "kind": "issue", "title": "feat(mcp): simplify record_task_outcome input for common agent-reported results", "date": "2026-12-21T07:51:13Z"}
+{"id": "3405", "kind": "pull", "title": "feat(mcp): add compact record_task_outcome input adapter", "date": "2026-12-21T08:03:36Z"}
+{"id": "a08f58060d3ec26a348bef2c8755d928fea4e8d8", "kind": "commit", "title": "feat(gateway): serve OpenAI-compatible model discovery", "date": "2026-12-10T05:07:24Z"}
+{"id": "2fef5f6654f6690de579c287a844ad4037043a16", "kind": "commit", "title": "fix(gateway): omit encoded media from captured turns", "date": "2026-12-10T08:08:14Z"}
+{"id": "e8afb30967ba8a1b2c2583fd9f065d497da8b2d8", "kind": "commit", "title": "fix: record OpenAI chat cache hits from provider usage", "date": "2026-12-11T03:20:15Z"}
+{"id": "6e4cf2b2b04d29207db2b6aa4aeb2d5a4c9452da", "kind": "commit", "title": "fix(gateway): log and record Core 401/403 check rejections", "date": "2026-12-11T11:47:47Z"}
+{"id": "89fd9b9d4fb7e9446e0894e2a5d57150d2b58dc8", "kind": "commit", "title": "fix(gateway): preserve pending Responses state", "date": "2026-12-11T13:05:11Z"}
+{"id": "5212efdaaad6a018fa398a30fd1107beb12347db", "kind": "commit", "title": "fix(gateway): capture Chat refusal text in completed turns", "date": "2026-12-11T13:05:12Z"}
+{"id": "eb0f3a8cbfca942fb8e7e457c90837d9591e5685", "kind": "commit", "title": "Merge remote-tracking branch 'upstream/master' into codex/fix-3197-cache-hit-tokens", "date": "2026-12-11T14:17:08Z"}
+{"id": "0973e3b1bc070531e94247789550b63e891722e3", "kind": "commit", "title": "docs(zh): drop stale 503 gate_paused sentences from gateway sections", "date": "2026-12-12T06:08:56Z"}
+{"id": "07c6e12856014f276cfd2e3c2dddd7d64184a920", "kind": "commit", "title": "docs(zh): give the gateway instruction once in the DeepAgents, Dify and LangChain guides", "date": "2026-12-12T06:14:14Z"}
+{"id": "51379bd5b6266755aa7124d6b65716d450038a1e", "kind": "commit", "title": "fix(integrations): align generation inputs, timeouts, and 422 details", "date": "2026-12-12T08:58:38Z"}
+{"id": "42807f294dfbfb9a1c2c8b5f1a310def8f044949", "kind": "commit", "title": "fix(server): reserve 422 reason details for specific access codes", "date": "2026-12-12T11:45:14Z"}
+{"id": "7f2996bf66d5e99b865073f925be1aaa9dea3a34", "kind": "commit", "title": "chore(skills): pin updated shared experience guidance", "date": "2026-12-12T12:42:57Z"}
+{"id": "859e436dc46b6cc4bd5b3c83f4ba13afb7b7f950", "kind": "commit", "title": "docs: say adapters add a prepared-context block only when recall returns content", "date": "2026-12-13T04:45:58Z"}
+{"id": "d934abb0706fd4735e606cc93f2f2cf90c334586", "kind": "commit", "title": "docs(skills): preserve Source locators in generation guidance", "date": "2026-12-13T06:35:21Z"}
+{"id": "98011efb54adfc8f410aaa26efaa3164095250fa", "kind": "commit", "title": "chore(skills): refresh evaluation pins for Source locator guidance", "date": "2026-12-13T06:37:39Z"}
+{"id": "e7a8ee4ad8990412d4e502a8c6fea655a6af9f54", "kind": "commit", "title": "fix(server): preserve request validation details under enforced access", "date": "2026-12-13T06:40:26Z"}
+{"id": "4b58aadce50d1dcb083a073e44048ecb445c467a", "kind": "commit", "title": "fix(integrations): report unknown outcomes for timed-out generation", "date": "2026-12-13T06:40:26Z"}
+{"id": "0625b89acc176082e66522e73e3a1014b2221c48", "kind": "commit", "title": "test(opencode): verify generation deadlines at the tool boundary", "date": "2026-12-13T06:46:18Z"}
+{"id": "6e28f692bde6555f9eede686982cf7ac34bdbb14", "kind": "commit", "title": "fix(desktop): recover space selection after connection (#2953)", "date": "2026-12-14T12:30:53Z"}
+{"id": "ae0c2418e850b984b5dda388965ab7a5180d15fc", "kind": "commit", "title": "chore(release): prepare PowerContext v1.6.3 (#3275)", "date": "2026-12-14T13:55:01Z"}
+{"id": "95d03718e928e2bfe9dcfd0341679f8c73af0d2e", "kind": "commit", "title": "docs(zh): say when OpenClaw and LangGraph recall adds a prepared-context block", "date": "2026-12-14T19:52:03Z"}
+{"id": "1757d931b6897ac2c5cf416e09ec237d999d1a80", "kind": "commit", "title": "docs(blog): add Lody PowerContext shared memory article", "date": "2026-12-15T01:37:22Z"}
+{"id": "b4795e681c14f8a33a26e9c17e6f3017b5d861ab", "kind": "commit", "title": "Merge pull request #3234 from happy-v587/fix/pc-experience-tool-contract", "date": "2026-12-15T02:11:28Z"}
+{"id": "49b22ad884e1c06c24b92c04eb99c98c3999bbb1", "kind": "commit", "title": "Merge pull request #3181 from xixi-box/fix/issue-3179-517713f-45b8bb64", "date": "2026-12-15T02:13:28Z"}
+{"id": "48f5027fff989417909ffc502998f31578a6a3de", "kind": "commit", "title": "Merge pull request #3231 from Fengzdadi/docs/zh-gate-rejected", "date": "2026-12-15T02:15:55Z"}
+{"id": "cc04976015db4fcc0b14c0cffa83a0051e428b1b", "kind": "commit", "title": "Merge pull request #3219 from sunlight798/fix/gateway-capture-chat-refusals", "date": "2026-12-15T02:16:25Z"}
+{"id": "5b5e8153caece76a07025b8d1311cac02d075680", "kind": "commit", "title": "Merge pull request #3185 from sunlight798/codex/fix-gateway-captured-media-3184", "date": "2026-12-15T02:18:33Z"}
+{"id": "b3b3748de09bcdc11033ad27b6e19aac820536f5", "kind": "commit", "title": "Merge pull request #3218 from sunlight798/fix/gateway-pending-responses", "date": "2026-12-15T02:18:57Z"}
+{"id": "11bfb4201582dddd588726a481dd48a798b4a09e", "kind": "commit", "title": "Merge pull request #3182 from Lumea-art/fix/gateway-auth-rejection-evidence", "date": "2026-12-15T02:20:34Z"}
+{"id": "e5f2e89ac6367a5039775305c749bf41ebe843ad", "kind": "commit", "title": "docs(knowledge-base): add first-retrieval walkthrough and expose the guide (#3213)", "date": "2026-12-15T03:02:38Z"}
+{"id": "23d21c2db59c4f40c40f0b5df4efea1bddb2d7c7", "kind": "commit", "title": "docs(rfc): propose deployment-owned prompt guidance (#3161)", "date": "2026-12-15T03:04:26Z"}
+{"id": "32131584571ed4e18e4e5edd7e9856ab19a29074", "kind": "commit", "title": "perf(scope): load only selected subtree descriptors (#3126)", "date": "2026-12-15T03:05:18Z"}
+{"id": "4f084926b295512323f2e7876e815b712349a569", "kind": "commit", "title": "feat(knowledge-base): parse XLSX workbooks (#2994)", "date": "2026-12-15T03:06:22Z"}
+{"id": "2b0da890b79a1629b742b9f964e3bbd46e89939f", "kind": "commit", "title": "Merge pull request #3278 from Fengzdadi/docs/blog-lody-powercontext", "date": "2026-12-15T04:01:30Z"}
+{"id": "05d3463916f83e4ac11214a9956444ba384e55cb", "kind": "commit", "title": "fix(installer): retry a dropped TLS handshake when fetching uv (#3271)", "date": "2026-12-15T04:09:35Z"}
+{"id": "cca1af5bb7e45f2e7d744b752a6db2c3963232ab", "kind": "commit", "title": "fix(runtime): keep capabilities extraction failure stages within the public enum (#3240)", "date": "2026-12-15T06:00:00Z"}
+{"id": "25b861e35f6e23e01cdfc82e28940dff0e87a57c", "kind": "commit", "title": "feat(knowledge-base): parse imported HTML into structured chunks (#2832)", "date": "2026-12-15T06:03:52Z"}
+{"id": "6297cb39a4568e5200762ca995d56a617badfa00", "kind": "commit", "title": "fix(website): align blog code blocks, diagrams, and tables to the reading column", "date": "2026-12-15T06:31:41Z"}
+{"id": "38fbf265026ac8717c5d98dac2858577153ccae9", "kind": "commit", "title": "fix(gateway): accept Kimi's www authorization host during device login (#3043)", "date": "2026-12-15T07:18:31Z"}
+{"id": "68f053ab8acb0ede2ec348465990526f93568311", "kind": "commit", "title": "Merge remote-tracking branch 'upstream/master' into codex/fix-3197-cache-hit-tokens", "date": "2026-12-15T08:04:29Z"}
+{"id": "3332a892f41d33af2fca241a6f0d68704e969d76", "kind": "commit", "title": "fix(inference): preserve direct Chat cache usage", "date": "2026-12-15T08:16:28Z"}
+{"id": "c767aa4eedec6ecaf2ac4fcfb0bdf66c2a14d84f", "kind": "commit", "title": "fix(inference): retain exact DeepSeek and Chat usage totals", "date": "2026-12-15T09:31:43Z"}
+{"id": "d2afd95d36ce65a520da44c4871564856bc28073", "kind": "commit", "title": "Merge pull request #3288 from zzstar101/fix/issue-3284-blog-content-width", "date": "2026-12-15T09:57:39Z"}
+{"id": "00501bdd4fc5fce293790f6d85b9b540acaabfa4", "kind": "commit", "title": "feat(desktop): replace compatibility table with server capability discovery (#3155)", "date": "2026-12-15T10:14:49Z"}
+{"id": "38a1ba44aab26aa0a3894064f8773071f6a548a2", "kind": "commit", "title": "feat(gateway): stream model calls independently and reuse cached prefixes (#3267)", "date": "2026-12-15T11:12:44Z"}
+{"id": "a0654ce9f5603c127ac1437cbc5f65590119265c", "kind": "commit", "title": "feat(desktop): support editing and forgetting Atomic Memories (#3158)", "date": "2026-12-15T13:11:57Z"}
+{"id": "8f3eee0c9ef6fad4b3bd13fd7c5852eae6bfd07b", "kind": "commit", "title": "fix(antigravity): retry transient Scope lookups within the PreToolUse budget (#3255)", "date": "2026-12-15T15:03:29Z"}
+{"id": "033fc915b3f01a1a8159c4973eed90e587bdfbb1", "kind": "commit", "title": "docs(blog): add WorkBuddy PowerContext integration post as a draft", "date": "2026-12-16T10:37:53Z"}
+{"id": "390b80a7c7db7ea6a287598954674ade0c0a1d47", "kind": "commit", "title": "docs(blog): fix end-of-file newline in English post", "date": "2026-12-17T01:04:12Z"}
+{"id": "f720671944ff007bd42af3499dee5625ccc8619a", "kind": "commit", "title": "fix(openclaw): restart the Gateway when a repeat setup replaces the plugin (#3315)", "date": "2026-12-17T03:38:23Z"}
+{"id": "18f923e29bd5db68d190674f0640a260b441d926", "kind": "commit", "title": "docs(website): add the Antigravity platform icon (#3295)", "date": "2026-12-17T03:41:10Z"}
+{"id": "da788f68a6782fd6554c0310afe1fd25df3c513a", "kind": "commit", "title": "test(migrations): use fresh runner after acknowledged recovery (#3280)", "date": "2026-12-17T03:43:22Z"}
+{"id": "d9c03731546ffb0c78716222e22c6e0c81f77df9", "kind": "commit", "title": "feat(processing): claim Scopes on their intent rows and run them through a queue (#3268)", "date": "2026-12-17T07:53:21Z"}
+{"id": "fb5149feba0897f3b12c69afc9c4d2ba829cc37f", "kind": "commit", "title": "chore(governance): add Junkrat77 as a CLI Active Committer (#3345)", "date": "2026-12-17T11:54:05Z"}
+{"id": "8b1833be04d1ef38d24965d45595d39479d75fdc", "kind": "commit", "title": "test(processing): advance the blocked recheck in service flow recovery (#3348)", "date": "2026-12-17T16:14:22Z"}
+{"id": "799d337966bf5bfb53dcec4cc063ed0f4d0ca6b5", "kind": "commit", "title": "fix(pi): report a rejected configuration (#3336)", "date": "2026-12-17T16:50:33Z"}
+{"id": "c6f33856b703a9295f494a15b07d2ff5db0f4af8", "kind": "commit", "title": "feat(gateway): route named upstream channels in one process (#3009)", "date": "2026-12-18T01:14:38Z"}
+{"id": "b4c301261b501619b9f75cb9a1ccc273cbf86703", "kind": "commit", "title": "feat(gateway): configure output token ceilings per channel and model", "date": "2026-12-18T01:40:54Z"}
+{"id": "8f4ea753f0818d9e0807d8a83f51dc951037539a", "kind": "commit", "title": "fix(gateway): enforce configured token ceilings in extraction", "date": "2026-12-18T04:32:37Z"}
+{"id": "5f2ff3ff8f952606ba7846a208ff153c7ab318b3", "kind": "commit", "title": "perf(server): reuse completed data audit within one startup (#3173)", "date": "2026-12-18T06:02:53Z"}
+{"id": "afca09650c51723a682201e4b0c4add7e9f55f2b", "kind": "commit", "title": "test(atomic-memory): cover stale restore previews across clients (#3346)", "date": "2026-12-18T06:05:17Z"}
+{"id": "a9c095cace54da6c29f5550bbb0ce2644343930b", "kind": "commit", "title": "Merge remote-tracking branch 'upstream/master' into codex/fix-3197-cache-hit-tokens", "date": "2026-12-18T07:46:39Z"}
+{"id": "3e46b0f242b8a9285604c6e90f45ba505bbbc2e3", "kind": "commit", "title": "fix(inference): scope missing cache accounting to Chat", "date": "2026-12-18T07:51:21Z"}
+{"id": "f8b32151dede3c8a4e74b9b1536fb8979cd2453a", "kind": "commit", "title": "feat(dsh): set up any DSH profile in any DSH home (#2968)", "date": "2026-12-18T08:26:27Z"}
+{"id": "ff85e41175a7290dcfb5df7a74de27e787fdf587", "kind": "commit", "title": "feat(knowledge-base): improve structured chunking, indexing, and progressive retrieval (#2943)", "date": "2026-12-18T09:51:51Z"}
+{"id": "ad26515b9319be7510d7bb5064db5e9405cd99d2", "kind": "commit", "title": "fix(gateway): stream Kimi, Copilot, Grok and Qwen replies on independent routes (#3364)", "date": "2026-12-18T09:55:44Z"}
+{"id": "ff2e247fd66bd55132d68dc80f47d86817686918", "kind": "commit", "title": "Merge pull request #3356 from xixi-box/feat/gateway-configured-output-ceilings-3021", "date": "2026-12-19T01:03:02Z"}
+{"id": "0329f1619586ac0e11cf4d4550b61c9afccbe661", "kind": "commit", "title": "Merge pull request #3202 from beatenevo/codex/fix-3197-cache-hit-tokens", "date": "2026-12-19T01:03:06Z"}
+{"id": "c854bcdc6f0933a67e78cd92f121b7fed69c9150", "kind": "commit", "title": "feat(integrations): share workspace Scope bindings across hosts (#2988)", "date": "2026-12-19T11:26:19Z"}
+{"id": "d05047e5c556c8cc02157e554b4930f0eab41654", "kind": "commit", "title": "fix(ci): make release and installation probes portable on macOS (#3325)", "date": "2026-12-19T12:05:24Z"}
+{"id": "978928bcb617a6557bab87a95fae14ef9403ce05", "kind": "commit", "title": "feat(gateway): report local subscription credential status per channel (#3372)", "date": "2026-12-20T01:04:48Z"}
+{"id": "c137317b0fbdfb2156189cbe3ed322eeb342c4b2", "kind": "commit", "title": "fix(dream): lift a Source window block when a Dream request is accepted (#3360)", "date": "2026-12-20T07:28:53Z"}
+{"id": "8dbe63474eb1aed607a28ba89cf59306b82bb94e", "kind": "commit", "title": "fix(processing): close the review notes left open by the processing claims change (#3359)", "date": "2026-12-20T07:29:28Z"}
+{"id": "ece4924c583c3913881b48444ff50b27dd4fdd91", "kind": "commit", "title": "fix(gateway): stabilize subscription fixture tests (#3382)", "date": "2026-12-20T07:29:48Z"}
+{"id": "19aba3a94d8a5854d38de9e170440701288056c8", "kind": "commit", "title": "feat(gateway): expose configured models for subscription channels (#3369)", "date": "2026-12-20T07:30:50Z"}
+{"id": "1182851243e20ba133064254213b91270138b3ee", "kind": "commit", "title": "feat(gateway): accept PC_GATEWAY_INJECTION=conversations (#3306)", "date": "2026-12-20T07:31:12Z"}
+{"id": "d39cb1a8b3b91609f09f3f8b00570e3819cd6fcd", "kind": "commit", "title": "test(knowledge-base): wait for dialog focus before confirming document actions (#3385)", "date": "2026-12-20T07:33:43Z"}
+{"id": "19624f1231afd0fa22aab8762f5c3a468dbce1b6", "kind": "commit", "title": "perf(gateway): decode buffered Responses SSE in one pass (#3381)", "date": "2026-12-20T07:34:49Z"}
+{"id": "97adc029c1ca1679a1c51b23fc2e7fa99d8786cf", "kind": "commit", "title": "test(desktop): prevent file descriptor races in Linux Ops tests (#3376)", "date": "2026-12-20T07:35:22Z"}
+{"id": "d58e5063f95379d640ada65d9b0df1777dcb9d81", "kind": "commit", "title": "test(desktop): control the local connection check and restore UI spies after each test (#3368)", "date": "2026-12-20T07:36:28Z"}
+{"id": "9161366622dc147b1780ce0bb49c71f4e10a8430", "kind": "commit", "title": "test(pc-mate): wait for each push to finish before checking review state (#3365)", "date": "2026-12-20T07:37:05Z"}
+{"id": "07a66d71b007f0059f6c78c6f95ac7dffe3095fe", "kind": "commit", "title": "fix(mcp): keep server instructions within host truncation limits (#3248)", "date": "2026-12-20T07:39:30Z"}
+{"id": "4d84df32e3117b568269ace5d5ce427813164d95", "kind": "commit", "title": "test(server): cover task outcome validation with access control enabled (#3204)", "date": "2026-12-20T07:39:54Z"}
+{"id": "6588ccf84c9590d62a23ecff4133cbdc4ff0d134", "kind": "commit", "title": "docs(rfc): propose native Agent discovery and one-click management in Desktop (#3183)", "date": "2026-12-20T07:54:40Z"}
+{"id": "983578cdf9f987e43eda0d3d6d9b0b7f5e1698ce", "kind": "commit", "title": "feat(processing): add a database-table processing queue (#3374)", "date": "2026-12-20T13:23:36Z"}
+{"id": "fa3ce70e9ca8f001e7732c56b7982e70276e4d63", "kind": "commit", "title": "docs(blog): add AAIF Beijing Meetup Context Runtime recap (#3232)", "date": "2026-12-20T13:37:18Z"}
+{"id": "df9752f619f79fcb72afa2b7f1777a535c77ec4d", "kind": "commit", "title": "fix(codex): explain why the Scope binding hook denied a tool call (#3244)", "date": "2026-12-21T02:11:33Z"}
+{"id": "a605dd3e83dfb2d106f89710bf9fdc0c9aea44e7", "kind": "commit", "title": "fix(codex): retry transient Scope lookups within the hook deadline (#3243)", "date": "2026-12-21T02:11:53Z"}
+{"id": "98c4e76942494b9d38ba42bff7dd8fc0337d2441", "kind": "commit", "title": "docs(rfc): keep recalled context stable within a user turn and centralize model routing in Gateway (#3392)", "date": "2026-12-21T02:56:17Z"}
+{"id": "eaf9d1c07e9f2398c4380df4d7fc9d2ceefa7e52", "kind": "commit", "title": "fix(seekdb): inspect empty targets without writing a lock (#3130)", "date": "2026-12-21T02:57:26Z"}
+{"id": "39b4157becea98092d04c4b57078c24841043657", "kind": "commit", "title": "Merge pull request #3321 from jasondeng1997/blog/workbuddy-powercontext-shared-memory", "date": "2026-12-21T06:37:49Z"}
+{"id": "cb7dfaa5ef4f20c416ef58a0bf578bcca4b619db", "kind": "commit", "title": "feat(processing): add a Redis processing queue (#3387)", "date": "2026-12-21T07:01:03Z"}
+{"id": "194763be40b04bb80cb7e13cef3f542be71a97ae", "kind": "commit", "title": "test(e2e): improve local server startup reliability (#3269)", "date": "2026-12-21T07:31:29Z"}
+{"id": "3406", "kind": "pull", "title": "chore(release): prepare PowerContext v1.6.4", "date": "2026-12-21T08:40:04Z"}
+{"id": "3407", "kind": "pull", "title": "feat(api): share task outcome defaults across HTTP, MCP and the Python SDK", "date": "2026-12-21T09:26:41Z"}
+{"id": "3408", "kind": "pull", "title": "docs: add OFF/MCS counts to the 24-task primary model request report", "date": "2026-12-21T10:36:38Z"}
+{"id": "3409", "kind": "issue", "title": "feat: import and sync existing LLM Wiki projects for Prepared Context", "date": "2026-12-21T12:17:41Z"}
+{"id": "3410", "kind": "issue", "title": "discuss: Rethink Portable Archive in PowerContext", "date": "2026-12-21T12:56:51Z"}
+{"id": "3411", "kind": "pull", "title": "feat(website): share blog posts on X with cover cards", "date": "2026-12-21T13:55:45Z"}
+{"id": "3412", "kind": "issue", "title": "ci: Scope heavyweight PR checks and track Nightly CI failures", "date": "2026-12-21T14:10:26Z"}
+{"id": "3413", "kind": "pull", "title": "ci: scope heavyweight PR checks and track nightly failures", "date": "2026-12-21T14:17:38Z"}
+{"id": "3414", "kind": "pull", "title": "perf(gateway): make request and shutdown timeouts configurable", "date": "2026-12-21T17:03:10Z"}
+{"id": "3415", "kind": "pull", "title": "refactor(tests): make Python wait budgets configurable and remove sleep/clock monkeypatches", "date": "2026-12-21T17:03:16Z"}
+{"id": "3416", "kind": "issue", "title": "feat(context): show the publication time of each cited memory revision in prepared context", "date": "2026-12-21T17:22:12Z"}
+{"id": "3417", "kind": "issue", "title": "bug(statistics): successful preparations can be missing from daily recall token totals", "date": "2026-12-21T17:22:15Z"}
+{"id": "3420", "kind": "pull", "title": "test: prune static contract mirrors and reduce unit subprocess overhead", "date": "2026-12-21T18:54:24Z"}
+{"id": "3421", "kind": "issue", "title": "[Enhancement] Improve prompt-recall signal-to-noise ratio, deduplication, and token efficiency in agent hooks", "date": "2026-12-22T02:49:28Z"}
+{"id": "3423", "kind": "issue", "title": "feat(evaluation): define a reproducible public knowledge-base RAG benchmark", "date": "2026-12-22T05:43:36Z"}
+{"id": "3424", "kind": "pull", "title": "feat(runtime): isolate model outages and resume memory processing safely", "date": "2026-12-22T06:00:41Z"}
+{"id": "3425", "kind": "issue", "title": "feat(integrations): let Claude Code, Antigravity, and WorkBuddy turn prompt-time recall off", "date": "2026-12-22T06:39:46Z"}
+{"id": "3426", "kind": "issue", "title": "feat(runtime): make the semantic floor of automatic recall configurable", "date": "2026-12-22T06:39:48Z"}
+{"id": "3427", "kind": "issue", "title": "perf(context): leave out a Topic snippet that its summary already contains", "date": "2026-12-22T06:39:51Z"}
+{"id": "3428", "kind": "issue", "title": "feat(topic-memory): stop generating statements about what the evidence does not contain", "date": "2026-12-22T06:39:53Z"}
+{"id": "3429", "kind": "issue", "title": "feat(integrations): skip prompt-time recall for bare acknowledgements in hooks", "date": "2026-12-22T06:39:56Z"}
+{"id": "3430", "kind": "issue", "title": "feat(context): avoid injecting the same fact from Atomic Memory and Topic Memory", "date": "2026-12-22T06:39:58Z"}
+{"id": "3431", "kind": "pull", "title": "fix(codex): preserve local MCP settings across plugin cache rebuilds", "date": "2026-12-22T07:10:27Z"}
+{"id": "3432", "kind": "issue", "title": "feat(atomic-memory): return channel scores and accept an optional minimum vector similarity on the search API", "date": "2026-12-22T07:36:22Z"}
+{"id": "3433", "kind": "pull", "title": "feat(atomic-memory): return channel scores and accept a minimum vector similarity on search", "date": "2026-12-22T08:46:31Z"}
+{"id": "3434", "kind": "issue", "title": "perf(gateway): extend G8-B benchmarks to exact replay, capacity recovery and usage accounting", "date": "2026-12-22T09:08:29Z"}
+{"id": "3435", "kind": "pull", "title": "perf(authz): add composite indexes on pc_access_relationships", "date": "2026-12-22T09:43:18Z"}
+{"id": "3436", "kind": "issue", "title": "perf(mcp): reduce default MCP tool surface (63 tools, ~176 KB / ~44K tokens) via capability gating and tool profiles", "date": "2026-12-22T09:44:46Z"}
+{"id": "3437", "kind": "pull", "title": "docs(rfc): propose member password authentication and tiered tokens", "date": "2026-12-22T11:51:08Z"}
+{"id": "3438", "kind": "issue", "title": "Decouple validation between database migrations and Processing configuration migrations", "date": "2026-12-22T13:30:49Z"}
+{"id": "7b96e21671550be5a160a1949b76750208a34ccd", "kind": "commit", "title": "perf(gateway): avoid copying assembled histories", "date": "2026-12-19T16:31:08Z"}
+{"id": "921a928f317862031f5aae2860a1b728190b2b5b", "kind": "commit", "title": "chore(gateway): merge upstream master into perf/gateway-render-3378", "date": "2026-12-21T09:15:28Z"}
+{"id": "37f63bfbec17395e15815fa9ac736e5d3668fab5", "kind": "commit", "title": "Merge pull request #3383 from sunlight798/perf/gateway-render-3378", "date": "2026-12-21T10:02:27Z"}
+{"id": "557cbab2d0eb9b282c01c3afd8256cf3548d18ba", "kind": "commit", "title": "feat(website): share blog posts on X with cover cards", "date": "2026-12-21T13:55:21Z"}
+{"id": "adbc6abce2edc5c35507037ed4092a1e4ea3e3bd", "kind": "commit", "title": "feat(gateway): add reproducible baseline benchmark (#3062)", "date": "2026-12-21T15:20:50Z"}
+{"id": "5f1f18b62f377e0003c3bcaf6a598971578ae6b3", "kind": "commit", "title": "docs: add OFF/MCS counts to the 24-task primary model request report (#3408)", "date": "2026-12-21T15:22:52Z"}
+{"id": "80b80de40fdbd55ab84c27a681064085eaefc740", "kind": "commit", "title": "Merge pull request #3411 from oceanbase/codex/blog-share-x", "date": "2026-12-22T11:41:24Z"}
+{"id": "ccba88aa746edb45dd9dbf75fc63f8dd8507221e", "kind": "commit", "title": "perf(core): reduce hybrid query round trips and overlap atomic and topic recall (#3357)", "date": "2026-12-22T11:55:36Z"}
+{"id": "3439", "kind": "pull", "title": "perf(runtime): scale multi-node processing queue, discovery, and worker reuse", "date": "2026-12-22T19:50:14Z"}
+{"id": "3440", "kind": "pull", "title": "perf(authz): isolate scope policy revisions and speed up publication grant rechecks", "date": "2026-12-22T19:50:19Z"}
+{"id": "3441", "kind": "pull", "title": "feat(integrations): let Claude Code and Antigravity turn prompt recall off", "date": "2026-12-22T20:21:40Z"}
+{"id": "3442", "kind": "pull", "title": "feat(workbuddy): let users turn prompt recall off", "date": "2026-12-22T20:21:44Z"}
+{"id": "3443", "kind": "pull", "title": "docs(readme): list Antigravity in the Ecosystem table", "date": "2026-12-22T22:18:27Z"}
+{"id": "3444", "kind": "pull", "title": "refactor(integrations): share Memory helpers across DSH, OpenCode and Pi", "date": "2026-12-22T23:30:11Z"}
+{"id": "3445", "kind": "pull", "title": "fix(persistence): isolate historical intent reads from runtime model changes", "date": "2026-12-23T00:03:28Z"}
+{"id": "3446", "kind": "issue", "title": "bug(workbuddy): setup saves the credential, but the Hook and MCP tools still get 401", "date": "2026-12-23T02:19:16Z"}
+{"id": "329a9b72a356a78449ec4e90e109add06fbe88e6", "kind": "commit", "title": "fix(artifacts): prevent avoidable memory and experience window failures (#3349)", "date": "2026-12-22T17:00:47Z"}
+{"id": "1be6ec95565860c7a090aec6b3e9eac27cc9421d", "kind": "commit", "title": "perf(gateway): make request and shutdown timeouts configurable (#3414)", "date": "2026-12-23T01:02:08Z"}

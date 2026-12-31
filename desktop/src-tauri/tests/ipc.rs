@@ -202,7 +202,12 @@ fn connection_commands_reject_untrusted_callers_before_accessing_the_connection(
             commands::remember_memory,
             commands::search_memory,
             commands::atomic_memory_entry,
+            commands::atomic_memory_state,
+            commands::replace_atomic_memory,
+            commands::forget_atomic_memory,
             commands::cancel_memory_reads,
+            commands::create_scope,
+            commands::update_scope,
             commands::get_stats,
             commands::observe_runtime_liveness,
             commands::observe_runtime_capabilities,
@@ -216,14 +221,27 @@ fn connection_commands_reject_untrusted_callers_before_accessing_the_connection(
         "generation": 0,
         "period": "today",
         "text": "synthetic permission test",
+        "kind": "note",
         "query": "synthetic",
-        "artifact": {"family":"atomic-memory", "artifact_id":"test", "revision":1}
+        "artifactId": "test",
+        "stateVersion": 1,
+        "artifact": {"family":"atomic-memory", "artifact_id":"test", "revision":1},
+        "title": "Synthetic space",
+        "summary": "Synthetic summary",
+        "idempotencyKey": "idem-permission-test",
+        "scopeId": "scope-1",
+        "expectedVersion": 1
     });
     for command in [
         "remember_memory",
         "search_memory",
         "atomic_memory_entry",
+        "atomic_memory_state",
+        "replace_atomic_memory",
+        "forget_atomic_memory",
         "cancel_memory_reads",
+        "create_scope",
+        "update_scope",
         "get_stats",
         "observe_runtime_liveness",
         "observe_runtime_capabilities",
@@ -324,9 +342,15 @@ fn ops_commands_require_the_packaged_main_window_and_reject_arbitrary_input() {
     let vault = std::sync::Arc::new(powercontext_desktop::credentials::NativeVault);
     let app = mock_builder()
         .manage(OpsHost::new(None, None, None))
+        .manage(commands::HostState {
+            manager: Err(powercontext_desktop::error::SafeError::Storage),
+        })
         .manage(LocalModelState(Ok(LocalModelStore::ephemeral(vault))))
         .invoke_handler(tauri::generate_handler![
             commands::ops_inspect,
+            commands::ops_agent_discover,
+            commands::ops_agent_verify,
+            commands::ops_cancel_agent_verify,
             commands::ops_config_validate,
             commands::ops_preflight,
             commands::ops_apply,
@@ -365,8 +389,34 @@ fn ops_commands_require_the_packaged_main_window_and_reject_arbitrary_input() {
     } else {
         "unsupported_platform"
     };
+    let missing_agent_host = if cfg!(all(
+        any(target_os = "macos", target_os = "linux"),
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    )) {
+        "unavailable"
+    } else {
+        "unsupported_platform"
+    };
+    let verification = json!({"input": {
+        "hostId": "codex",
+        "instanceRef": "a".repeat(64),
+        "endpointDigest": "b".repeat(64),
+        "probeNativeMcp": true,
+        "probeServer": true
+    }});
     for (command, body, expected_error) in [
         ("ops_inspect", json!({}), None),
+        (
+            "ops_agent_discover",
+            json!({"input":{"refreshHostVersions":false}}),
+            Some(missing_agent_host),
+        ),
+        (
+            "ops_agent_verify",
+            verification.clone(),
+            Some(missing_agent_host),
+        ),
+        ("ops_cancel_agent_verify", verification, None),
         ("ops_config_validate", json!({}), None),
         ("ops_references", json!({}), None),
         (
@@ -422,6 +472,19 @@ fn ops_commands_require_the_packaged_main_window_and_reject_arbitrary_input() {
             assert_ne!(error, json!(expected_error), "{command} {label} {origin}");
         }
     }
+    let unexpected = invoke(
+        "main",
+        LOCAL_ORIGIN,
+        "ops_agent_discover",
+        json!({"input":{"refreshHostVersions":true,"hosts":["unknown"]}}),
+    )
+    .unwrap_err();
+    assert!(
+        unexpected
+            .as_str()
+            .unwrap()
+            .contains("unknown field `hosts`")
+    );
     for (input, expected) in [
         (
             json!({"operation":"stop","options":{},"executable":"/bin/sh"}),

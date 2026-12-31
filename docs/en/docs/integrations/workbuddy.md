@@ -2,6 +2,7 @@
 title: WorkBuddy
 description: Connect WorkBuddy to PowerContext through hooks, MCP, and Skills, then verify prompt capture, recall, and Handoff tools.
 status: community
+icon: workbuddy
 ---
 
 # WorkBuddy
@@ -215,6 +216,20 @@ export POWERCONTEXT_WORKBUDDY_FLUSH_ON_CAPTURE=true
 This adds inference latency to each prompt and is not the normal interactive
 setting.
 
+## Control prompt-time recall
+
+Before each turn, the hook prepares context for the submitted prompt and adds it
+to the turn. To stop this and keep prompt capture, set the following before
+restarting WorkBuddy:
+
+```bash
+export POWERCONTEXT_WORKBUDDY_PROMPT_RECALL=false
+```
+
+The hook then sends no preparation request and adds no context. The MCP tools
+still work, so the model can search Memory when it needs to. With prompt capture
+off as well, the hook sends no request.
+
 ## Configuration
 
 Environment variables override the hook defaults; restart WorkBuddy after
@@ -226,6 +241,7 @@ changing them.
 | `POWERCONTEXT_WORKBUDDY_ALLOW_INSECURE_HTTP` | Explicitly permit non-loopback plaintext HTTP for hooks (default `false`) |
 | `POWERCONTEXT_WORKBUDDY_AUTHORIZATION` | Complete authorization header, e.g. `Bearer <token>` |
 | `POWERCONTEXT_WORKBUDDY_SCOPE_ID` | Explicit server-owned Scope ID |
+| `POWERCONTEXT_WORKBUDDY_PROMPT_RECALL` | Prepare and inject context for each prompt (default `true`) |
 | `POWERCONTEXT_WORKBUDDY_CAPTURE_PROMPTS` | Capture user prompts as Sources (default `true`) |
 | `POWERCONTEXT_WORKBUDDY_FLUSH_ON_CAPTURE` | Flush until the captured Source is processed (testing only, default `false`) |
 | `POWERCONTEXT_WORKBUDDY_REQUEST_TIMEOUT_SECONDS` | Per-request HTTP timeout (default `3.0`) |
@@ -252,9 +268,13 @@ Later WorkBuddy sessions in the same workspace reuse that Scope. The `powerconte
 operation persists the workspace binding in PowerContext. The workspace path is hashed only as an external binding
 key; the plugin never derives a Scope ID from it.
 
-The workspace is the Git root. A linked Git worktree that has no workspace binding of its own uses its main checkout's
-binding, so a checkout's binding also covers its linked worktrees. Bind inside the worktree to give it a separate
-Scope; binding and clearing there change only the worktree's own binding.
+The workspace is the Git root and writes the cross-host `shared` workspace key (resolved ahead of any legacy `workbuddy`
+workspace key), so binding a checkout once applies across every PowerContext host on the machine. Clearing removes both
+the shared binding and WorkBuddy's legacy binding, which also unbinds the checkout for every other host (hosts that
+still have older per-host bindings return to them); re-bind with `powercontext scope binding set <SCOPE_ID> --cwd <DIR>`
+and verify each host with `powercontext scope resolve --integration <host> --cwd <DIR>` (optionally cross-checking host diagnostics); to retire pre-upgrade per-host bindings so they do not return on a later clear, run `powercontext scope binding clear --cwd <DIR> --integration <host>` once per host in the main checkout (not a linked worktree) at the directory and path spelling that host originally bound, then re-bind the main checkout with `powercontext scope binding set <SCOPE_ID> --cwd <DIR>`. A linked Git worktree that has no workspace binding of its own
+uses its main checkout's binding, so a checkout's binding also covers its linked worktrees. Bind inside the worktree to
+give it a separate Scope; binding and clearing there change only the worktree's own binding.
 
 ## Connect to an authenticated local Server
 

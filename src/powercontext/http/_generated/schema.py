@@ -7,7 +7,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
     "info": {
         "title": "PowerContext API",
         "description": "Remote PowerContext transport. Runtime behavior is reported by /v1/capabilities.",
-        "version": "1.6.2",
+        "version": "1.6.4",
     },
     "paths": {
         "/v1/recall/manifest": {
@@ -551,6 +551,19 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "tags": ["capabilities"],
                 "summary": "Get runtime capabilities",
                 "operationId": "get_capabilities",
+                "parameters": [
+                    {
+                        "name": "include_vector_backfill",
+                        "in": "query",
+                        "required": False,
+                        "schema": {"type": "boolean", "default": False},
+                        "description": "Include per-family vector "
+                        "backfill status. Omitted "
+                        "by default for older "
+                        "clients.",
+                    }
+                ],
+                "x-powercontext-access": {"action": "server.observe", "resource": {"type": "server"}},
                 "responses": {
                     "200": {
                         "description": "Behavior enabled by the assembled runtime.",
@@ -559,9 +572,9 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     },
                     "401": {"$ref": "#/components/responses/Unauthorized"},
                     "403": {"$ref": "#/components/responses/Forbidden"},
+                    "422": {"$ref": "#/components/responses/InvalidRequest"},
                     "503": {"$ref": "#/components/responses/Unavailable"},
                 },
-                "x-powercontext-access": {"action": "server.observe", "resource": {"type": "server"}},
             }
         },
         "/v1/source-limits": {
@@ -3781,9 +3794,14 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "or business-state "
                 "writes. Requires "
                 "Scope read access. "
-                "Local observations "
-                "are not remote "
-                "worker coverage.",
+                "The executor state "
+                "is read from the "
+                "Scope's processing "
+                "intent and is "
+                "reported only by a "
+                "process that runs "
+                "background "
+                "processing.",
                 "operationId": "get_artifact_processing_status",
                 "x-powercontext-access": {"resolver": "path_scope_read_access"},
                 "x-powercontext-scope-mode": "current",
@@ -3896,7 +3914,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                         "name": "operation",
                         "in": "query",
                         "required": False,
-                        "schema": {"type": "string", "enum": ["refine_experience", "derive_skill"]},
+                        "schema": {"$ref": "#/components/schemas/DreamOperation"},
                     },
                     {"name": "cursor", "in": "query", "required": False, "schema": {"type": "string"}},
                     {
@@ -3908,6 +3926,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 ],
                 "responses": {
                     "426": {"$ref": "#/components/responses/ClientUpgradeRequired"},
+                    "400": {"$ref": "#/components/responses/BadRequest"},
                     "200": {
                         "description": "The requested Dream state.",
                         "headers": {"X-PowerContext-Request-ID": {"$ref": "#/components/headers/RequestId"}},
@@ -6504,6 +6523,94 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 },
             }
         },
+        "/v1/scopes/{scope_id}/prompt-assignment": {
+            "get": {
+                "tags": ["prompts"],
+                "summary": "Read the Scope deployment guidance assignment.",
+                "operationId": "get_deployment_prompt_assignment",
+                "x-powercontext-access": {"action": "server.admin", "resource": {"type": "server"}},
+                "parameters": [
+                    {
+                        "name": "scope_id",
+                        "in": "path",
+                        "required": True,
+                        "schema": {"type": "string", "minLength": 1, "maxLength": 256, "pattern": ".*\\S.*"},
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Current "
+                        "Scope "
+                        "assignment, "
+                        "with "
+                        "revision "
+                        "zero "
+                        "when "
+                        "no "
+                        "assignment "
+                        "has "
+                        "been "
+                        "stored.",
+                        "content": {
+                            "application/json": {"schema": {"$ref": "#/components/schemas/DeploymentPromptAssignment"}}
+                        },
+                    },
+                    "401": {"$ref": "#/components/responses/Unauthorized"},
+                    "403": {"$ref": "#/components/responses/Forbidden"},
+                    "404": {"$ref": "#/components/responses/NotFound"},
+                    "409": {"$ref": "#/components/responses/Conflict"},
+                    "422": {"$ref": "#/components/responses/InvalidRequest"},
+                    "503": {"$ref": "#/components/responses/Unavailable"},
+                    "500": {"$ref": "#/components/responses/InternalError"},
+                },
+            },
+            "put": {
+                "tags": ["prompts"],
+                "summary": "Set or clear the Scope deployment guidance assignment.",
+                "operationId": "set_deployment_prompt_assignment",
+                "x-powercontext-access": {"action": "server.admin", "resource": {"type": "server"}},
+                "parameters": [
+                    {
+                        "name": "scope_id",
+                        "in": "path",
+                        "required": True,
+                        "schema": {"type": "string", "minLength": 1, "maxLength": 256, "pattern": ".*\\S.*"},
+                    }
+                ],
+                "requestBody": {
+                    "required": True,
+                    "content": {
+                        "application/json": {"schema": {"$ref": "#/components/schemas/SetDeploymentPromptAssignment"}}
+                    },
+                },
+                "responses": {
+                    "200": {
+                        "description": "Current "
+                        "Scope "
+                        "assignment, "
+                        "with "
+                        "revision "
+                        "zero "
+                        "when "
+                        "no "
+                        "assignment "
+                        "has "
+                        "been "
+                        "stored.",
+                        "content": {
+                            "application/json": {"schema": {"$ref": "#/components/schemas/DeploymentPromptAssignment"}}
+                        },
+                    },
+                    "401": {"$ref": "#/components/responses/Unauthorized"},
+                    "403": {"$ref": "#/components/responses/Forbidden"},
+                    "404": {"$ref": "#/components/responses/NotFound"},
+                    "409": {"$ref": "#/components/responses/Conflict"},
+                    "422": {"$ref": "#/components/responses/InvalidRequest"},
+                    "503": {"$ref": "#/components/responses/Unavailable"},
+                    "500": {"$ref": "#/components/responses/InternalError"},
+                },
+            },
+        },
         "/v1/scopes/{scope_id}/prompts/{prompt_key}": {
             "get": {
                 "tags": ["prompts"],
@@ -6518,12 +6625,13 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "a revision or "
                 "calling "
                 "inference. Auto "
-                "selects the "
-                "built-in "
-                "instructions "
-                "even when an "
-                "Auto revision "
-                "exists. Disabled "
+                "uses the "
+                "assigned "
+                "deployment "
+                "guidance when "
+                "available for "
+                "this operation. "
+                "Disabled "
                 "built-in "
                 "operations "
                 "remain readable; "
@@ -7449,6 +7557,72 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "tags": {"items": {"type": "string", "minLength": 1}, "type": "array", "maxItems": 64},
                     "tag_match": {"$ref": "#/components/schemas/TagMatch"},
                     "limit": {"type": "integer", "maximum": 100.0, "minimum": 1.0, "default": 20},
+                    "min_similarity": {
+                        "type": "number",
+                        "maximum": 1.0,
+                        "minimum": 0.0,
+                        "description": "Minimum "
+                        "cosine "
+                        "similarity "
+                        "for "
+                        "vector "
+                        "matches. "
+                        "Set "
+                        "mode "
+                        "to "
+                        "vector "
+                        "or "
+                        "hybrid "
+                        "to "
+                        "apply "
+                        "it. "
+                        "The "
+                        "default "
+                        "text "
+                        "mode "
+                        "ignores "
+                        "it. "
+                        "In "
+                        "vector "
+                        "and "
+                        "hybrid "
+                        "modes, "
+                        "omit "
+                        "it "
+                        "or "
+                        "pass "
+                        "null "
+                        "to "
+                        "use "
+                        "the "
+                        "default "
+                        "(0.3). "
+                        "With "
+                        "approximate "
+                        "vector "
+                        "search, "
+                        "coverage "
+                        "depends "
+                        "on "
+                        "the "
+                        "candidates "
+                        "found "
+                        "by "
+                        "the "
+                        "index. "
+                        "Text "
+                        "matching, "
+                        "the "
+                        "final "
+                        "limit, "
+                        "and "
+                        "any "
+                        "configured "
+                        "reranker "
+                        "still "
+                        "apply.",
+                        "nullable": True,
+                    },
                 },
                 "additionalProperties": False,
                 "type": "object",
@@ -7470,22 +7644,146 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                         "normalized "
                         "relative "
                         "FTS/vector "
-                        "weights.",
+                        "weights. "
+                        "When "
+                        "reranked "
+                        "is "
+                        "true, "
+                        "this "
+                        "is "
+                        "the "
+                        "value "
+                        "before "
+                        "the "
+                        "reranker "
+                        "reordered "
+                        "the "
+                        "hits.",
                     },
                     "matched_by": {"items": {"type": "string", "enum": ["text", "vector"]}, "type": "array"},
+                    "scores": {"$ref": "#/components/schemas/AtomicMemoryChannelScores"},
                 },
                 "additionalProperties": False,
                 "type": "object",
                 "required": ["memory", "score", "matched_by"],
             },
+            "AtomicMemoryChannelScores": {
+                "properties": {
+                    "text": {"$ref": "#/components/schemas/AtomicMemoryTextScore"},
+                    "vector": {"$ref": "#/components/schemas/AtomicMemoryVectorScore"},
+                },
+                "additionalProperties": False,
+                "type": "object",
+                "description": "The values measured for "
+                "each channel of one hit. "
+                "Only the channels in "
+                "matched_by are present.",
+            },
+            "AtomicMemoryTextScore": {
+                "properties": {
+                    "relevance": {
+                        "type": "number",
+                        "maximum": 1.0,
+                        "minimum": 0.0,
+                        "description": "The lexical score normalized to 0 to 1, where higher is a stronger match.",
+                    },
+                    "raw": {
+                        "type": "number",
+                        "description": "The "
+                        "score "
+                        "as "
+                        "the "
+                        "lexical "
+                        "backend "
+                        "reported "
+                        "it. "
+                        "Its "
+                        "range "
+                        "depends "
+                        "on "
+                        "the "
+                        "backend.",
+                    },
+                    "metric": {"type": "string", "description": "The lexical backend that produced raw."},
+                },
+                "additionalProperties": False,
+                "type": "object",
+                "required": ["relevance", "raw", "metric"],
+            },
+            "AtomicMemoryVectorScore": {
+                "properties": {
+                    "similarity": {
+                        "type": "number",
+                        "maximum": 1.0,
+                        "minimum": -1.0,
+                        "description": "Cosine "
+                        "similarity "
+                        "between "
+                        "the "
+                        "query "
+                        "and "
+                        "the "
+                        "memory "
+                        "vectors. "
+                        "Higher "
+                        "is "
+                        "a "
+                        "stronger "
+                        "match.",
+                    },
+                    "distance": {
+                        "type": "number",
+                        "description": "The Euclidean distance between the unit vectors, as the index reported it.",
+                    },
+                },
+                "additionalProperties": False,
+                "type": "object",
+                "required": ["similarity", "distance"],
+            },
             "SearchAtomicMemoryResponse": {
                 "properties": {
                     "mode": {"$ref": "#/components/schemas/AtomicMemorySearchMode"},
+                    "fusion": {"$ref": "#/components/schemas/AtomicMemorySearchFusion"},
+                    "reranked": {
+                        "type": "boolean",
+                        "description": "True "
+                        "when "
+                        "a "
+                        "reranker "
+                        "decided "
+                        "the "
+                        "order "
+                        "of "
+                        "hits. "
+                        "score "
+                        "is "
+                        "the "
+                        "RRF "
+                        "value "
+                        "of "
+                        "each "
+                        "hit "
+                        "before "
+                        "that "
+                        "step, "
+                        "so "
+                        "it "
+                        "does "
+                        "not "
+                        "follow "
+                        "the "
+                        "order.",
+                    },
                     "hits": {"items": {"$ref": "#/components/schemas/AtomicMemorySearchHit"}, "type": "array"},
                 },
                 "additionalProperties": False,
                 "type": "object",
                 "required": ["mode", "hits"],
+            },
+            "AtomicMemorySearchFusion": {
+                "type": "string",
+                "enum": ["rrf"],
+                "description": "How the text and vector channels are combined into score.",
             },
             "MergeAtomicMemoryRequest": {
                 "properties": {
@@ -8441,7 +8739,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "input_manifest": {"$ref": "#/components/schemas/DreamInputManifest", "nullable": True},
                     "usage": {"$ref": "#/components/schemas/DreamUsage"},
                     "budget": {"$ref": "#/components/schemas/DreamBudget"},
-                    "prompt_version": {"type": "string", "default": "powercontext.dream.v1.4"},
+                    "prompt_version": {"type": "string", "default": "powercontext.dream.v1.5"},
                     "model_config_id": {"type": "string", "nullable": True},
                     "historical_data": {
                         "additionalProperties": True,
@@ -9245,6 +9543,11 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "and indexes the "
                 "declared fields.",
             },
+            "GetCapabilitiesRequest": {
+                "properties": {"include_vector_backfill": {"type": "boolean", "default": False}},
+                "additionalProperties": False,
+                "type": "object",
+            },
             "Capabilities": {
                 "properties": {
                     "prompts": {
@@ -9333,6 +9636,58 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                         "description": "Whether exact evidence can be generated into an inspectable Handoff Draft.",
                     },
                     "search_modes": {"items": {"$ref": "#/components/schemas/MemorySearchMode"}, "type": "array"},
+                    "vector_backfill": {
+                        "additionalProperties": {"$ref": "#/components/schemas/FamilyVectorBackfill"},
+                        "type": "object",
+                        "description": "In-memory "
+                        "historical "
+                        "vector "
+                        "readiness "
+                        "keyed "
+                        "by "
+                        "Artifact "
+                        "family "
+                        "name. "
+                        "Clients "
+                        "must "
+                        "accept "
+                        "new "
+                        "family "
+                        "names. "
+                        "A "
+                        "missing "
+                        "or "
+                        "null "
+                        "map "
+                        "or "
+                        "an "
+                        "omitted "
+                        "family "
+                        "means "
+                        "its "
+                        "state "
+                        "is "
+                        "unreported. "
+                        "Only "
+                        "an "
+                        "explicit "
+                        "absent "
+                        "status "
+                        "means "
+                        "embeddings "
+                        "are "
+                        "not "
+                        "configured. "
+                        "This "
+                        "observation "
+                        "does "
+                        "not "
+                        "change "
+                        "Server "
+                        "health "
+                        "readiness.",
+                        "nullable": True,
+                    },
                     "context_versions": {
                         "items": {"$ref": "#/components/schemas/PreparedContextSchema"},
                         "type": "array",
@@ -9349,6 +9704,19 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "search_modes",
                     "context_versions",
                 ],
+            },
+            "FamilyVectorBackfill": {
+                "properties": {
+                    "status": {"type": "string", "enum": ["absent", "running", "verifying", "failed", "ready"]},
+                    "last_error_code": {
+                        "type": "string",
+                        "description": "Sanitized failure category when status is failed, otherwise null.",
+                        "nullable": True,
+                    },
+                },
+                "additionalProperties": False,
+                "type": "object",
+                "required": ["status", "last_error_code"],
             },
             "ExtractionStatus": {
                 "properties": {
@@ -9993,17 +10361,18 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                         "description": "Known "
                         "failure "
                         "category "
-                        "from "
+                        "of "
                         "the "
-                        "last "
-                        "observed "
-                        "failed "
-                        "attempt "
-                        "for "
+                        "failure "
+                        "report "
+                        "stored "
+                        "on "
                         "this "
                         "Scope "
                         "and "
-                        "binding.",
+                        "binding's "
+                        "processing "
+                        "intent.",
                         "nullable": True,
                     },
                     "last_error_stage": {
@@ -10014,7 +10383,22 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "last_error_at": {
                         "type": "string",
                         "format": "date-time",
-                        "description": "Time of that failed attempt in the current local retry cycle.",
+                        "description": "Database "
+                        "time "
+                        "of "
+                        "that "
+                        "failed "
+                        "attempt. "
+                        "Kept "
+                        "while "
+                        "the "
+                        "Scope "
+                        "is "
+                        "blocked; "
+                        "absent "
+                        "once "
+                        "it "
+                        "succeeds.",
                         "nullable": True,
                     },
                 },
@@ -10199,12 +10583,12 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "Consumption, "
                 "invocation "
                 "acknowledgement, "
-                "local execution, "
-                "blocks and "
-                "historical Dream "
-                "outcomes are "
-                "independent. Idle "
-                "does not prove "
+                "execution, blocks "
+                "and historical "
+                "Dream outcomes "
+                "are independent. "
+                "Idle does not "
+                "prove "
                 "publication. "
                 "Missing execution "
                 "observations do "
@@ -10252,7 +10636,30 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "pending_since": {
                         "type": "string",
                         "format": "date-time",
-                        "description": "Local lower bound, not the durable age of all pending work.",
+                        "description": "When "
+                        "this "
+                        "process "
+                        "first "
+                        "saw "
+                        "the "
+                        "pending "
+                        "request. "
+                        "A "
+                        "lower "
+                        "bound "
+                        "known "
+                        "only "
+                        "to "
+                        "this "
+                        "process, "
+                        "not "
+                        "the "
+                        "durable "
+                        "age "
+                        "of "
+                        "all "
+                        "pending "
+                        "work.",
                         "nullable": True,
                     },
                     "running_seconds": {"type": "number", "minimum": 0.0, "nullable": True},
@@ -10271,25 +10678,42 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                         "description": "Content-free "
                         "failure "
                         "category "
-                        "for "
+                        "of "
+                        "the "
+                        "failure "
+                        "report "
+                        "stored "
+                        "on "
                         "this "
                         "Scope "
                         "and "
                         "binding's "
-                        "current "
-                        "local "
-                        "retry "
-                        "cycle. "
+                        "processing "
+                        "intent. "
+                        "Survives "
+                        "restarts "
+                        "and "
+                        "leadership "
+                        "changes, "
+                        "and "
+                        "is "
+                        "kept "
+                        "while "
+                        "the "
+                        "Scope "
+                        "is "
+                        "blocked. "
                         "Absent "
-                        "before "
-                        "observation "
+                        "when "
+                        "the "
+                        "Scope "
+                        "has "
+                        "not "
+                        "failed "
                         "or "
                         "after "
-                        "acknowledgement, "
-                        "restart, "
-                        "or "
-                        "retry-cache "
-                        "eviction. "
+                        "it "
+                        "succeeds. "
                         "Never "
                         "an "
                         "exception "
@@ -10322,13 +10746,14 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                         "type": "string",
                         "format": "date-time",
                         "description": "UTC "
+                        "database "
                         "time "
+                        "at "
+                        "which "
                         "the "
-                        "local "
-                        "supervisor "
-                        "observed "
-                        "this "
-                        "failure, "
+                        "failure "
+                        "was "
+                        "reported, "
                         "not "
                         "the "
                         "child "
@@ -10347,22 +10772,11 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                         "identity "
                         "of "
                         "the "
-                        "last "
-                        "failed "
-                        "worker "
-                        "in "
-                        "this "
-                        "local "
-                        "retry "
-                        "cycle. "
-                        "Absent "
-                        "for "
-                        "admission "
-                        "failures "
-                        "without "
-                        "a "
-                        "launched "
-                        "worker. "
+                        "invocation "
+                        "that "
+                        "reported "
+                        "the "
+                        "failure. "
                         "Not "
                         "a "
                         "metric "
@@ -10395,9 +10809,8 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                         "Cleared "
                         "with "
                         "the "
-                        "local "
                         "failure "
-                        "observation.",
+                        "report.",
                         "nullable": True,
                     },
                 },
@@ -10405,12 +10818,16 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "type": "object",
                 "required": ["binding", "state", "observed_at"],
                 "description": "Durable invocation counters "
-                "plus an optional local "
-                "scheduler sample. "
-                "Acknowledgement is not "
-                "artifact creation. Missing "
-                "local coverage does not "
-                "imply stopped work.",
+                "plus the scheduling state "
+                "read from the Scope's "
+                "processing intent, which "
+                "only a process that runs "
+                "background processing "
+                "reports. Acknowledgement is "
+                "not artifact creation. A "
+                "missing scheduling state "
+                "does not imply stopped "
+                "work.",
             },
             "BootstrapDeliveryReading": {
                 "properties": {
@@ -10540,18 +10957,25 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                         "processing "
                         "intent "
                         "counters "
-                        "and "
-                        "optional "
-                        "local "
-                        "scheduler "
-                        "observations. "
+                        "and, "
+                        "from "
+                        "a "
+                        "process "
+                        "that "
+                        "runs "
+                        "background "
+                        "processing, "
+                        "the "
+                        "scheduling "
+                        "state "
+                        "read "
+                        "from "
+                        "each "
+                        "processing "
+                        "intent. "
                         "Does "
                         "not "
                         "reconstruct "
-                        "remote "
-                        "worker "
-                        "state "
-                        "or "
                         "complete "
                         "history.",
                         "default": False,
@@ -15851,6 +16275,17 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                         "nullable": True,
                     },
                     "mode": {"type": "string", "enum": ["auto", "custom"]},
+                    "system_prompt_id": {
+                        "type": "string",
+                        "description": "Deployment entry actually selected for this operation.",
+                        "nullable": True,
+                    },
+                    "system_prompt_version": {
+                        "type": "integer",
+                        "minimum": 1.0,
+                        "description": "Version of the selected deployment entry.",
+                        "nullable": True,
+                    },
                     "artifact": {"allOf": [{"$ref": "#/components/schemas/ArtifactReference"}], "nullable": True},
                     "artifact_etag": {
                         "type": "string",
@@ -15890,6 +16325,24 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "effective",
                     "builtin",
                 ],
+            },
+            "DeploymentPromptAssignment": {
+                "properties": {
+                    "entry_id": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$", "nullable": True},
+                    "revision": {"type": "integer", "minimum": 0.0},
+                },
+                "additionalProperties": False,
+                "type": "object",
+                "required": ["entry_id", "revision"],
+            },
+            "SetDeploymentPromptAssignment": {
+                "properties": {
+                    "entry_id": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$", "nullable": True},
+                    "expected_revision": {"type": "integer", "minimum": 0.0},
+                },
+                "additionalProperties": False,
+                "type": "object",
+                "required": ["entry_id", "expected_revision"],
             },
             "GeneratePromptDemonstrationsRequest": {
                 "properties": {
@@ -17224,5 +17677,21 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
             "504": {"$ref": "#/components/responses/GatewayDeadlineExceeded"},
             "503": {"$ref": "#/components/responses/GatewayStopped"},
         },
+    },
+    "x-powercontext-gateway-epoch-private": {
+        "exposure": "combined_uds_only",
+        "channel_header": "X-PowerContext-Gateway-State",
+        "operations": [
+            "process",
+            "resolve",
+            "open",
+            "acquire",
+            "advance",
+            "transition",
+            "transition-result",
+            "close",
+            "cleanup",
+        ],
+        "errors": {"conflict": 409, "stale_generation": 412, "unavailable": 503},
     },
 }

@@ -38,3 +38,4 @@ class HostProfile:
     prompt_id_field: str
     diagnostics: DiagnosticThrottle
     bootstrap_state: BootstrapState
+    legacy_workspace_binding: bool = False

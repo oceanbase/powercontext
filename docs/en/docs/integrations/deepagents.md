@@ -2,6 +2,7 @@
 title: Deep Agents
 description: Add bounded PowerContext recall to a Deep Agents agent and its declarative subagents.
 status: community
+icon: langchain
 ---
 
 # Deep Agents
@@ -121,9 +122,10 @@ each model call and, with `PC_GATEWAY_SEDIMENT=on`, captures the turn. Core chec
 and rejects a prepared-context block that the gateway did not inject, in every privacy mode: Core answers HTTP 422 and
 the Gateway returns a non-retryable HTTP 400 `gate_rejected` with `reason_codes: ["context-binding-required"]`. `create_powercontext_deep_agent` adds `PowerContextMiddleware` to the main
 agent, the built-in `general-purpose` subagent, and every declarative subagent, and the middleware adds such a block to
-each model call. The adapter has no option to leave recall out, so build an agent whose model goes through the gateway
-with Deep Agents' own `create_deep_agent`, and remove any `PowerContextMiddleware` from `middleware=` and from the
-subagent specifications. The middleware never stores recalled context in agent state, so an existing thread can
+a model call whenever recall returns content, so a request can pass while the Scope holds nothing relevant and fail once
+recall finds a match. The adapter has no option to leave recall out, so build an agent whose model goes through the
+gateway with Deep Agents' own `create_deep_agent`, and remove any `PowerContextMiddleware` from `middleware=` and from
+the subagent specifications. The middleware never stores recalled context in agent state, so an existing thread can
 continue behind the gateway.
 
 The application owns the model client. Point it at the gateway's Responses route, name the conversation in an
