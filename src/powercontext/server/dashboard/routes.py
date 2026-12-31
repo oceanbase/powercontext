@@ -30,6 +30,7 @@ from pydantic import ValidationError
 
 from powercontext.server.dashboard.api import DashboardAPI, ReadError, segment
 from powercontext.server.dashboard.content import RECORDS, load_content, load_profile, load_record, select_note
+from powercontext.server.dashboard.context_preview import PreviewRequest, prepare_preview
 from powercontext.server.dashboard.markdown import handoff_markdown, profile_html
 from powercontext.server.dashboard.navigation import (
     collection_return,
@@ -79,6 +80,7 @@ PAGES = {
     "processing",
     "runtime",
     "observability",
+    "context-preview",
     "context-diagnostics",
     "context-diagnostic-detail",
     "entry",
@@ -612,6 +614,24 @@ async def download_handoff(request: Request) -> Response:
     finally:
         await api.client.aclose()
     return render(request, ctx)
+
+
+@router.post("/context-preview")
+async def context_preview(request: Request) -> Response:
+    headers = {"Cache-Control": "no-store"}
+    if not same_origin(request):
+        return Response(status_code=403, headers=headers)
+    try:
+        preview = PreviewRequest.model_validate_json(await request.body())
+    except ValidationError:
+        return Response(status_code=422, headers=headers)
+    api = DashboardAPI(request)
+    try:
+        return JSONResponse(await prepare_preview(api, preview), headers=headers)
+    except ReadError as error:
+        return Response(status_code=error.status, headers=headers)
+    finally:
+        await api.client.aclose()
 
 
 @router.post("/rollback")

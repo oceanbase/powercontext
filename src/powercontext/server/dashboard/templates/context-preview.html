@@ -1,0 +1,80 @@
+<!--
+Copyright (c) 2026 OceanBase.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+-->
+
+
+{% from 'components/page-heading.html' import page_heading %}
+{{ page_heading(t['context-preview']) }}
+<div class="row g-3" data-preview>
+  <div class="col-12 col-lg-4">
+    <form class="card" data-preview-form hx-boost="false" novalidate autocomplete="off"
+          action="/dashboard/context-preview" method="post" data-scope="{{ scope }}">
+      <div class="card-body">
+        <label class="form-label" for="preview-query">{{ t.preview_question }}</label>
+        <textarea class="form-control" name="query" id="preview-query" rows="4" maxlength="8192" required
+                  aria-describedby="preview-required"></textarea>
+        <p id="preview-required" class="text-danger mt-1 mb-0" role="alert" hidden>{{ t.preview_question_invalid }}</p>
+        <fieldset class="my-3" aria-describedby="preview-families">
+          <legend class="form-label">{{ t.preview_sources }}</legend>
+          {% for family, label in [('memory', t.preview_memory), ('experience', t.experience), ('profile', t.profile), ('topic-memory', t.topic_memory)] %}
+          <label class="form-check">
+            <input type="checkbox" class="form-check-input" name="families" value="{{ family }}" {% if loop.first %}checked{% endif %}>
+            <span class="form-check-label">{{ label }}</span>
+          </label>
+          {% endfor %}
+          <p id="preview-families" class="text-danger mb-0" role="alert" hidden>{{ t.preview_sources_invalid }}</p>
+        </fieldset>
+        <label class="form-label" for="preview-budget">{{ t.context_budget }}</label>
+        <div class="input-group">
+          <input class="form-control" type="number" id="preview-budget" name="max_bytes" value="4096"
+                 min="512" max="32768" step="1" required aria-describedby="preview-range preview-valid">
+          <span class="input-group-text">B</span>
+        </div>
+        <div class="form-hint" id="preview-range">512 – 32,768 B · UTF-8</div>
+        <p id="preview-valid" class="text-danger mb-0" role="alert" hidden>{{ t.preview_budget_invalid }}</p>
+        <p class="mt-3 text-secondary">{{ t.preview_notice }}</p>
+        <button type="submit" class="btn btn-primary w-100">{{ t.preview_run }}</button>
+      </div>
+    </form>
+  </div>
+  <div class="col-12 col-lg-8">
+    <section class="card" aria-label="{{ t.preview_text }}">
+      <div class="card-header gap-2 flex-wrap">
+        <h2 class="card-title m-0">{{ t.preview_text }}</h2>
+        <span class="badge bg-blue-lt" data-size hidden></span>
+        <button class="btn btn-sm ms-auto" type="button" data-copy hidden>{{ t.preview_copy }}</button>
+      </div>
+      <div class="card-body">
+        <div role="status" data-message data-hint="{{ t.preview_hint }}" data-loading="{{ t.loading }}"
+             data-failed="{{ t.preview_failed }}" data-denied="{{ t.preview_denied }}"
+             data-empty="{{ t.preview_empty }}" data-budget="{{ t.preview_budget_empty }}"
+             data-no-matches="{{ t.preview_no_matches }}">{{ t.preview_hint }}</div>
+        <pre class="source-text mb-0 overflow-auto" style="max-height: min(62vh, 40rem)" data-text tabindex="0" hidden></pre>
+        <div role="status" data-copy-status data-done="{{ t.preview_copied }}" data-failed="{{ t.preview_copy_failed }}"></div>
+      </div>
+    </section>
+    <p class="mt-3 text-secondary" data-missing hidden>{{ t.preview_no_receipt }}</p>
+    <section class="card mt-3" data-receipt hidden>
+      <div class="card-body">
+        <h3 class="card-title">{{ t.context_selected }}</h3>
+        <ul class="list-unstyled" data-selected data-empty="{{ t.context_no_selected }}"
+            data-full="{{ t.context_full }}" data-short="{{ t.context_truncated }}" data-revision="{{ t.context_revision }}"></ul>
+        <h3 class="card-title">{{ t.preview_omissions }}</h3>
+        <ul class="list-unstyled mb-0" data-omitted data-empty="{{ t.preview_none }}"
+            {% for key, label in t.items() if key.startswith('context_omit_') %}data-{{ key[13:] }}="{{ label }}" {% endfor %}></ul>
+      </div>
+    </section>
+  </div>
+</div>
