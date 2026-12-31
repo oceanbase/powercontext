@@ -56,7 +56,7 @@ beta 和 RC 跳过网站条目检查。`make docs-test` 也会通过网站测试
 | `release/upgrade-support.json` | 目标发布版本；来源版本和支持策略需要单独进行兼容性审查。 |
 | `src/powercontext/http/_generated/` | `operations.py` 的 `API_VERSION` 和 `schema.py` 的 `info.version`，通过 `make api-generate` 重新生成。 |
 | `README.md`、`README_CN.md`、`README_JP.md` | 当前版本介绍、固定包版本的安装命令及配套 Agent 集成 tag。 |
-| `docs/en/docs/get-started/quickstart.md`、`docs/zh/docs/get-started/quickstart.md` | 当前版本介绍及匹配的安装命令、tag。 |
+| `docker/.env.example`、`docker/README.md` | Compose 镜像版本及配套的 Gateway 构建示例。回滚示例保留原版本。 |
 | `docs/en/docs/get-started/manual-start.md`、`docs/zh/docs/get-started/manual-start.md` | CLI/Server 和 Python Client 安装版本及配套 Agent 集成 tag。 |
 | `docs/en/docs/get-started/install-and-run.md`、`docs/zh/docs/get-started/install-and-run.md` | 页面描述、当前版本介绍、包版本和 tag、升级目标及 Python Client 安装命令。 |
 | `integrations/dsh/plugins/powercontext/README.md` | Server 安装版本及对应的 `setup dsh --ref` tag。 |
@@ -184,7 +184,7 @@ pnpm --dir integrations/dsh/plugins/powercontext pack:release 1.6.0-rc.1
 1.4.0 桥接实现和登记仍保留，但不纳入 CI 升级验收；门禁通过不能证明该路径已通过验收。来源 wheel 的公开 PyPI 地址和 SHA-256 与目标产物一起记录。
 
 1.3.0 和 1.4.0 的来源链分别从 `s1300` 和 `r1400` 开始，汇入共同的 `s1400 → s1401 → s1402` 路径，
-再经过 `v1_4_1_004 → v1_4_1_005 → v1_4_1_006 → v1_5_0_001 → v1_5_0_002 → v1_5_0_003 → v1_5_0_004 → v1_5_0_005 → v1_5_0_006 → v1_6_0 → v1_6_3 → v1_6_4`。两者共享目标契约，分别保留冻结的执行历史及日志来源链，
+再经过 `v1_4_1_004 → v1_4_1_005 → v1_4_1_006 → v1_5_0_001 → v1_5_0_002 → v1_5_0_003 → v1_5_0_004 → v1_5_0_005 → v1_5_0_006 → v1_6_0 → v1_6_3 → v1_6_4 → v1_6_5`。两者共享目标契约，分别保留冻结的执行历史及日志来源链，
 以便后续已登记版本继续升级。应用版本不等于 schema 检查点；1.4.0
 的 Candidate 已是当前格式，桥接原样保留记录，并创建空保留表以统一目标结构，不虚构旧 Candidate 历史。
 登记其他来源需要精确采集、明确桥接和真实验收；这两条已登记路径不能证明其间及目标之前所有发行版均兼容。
@@ -218,10 +218,11 @@ uv run python scripts/run_upgrade_release_gate.py --release --release-notes /pat
 旧版发行包和目标 wheel。测试缺失、后端跳过、执行失败或证据缺失都会阻断检查。仅通过静态策略检查不表示
 存在升级路径。普通 PR 构建允许使用开发版本；`--release` 必须验证最终 tag 构建的 wheel，不能覆盖版本号。
 
-CI 中的 **Upgrade release gate** 要求真实 1.3.0 数据库在十二个必测自动组合中通过公开命令迁移、
+PR 和 master 推送只验收四个 SQLite 组合，即使添加了 `ci:full` 也一样。此结果不足以授权发布。
+夜间 CI 和常规发布运行完整的 **Upgrade release gate**，要求真实 1.3.0 数据库在十二个必测自动组合中通过公开命令迁移、
 完整 Server 就绪验证、目标版本启动、历史数据读取和新增写入；两个 seekDB Code 组合也必须通过。
 局部迁移验证返回 `server_ready=false` 也会失败。一个后端失败后，仍继续执行其他后端，
-分别保存结果和日志。seekDB 直接在 runner 临时目录中以嵌入式启动；PR 和发布工作流均启动隔离的 OceanBase CE
+分别保存结果和日志。seekDB 直接在 runner 临时目录中以嵌入式启动；OceanBase 用例会启动隔离的 OceanBase CE
 容器，等待 MySQL 租户就绪，归档诊断并在测试失败时也清理容器，不依赖外部数据库凭据。
 任一后端无法启动都使检查失败，不能跳过。历史拒绝行为回归不参与正向升级门禁。
 仓库管理员需要在分支保护中将该检查设为必需。
@@ -232,7 +233,7 @@ CI 中的 **Upgrade release gate** 要求真实 1.3.0 数据库在十二个必�
 ### 在 GitHub 页面触发发布
 
 对于已有的已发布 Release，打开 **Actions → Release → Run workflow**，分支选择 `master`，
-在 `release_tag` 中填写 `powercontext-v1.6.4`，保持 `skip_upgrade_acceptance` 不勾选，点击 **Run workflow**。
+在 `release_tag` 中填写 `powercontext-v1.6.5`，保持 `skip_upgrade_acceptance` 不勾选，点击 **Run workflow**。
 工作流修改须先合并到 `master`。本次运行使用工作流提交中的验收脚本，从所选标签构建安装包并执行验收套件。
 十二个组合全部通过后才发布软件包，无需支持范围表格、固定 Release 文案或修改策略模式。
 
@@ -334,7 +335,9 @@ Linux 构建在各架构的原生 Ubuntu 22.04 runner 上运行，固定使用 c
 Core 对 Python、SQLite 的要求，以及供应商 CLI 的运行要求，独立于 Gateway 的 glibc 基线。
 macOS 构建以 macOS 15+ 为基线；macOS 二进制未签名、未公证。
 压缩包不包含 Core 和供应商 CLI，这些检查也不代表真实供应商验收。详见[Gateway 安装](../docs/operate/install-gateway.md)。
-Docker 分发留待后续实现。
+如需在容器中运行 Gateway，请使用对应版本的 Linux 压缩包构建
+[Gateway 镜像](https://github.com/oceanbase/powercontext/blob/master/docker/README.md#gateway-image)。
+容器镜像发布工作流仅发布 Server 镜像。
 
 ## 容器镜像发布
 
