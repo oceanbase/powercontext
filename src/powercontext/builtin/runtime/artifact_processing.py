@@ -863,6 +863,14 @@ class ProcessingObservationSnapshot:
     admission_blocks: int
 
 
+@dataclass(frozen=True, slots=True)
+class _AdmittedWork:
+    """The work state one admitted Scope was admitted with."""
+
+    clean_generation: int
+    unfinished: bool
+
+
 @dataclass(slots=True)
 class _FamilyState:
     binding: ArtifactProcessingBinding
@@ -900,11 +908,10 @@ class _FamilyState:
     notification_at_start: int = 0
     discovery_pending: bool = True
     catchup_active: bool = False
-    # The clean generation each admitted Scope was admitted with, so a Scope that comes back with
-    # the same one is recognized as work a peer handled without finishing it.
-    admitted_clean: dict[str, int] = field(default_factory=dict)
-    # Scopes whose work was handled without being finished. The catch-up does not re-schedule them.
-    unfinished_scopes: set[str] = field(default_factory=set)
+    # The work state each admitted Scope was admitted with: the clean generation it had then, and
+    # whether the run that handled it left the work unfinished. A Scope that comes back with the
+    # same clean generation was handled without progress, so the catch-up does not re-schedule it.
+    admitted_work: dict[str, _AdmittedWork] = field(default_factory=dict)
     next_schedule_at: float | None = None
     next_discovery_at: float = 0.0
     degraded: bool = False
@@ -1599,11 +1606,13 @@ class ArtifactProcessingSupervisor:
         # the next complete round, even when no local worker has finished. Use that
         # progress as a scheduling hint; the dirty scan still decides admission.
         dropped = [scope for scope in state.pending_round if scope not in retained]
+        # A Scope that comes back unfinished is not progress: re-scheduling it would run the same
+        # Worker again. A Scope the leader never admitted is not known to be unfinished.
         if (
             self._queue.shared
             and state.binding.catchup_interval is not None
             and dropped
-            and any(scope not in state.unfinished_scopes for scope in dropped)
+            and any(scope not in state.admitted_work or not state.admitted_work[scope].unfinished for scope in dropped)
         ):
             state.catchup_active = True
             state.automatic_pending = True
@@ -1758,17 +1767,15 @@ class ArtifactProcessingSupervisor:
         """
         for scope in candidates:
             generation = clean_generations[scope]
-            previous = state.admitted_clean.get(scope)
-            if previous is not None and previous == generation:
-                state.unfinished_scopes.add(scope)
-            else:
-                state.unfinished_scopes.discard(scope)
-            if scope not in state.admitted_clean and len(state.admitted_clean) >= _ADMITTED_WORK_LIMIT:
-                state.admitted_clean.pop(next(iter(state.admitted_clean)), None)
+            previous = state.admitted_work.get(scope)
+            # The same clean generation means the run that handled the Scope consumed nothing.
+            unfinished = previous is not None and previous.clean_generation == generation
+            if scope not in state.admitted_work and len(state.admitted_work) >= _ADMITTED_WORK_LIMIT:
+                state.admitted_work.pop(next(iter(state.admitted_work)), None)
             # The most recently admitted Scope is kept last, so the bound drops the oldest one.
-            state.admitted_clean.pop(scope, None)
-            state.admitted_clean[scope] = generation
-        if not state.unfinished_scopes.isdisjoint(candidates):
+            state.admitted_work.pop(scope, None)
+            state.admitted_work[scope] = _AdmittedWork(clean_generation=generation, unfinished=unfinished)
+        if any(state.admitted_work[scope].unfinished for scope in candidates):
             # The catch-up would only re-schedule a Scope that made no progress.
             state.catchup_active = False
 
