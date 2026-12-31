@@ -19,6 +19,7 @@ import { SearchOutlined } from "@oceanbase/icons";
 import { useDocumentChanges, useRetrieve } from "../hooks";
 import type { KB, Location } from "../types";
 import { SearchHit } from "../components/SearchHit";
+import { comparisonModes, RetrievalComparison } from "../components/RetrievalComparison";
 import { Failure } from "../components/Feedback";
 export function Retrieval({
   space,
@@ -34,15 +35,36 @@ export function Retrieval({
   const [scopes, setScopes] = useState<string[]>(initialScope ? [initialScope] : libraries.map((k) => k.scope_id));
   const [query, setQuery] = useState("");
   const [mode, setMode] = useState("hybrid");
-  const [submitted, setSubmitted] = useState("");
+  const [submitted, setSubmitted] = useState<{ signature: string; compare: boolean }>();
   const [generation, setGeneration] = useState(0);
   const mutation = useRetrieve();
+  const comparison = { fts: useRetrieve(5), vector: useRetrieve(5), hybrid: useRetrieve(5) };
   const changes = useDocumentChanges(scopes);
   const signature = JSON.stringify({ space, scopes, query, mode, generation, changes });
-  const hits = submitted === signature ? mutation.data?.hits : undefined;
+  const valid =
+    !!query.trim() &&
+    scopes.length > 0 &&
+    scopes.length <= 20 &&
+    scopes.every((scope) => libraries.some((kb) => kb.scope_id === scope));
+  const current = valid && submitted?.signature === signature;
+  const hits = current && !submitted.compare ? mutation.data?.hits : undefined;
   const invalidate = () => {
     setGeneration((value) => value + 1);
     mutation.reset();
+    for (const search of Object.values(comparison)) search.reset();
+  };
+  const search = () => {
+    if (!valid || mutation.isPending) return;
+    setSubmitted({ signature, compare: false });
+    mutation.mutate({ space, scopes, query, mode });
+  };
+  const compareMode = (mode: keyof typeof comparison) => {
+    comparison[mode].mutate({ space, scopes, query, mode });
+  };
+  const compare = () => {
+    if (!valid) return;
+    setSubmitted({ signature, compare: true });
+    comparisonModes.forEach(compareMode);
   };
   return (
     <Flex vertical gap="middle">
@@ -62,7 +84,7 @@ export function Retrieval({
             placeholder="选择知识库"
             options={libraries.map((k) => ({ value: k.scope_id, label: k.value.title }))}
           />
-          <Flex gap="small">
+          <Flex gap="small" wrap>
             <Input
               aria-label="检索问题"
               placeholder="例如：重启数据库前需要检查什么？"
@@ -72,17 +94,13 @@ export function Retrieval({
                 setQuery(e.target.value);
                 invalidate();
               }}
-              onPressEnter={() => {
-                if (query.trim() && scopes.length && scopes.length <= 20 && !mutation.isPending) {
-                  setSubmitted(signature);
-                  mutation.mutate({ space, scopes, query, mode });
-                }
-              }}
+              onPressEnter={search}
+              style={{ flex: "1 1 16rem" }}
             />
             <Select
               aria-label="检索方式"
               value={mode}
-              style={{ minWidth: 130 }}
+              style={{ width: 130 }}
               onChange={(value) => {
                 setMode(value);
                 invalidate();
@@ -97,20 +115,23 @@ export function Retrieval({
               type="primary"
               icon={<SearchOutlined aria-hidden />}
               loading={mutation.isPending}
-              disabled={!query.trim() || !scopes.length || scopes.length > 20}
-              onClick={() => {
-                setSubmitted(signature);
-                mutation.mutate({ space, scopes, query, mode });
-              }}
+              disabled={!valid}
+              onClick={search}
             >
               检索
+            </Button>
+            <Button disabled={!valid} onClick={compare}>
+              对比检索
             </Button>
           </Flex>
           <Typography.Text type="secondary">最多选择 20 个知识库；未选择时不会搜索其他知识库。</Typography.Text>
         </Flex>
       </Card>
-      <Failure error={submitted === signature ? mutation.error : null} />
-      {submitted && submitted !== signature && (
+      {current && submitted.compare && (
+        <RetrievalComparison columns={comparison} libraries={libraries} onRetry={compareMode} onOpen={onOpen} />
+      )}
+      {current && !submitted.compare && <Failure error={mutation.error} />}
+      {submitted && !current && (
         <Alert type="info" showIcon message="内容或检索条件已变化，请重新检索。" />
       )}
       {hits && <Typography.Text type="secondary">找到 {hits.length} 个相关分块</Typography.Text>}

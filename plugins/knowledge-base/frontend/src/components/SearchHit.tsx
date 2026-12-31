@@ -17,6 +17,10 @@ import { Button, Card, Space, Typography } from "@oceanbase/design";
 import { useHead } from "../hooks";
 import { Markdown } from "./Markdown";
 import type { Hit, Location } from "../types";
+export function hitLocation(hit: Hit): Location {
+  return { scope: hit.scope_id, id: hit.document.artifact_id, revision: hit.document.revision, chunk: hit.chunk_id };
+}
+
 export function SearchHit({ hit, library, onOpen }: { hit: Hit; library?: string; onOpen(location: Location): void }) {
   const document = useHead(hit.scope_id, hit.document.artifact_id);
   return (
@@ -30,17 +34,7 @@ export function SearchHit({ hit, library, onOpen }: { hit: Hit; library?: string
         </Space>
       }
       extra={
-        <Button
-          size="small"
-          onClick={() =>
-            onOpen({
-              scope: hit.scope_id,
-              id: hit.document.artifact_id,
-              revision: hit.document.revision,
-              chunk: hit.chunk_id,
-            })
-          }
-        >
+        <Button size="small" onClick={() => onOpen(hitLocation(hit))}>
           定位分块
         </Button>
       }
