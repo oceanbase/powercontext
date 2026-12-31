@@ -186,7 +186,7 @@ still occupies an HTTP slot until it finishes; reserve other slots for concurren
 | `POWERCONTEXT_SERVER_DATABASE_BUSY_TIMEOUT_MS` | `5000` | Milliseconds a business connection waits for SQLite's single write lock before raising; it does not govern usage accounting, which has its own bounded budget |
 | `POWERCONTEXT_SERVER_RUNTIME_SCOPE_CACHE_SIZE` | `128` | Inactive scope compositions retained by the Runtime; in-flight scopes are never evicted |
 | `POWERCONTEXT_SERVER_RUNTIME_SOURCE_WINDOW_LIMIT` | `100` | Maximum Source journal positions per activation; Memory reduces its window after generation timeouts |
-| `POWERCONTEXT_SERVER_RUNTIME_SOURCE_PRECOMPRESS_ENABLED` | `false` | Deterministically compact Source evidence views before Memory generation: strip re-injected PowerContext prepared blocks and fold oversized code blocks, long lines and blank runs. Model input only; persisted Sources and their evidence bindings keep the exact original body |
+| `POWERCONTEXT_SERVER_RUNTIME_SOURCE_PRECOMPRESS_ENABLED` | `false` | Deterministically compact Source evidence views before Memory generation: strip re-injected PowerContext prepared blocks, fold oversized code blocks and long machine lines, and collapse blank runs. Natural-language prose is never folded. Model input only; persisted Sources and their evidence bindings keep the exact original body. See [Source evidence pre-compression](#source-evidence-pre-compression) |
 | `POWERCONTEXT_SERVER_RUNTIME_MEMORY_BATCH_WINDOW_LIMIT` | unset | Background Atomic Memory window target, `1` to `100`; raises a smaller `SOURCE_WINDOW_LIMIT` while a backlog exists. A persisted recovery reduction still narrows the window, and an explicit manual flush limit is unchanged |
 | `POWERCONTEXT_SERVER_RUNTIME_TAG_MAX_PER_ARTIFACT` | `32` | Effective maximum labels on one Artifact tag set; `1` to `256`. Applies to tag replacement, Dream/catalog approval and merge selection |
 | `POWERCONTEXT_SERVER_RUNTIME_TAG_MAX_QUERY_LABELS` | `16` | Effective maximum labels in one tag query or filter; `1` to `64`. Applies to tag queries and Artifact or Memory tag filters |
@@ -629,6 +629,29 @@ Experience incubation has its own Supervisor binding and persisted Source cursor
 finite window controlled by `SOURCE_WINDOW_LIMIT`, at most 100 Sources, and exposes only Content Sources whose
 metadata contains `"kind": "task-outcome"` to the model. When the waiting Task Outcomes do not fit into one model
 request, the invocation handles the first ones that fit and leaves the rest to the next one. Memory and Experience use independent scheduling intervals, Worker quotas and cursors. Unsetting an interval stops new admission and preserves accepted work.
+
+### Source evidence pre-compression
+
+`POWERCONTEXT_SERVER_RUNTIME_SOURCE_PRECOMPRESS_ENABLED` compacts the Source evidence view that a Memory generation
+request carries. The compaction is deterministic and costs no model call. It applies to the model input only: the
+persisted Source, its evidence binding, and its material digest always keep the exact original body.
+
+The compaction keeps these rules:
+
+- A re-injected prepared block is removed only when PowerContext wrote it. Both markers must stand alone on their own
+  line, and the body must carry that family's payload shape. Host text that names the markers, or that holds a user's
+  own sentence between them, is evidence and stays byte-exact.
+- Natural-language prose is never folded, at any length. A line that reads as prose is kept whole, so a decision in the
+  middle of a paragraph still reaches the model.
+- A fenced code block longer than **2048 characters** is folded to its first 200 and last 100 characters, with an
+  explicit `[code_folded, N chars]` marker.
+- A line longer than **4096 characters** is folded to its first 240 and last 80 characters, with an explicit
+  `[line_folded, N chars]` marker. A line that reads as prose is exempt.
+- A run of three or more blank lines collapses to one blank line.
+
+Folded text leaves the model view, so it cannot become a memory. A pasted configuration, a decision, and any other
+host content above these limits are therefore not guaranteed to reach the model. The persisted Source keeps the full
+text, so nothing is lost from the record; the content is only missing from that one model request.
 
 ### Deployment layouts
 

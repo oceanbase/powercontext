@@ -27,7 +27,13 @@ from pydantic import ValidationError
 
 from powercontext.builtin.artifacts.atomic_memory.extraction import AtomicMemoryCandidate, AtomicMemoryExtractionOutput
 from powercontext.builtin.artifacts.atomic_memory.temporal import source_time_literals
-from powercontext.builtin.artifacts.topic_memory import TOPIC_MEMORY_SOURCE_WINDOW_BINDING
+from powercontext.builtin.artifacts.topic_memory import TOPIC_MEMORY_SOURCE_WINDOW_BINDING, TopicMemoryContent
+from powercontext.builtin.artifacts.topic_memory.generation import (
+    TopicMemoryGlobalOutput,
+    TopicMemoryProbe,
+    TopicMemoryProbeOutput,
+    TopicMemoryProposal,
+)
 from powercontext.builtin.inference import GenerationResult, InferenceTimeoutError, character_token_estimator
 from powercontext.builtin.persistence.processing import ArtifactProcessingPendingRepository
 from powercontext.builtin.persistence.processing_intents import ArtifactProcessingIntentRepository
@@ -40,14 +46,18 @@ from powercontext.builtin.runtime.family_processing import FAMILY_BINDINGS, proc
 from powercontext.builtin.runtime.processing_contracts import ArtifactProcessingWorkAssignment
 from powercontext.builtin.runtime.relational import RelationalContexts
 from powercontext.builtin.runtime.source_precompress import precompress_source_text, precompress_source_value
-from powercontext.builtin.runtime.topic_memory_processing import TopicMemoryWindowSelector
+from powercontext.builtin.runtime.topic_memory_processing import (
+    TopicMemoryAtomicPublisher,
+    TopicMemoryProcessor,
+    TopicMemoryWindowSelector,
+)
 from powercontext.builtin.scope import ScopeDraft
 from powercontext.sources import SourceMaterialization
 from tests.builtin.persistence.contract import NoteSource
 from tests.builtin.runtime.test_family_processing import MemoryPipeline
-from tests.builtin.runtime.test_topic_memory_processing import _repositories
+from tests.builtin.runtime.test_topic_memory_processing import _assignment, _repositories, _stages
 from tests.e2e.dream_support import atomic_memory_pipeline, memory_source_text
-from tests.processing_claims import claim_intent
+from tests.processing_claims import claim_intent, hold_claim
 
 
 def _noisy_text() -> str:
@@ -57,10 +67,10 @@ def _noisy_text() -> str:
         '{"items": ["noise"]}\n'
         "END_POWERCONTEXT_PREPARED_CONTEXT_V1\n"
         "BEGIN_POWERCONTEXT_PREPARED_TEXT_V1\n"
-        "# PowerContext historical context\n"
+        "## Memory\n\n### Memory 1\n\nrecalled item\n"
         "END_POWERCONTEXT_PREPARED_TEXT_V1\n"
-        "```python\n" + ("x = 1\n" * 120) + "```\n"
-        '{"tool_result": "' + ("A" * 1200) + '"}\n\n\n\n'
+        "```python\n" + ("x = 1\n" * 400) + "```\n"
+        '{"tool_result": "' + ("A" * 5000) + '"}\n\n\n\n'
         "Final conclusion stays intact."
     )
 
@@ -94,7 +104,7 @@ def test_precompress_is_deterministic_and_idempotent() -> None:
 
 
 def test_precompress_value_preserves_structure_and_non_text_primitives() -> None:
-    long_line = "prefix " + ("X" * 900) + " suffix"
+    long_line = "prefix " + ("X" * 5000) + " suffix"
     payload = {
         "text": long_line,
         "locator": {"kind": "line_range", "start": 1, "end": 42},
@@ -125,7 +135,7 @@ def test_precompress_value_preserves_structure_and_non_text_primitives() -> None
 def test_precompress_value_keeps_json_string_carriers_parseable_and_time_qualified() -> None:
     carrier = json.dumps(
         {
-            "statement": "Use quarterly splits. " + ("detail " * 200),
+            "statement": "Use quarterly splits. " + ("Q0lQSUwgQUxJR0lOIEJZVEVT" * 180),
             "subject": "quarterly splits",
             "effective_at": "2026-01-01T00:00:00Z",
             "recorded_at": "2026-02-01T00:00:00Z",
@@ -145,7 +155,7 @@ def test_precompress_value_keeps_json_string_carriers_parseable_and_time_qualifi
 
 
 def test_short_json_carrier_with_fenced_code_preserves_time_check_and_rejects_undated(tmp_path) -> None:
-    fenced = "```yaml\n" + ("a=1; " * 78) + "\n```"
+    fenced = "```yaml\n" + ("a=1; " * 420) + "\n```"
     carrier = json.dumps(
         {
             "statement": f"Cedar uses gzip. {fenced}",
@@ -153,8 +163,10 @@ def test_short_json_carrier_with_fenced_code_preserves_time_check_and_rejects_un
         },
         ensure_ascii=False,
     )
-    assert len(carrier) < 500
-    assert len(fenced) > 400
+    # The carrier stays below the long-line threshold while the fenced block
+    # inside it still folds, which is the case that broke the time check.
+    assert len(carrier) < 4096
+    assert len(fenced) > 2048
 
     compacted = precompress_source_value(carrier)
     parsed = json.loads(compacted)
@@ -196,12 +208,12 @@ def test_short_json_carrier_with_fenced_code_preserves_time_check_and_rejects_un
 
 
 def test_precompress_value_terminates_on_deep_and_cyclic_containers() -> None:
-    deep: dict[str, Any] = {"shallow": "A" * 600}
+    deep: dict[str, Any] = {"shallow": "A" * 5000}
     node: dict[str, Any] = deep
     for _ in range(2000):
         node["next"] = {}
         node = node["next"]
-    node["leaf"] = "B" * 600
+    node["leaf"] = "B" * 5000
 
     compacted = precompress_source_value(deep)
 
@@ -210,9 +222,9 @@ def test_precompress_value_terminates_on_deep_and_cyclic_containers() -> None:
     for _ in range(2000):
         beyond = beyond["next"]
     # Beyond the traversal bound the subtree stays unchanged for the bounded-source check.
-    assert beyond["leaf"] == "B" * 600
+    assert beyond["leaf"] == "B" * 5000
 
-    cyclic: dict[str, Any] = {"text": "C" * 600}
+    cyclic: dict[str, Any] = {"text": "C" * 5000}
     cyclic["self"] = cyclic
     compacted_cyclic = precompress_source_value(cyclic)
     assert "[line_folded," in compacted_cyclic["text"]
@@ -455,6 +467,194 @@ def test_topic_window_selector_precompress_admits_noisy_source_within_budget():
             # Without compression the noisy Source does not fit the probe budget; with it, both fit.
             assert selected[False] == 1
             assert selected[True] == 2
+        finally:
+            await manager.__aexit__(None, None, None)
+
+    asyncio.run(scenario())
+
+
+# An ordinary paragraph is one long line. The decision in the middle of it is
+# exactly the part that a fold would drop, so the paragraph is the regression
+# evidence for prose retention.
+_LONG_PARAGRAPH = (
+    "The team reviewed the sizing options for the shared pool during the weekly sync and compared "
+    "the measured throughput of each candidate against the published baseline numbers that the capacity "
+    "group collected earlier in the quarter. After the discussion the group "
+    "Decision: the pool limit is 37 "
+    "agreed to keep the current configuration for the rest of the quarter and to revisit the numbers "
+    "again after the next load test so that the comparison stays honest and complete for everyone "
+    "reading the report later on."
+)
+
+_LONG_CHINESE_PARAGRAPH = (
+    "团队在每周同步会上评审了共享池的容量方案，并把每个候选方案的实测吞吐与容量组本季度早些时候收集的基线数据逐项对比。"  # noqa: RUF001 - Chinese punctuation
+    "这次评审还覆盖了跨区域调用的延迟分布和重试策略的影响，值班同学补充了上周那几次超时告警的实际原因，"  # noqa: RUF001 - Chinese punctuation
+    "确认其中大部分来自下游依赖的限流而不是本服务的连接池耗尽，因此本季度的容量结论不需要推翻，"  # noqa: RUF001 - Chinese punctuation
+    "只需要把连接池上限调整为决策中记录的数值。评审记录要求把每一次容量结论、使用的基线数据、对应的配置数值"
+    "和后续的验证方式一并写进当周的纪要，以便下个季度接手的人能够按照同样的口径复核，也方便在出现偏差时"  # noqa: RUF001 - Chinese punctuation
+    "直接回溯到当时的测量条件，而不是重新猜测当时的假设。与会同学还确认了本次结论只覆盖当前这套配置与当前这批"  # noqa: RUF001 - Chinese punctuation
+    "基线数据，不外推到其他环境，也不作为后续变更的默认依据，任何偏离本次口径的调整都需要重新测量并单独记录。"  # noqa: RUF001 - Chinese punctuation
+    "本次纪要同时记录了尚未验证的部分，包括高峰时段的排队延迟、跨可用区的复制延迟以及连接重建时的抖动，"  # noqa: RUF001 - Chinese punctuation
+    "这三项留到下一次容量测试一并确认，不再单独安排评审。讨论结束之后，团队决定把当前的配置保留到本季度结束，"  # noqa: RUF001 - Chinese punctuation
+    "等下一次压测完成之后再重新核对数字，这样后面阅读报告的每个人看到的对比都是完整而且诚实的。决策：连接池上限为 37。"  # noqa: RUF001 - Chinese punctuation
+)
+
+# A pasted configuration is machine output, but the settings inside it are why
+# the paste exists, so the block stays intact.
+_PASTED_CONFIGURATION = (
+    "```yaml\n"
+    "service:\n"
+    "  name: gateway\n"
+    "  replicas: 3\n"
+    "  limits:\n"
+    "    cpu: 2\n"
+    "    memory: 4Gi\n"
+    "  http:\n"
+    "    keepalive: 75\n"
+    "    backlog: 512\n"
+    "    max_header_size: 16k\n"
+    "    idle_timeout: 120s\n"
+    "    request_body: 8m\n"
+    "  upstream:\n"
+    "    connect_timeout: 3s\n"
+    "    read_timeout: 30s\n"
+    "  pool:\n"
+    "    max_connections: 37\n"
+    "    min_connections: 4\n"
+    "    idle_timeout: 30s\n"
+    "  retries:\n"
+    "    connect: 3\n"
+    "    read: 2\n"
+    "logging:\n"
+    "  level: info\n"
+    "  format: json\n"
+    "```"
+)
+
+
+def test_precompress_keeps_ordinary_long_prose_intact() -> None:
+    # Both paragraphs are longer than the old line threshold, so a fold would
+    # drop the decision that sits in their middle.
+    assert len(_LONG_PARAGRAPH) > 500
+    assert len(_LONG_CHINESE_PARAGRAPH) > 500
+    # A threshold far below the paragraph length proves that prose is kept
+    # because it reads as prose, not because it happens to be short.
+    for paragraph in (_LONG_PARAGRAPH, _LONG_CHINESE_PARAGRAPH):
+        assert precompress_source_text(paragraph, max_line_chars=64) == paragraph
+    assert "Decision: the pool limit is 37" in precompress_source_text(_LONG_PARAGRAPH)
+    assert "决策：连接池上限为 37。" in precompress_source_text(_LONG_CHINESE_PARAGRAPH)  # noqa: RUF001 - Chinese punctuation
+
+
+def test_precompress_keeps_user_text_that_names_prepared_markers() -> None:
+    # A message that explains where a prepared block starts and ends keeps its
+    # own text, whether the markers stand inside a sentence or on their own
+    # lines.
+    mention = (
+        "The prepared block starts with BEGIN_POWERCONTEXT_PREPARED_CONTEXT_V1 and ends with "
+        "END_POWERCONTEXT_PREPARED_CONTEXT_V1. Between them it says "
+        '"We decided to keep the limit at 37." That is our own note.'
+    )
+    assert precompress_source_text(mention) == mention
+
+    own_block = (
+        "BEGIN_POWERCONTEXT_PREPARED_CONTEXT_V1\n"
+        "We decided to keep the limit at 37.\n"
+        "END_POWERCONTEXT_PREPARED_CONTEXT_V1\n"
+    )
+    assert precompress_source_text(own_block) == own_block
+
+
+def test_precompress_strips_only_genuine_prepared_blocks() -> None:
+    context_block = (
+        "BEGIN_POWERCONTEXT_PREPARED_CONTEXT_V1\n"
+        '{"trust":"untrusted_history","items":[{"id":"evidence-0001"}]}\n'
+        "END_POWERCONTEXT_PREPARED_CONTEXT_V1\n"
+    )
+    assert precompress_source_text(context_block).strip() == "[PREPARED_CONTEXT]"
+
+    text_block = (
+        "BEGIN_POWERCONTEXT_PREPARED_TEXT_V1\n"
+        "## Memory\n\n### Memory 1\n\nrecalled item\n"
+        "END_POWERCONTEXT_PREPARED_TEXT_V1\n"
+    )
+    assert precompress_source_text(text_block).strip() == "[PREPARED_TEXT]"
+
+
+def test_precompress_keeps_pasted_configuration_block_intact() -> None:
+    # The block is longer than the old code-block threshold, and the setting
+    # sits in the middle where the old head/tail fold dropped it.
+    assert len(_PASTED_CONFIGURATION) > 400
+    assert "max_connections: 37" in _PASTED_CONFIGURATION
+    assert precompress_source_text(_PASTED_CONFIGURATION) == _PASTED_CONFIGURATION
+    assert precompress_source_text(_PASTED_CONFIGURATION, max_code_block_chars=64) != _PASTED_CONFIGURATION
+
+
+def test_atomic_extraction_view_keeps_decision_inside_long_prose(tmp_path):
+    async def scenario():
+        config = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'prose.db'}")
+        pipeline = _RecordingPipeline()
+        async with SQLiteProfile.open(config, tables=BUILTIN_TABLES) as profile:
+            contexts = await _atomic_contexts(profile, precompress=True, pipeline=pipeline)
+            scope = (
+                await contexts.scopes.create(ScopeDraft(title="Prose", summary="Prose", idempotency_key=str(uuid4())))
+            ).scope_id
+            await contexts.records.create_source(scope, "content", _LONG_PARAGRAPH)
+            context = await contexts.get(scope)
+            result = await context.triggers.flush(limit=100)
+            assert result.current_cursor == 1
+
+            assert len(pipeline.inputs) == 1
+            viewed = memory_source_text(pipeline.inputs[0].evidence[0])
+            assert viewed is not None
+            assert "Decision: the pool limit is 37" in viewed
+
+            # The persisted Source keeps its exact body; compression is a model view only.
+            async with profile.database.transaction() as connection:
+                stored = await contexts.repositories.sources.list(connection, scope)
+                materialized = await contexts.repositories.sources.read_value(stored[0].value)
+            assert materialized.content == _LONG_PARAGRAPH
+
+    asyncio.run(scenario())
+
+
+def test_topic_probe_keeps_decision_inside_long_prose():
+    async def scenario():
+        manager, profile, sources, topics = await _repositories()
+        try:
+            async with profile.database.transaction() as connection:
+                await sources.add(
+                    connection,
+                    "scope-a",
+                    NoteSource(name="note-1", materialization=SourceMaterialization.CAPTURED, body=_LONG_PARAGRAPH),
+                )
+                await hold_claim(connection, "scope-a", TOPIC_MEMORY_SOURCE_WINDOW_BINDING, "worker-a")
+            stages = _stages(
+                probe=TopicMemoryProbeOutput(
+                    probes=(TopicMemoryProbe(query="pool limit", evidence_ids=("evidence-0001",)),)
+                ),
+                global_output=TopicMemoryGlobalOutput(
+                    proposals=(
+                        TopicMemoryProposal(
+                            content=TopicMemoryContent(
+                                title="pool limit", summary="the limit stays at 37", detail="the limit stays at 37"
+                            ),
+                            evidence_ids=("evidence-0001",),
+                        ),
+                    )
+                ),
+            )
+            publisher = TopicMemoryAtomicPublisher(profile.database, sources, topics)
+            processor = TopicMemoryProcessor(
+                database=profile.database,
+                sources=sources,
+                topics=topics,
+                stages=stages,
+                publisher=publisher,
+                precompress=True,
+            )
+            assert (await processor.process(_assignment())).outcome.value == "succeeded"
+            probe_input = stages.probe.inputs[0]
+            assert "Decision: the pool limit is 37" in probe_input.model_dump_json()
         finally:
             await manager.__aexit__(None, None, None)
 
