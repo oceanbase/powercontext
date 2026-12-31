@@ -73,6 +73,7 @@ import { ActionNotification } from "@/components/ui/action-notification";
 import { PageFeedback } from "@/components/ui/feedback";
 import { ErrorFeedback } from "./ErrorFeedback";
 import {
+  connectionError,
   connectionErrorCode,
   connectionMessages,
   operationRestriction,
@@ -187,6 +188,11 @@ const copy = {
     loadingMore: "正在加载更多记忆…",
     loaded: (count: number) => `已加载 ${count} 条记忆`,
     retry: "重试",
+    retrySearch: "使用相同的关键词重新搜索当前空间。",
+    retryRevision: (revision: number) =>
+      `重试只会读取这条记忆的第 ${revision} 版。`,
+    revisionUnavailable: (revision: number) => `第 ${revision} 版不可用。`,
+    chooseAnother: "请关闭详情，选择其他记忆或重新搜索。",
     restartInventory: "从第一页重新读取",
     inventoryUnavailable: "此连接未提供记忆列表",
     savedHere: (count: number) => `本次录入 ${count} 条记忆`,
@@ -298,6 +304,12 @@ const copy = {
     loaded: (count: number) =>
       count === 1 ? "1 memory loaded" : `${count} memories loaded`,
     retry: "Retry",
+    retrySearch: "Search this space again with the same keywords.",
+    retryRevision: (revision: number) =>
+      `Retry opens only revision ${revision} of this memory.`,
+    revisionUnavailable: (revision: number) =>
+      `Revision ${revision} is unavailable.`,
+    chooseAnother: "Close details to choose another memory or search again.",
     restartInventory: "Start from the first page",
     inventoryUnavailable: "Memory browsing is unavailable for this connection",
     savedHere: (count: number) =>
@@ -404,6 +416,83 @@ const copy = {
     backToTop: "Back to top",
   },
 } as const;
+
+function MemoryReadFeedback({
+  error,
+  language,
+  revision,
+  onRetry,
+}: {
+  error?: unknown;
+  language: Language;
+  revision?: number;
+  onRetry?: () => void;
+}) {
+  const t = copy[language];
+  const retryButton = useRef<HTMLButtonElement>(null);
+  const restoreFocus = useRef(false);
+  useLayoutEffect(() => {
+    // Restore keyboard focus after another failure unless the user moved on.
+    if (error == null || !restoreFocus.current) return;
+    restoreFocus.current = false;
+    if (document.activeElement === document.body) retryButton.current?.focus();
+  }, [error]);
+
+  if (error == null) {
+    return (
+      <PageFeedback
+        compact={revision !== undefined}
+        kind="loading"
+        title={revision === undefined ? t.searching : t.reading}
+      />
+    );
+  }
+  const code = connectionErrorCode(error);
+  if (revision !== undefined && code === "not_found") {
+    return (
+      <PageFeedback
+        compact
+        kind="error"
+        title={t.revisionUnavailable(revision)}
+      >
+        <p>{t.chooseAnother}</p>
+      </PageFeedback>
+    );
+  }
+  if (
+    !onRetry ||
+    !code ||
+    !["timeout", "network", "server", "busy"].includes(code)
+  ) {
+    return <ErrorFeedback error={error} language={language} />;
+  }
+  return (
+    <PageFeedback
+      compact
+      kind="error"
+      title={connectionError(error, language)}
+      action={
+        <Button
+          ref={retryButton}
+          type="button"
+          size="sm"
+          variant="outline"
+          onClick={(event) => {
+            restoreFocus.current =
+              document.activeElement === event.currentTarget;
+            onRetry();
+          }}
+        >
+          {t.retry}
+        </Button>
+      }
+    >
+      <p>
+        {revision === undefined ? t.retrySearch : t.retryRevision(revision)}
+      </p>
+    </PageFeedback>
+  );
+}
 
 function formatDate(value: string, language: Language) {
   return new Intl.DateTimeFormat(language === "zh" ? "zh-CN" : "en-US", {
@@ -1072,6 +1161,7 @@ export function MemoryWorkspaceContent({
   // Search errors belong to their query. This is the feedback for a detail read.
   const [readAccessError, setReadAccessError] = useState<unknown>(null);
   const [searchRetry, setSearchRetry] = useState(0);
+  const [detailRetry, setDetailRetry] = useState(0);
   // Responses started before access was denied cannot restore private results.
   const readAccessVersion = useRef(0);
   const searchVersion = useRef(0);
@@ -1336,6 +1426,16 @@ export function MemoryWorkspaceContent({
   const inventoryExpired =
     connectionErrorCode(inventory?.error) === "cursor_expired";
 
+  function retrySearch() {
+    setSearch(undefined);
+    setSearchRetry((attempt) => attempt + 1);
+  }
+
+  function retryDetail() {
+    setDetail(undefined);
+    setDetailRetry((attempt) => attempt + 1);
+  }
+
   function restartInventory() {
     setSavedSelection(undefined);
     setInventoryReload((current) => current + 1);
@@ -1402,6 +1502,7 @@ export function MemoryWorkspaceContent({
     }));
   }
 
+  const currentSearch = search?.term === searchTerm ? search : undefined;
   const visible = useMemo(() => {
     if (native) {
       if (contextBlocked || readAccessDenied) return [];
@@ -1411,7 +1512,7 @@ export function MemoryWorkspaceContent({
           nativeMemoryItem(record.artifact, record.text, record.state),
         );
       }
-      return search?.term === searchTerm ? search.items : [];
+      return currentSearch?.items ?? [];
     }
     const normalized = query.trim().toLocaleLowerCase();
     return memories
@@ -1429,13 +1530,13 @@ export function MemoryWorkspaceContent({
   }, [
     canList,
     contextBlocked,
+    currentSearch,
     inventory?.items,
     memories,
     native,
     query,
     readAccessDenied,
     savedItems,
-    search,
     searchTerm,
     selectedId,
     sort,
@@ -1559,6 +1660,7 @@ export function MemoryWorkspaceContent({
     };
   }, [
     canRead,
+    detailRetry,
     generation,
     refreshAfterReadFailure,
     selectedArtifact,
@@ -2136,7 +2238,7 @@ export function MemoryWorkspaceContent({
   if (!native) {
     countLabel = t.result(visible.length);
   } else if (readAccessError == null && !contextBlocked) {
-    if (searchTerm && search?.term === searchTerm && !search.error) {
+    if (searchTerm && currentSearch && !currentSearch.error) {
       countLabel = t.results(visible.length);
     } else if (!searchTerm && canList && inventory) {
       if (inventory.next_cursor) countLabel = t.loaded(visible.length);
@@ -2302,14 +2404,13 @@ export function MemoryWorkspaceContent({
             </div>
           ) : native &&
             searchTerm &&
-            search?.term === searchTerm &&
-            search.error ? (
-            <ErrorFeedback error={search.error} language={language} />
-          ) : native &&
-            searchTerm &&
-            canSearch &&
-            search?.term !== searchTerm ? (
-            <PageFeedback kind="loading" title={t.searching} />
+            (currentSearch ? currentSearch.error : canSearch) ? (
+            <MemoryReadFeedback
+              key={searchTerm}
+              language={language}
+              error={currentSearch?.error}
+              onRetry={canSearch ? retrySearch : undefined}
+            />
           ) : visible.length ? (
             <ul>
               {visible.map((item) => (
@@ -2545,13 +2646,14 @@ export function MemoryWorkspaceContent({
                 ) : (
                   <section className="memory-detail-section">
                     <h4>{t.memoryContent}</h4>
-                    {currentDetail && "error" in currentDetail ? (
-                      <ErrorFeedback
-                        error={currentDetail.error}
+                    {native ? (
+                      <MemoryReadFeedback
+                        key={selected.id}
                         language={language}
+                        revision={selectedRevision}
+                        error={currentDetail?.error}
+                        onRetry={retryDetail}
                       />
-                    ) : native ? (
-                      <PageFeedback compact kind="loading" title={t.reading} />
                     ) : (
                       <>
                         <p className="memory-detail-text">{selected.text}</p>
