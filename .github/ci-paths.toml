@@ -62,7 +62,7 @@ tests = [
   ".github/workflows/publish-docker.yml",
   ".github/workflows/gateway-distribution.yml", "scripts/gateway_distribution.py",
   "scripts/database_migration_probe.py", "scripts/integration_manifest.py",
-  "scripts/inference_budget_matrix.py", "scripts/mcp_catalog.py",
+  "scripts/inference_budget_matrix.py", "scripts/mcp_catalog.py", "scripts/mcp_catalog_report.py",
   "scripts/parallel_upgrade_release_gate.py", "scripts/run_upgrade_release_gate.py",
   "scripts/prepare_bundle_dependencies.py", "scripts/release_version.py",
   "deploy/ci-package-cache/**", "deploy/observability/**",
