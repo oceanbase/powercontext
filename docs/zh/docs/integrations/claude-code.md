@@ -97,7 +97,7 @@ claude
 export POWERCONTEXT_CLAUDE_BOOTSTRAP_HANDOFF='{"artifact_id":"HANDOFF_ID","revision":3}'
 ```
 
-- **标签与去重回执**：建议仅通过 Atomic Memory Artifact tag API 为经过审阅的决策、约束、目标或指南打上 `bootstrap-context` 标签。插件在 `${CLAUDE_PLUGIN_DATA}` 下仅保存不含正文的回执：成功注入后，首轮普通查询自动跳过正文已完整交付的精确版本，被截断的条目或新版本仍可召回。
+- **标签与去重回执**：通过 Dashboard 或 Atomic Memory 标签 API，仅为经过审阅的决策、约束、目标、已验证的状态或仓库指南添加 `bootstrap-context` 标签。插件在 `${CLAUDE_PLUGIN_DATA}` 下仅保存不含正文的回执：成功注入后，首轮普通查询自动跳过正文已完整交付的精确版本，被截断的条目或新版本仍可召回。
 - **降级处理**：准备、校验或回执读取失败时自动降级放行（不注入内容），并在发生配置错误等异常时清理过期回执。
 
 ### Scope 解析与 Worktree 绑定

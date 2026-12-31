@@ -19,7 +19,30 @@ editing requires current `scope.admin` permission, even if an Artifact owner bin
 Profile, Experience, Skill, Handoff, and individual Memory entries use their target's `artifact.read` / `artifact.write`
 permissions. Insufficient permission returns **403**, and revoking a share also revokes tag access.
 
-Manage tags through the Python Client below or the public API. The Dashboard reads saved content and does not provide tag editing or query pages.
+Manage tags through the Python Client or the public API. The Dashboard only adds or removes `bootstrap-context` in
+Atomic Memory details.
+
+## Select memories for session startup in the Dashboard
+
+1. Open **Memories** in the Scope that owns the memory. Choose the current revision of an active memory.
+2. Under **Session startup**, review the selection and other tags. Choose **Add to session startup** or
+   **Remove from session startup**.
+3. Review where the change applies, then confirm. **Cancel** closes the confirmation without sending a request.
+
+The tag follows later revisions of the same memory. Authorized sessions in the owning Scope and in Scopes that
+directly reference it can receive the memory. Changing the selection preserves all other tags and creates no content
+revision. A spelling such as `Bootstrap-Context` counts as the same tag.
+
+- With access control enabled, changes require `artifact.write` on the memory. Scope administration alone is
+  insufficient. Historical revisions and inactive memories are read-only.
+- Selection makes a memory a candidate. The host must opt in, for example with
+  `POWERCONTEXT_CLAUDE_BOOTSTRAP_CONTEXT` or `POWERCONTEXT_CODEX_BOOTSTRAP_CONTEXT`. The Dashboard never changes
+  these settings. A response can include up to six active memories within the byte budget (4,096 bytes by default,
+  8,192 maximum). When the runtime excludes a kind, such as credentials, you can still remove an existing startup tag.
+- The Dashboard checks the active revision and the tag ETag on save. If another window changed the memory or its tags
+  first, reload to review that change. The Dashboard reads the complete tag set again before confirming success.
+- If the tag read fails, the selection is unknown. If the permission check fails, you can still see the tags.
+  Retry before editing in either case.
 
 ## Use the Python Client
 

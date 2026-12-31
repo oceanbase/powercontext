@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+from collections.abc import Sequence
 from contextlib import nullcontext, suppress
 from typing import Any
 from urllib.parse import quote
@@ -74,11 +75,7 @@ class DashboardAPI:
 
     async def read(self, path: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
         result = await self.send("GET" if payload is None else "POST", path, payload)
-        if result.is_error:
-            code = "service_unavailable"
-            with suppress(ValueError, KeyError, TypeError):
-                code = result.json()["error"]["code"]
-            raise ReadError(result.status_code, code, result.headers.get("X-PowerContext-Request-ID"))
+        _raise_for_error(result)
         return result.json()
 
     async def send(
@@ -286,6 +283,30 @@ class DashboardAPI:
             "is_current": ref == state["artifact"],
         }
 
+    async def artifact_tags(self, scope: str, family: str, artifact_id: str) -> tuple[dict[str, Any], str]:
+        """Read an Artifact's tags with the ETag that a conditional replace must present."""
+
+        result = await self.send("GET", _tags_path(scope, family, artifact_id))
+        _raise_for_error(result)
+        etag = result.headers.get("ETag")
+        try:
+            value = result.json()
+        except ValueError as error:
+            raise ReadError(503, "service_unavailable") from error
+        if not etag:
+            raise ReadError(503, "service_unavailable")
+        return value, etag
+
+    async def replace_memory_tags(
+        self, scope: str, artifact_id: str, tags: Sequence[str], *, expected_etag: str
+    ) -> httpx.Response:
+        return await self.send(
+            "PUT",
+            _tags_path(scope, "atomic-memory", artifact_id),
+            {"tags": list(tags)},
+            headers={"If-Match": expected_etag},
+        )
+
     def artifact_record(self, value: dict[str, Any]) -> dict[str, Any]:
         return {
             **value["content"],
@@ -471,6 +492,18 @@ class DashboardAPI:
             ],
             "next_cursor": next_cursor,
         }
+
+
+def _raise_for_error(result: httpx.Response) -> None:
+    if result.is_error:
+        code = "service_unavailable"
+        with suppress(ValueError, KeyError, TypeError):
+            code = result.json()["error"]["code"]
+        raise ReadError(result.status_code, code, result.headers.get("X-PowerContext-Request-ID"))
+
+
+def _tags_path(scope: str, family: str, artifact_id: str) -> str:
+    return f"/v1/scopes/{segment(scope)}/artifacts/{segment(family)}/{segment(artifact_id)}/tags"
 
 
 def _builtin_runtime(request):

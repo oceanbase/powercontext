@@ -1,0 +1,68 @@
+<!--
+Copyright (c) 2026 OceanBase.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+-->
+
+{# Rendered for both the desktop and the mobile reader, so it carries no id attributes. #}
+{% if startup_context %}
+{% set startup = startup_context %}
+<section class="card mb-4" aria-label="{{ t.startup_context_heading }}" data-startup-context="{{ startup.status }}">
+  <div class="card-body">
+    <h2 class="h3">{{ t.startup_context_heading }}</h2>
+    {% if startup.result %}<p class="alert alert-success" role="status">{{ t['startup_context_' ~ startup.result] }}</p>{% endif %}
+    {% if startup.error %}<div class="alert alert-warning" role="alert"><p>{{ t['startup_context_error_' ~ startup.error] }}</p><a class="btn btn-sm" href="{{ startup.reload_url }}" data-startup-reload>{{ t.startup_context_reload }}</a></div>{% endif %}
+    {% if startup.status == 'read_error' %}
+    <div class="alert alert-warning" role="alert">
+      <p>{{ t.startup_context_read_error }}</p>
+      <a class="btn btn-sm" href="{{ startup.reload_url }}">{{ t.retry }}</a>
+      {% if startup.read_error.request_id %}<p class="small mt-3 mb-0">{{ t.request_id }}: <code>{{ startup.read_error.request_id }}</code></p>{% endif %}
+    </div>
+    {% elif startup.status == 'historical' %}
+    <p class="text-secondary mb-0">{{ t.startup_context_historical }}{% if startup.current_url %} <a href="{{ startup.current_url }}">{{ t.view_current_revision }}</a>{% endif %}</p>
+    {% elif startup.status == 'inactive' %}
+    <p class="text-secondary mb-0">{{ t.startup_context_inactive }}</p>
+    {% else %}
+    {% set selected = startup.status == 'selected' %}
+    <p><span class="badge {{ 'bg-green-lt' if selected else 'bg-secondary-lt' }}">{{ t['startup_context_' ~ startup.status] }}</span></p>
+    <p class="small">{{ t.startup_context_ordinary_tags }}: {% for tag in startup.ordinary_tags %}<code>{{ tag }}</code>{% if not loop.last %} {% endif %}{% else %}{{ t.startup_context_no_tags }}{% endfor %}</p>
+    <p class="small text-secondary">{{ t.startup_context_excluded if startup.excluded else t.startup_context_candidate }}</p>
+    {% if startup.editable %}
+    <details data-startup-confirm>
+      <summary class="btn">{{ t.startup_context_remove if selected else t.startup_context_add }}</summary>
+      <form class="mt-3" method="post" action="/dashboard/notes/startup-context{% if startup.return_query %}?{{ startup.return_query }}{% endif %}" hx-disabled-elt="find button[type=submit]">
+        <input type="hidden" name="scope" value="{{ scope }}">
+        <input type="hidden" name="artifact_id" value="{{ item.artifact_id }}">
+        <input type="hidden" name="revision" value="{{ item.revision }}">
+        <input type="hidden" name="action" value="{{ 'remove' if selected else 'add' }}">
+        <input type="hidden" name="expected_etag" value="{{ startup.etag }}">
+        <p>{{ t.startup_context_scope_explain.format(scope=scope_descriptor.title if scope_descriptor else scope) }}</p>
+        <p>{{ t.startup_context_remove_explain if selected else t.startup_context_add_explain }}</p>
+        <div class="btn-list">
+          <button class="btn btn-primary" type="submit">{{ t.startup_context_confirm_remove if selected else t.startup_context_confirm_add }}</button>
+          <button class="btn" type="button" data-startup-cancel>{{ t.startup_context_cancel }}</button>
+        </div>
+      </form>
+      <script>
+        me().run(confirmation => me('[data-startup-cancel]', confirmation).on('click', () => { confirmation.open = false; }));
+      </script>
+    </details>
+    {% elif startup.can_write is none %}
+    <p class="small text-warning mb-0" role="alert">{{ t.startup_context_access_error }} <a href="{{ startup.reload_url }}">{{ t.retry }}</a></p>
+    {% elif not startup.can_write %}
+    <p class="small text-secondary mb-0">{{ t.startup_context_read_only }}</p>
+    {% endif %}
+    {% endif %}
+  </div>
+</section>
+{% endif %}

@@ -7,7 +7,7 @@ description: 为 Scope 内的逻辑制品添加标签，通过精确标签过滤
 
 本指南面向需要按业务维度归类和筛选制品的开发者，说明如何通过 Python Client 与 HTTP API 为 Scope 内的 Artifact 读写标签、执行精确过滤，以及理解标签的权限与存储规则。
 
-标签绑定在制品的逻辑 ID 上，读写标签不会产生新正文 Revision，也不改动 lineage 或检索向量。标签通过 Python Client 或 HTTP API 管理（Dashboard 仅用于只读浏览）。
+标签绑定在制品的逻辑 ID 上，读写标签不会产生新正文 Revision，也不改动 lineage 或检索向量。标签通过 Python Client 或公共 API 管理。Dashboard 只支持在原子记忆详情中添加或移除 `bootstrap-context` 标签。
 
 ### 支持的 Family 与权限映射
 
@@ -22,6 +22,19 @@ description: 为 Scope 内的逻辑制品添加标签，通过精确标签过滤
 | `topic-memory` | `scope.read` | `scope.admin` |
 | `prompt` | Prompt 读权限 | 当前 `scope.admin`（撤销后不可凭保留所有权修改） |
 | 跨对象标签查询 | `scope.read` | — |
+
+## 在 Dashboard 中选择会话启动记忆
+
+1. 打开记忆所属 Scope 的**记忆**页面，选择一条在役记忆的当前版本。
+2. 在**会话启动上下文**下查看选择状态和其他标签，选择**加入会话启动上下文**或**移出会话启动上下文**。
+3. 查看更改的适用范围后确认。**取消**只会关闭确认面板，不发送请求。
+
+标签会跟随同一条记忆的后续版本。记忆所属 Scope 以及直接引用它的其他 Scope 中，获得授权的会话都可能收到这条记忆。更改选择会保留其他所有标签，不会创建新的正文版本。仅大小写不同的写法（如 `Bootstrap-Context`）视为同一个标签。
+
+- 启用访问控制后，更改选择需要这条记忆的 `artifact.write` 权限。仅有 Scope 管理权限不足以更改选择。历史版本和非在役记忆只读。
+- 选择只会让记忆成为候选。宿主必须自行开启启动上下文，例如设置 `POWERCONTEXT_CLAUDE_BOOTSTRAP_CONTEXT` 或 `POWERCONTEXT_CODEX_BOOTSTRAP_CONTEXT`。Dashboard 不会更改这些设置。每次响应最多包含 6 条在役记忆，并受字节预算限制（默认 4,096 字节，最多 8,192 字节）。如果运行时排除了某种记忆类型（如凭据），仍可移除已有的启动标签。
+- 保存时，Dashboard 会检查在役版本和标签的 ETag。如果其他窗口已先行更改记忆或标签，请重新加载并查看该更改。Dashboard 会重新读取完整的标签集，核对一致后才提示成功。
+- 如果标签读取失败，选择状态未知。如果权限检查失败，仍可查看标签。遇到这两种情况，请重试后再编辑。
 
 ## 使用 Python Client
 

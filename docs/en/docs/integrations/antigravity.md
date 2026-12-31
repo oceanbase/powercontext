@@ -74,7 +74,7 @@ export POWERCONTEXT_ANTIGRAVITY_BOOTSTRAP_CONTEXT=true
 agy
 ```
 
-When enabled, `SessionStart` injects at most six active Atomic Memory Artifacts tagged `bootstrap-context` under `powercontext.scope-bootstrap.v1` (4096 bytes by default, configurable from 512 through 8192 bytes via `POWERCONTEXT_ANTIGRAVITY_BOOTSTRAP_MAX_BYTES`), with an optional exact committed Handoff in `POWERCONTEXT_ANTIGRAVITY_BOOTSTRAP_HANDOFF`.
+When enabled, `SessionStart` injects at most six active Atomic Memory Artifacts tagged `bootstrap-context` under `powercontext.scope-bootstrap.v1` (4096 bytes by default, configurable from 512 through 8192 bytes via `POWERCONTEXT_ANTIGRAVITY_BOOTSTRAP_MAX_BYTES`), with an optional exact committed Handoff in `POWERCONTEXT_ANTIGRAVITY_BOOTSTRAP_HANDOFF`. Add the tag through the Atomic Memory Artifact tag API or the memory's Dashboard details.
 
 The `PreToolUse` Hook (`hooks/bind_tools.py`) intercepts PowerContext MCP calls (`call_mcp_tool` and `mcp_powercontext*`), verifies that the Hook and `mcp_config.json` Server URLs match, and rewrites `scope_id`, `selection`, `binding_keys`, or session `key` to the active session and workspace Scope while preserving `"decision": "ask"` host approval rules. In headless runs (`agy -p`), Antigravity denies MCP tools that no allow rule covers; pass an explicit allow rule when a non-interactive run should invoke PowerContext MCP tools:
 
