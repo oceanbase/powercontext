@@ -622,6 +622,31 @@ def test_browser_stale_tab_reloads_after_a_conflict(dashboard: TestClient, brows
     assert memory.tags() == {"testing", "<b>other tab</b>"}
 
 
+@pytest.mark.parametrize("stale_confirmation", [False, True])
+def test_browser_opens_the_current_revision_from_a_replaced_one(
+    dashboard: TestClient, browser_page, stale_confirmation: bool
+) -> None:
+    page, expect = browser_page
+    memory = Memory(dashboard)
+    current = "Run tests with `make test PYTEST_WORKERS=0`"
+    if stale_confirmation:
+        control = _open(page, memory)
+        memory.revise(current)
+        control.locator("summary").click()
+        control.get_by_role("button", name=EN["startup_confirm_add"]).click()
+        expect(control.locator("[data-startup-notice=memory_changed]")).to_be_visible()
+    else:
+        memory.revise(current)
+        control = _open(page, memory)
+    control.get_by_role("link", name=EN["startup_open_current"]).click()
+    expect(page.locator("#note-reading")).to_contain_text("PYTEST_WORKERS=0")
+    assert "revision=1" not in page.url
+    control.locator("summary").click()
+    control.get_by_role("button", name=EN["startup_confirm_add"]).click()
+    expect(control.locator("[data-startup-state=selected]")).to_be_visible()
+    assert memory.in_bootstrap()
+
+
 def test_browser_expired_session_returns_to_sign_in(dashboard: TestClient, browser_page) -> None:
     page, expect = browser_page
     memory = Memory(dashboard)

@@ -37,7 +37,7 @@ limitations under the License.
   {% endif %}
   {% if startup.notice in ['conflict', 'unconfirmed'] %}
   {% elif startup.status == 'historical' %}
-    <p class="text-secondary mb-0">{{ t.startup_historical }} <a href="{{ startup.current_url(language) }}">{{ t.startup_open_current }}</a></p>
+    <p class="text-secondary mb-0">{{ t.startup_historical }} <a href="{{ startup.current_url(language) }}" hx-boost="false">{{ t.startup_open_current }}</a></p>
   {% elif startup.status == 'inactive' %}
     <p class="text-secondary mb-0">{{ t.startup_inactive }}</p>
   {% elif startup.status == 'unreadable' %}
