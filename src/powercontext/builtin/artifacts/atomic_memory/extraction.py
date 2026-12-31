@@ -105,18 +105,14 @@ _CODING_SCOPE_SELECTION = (
 )
 
 _CODING_DEFAULT_SELECTION = """
-Evaluate each statement separately, even within one Source. Keep durable decisions and their reasons, preferences
-attributed to the user, project constraints and costly-to-rediscover facts. Rewrite first-person preferences as
-statements about their owner (for example, "The user prefers ...").
-Keep explicit runtime requirements and required environment variables with their conditions and exact literals.
-Preserve the original language, project names, units and reasons for decisions.
+Keep durable decisions and reasons, project constraints, required environment variables, costly-to-rediscover
+facts and attributed preferences ("The user prefers ..."). A working_note must identify unfinished work and
+any checkpoint needed to resume it. Keep literals, language and conditions intact.
 Exclude ordinary logs, facts easily read from code, and machine observations (locally installed versions,
-missing tools, checkout paths), one-off test results, dirty tree status and routine patch descriptions.
-A working_note must identify concrete unfinished work and any checkpoint needed to resume it.
-When a durable fact appears alongside a local observation or a troubleshooting procedure, keep the independent
-fact, cite only its supporting evidence and omit the temporary or procedural material.
-For example, if one Source reports a locally installed compiler and another specifies a release toolchain,
-keep only the release policy and cite only the evidence for that policy.
+missing tools, checkout paths), one-off test results, dirty trees and routine patches such as file moves or renames.
+Distinguish a stated setting from a requirement to use it.
+For example, when a developer reports a local compiler version and a release policy specifies the supported
+toolchain, retain only the release requirement. Cite only the evidence for that requirement.
 """.strip()
 
 

@@ -8,9 +8,9 @@
   "prompts": {
     "coding": {
       "builtin_version": "powercontext.atomic-memory.extract.coding.v5",
-      "compiled_digest": "282c779151129e29edad7baf4da3e2f3028adfa4916276686b2292bda8e07752",
+      "compiled_digest": "69b1ffd7207d5bdea49e7bad002e9c2b3035fc00f2f2bf1816ffc1d0831b25ef",
       "definition_version": "powercontext.prompt.atomic-memory.extract.v2",
-      "instructions_sha256": "f9c1ecc71bac7672dd20bd5df82ae0432003b4ece256b1262f2faf89a45ca7e7",
+      "instructions_sha256": "43773f250f5edf296c55a16b7cb145f4fb4697cdd971e7c0bb63a182e2096e8c",
       "key": "atomic_memory.extract"
     },
     "conversation": {
@@ -36,7 +36,7 @@
     "provider": "openai-chat",
     "timeout_seconds": 360.0
   },
-  "run_id": "atomic-extraction-20261231-selective-regression",
+  "run_id": "atomic-extraction-20261231-coding-constraints-regression",
   "schema_version": "powercontext.atomic-memory-extraction-run.v1",
-  "started_at": "2026-12-31T13:51:31.469309Z"
+  "started_at": "2026-12-31T17:07:33.955616Z"
 }
