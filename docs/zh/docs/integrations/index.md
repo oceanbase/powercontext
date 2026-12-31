@@ -72,6 +72,8 @@ powercontext setup
 
 ## 实验性 MCP 接入
 
+[Alma](alma.md) 通过通用 Agent Plugin 加载 MCP 和 Skill，通过原生钩子在固定、按线程或按项目绑定的 Scope 中自动召回，并可按需将用户消息和助手回复采集为 Source。
+
 [Cindy](cindy.md) 插件提供统一 Scope 的 Ghost 召回工具、可选自动召回与原始 Prompt 采集，并通过独立原生 MCP 连接访问完整 Server 工具目录。该集成无需安装 DSH，当前处于实验评估阶段。
 
 ## 自动 prompt 隐私策略
@@ -80,7 +82,7 @@ powercontext setup
 
 | 宿主 | 自动输入边界 | 关闭捕获 |
 | --- | --- | --- |
-| Antigravity | `PreInvocation` 的 `lastUserInput` 文本（含 `<USER_REQUEST>` 时解包） | `POWERCONTEXT_ANTIGRAVITY_CAPTURE_PROMPTS=false` 或 setup `--no-capture-prompts` |
+| Antigravity | `PreInvocation` 的 `lastUserInput` 文本（含 `<USER_REQUEST>` 时解包；匹配 `<ADDITIONAL_METADATA>` 中按序对应的 `@[Quote]` `[Text Block]` 条目并还原为有长度上限的 Markdown 引用块，排除其他元数据，失配或转录缺失/截断时沿用原文） | `POWERCONTEXT_ANTIGRAVITY_CAPTURE_PROMPTS=false` 或 setup `--no-capture-prompts` |
 | Claude Code | `UserPromptSubmit` 文本 | `POWERCONTEXT_CLAUDE_CAPTURE_PROMPTS=false` 或 setup `--no-capture-prompts` |
 | Codex | `UserPromptSubmit` 文本 | `POWERCONTEXT_CODEX_CAPTURE_PROMPTS=false` |
 | DSH | 每轮模型调用前消息中的用户文本 | `POWERCONTEXT_DSH_CAPTURE_PROMPTS=false` |

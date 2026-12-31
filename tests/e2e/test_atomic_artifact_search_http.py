@@ -241,6 +241,42 @@ def test_composed_atomic_search_returns_full_content_scores_and_trusted_local_id
     asyncio.run(scenario())
 
 
+def test_dedicated_memory_searches_reject_vector_modes_without_embedding(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        app = create_server_app(
+            settings=ServerSettings(
+                database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'text-only.db'}"),
+                runtime=RuntimeConfig(artifact_processing_families=()),
+                metrics=MetricsConfig(enabled=False),
+                mcp=McpConfig(enabled=False),
+            ),
+        )
+        async with (
+            app.router.lifespan_context(app),
+            httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app, raise_app_exceptions=False), base_url="http://testserver"
+            ) as transport,
+            PowerContextClient("http://testserver", http_client=transport, trust_transport_security=True) as client,
+        ):
+            scope_id = (await client.get_default_scope()).scope_id
+            await client.remember_memory(
+                RememberMemoryRequest(scope_id=scope_id, kind="fact", text="Release rollback uses a reviewed plan.")
+            )
+            body = {"scope_id": scope_id, "query": "rollback"}
+            for path in ("/v1/memory/search", "/v1/atomic-memory/search"):
+                for mode in ("vector", "hybrid"):
+                    response = await transport.post(path, json={**body, "mode": mode})
+                    assert response.status_code == 422, (path, mode, response.text)
+                    error = response.json()["error"]
+                    assert (error["code"], error["details"]) == ("artifact_search_not_supported", {"field": "mode"})
+            automatic = await transport.post("/v1/memory/search", json={**body, "mode": "auto"})
+            assert automatic.status_code == 200
+            assert automatic.json()["mode"] == "text"
+            assert len(automatic.json()["hits"]) == 1
+
+    asyncio.run(scenario())
+
+
 def test_unified_atomic_search_preserves_authenticated_subject_actor_groups_and_audit(
     tmp_path: Path, monkeypatch
 ) -> None:

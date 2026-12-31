@@ -7,7 +7,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
     "info": {
         "title": "PowerContext API",
         "description": "Remote PowerContext transport. Runtime behavior is reported by /v1/capabilities.",
-        "version": "1.6.4",
+        "version": "1.6.5",
     },
     "paths": {
         "/v1/recall/manifest": {
@@ -551,6 +551,19 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "tags": ["capabilities"],
                 "summary": "Get runtime capabilities",
                 "operationId": "get_capabilities",
+                "parameters": [
+                    {
+                        "name": "include_vector_backfill",
+                        "in": "query",
+                        "required": False,
+                        "schema": {"type": "boolean", "default": False},
+                        "description": "Include per-family vector "
+                        "backfill status. Omitted "
+                        "by default for older "
+                        "clients.",
+                    }
+                ],
+                "x-powercontext-access": {"action": "server.observe", "resource": {"type": "server"}},
                 "responses": {
                     "200": {
                         "description": "Behavior enabled by the assembled runtime.",
@@ -559,9 +572,9 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     },
                     "401": {"$ref": "#/components/responses/Unauthorized"},
                     "403": {"$ref": "#/components/responses/Forbidden"},
+                    "422": {"$ref": "#/components/responses/InvalidRequest"},
                     "503": {"$ref": "#/components/responses/Unavailable"},
                 },
-                "x-powercontext-access": {"action": "server.observe", "resource": {"type": "server"}},
             }
         },
         "/v1/source-limits": {
@@ -7544,6 +7557,32 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "tags": {"items": {"type": "string", "minLength": 1}, "type": "array", "maxItems": 64},
                     "tag_match": {"$ref": "#/components/schemas/TagMatch"},
                     "limit": {"type": "integer", "maximum": 100.0, "minimum": 1.0, "default": 20},
+                    "include_scores": {
+                        "type": "boolean",
+                        "description": "Return "
+                        "fusion, "
+                        "reranked, "
+                        "and "
+                        "per-hit "
+                        "channel "
+                        "scores. "
+                        "By "
+                        "default "
+                        "the "
+                        "response "
+                        "omits "
+                        "these "
+                        "fields. "
+                        "The "
+                        "hit "
+                        "order, "
+                        "score, "
+                        "and "
+                        "matched_by "
+                        "are "
+                        "unchanged.",
+                        "default": False,
+                    },
                     "min_similarity": {
                         "type": "number",
                         "maximum": 1.0,
@@ -9530,6 +9569,11 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "and indexes the "
                 "declared fields.",
             },
+            "GetCapabilitiesRequest": {
+                "properties": {"include_vector_backfill": {"type": "boolean", "default": False}},
+                "additionalProperties": False,
+                "type": "object",
+            },
             "Capabilities": {
                 "properties": {
                     "prompts": {
@@ -9618,6 +9662,58 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                         "description": "Whether exact evidence can be generated into an inspectable Handoff Draft.",
                     },
                     "search_modes": {"items": {"$ref": "#/components/schemas/MemorySearchMode"}, "type": "array"},
+                    "vector_backfill": {
+                        "additionalProperties": {"$ref": "#/components/schemas/FamilyVectorBackfill"},
+                        "type": "object",
+                        "description": "In-memory "
+                        "historical "
+                        "vector "
+                        "readiness "
+                        "keyed "
+                        "by "
+                        "Artifact "
+                        "family "
+                        "name. "
+                        "Clients "
+                        "must "
+                        "accept "
+                        "new "
+                        "family "
+                        "names. "
+                        "A "
+                        "missing "
+                        "or "
+                        "null "
+                        "map "
+                        "or "
+                        "an "
+                        "omitted "
+                        "family "
+                        "means "
+                        "its "
+                        "state "
+                        "is "
+                        "unreported. "
+                        "Only "
+                        "an "
+                        "explicit "
+                        "absent "
+                        "status "
+                        "means "
+                        "embeddings "
+                        "are "
+                        "not "
+                        "configured. "
+                        "This "
+                        "observation "
+                        "does "
+                        "not "
+                        "change "
+                        "Server "
+                        "health "
+                        "readiness.",
+                        "nullable": True,
+                    },
                     "context_versions": {
                         "items": {"$ref": "#/components/schemas/PreparedContextSchema"},
                         "type": "array",
@@ -9634,6 +9730,19 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "search_modes",
                     "context_versions",
                 ],
+            },
+            "FamilyVectorBackfill": {
+                "properties": {
+                    "status": {"type": "string", "enum": ["absent", "running", "verifying", "failed", "ready"]},
+                    "last_error_code": {
+                        "type": "string",
+                        "description": "Sanitized failure category when status is failed, otherwise null.",
+                        "nullable": True,
+                    },
+                },
+                "additionalProperties": False,
+                "type": "object",
+                "required": ["status", "last_error_code"],
             },
             "ExtractionStatus": {
                 "properties": {
@@ -17594,5 +17703,21 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
             "504": {"$ref": "#/components/responses/GatewayDeadlineExceeded"},
             "503": {"$ref": "#/components/responses/GatewayStopped"},
         },
+    },
+    "x-powercontext-gateway-epoch-private": {
+        "exposure": "combined_uds_only",
+        "channel_header": "X-PowerContext-Gateway-State",
+        "operations": [
+            "process",
+            "resolve",
+            "open",
+            "acquire",
+            "advance",
+            "transition",
+            "transition-result",
+            "close",
+            "cleanup",
+        ],
+        "errors": {"conflict": 409, "stale_generation": 412, "unavailable": 503},
     },
 }

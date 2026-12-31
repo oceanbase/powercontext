@@ -240,10 +240,10 @@ const OPERATIONS = {
 	get_capabilities: {
 		method: "GET",
 		path: "/v1/capabilities",
-		location: null,
+		location: "query",
 		scopeMode: "none",
 		pathParameters: [],
-		queryParams: [],
+		queryParams: ["include_vector_backfill"],
 		headerParams: [],
 		successStatuses: [200],
 		emptyStatuses: []
@@ -2550,35 +2550,9 @@ async function handlePcCommand(rawInput, runtime, scopeId, signal) {
 }
 
 //#endregion
-//#region src/config.ts
-const DEFAULTS = {
-	baseUrl: "http://127.0.0.1:8000",
-	allowInsecureHttp: false,
-	scopeId: void 0,
-	authorization: void 0,
-	promptRecall: true,
-	gatewayProvider: void 0,
-	capturePrompts: true,
-	requestTimeoutMs: 3e3,
-	generationTimeoutMs: 6e4,
-	httpBudgetMs: 6e3,
-	maxBytes: 8e3,
-	flushOnCapture: false,
-	flushMaxCalls: 4
-};
+//#region src/host-config.ts
 function envString(env, name) {
 	return env[name]?.trim() || void 0;
-}
-function contextAssembly(raw) {
-	if (raw === void 0) return void 0;
-	let value;
-	try {
-		value = JSON.parse(raw);
-	} catch {
-		throw new Error("PowerContext context assembly must be a JSON object");
-	}
-	if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("PowerContext context assembly must be a JSON object");
-	return value;
 }
 function envBoolean(env, name) {
 	const value = envString(env, name)?.toLowerCase();
@@ -2604,6 +2578,36 @@ function envInteger(env, name, fallback, minimum, maximum) {
 	if (!Number.isInteger(value) || value < minimum || value > maximum) throw new Error(`${name} must be an integer between ${minimum} and ${maximum}`);
 	return value;
 }
+/** Only an absent `raw` uses `fallback`, which is checked like a parsed value and returned without a copy. */
+function contextAssembly(raw, fallback) {
+	let value;
+	try {
+		value = raw === void 0 ? fallback : JSON.parse(raw);
+	} catch {
+		throw new Error("PowerContext context assembly must be a JSON object");
+	}
+	if (value === void 0) return void 0;
+	if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("PowerContext context assembly must be a JSON object");
+	return value;
+}
+
+//#endregion
+//#region src/config.ts
+const DEFAULTS = {
+	baseUrl: "http://127.0.0.1:8000",
+	allowInsecureHttp: false,
+	scopeId: void 0,
+	authorization: void 0,
+	promptRecall: true,
+	gatewayProvider: void 0,
+	capturePrompts: true,
+	requestTimeoutMs: 3e3,
+	generationTimeoutMs: 6e4,
+	httpBudgetMs: 6e3,
+	maxBytes: 8e3,
+	flushOnCapture: false,
+	flushMaxCalls: 4
+};
 function resolveConfig(env = process.env) {
 	const transport = resolveTransport("opencode", env, void 0, void 0, DEFAULTS.baseUrl);
 	const requestTimeoutMs = envInteger(env, "POWERCONTEXT_OPENCODE_REQUEST_TIMEOUT_MS", DEFAULTS.requestTimeoutMs, 50, 3e4);
@@ -2850,19 +2854,57 @@ async function resolveScopeId(client, input, signal) {
 const COMMAND_NAME = "powercontext.pc";
 const STATUS_REFRESH_MS = 3e4;
 const STATUS_TIMEOUT_MS = 3e3;
-function sessionDirectory(api, sessionID) {
-	if (sessionID) {
-		const directory = api.state.session.get(sessionID)?.directory?.trim();
-		if (directory) return directory;
-	}
-	return api.state.path.directory?.trim() || void 0;
+function v1Host(api) {
+	return {
+		signal: api.lifecycle.signal,
+		colors: () => api.theme.current,
+		directory(sessionID) {
+			if (sessionID) {
+				const directory = api.state.session.get(sessionID)?.directory?.trim();
+				if (directory) return directory;
+			}
+			return api.state.path.directory?.trim() || void 0;
+		},
+		sessionID() {
+			const route = api.route.current;
+			if (route.name === "session" && "params" in route && route.params && typeof route.params.sessionID === "string") return route.params.sessionID;
+		},
+		show(result) {
+			const DialogAlert = api.ui.DialogAlert;
+			api.ui.dialog.setSize("large");
+			api.ui.dialog.replace(() => DialogAlert({
+				title: resultTitle(result),
+				message: result.text,
+				onConfirm: () => api.ui.dialog.clear()
+			}));
+		}
+	};
 }
-function currentSessionID(api) {
-	const route = api.route.current;
-	if (route.name === "session" && "params" in route && route.params && typeof route.params.sessionID === "string") return route.params.sessionID;
+function v2Host(context, signal) {
+	return {
+		signal,
+		colors: () => context.theme,
+		directory(sessionID) {
+			if (sessionID) {
+				const directory = context.data.session.get(sessionID)?.location?.directory?.trim();
+				if (directory) return directory;
+			}
+			return context.location?.directory?.trim() || void 0;
+		},
+		sessionID() {
+			const route = context.ui.router.current();
+			return route.type === "session" && typeof route.sessionID === "string" ? route.sessionID : void 0;
+		},
+		show(result) {
+			context.ui.dialog.alert({
+				title: resultTitle(result),
+				message: result.text
+			}).catch(() => void 0);
+		}
+	};
 }
-function currentDirectory(api) {
-	return sessionDirectory(api, currentSessionID(api));
+function resultTitle(result) {
+	return result.kind === "success" ? "PowerContext" : "PowerContext error";
 }
 function compactTokens(value) {
 	const absolute = Math.abs(value);
@@ -2905,9 +2947,9 @@ function savingsPhrase(reduction, suffix) {
 	const amount = compactTokens(Math.abs(reduction));
 	return `${reduction >= 0 ? "saved" : "cost"} ${amount} ${suffix}`;
 }
-function savingsColor(reduction, api) {
-	if (reduction === void 0 || reduction === 0) return api.theme.current.textMuted;
-	return reduction > 0 ? api.theme.current.success : api.theme.current.error;
+function savingsColor(reduction, host) {
+	if (reduction === void 0 || reduction === 0) return host.colors().textMuted;
+	return reduction > 0 ? host.colors().success : host.colors().error;
 }
 function formatPowerContextStatus(today, month) {
 	return `PC online · ${savingsPhrase(reductionOf(today), "today")} · ${savingsPhrase(reductionOf(month), "in 30d")}`;
@@ -3000,7 +3042,7 @@ async function loadStatuslineStatus(runtime, sessionID, cwd, signal) {
 		};
 	}
 }
-function tokenSavingsView(api, runtime, sessionID) {
+function tokenSavingsView(host, connect, sessionID) {
 	const [state, setState] = createSignal({
 		connected: false,
 		label: "PC offline"
@@ -3011,7 +3053,7 @@ function tokenSavingsView(api, runtime, sessionID) {
 	setProp(root, "flexDirection", "row");
 	setProp(root, "gap", 1);
 	setProp(root, "alignItems", "center");
-	const loadStatus = () => loadStatuslineStatus(runtime, sessionID, sessionDirectory(api, sessionID), combineSignals([api.lifecycle.signal, controller.signal]));
+	const loadStatus = async () => loadStatuslineStatus(connect(), sessionID, host.directory(sessionID), combineSignals([host.signal, controller.signal]));
 	const refresh = () => {
 		withTimeout(loadStatus(), STATUS_TIMEOUT_MS * 2 + 1e3).then((value) => {
 			if (!disposed) setState(value);
@@ -3024,14 +3066,15 @@ function tokenSavingsView(api, runtime, sessionID) {
 	};
 	insert(root, () => {
 		const current = state();
-		const connectionColor = current.connected ? api.theme.current.success : api.theme.current.error;
-		if (!current.connected) return [textNode("●", connectionColor, () => void refresh()), textNode(current.label, api.theme.current.textMuted)];
+		const colors = host.colors();
+		const connectionColor = current.connected ? colors.success : colors.error;
+		if (!current.connected) return [textNode("●", connectionColor, () => void refresh()), textNode(current.label, colors.textMuted)];
 		return [
 			textNode("●", connectionColor, () => void refresh()),
-			textNode("PC online · ", api.theme.current.textMuted),
-			textNode(savingsPhrase(current.todayReduction, "today"), savingsColor(current.todayReduction, api)),
-			textNode(" · ", api.theme.current.textMuted),
-			textNode(savingsPhrase(current.monthReduction, "in 30d"), savingsColor(current.monthReduction, api))
+			textNode("PC online · ", colors.textMuted),
+			textNode(savingsPhrase(current.todayReduction, "today"), savingsColor(current.todayReduction, host)),
+			textNode(" · ", colors.textMuted),
+			textNode(savingsPhrase(current.monthReduction, "in 30d"), savingsColor(current.monthReduction, host))
 		];
 	});
 	refresh();
@@ -3043,61 +3086,56 @@ function tokenSavingsView(api, runtime, sessionID) {
 	});
 	return root;
 }
-function showResult(api, result) {
-	const DialogAlert = api.ui.DialogAlert;
-	api.ui.dialog.setSize("large");
-	api.ui.dialog.replace(() => DialogAlert({
-		title: result.kind === "success" ? "PowerContext" : "PowerContext error",
-		message: result.text,
-		onConfirm: () => api.ui.dialog.clear()
-	}));
-}
-async function runCommand(api, runtime, rawInput) {
-	api.ui.dialog.clear();
+async function runCommand(host, connect, rawInput) {
+	let runtime;
 	try {
-		const cwd = currentDirectory(api);
+		runtime = connect();
+	} catch (error) {
+		host.show({
+			kind: "error",
+			text: `PowerContext configuration rejected: ${String(error)}`
+		});
+		return;
+	}
+	try {
+		const sessionID = host.sessionID();
+		const cwd = host.directory(sessionID);
 		if (!cwd && !runtime.config.scopeId) {
-			showResult(api, {
+			host.show({
 				kind: "error",
 				text: "PowerContext could not resolve the current OpenCode project directory."
 			});
 			return;
 		}
-		showResult(api, await handlePcCommand(rawInput, runtime, await resolveScopeId(runtime.client, {
+		const scopeId = await resolveScopeId(runtime.client, {
 			cwd,
-			sessionID: currentSessionID(api),
+			sessionID,
 			configuredScopeId: runtime.config.scopeId
-		}, api.lifecycle.signal), api.lifecycle.signal));
+		}, host.signal);
+		host.show(await handlePcCommand(rawInput, runtime, scopeId, host.signal));
 	} catch {
-		showResult(api, {
+		host.show({
 			kind: "error",
 			text: "PowerContext is unavailable; continue normal work."
 		});
 	}
 }
-function showCommandPrompt(api, runtime) {
+function showCommandPrompt(api, host, connect) {
 	const DialogPrompt = api.ui.DialogPrompt;
 	api.ui.dialog.setSize("large");
 	api.ui.dialog.replace(() => DialogPrompt({
 		title: "PowerContext /pc",
 		placeholder: PC_COMMAND_USAGE,
-		onConfirm: (value) => void runCommand(api, runtime, value),
+		onConfirm: (value) => {
+			api.ui.dialog.clear();
+			runCommand(host, connect, value);
+		},
 		onCancel: () => api.ui.dialog.clear()
 	}));
 }
-const PowerContextTuiPlugin = async (api) => {
-	let config;
-	try {
-		config = resolveConfig();
-	} catch (error) {
-		api.ui.toast({
-			variant: "error",
-			title: "PowerContext",
-			message: `configuration rejected: ${String(error)}`
-		});
-		return;
-	}
-	const runtime = {
+function createRuntime() {
+	const config = resolveConfig();
+	return {
 		config,
 		client: new PowerContextClient({
 			baseUrl: config.baseUrl,
@@ -3106,6 +3144,21 @@ const PowerContextTuiPlugin = async (api) => {
 			requestTimeoutMs: config.requestTimeoutMs
 		})
 	};
+}
+const PowerContextTuiPlugin = async (api) => {
+	let runtime;
+	try {
+		runtime = createRuntime();
+	} catch (error) {
+		api.ui.toast({
+			variant: "error",
+			title: "PowerContext",
+			message: `configuration rejected: ${String(error)}`
+		});
+		return;
+	}
+	const host = v1Host(api);
+	const connect = () => runtime;
 	api.keymap.registerLayer({ commands: [{
 		name: COMMAND_NAME,
 		title: "PowerContext command",
@@ -3113,20 +3166,64 @@ const PowerContextTuiPlugin = async (api) => {
 		namespace: "palette",
 		slashName: "pc",
 		slashAliases: ["powercontext"],
-		run: () => showCommandPrompt(api, runtime)
+		run: () => showCommandPrompt(api, host, connect)
 	}] });
 	api.slots.register({
 		order: 50,
 		slots: { session_prompt_right(_context, props) {
-			return tokenSavingsView(api, runtime, props.session_id);
+			return tokenSavingsView(host, connect, props.session_id);
 		} }
 	});
 };
+async function PowerContextTuiSetup(context) {
+	try {
+		createRuntime();
+	} catch (error) {
+		context.ui.toast.show({
+			variant: "error",
+			title: "PowerContext",
+			message: `configuration rejected: ${String(error)}`
+		});
+		return;
+	}
+	const lifecycle = new AbortController();
+	const host = v2Host(context, lifecycle.signal);
+	context.keymap.layer(() => ({
+		mode: "global",
+		commands: [{
+			id: COMMAND_NAME,
+			title: "PowerContext command",
+			group: "PowerContext",
+			palette: true,
+			slash: {
+				name: "pc",
+				aliases: ["powercontext"]
+			},
+			run: () => {
+				context.ui.dialog.prompt({
+					title: "PowerContext /pc",
+					placeholder: PC_COMMAND_USAGE
+				}).then((value) => {
+					if (value !== void 0) runCommand(host, createRuntime, value);
+				}, () => void 0);
+			}
+		}]
+	}));
+	const release = context.ui.slot({
+		append: "prompt.footer.status",
+		render: (input) => input.sessionID ? tokenSavingsView(host, createRuntime, input.sessionID) : null
+	});
+	return () => {
+		release();
+		lifecycle.abort();
+	};
+}
 const plugin = {
 	id: `${PLUGIN_NAME}-tui`,
-	tui: PowerContextTuiPlugin
+	tui: PowerContextTuiPlugin,
+	setup: PowerContextTuiSetup
 };
 var tui_default = plugin;
 
 //#endregion
-export { PowerContextTuiPlugin, tui_default as default, failureLabel, formatPowerContextStatus, loadStatuslineStatus, withTimeout };
+export { PowerContextTuiPlugin, PowerContextTuiSetup, tui_default as default, failureLabel, formatPowerContextStatus, loadStatuslineStatus, withTimeout };

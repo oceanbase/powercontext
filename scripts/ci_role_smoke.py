@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Check installed roles, including the CLI's builtin dependency for offline archives, using Python -I."""
+"""Check installed roles with Python -I."""
 
 from __future__ import annotations
 
@@ -59,12 +59,16 @@ async def _check_builtin(root: Path) -> None:
             raise RuntimeError("Builtin Memory search did not return the stored record")  # noqa: TRY003
 
 
+# Help checks for every CLI installation. The retired archive command is intentionally absent.
+CLI_HELP_COMMANDS = ((), ("config",), ("setup",), ("doctor",), ("skill", "remote-sync"))
+
+
 def _check_cli(root: Path, extras: set[str]) -> None:
     executable = Path(sys.executable).with_name("powercontext.exe" if os.name == "nt" else "powercontext")
     environment: dict[str, str] = {**os.environ, "POWERCONTEXT_HOME": str(root / "home"), "NO_COLOR": "1"}
     environment.pop("PYTHONPATH", None)
     environment.pop("PYTHONHOME", None)
-    commands = [(), ("config",), ("setup",), ("doctor",), ("skill", "remote-sync"), ("archive",)]
+    commands = list(CLI_HELP_COMMANDS)
     if extras & {"builtin", "server"}:
         commands.append(("code",))
     if "server" in extras:

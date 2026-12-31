@@ -161,6 +161,7 @@ def test_engine_uses_the_local_socket(tmp_path, monkeypatch: pytest.MonkeyPatch,
         "init_command": "SET autocommit = 0",
         "unix_socket": "seekdb.sock",
     }
+    assert captured["isolation_level"] == "READ COMMITTED"
     assert (captured["pool_size"], captured["max_overflow"]) == ((32, 0) if database is None else (7, 3))
     assert captured["pool_timeout"] == (30 if database is None else 0.25)
     assert captured["hide_parameters"] is True

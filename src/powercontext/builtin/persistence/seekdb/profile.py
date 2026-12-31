@@ -384,6 +384,7 @@ def _create_engine(
     engine = create_async_engine(
         url,
         connect_args=options,
+        isolation_level="READ COMMITTED",
         echo=config.echo,
         hide_parameters=True,
         pool_pre_ping=config.pool_pre_ping,
