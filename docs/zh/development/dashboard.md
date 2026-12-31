@@ -326,6 +326,24 @@ Source 消费、调用意图、执行观察、阻塞和 Dream 记录是独立证
 
 Node 可加载 Playwright 时，可执行 `node scripts/dashboard_processing_browser.cjs SERVER_URL SCOPE_ID OTHER_SCOPE_ID`，选择两个已有且可读取的 Scope。需要鉴权时设置 `POWERCONTEXT_TOKEN`。脚本读取现有数据，并拦截响应来验证失败、过期和导航竞态，不写入服务端数据。第一个 Scope 包含记忆时，还会检查记录选择行为。
 
+### 跟踪固定批次的输入
+
+导入对话后，在对应 Scope 中打开**记忆**页面，点击**产物处理概览**中的**跟踪到这里**。成功读取有效进度后，按钮才可用。点击时显示的输入位置（`source_head`）会成为固定目标。**刷新状态**会将当前游标（`source_cursor`）与该目标比较。跟踪不会增加轮询、任务或持久化状态。
+
+| 刷新后的读数（游标 / 头部） | 固定目标 | 面板显示 |
+| --- | --- | --- |
+| 40 / 60，开始跟踪时 | 60 | 尚未处理到原批次的末尾。 |
+| 50 / 70 | 60 | 该批次仍待处理，且已有新的输入到达。 |
+| 60 / 70 | 60 | 原批次已处理完成，且已有新的输入到达。 |
+
+位置表示输入已读取到哪里，不代表记忆数量。两次刷新之间游标未移动，本身并不表示发生阻塞。重试、失败和阻塞信息仍显示在原有概览和详情抽屉中。
+
+- **重置**将目标移至最近一次有效的输入位置。**取消**恢复普通面板。
+- 刷新失败、进度缺失或位置不一致时，面板会将保留的位置标为上次已知结果。只有再次取得有效读数后，才会重新确认是否完成。
+- 选择记忆或筛选列表会保留目标。切换 Scope、打开其他页面、重新加载或失去访问权限会清除目标。如果切换 Scope 失败且仍停留在当前 Scope，则保留目标。每个浏览器标签页各自跟踪目标。
+
+`uv run pytest tests/e2e/test_dashboard_processing_batch.py` 使用模拟位置在浏览器中重放这些读数。运行时需要 Playwright，以及已安装的 Chromium、Chrome 或 Edge。
+
 ## 启用与访问
 
 通过 `POWERCONTEXT_SERVER_DASHBOARD_ENABLED=true` 启用 Dashboard。本地 `ACCESS_MODE=disabled` 时直接访问，无需 token；`ACCESS_MODE=enforced` 时要求 `AUTH_TOKEN`，使用内置静态 Bearer 身份，所有 token 持有者共享同一权限。注入认证或授权 Provider 的团队部署必须关闭它。页面遵循服务的访问模式和当前权限，不提供成员或角色管理。个人启用步骤见[安装和运行](../docs/get-started/install-and-run.md)。

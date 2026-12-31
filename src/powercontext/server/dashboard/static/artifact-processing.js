@@ -16,6 +16,8 @@ limitations under the License.
 (() => {
   const instances = new Map();
   const closing = new WeakMap();
+  // Holds a tracked batch only while HTMX replaces the panel within the same page, Scope and family.
+  let carried = null;
 
   function closeDrawer(root) {
     const drawer = root.querySelector('[data-processing-drawer]');
@@ -52,6 +54,78 @@ limitations under the License.
     });
   }
 
+  // The target is the input position the user fixed; it lives only in this document.
+  function newBatch() {
+    return {target: null, complete: false, positions: null, current: false};
+  }
+
+  function readPositions(snapshot) {
+    const {cursor, head} = snapshot.dataset;
+    if (!/^\d+$/.test(cursor) || !/^\d+$/.test(head)) return null;
+    // Number would round positions above 2^53, so compare exact integers.
+    const positions = {cursor: BigInt(cursor), head: BigInt(head)};
+    return positions.cursor <= positions.head ? positions : null;
+  }
+
+  function renderBatch(root, state) {
+    const panel = root.querySelector('[data-processing-batch]');
+    if (!panel) return;
+    const {target, complete, positions, current} = state.batch;
+    const tracking = target !== null && !state.suspended;
+    const track = root.querySelector('[data-processing-track]');
+    track.hidden = tracking;
+    track.disabled = !current || state.suspended;
+    panel.hidden = !tracking;
+    const show = (name, value) => { panel.querySelector(`[data-batch-${name}]`).textContent = tracking ? value : ''; };
+    show('cursor', positions?.cursor);
+    show('target', target);
+    show('head', positions?.head);
+    show('retained', current ? '' : panel.dataset.retained);
+    show('newer', positions?.head > target ? panel.dataset.newer : '');
+    show('state', complete ? panel.dataset.complete : current ? panel.dataset.pending : panel.dataset.unconfirmed);
+  }
+
+  function observeBatch(root, state, snapshot) {
+    const batch = state.batch;
+    const positions = snapshot ? readPositions(snapshot) : null;
+    batch.current = positions !== null;
+    if (positions) {
+      batch.positions = positions;
+      batch.complete = batch.target !== null && positions.cursor >= batch.target;
+    }
+    renderBatch(root, state);
+  }
+
+  function clearBatch(root, state) {
+    state.batch = newBatch();
+    renderBatch(root, state);
+  }
+
+  function mountBatch(root, state) {
+    if (!root.querySelector('[data-processing-batch]')) return;
+    const track = root.querySelector('[data-processing-track]');
+    const reset = root.querySelector('[data-batch-reset]');
+    const fixTarget = () => {
+      const batch = state.batch;
+      batch.target = batch.positions.head;
+      // Positions retained after a failed read can move the target, but cannot establish completion.
+      batch.complete = batch.current && batch.positions.cursor >= batch.target;
+      renderBatch(root, state);
+    };
+    track.addEventListener('click', () => {
+      fixTarget();
+      reset.focus();
+    });
+    reset.addEventListener('click', fixTarget);
+    root.querySelector('[data-batch-cancel]').addEventListener('click', () => {
+      state.batch.target = null;
+      state.batch.complete = false;
+      renderBatch(root, state);
+      (track.disabled ? root.querySelector('[data-processing-refresh]') : track).focus();
+    });
+    renderBatch(root, state);
+  }
+
   async function load(root, state) {
     state.controller?.abort();
     const controller = new AbortController();
@@ -71,6 +145,7 @@ limitations under the License.
         await closeDrawer(root);
         if (!root.isConnected || state.controller !== controller || state.suspended) return;
         result.replaceChildren();
+        clearBatch(root, state);
         feedback.textContent = root.dataset.denied;
         return;
       }
@@ -85,6 +160,7 @@ limitations under the License.
       await closeDrawer(root);
       if (!root.isConnected || state.controller !== controller || state.suspended) return;
       result.replaceChildren(content.content);
+      observeBatch(root, state, snapshot);
       feedback.textContent = '';
       const button = root.querySelector('[data-processing-details]');
       const drawer = root.querySelector('[data-processing-drawer]');
@@ -101,6 +177,7 @@ limitations under the License.
       expire(root, state, requestedAt + lifetime);
     } catch {
       if (!root.isConnected || state.controller !== controller || state.suspended) return;
+      observeBatch(root, state, null);
       feedback.textContent = root.dataset.error + (result.childElementCount ? ' ' + root.dataset.previous : '');
     } finally {
       clearTimeout(deadline);
@@ -123,11 +200,15 @@ limitations under the License.
     document.querySelectorAll('[data-artifact-processing]').forEach(root => {
       if (instances.has(root)) return;
       const state = {controller: null, timer: null, suspended: false};
+      const kept = carried?.scope === root.dataset.scope && carried.family === root.dataset.family;
+      state.batch = kept ? carried.batch : newBatch();
       instances.set(root, state);
+      mountBatch(root, state);
       root.querySelector('[data-processing-refresh]').addEventListener('click', () => load(root, state));
       expire(root, state);
       void load(root, state);
     });
+    carried = null;
   }
 
   document.addEventListener('htmx:beforeRequest', event => {
@@ -142,6 +223,7 @@ limitations under the License.
       if (url.pathname !== location.pathname || scopeChanged || (family && family !== root.dataset.family)) {
         state.suspended = true;
         root.querySelector('[data-processing-refresh]').disabled = true;
+        renderBatch(root, state);
         const navigation = event.detail.xhr;
         state.navigation = navigation;
         state.controller?.abort();
@@ -160,12 +242,18 @@ limitations under the License.
       if (!root.isConnected || !state.suspended || state.navigation !== xhr) continue;
       state.navigation = null;
       state.suspended = false;
+      // The user is still on this page and Scope, so the fixed target remains valid.
+      renderBatch(root, state);
       void load(root, state);
     }
   });
   document.addEventListener('htmx:beforeCleanupElement', event => {
     for (const [root, state] of instances) {
       if (event.detail.elt !== root && !event.detail.elt.contains(root)) continue;
+      // A pending navigation means the user is leaving; other swaps, such as selecting a memory, keep the batch.
+      if (!state.navigation && state.batch.target !== null) {
+        carried = {scope: root.dataset.scope, family: root.dataset.family, batch: state.batch};
+      }
       state.suspended = true;
       state.controller?.abort();
       clearTimeout(state.timer);
@@ -181,6 +269,17 @@ limitations under the License.
       clearTimeout(state.timer);
       void closeDrawer(root);
       root.querySelector('[data-processing-result]')?.replaceChildren();
+      renderBatch(root, state);
+    }
+  });
+  window.addEventListener('pagehide', () => {
+    // The browser may keep this document in its back/forward cache after the user leaves.
+    for (const [root, state] of instances) clearBatch(root, state);
+  });
+  window.addEventListener('pageshow', event => {
+    if (!event.persisted) return;
+    for (const [root, state] of instances) {
+      if (root.isConnected && !state.suspended && root.querySelector('[data-processing-batch]')) void load(root, state);
     }
   });
   document.addEventListener('htmx:load', mount);
