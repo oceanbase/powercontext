@@ -1264,6 +1264,7 @@ class MySQLMigrationRunner:
             self.schema.verify(inventory, current)
         except MigrationError:
             if not evidence or evidence.state != "active" or evidence.pending_revision is None:
+                self.schema.check_local_extensions(inventory, current)
                 raise MigrationError("recovery_required", "Partial DDL requires the original durable intent.") from None
             recovery = self.schema.recovery(inventory, current)
             if recovery.revision != evidence.pending_revision:

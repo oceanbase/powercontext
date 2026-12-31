@@ -345,6 +345,13 @@ class MySQLSchema:
         states = self._prefixes[revision]
         return states[position]["tables"], states[position + 1]["tables"]
 
+    def check_local_extensions(self, inventory: dict[str, Any], revision: str | None) -> None:
+        """Distinguish unsupported local objects from an interrupted registered change."""
+        if revision is not None and self.bundle.readiness_scope == "server":
+            conflict = _extension_conflict(inventory["tables"], self._schemas[revision]["tables"])
+            if conflict:
+                raise MigrationError("extension_conflict", conflict)
+
     def preflight_extensions(self, inventory: dict[str, Any], revision: str) -> None:
         """An extension cannot implicitly satisfy a later migration or be lost in a destructive step."""
         live = inventory["tables"]
@@ -1237,6 +1244,30 @@ def _table_matches(table: dict[str, Any], expected: dict[str, Any]) -> bool:
     return normalized == expected
 
 
+def _extension_conflict(tables: dict[str, Any], managed: dict[str, Any]) -> str | None:
+    for name, table in tables.items():
+        if name not in managed:
+            for key in table["foreign_keys"]:
+                parent = key["referred_table"]
+                if parent in managed:
+                    columns = ", ".join(key["columns"])
+                    return f"Local table {name} has an unsupported foreign key ({columns}) to managed table {parent}."
+            continue
+        target = managed[name]
+        for column in table["columns"].keys() - target["columns"].keys():
+            definition = table["columns"][column]
+            if definition["extra"]:
+                return f"Local column {name}.{column} has unsupported modifiers or a generated expression."
+            if not definition["nullable"] and definition["default"] is None:
+                return f"Local column {name}.{column} is required but has no usable default."
+        for index in table["indexes"].keys() - target["indexes"].keys():
+            spec = table["indexes"][index]
+            if spec["unique"] or spec.get("kind") is not None:
+                kind = "UNIQUE" if spec["unique"] else spec["kind"].upper()
+                return f"Local {kind} index {name}.{index} is unsupported on a managed table."
+    return None
+
+
 def compatible_inventory(actual: dict[str, Any], expected: dict[str, Any]) -> bool:
     """Require managed semantics while allowing independently owned objects."""
     names = expected["tables"].keys()
@@ -1249,28 +1280,19 @@ def compatible_inventory(actual: dict[str, Any], expected: dict[str, Any]) -> bo
     }
     if any(value != expected[key] for key, value in observed.items() if key != "tables"):
         return False
-    for name in actual["tables"].keys() - names:
-        if any(key["referred_table"] in names for key in actual["tables"][name]["foreign_keys"]):
-            return False
+    if _extension_conflict(actual["tables"], expected["tables"]):
+        return False
     for name, target in expected["tables"].items():
         table = actual["tables"][name]
         columns = target["columns"].keys()
         if not columns <= table["columns"].keys():
             return False
-        for column in table["columns"].keys() - columns:
-            definition = table["columns"][column]
-            if definition["extra"] or (not definition["nullable"] and definition["default"] is None):
-                return False
         # Normalize only the maps used by the comparison; recovery checks many
         # prefixes and must not copy or mutate the complete reflected inventory.
         observed = {
             **table,
             "columns": {column: table["columns"][column] for column in columns},
-            "indexes": {
-                index: definition
-                for index, definition in table["indexes"].items()
-                if index in target["indexes"] or definition["unique"] or definition.get("kind") is not None
-            },
+            "indexes": {index: spec for index, spec in table["indexes"].items() if index in target["indexes"]},
             "checks": {digest(value): value for value in table["checks"].values()},
         }
         # Constraint labels do not affect enforcement; expression trees do.

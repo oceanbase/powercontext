@@ -159,7 +159,6 @@ def check_server_schema(
 def check_server_layout(connection, *, logical_references: bool = False):
     """Validate the exact managed layout before a registered domain repair."""
     from .deployment import server_bundle
-    from .mysql_schema import MySQLSchema, mysql_inventory
     from .vector_profile import load_sqlite_vector_extension, read_embedding_profile
 
     bundle = server_bundle(
@@ -193,13 +192,35 @@ def check_server_layout(connection, *, logical_references: bool = False):
         if connection.exec_driver_sql("PRAGMA foreign_key_check").first():
             raise MigrationError("verification_failed", "A live foreign key is invalid.")
     else:
-        inventory = mysql_inventory(connection)
-        embedded_code = connection.engine.url.drivername == "mysql+aseekdb" and any(
-            name.startswith("pc_code_") for name in inventory["tables"]
-        )
-        schema = MySQLSchema(bundle, embedded_code=embedded_code, logical_references=logical_references)
-        schema.verify(inventory, bundle.head)
+        _check_mysql_layout(connection, bundle, logical_references=logical_references)
     return bundle
+
+
+def _check_mysql_layout(connection, bundle, *, logical_references: bool) -> None:
+    from .mysql_schema import MySQLSchema, mysql_inventory
+
+    inventory = mysql_inventory(connection)
+    embedded_code = connection.engine.url.drivername == "mysql+aseekdb" and any(
+        name.startswith("pc_code_") for name in inventory["tables"]
+    )
+    schema = MySQLSchema(bundle, embedded_code=embedded_code, logical_references=logical_references)
+    try:
+        schema.verify(inventory, bundle.head)
+    except MigrationError as error:
+        if error.code != "incompatible_schema":
+            raise
+        # A partially converted or damaged layout must not be diagnosed as a configuration mistake.
+        alternate = MySQLSchema(bundle, embedded_code=embedded_code, logical_references=not logical_references)
+        try:
+            alternate.verify(inventory, bundle.head)
+        except MigrationError:
+            raise error from None
+        configured, stored = ("logical", "native") if logical_references else ("native", "logical")
+        raise MigrationError(
+            error.code,
+            f"Foreign keys are configured for {configured} mode, but the database uses {stored} mode. "
+            f"To open this database, set POWERCONTEXT_SERVER_DATABASE_FOREIGN_KEYS={stored}.",
+        ) from error
 
 
 def _check_sqlite_startup_history(connection, bundle):

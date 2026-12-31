@@ -931,8 +931,9 @@ def test_embedded_code_migration_preserves_registered_tables_and_reopens_server(
     backend.connections().run(damage)
     with pytest.raises(MigrationError):
         prepare_server_storage(settings)
-    with pytest.raises(MigrationError):
+    with pytest.raises(MigrationError, match="incompatible_schema") as damaged:
         backend.connections().run(read)
+    assert "POWERCONTEXT_SERVER_DATABASE_FOREIGN_KEYS" not in str(damaged.value)
 
 
 @pytest.mark.parametrize("backend", ("seekdb",), indirect=True)
@@ -1715,9 +1716,11 @@ def test_mysql_managed_logical_references(backend: _BackendTarget, mode: str) ->
                 if isinstance(wrong, OceanBaseConfig)
                 else SeekDBProfile.open(wrong, tables=tables, _spawned_worker=True)
             )
-            with pytest.raises(MigrationError, match="incompatible_schema"):
+            with pytest.raises(MigrationError, match="incompatible_schema") as rejected:
                 async with mismatched:
                     pytest.fail("A worker must reject the opposite reference mode before serving queries.")
+            assert f"configured for {wrong.foreign_keys}" in str(rejected.value)
+            assert f"POWERCONTEXT_SERVER_DATABASE_FOREIGN_KEYS={mode}" in str(rejected.value)
 
         opened = (
             OceanBaseProfile.open(backend.config, tables=tables)

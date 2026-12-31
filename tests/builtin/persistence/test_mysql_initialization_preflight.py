@@ -49,6 +49,39 @@ def _model_database(monkeypatch, connections, connection, identity, inventory):
     monkeypatch.setattr(connections, "coordination", lambda _identity: {})
 
 
+@pytest.mark.parametrize(
+    ("extension", "object_name"),
+    [
+        ("updated DATETIME(3) NULL ON UPDATE CURRENT_TIMESTAMP(3)", "pc_scopes.updated"),
+        ("derived INT GENERATED ALWAYS AS (version + 1)", "pc_scopes.derived"),
+        ("FULLTEXT KEY local_search (title)", "pc_scopes.local_search"),
+        ("FOREIGN KEY (scope_id) REFERENCES pc_scopes (scope_id)", "local_refs"),
+    ],
+)
+def test_plan_names_unsupported_extensions_on_a_released_database(tmp_path, monkeypatch, extension, object_name):
+    directory = tmp_path / "evidence"
+    connections = MaintenanceConnections(SeekDBConfig(path=tmp_path / "native"), evidence_directory=directory)
+    runner = migration.MySQLMigrationRunner(connections, server_bundle(), evidence_directory=directory)
+    inventory = runner.schema.required("v1_6_4")
+    control = "CREATE TABLE pc_schema_revision (version_num VARCHAR(32) NOT NULL, PRIMARY KEY (version_num))"
+    inventory["tables"].update([_parse_table(control)])
+    if extension.startswith("FOREIGN KEY"):
+        inventory["tables"].update([_parse_table(f"CREATE TABLE local_refs (scope_id VARCHAR(64), {extension})")])
+    else:
+        _, local = _parse_table(f"CREATE TABLE pc_scopes ({extension})")
+        for field in ("columns", "indexes"):
+            inventory["tables"]["pc_scopes"][field].update(local[field])
+
+    with create_engine("sqlite://").connect() as connection:
+        connection.exec_driver_sql(control)
+        connection.exec_driver_sql("INSERT INTO pc_schema_revision VALUES ('v1_6_4')")
+        identity = BackendIdentity("seekdb", "fixture-extensions", "test")
+        _model_database(monkeypatch, connections, connection, identity, inventory)
+        with pytest.raises(MigrationError, match="extension_conflict") as caught:
+            runner.plan()
+        assert object_name in str(caught.value)
+
+
 @pytest.mark.parametrize("backend", ["seekdb", "oceanbase"])
 @pytest.mark.parametrize("damage", [None, "missing-evidence", "independent-table", "native-without-intent"])
 def test_initialization_recovery_defers_seed_checks_only_for_registered_prefix(tmp_path, monkeypatch, backend, damage):

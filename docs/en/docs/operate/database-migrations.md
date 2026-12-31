@@ -32,7 +32,8 @@ conversion run only when their data state requires them. The normalized database
 before the framework stamps a checkpoint and continues the shared chain. Unknown destructive conversions, conflicting
 constraints and incomplete domain state still produce an actionable error instead of silently discarding data.
 
-Independent tables and their rows are preserved during registered upgrades and initialization recovery. Adding an
+Independent tables and their rows are preserved during registered upgrades and initialization recovery.
+On seekdb and OceanBase, a local table with a foreign key to a managed table is not independent. Adding an
 independent table to a recognized 1.3.0 or 1.4.0 source does not schedule historical conversion. This does not authorize
 arbitrary layouts: required managed structure, domain state, vector configuration and recovery evidence must still pass
 validation. An extra required column must have a usable default; SQL `DEFAULT NULL` cannot satisfy `NOT NULL`, whereas
@@ -160,16 +161,29 @@ Rehearse on a copy and use a released build containing the change for production
 
 | Scenario | Migration behavior |
 | --- | --- |
-| Existing OceanBase in MySQL mode or embedded seekdb, `native` (default) | Add the Dream history index. Retain existing indexes and all 32 foreign keys on 24 tables. The database enforces references for all writers, including direct SQL. |
-| Existing OceanBase in MySQL mode or embedded seekdb, `logical` | Retain existing indexes, add the Dream history index and 12 lookup indexes, then drop the 32 foreign keys. Managed transactions check references and enforce cascading or restricted deletes. Migration stops on orphaned records. |
+| Existing OceanBase in MySQL mode or embedded seekdb, `native` (default) | Add the Dream history index and two access relationship indexes. Retain existing indexes and all 32 foreign keys on 24 tables. The database enforces references for all writers, including direct SQL. |
+| Existing OceanBase in MySQL mode or embedded seekdb, `logical` | Retain existing indexes, add the Dream history index, two access relationship indexes and 12 lookup indexes, then drop the 32 foreign keys. Managed transactions check references and enforce cascading or restricted deletes. Migration stops on orphaned records. |
 | New MySQL-compatible database | Create the configured layout directly. Only `native` creates foreign keys. The default layout has 74 business tables plus `pc_schema_revision`. Vectors add four tables, embedded Code adds three and Gateway session state adds two. Enabling all three gives 84 tables and 728 columns. |
-| SQLite | Create the Dream history index `ix_pc_dream_operation_list` and advance the revision. Keep table definitions and native foreign keys. |
+| SQLite | Create the Dream history index `ix_pc_dream_operation_list` and two access relationship indexes, then advance the revision. Keep table definitions and native foreign keys. |
+
+**Check local extensions before upgrading.** A seekdb or OceanBase database that works on 1.6.4 can fail
+`db-migrate plan` in both `native` and `logical` modes. Check for local tables with foreign keys to managed
+tables, and for additional columns with `ON UPDATE CURRENT_TIMESTAMP(3)`, generated columns or extra
+`FULLTEXT` indexes on managed tables. Nullable columns with these modifiers are also affected.
+
+For these objects, `extension_conflict` identifies the table and the foreign key columns, column or index.
+Planning stops before applying DDL. Preserve the data and review the named extension with your DBA on a
+copy of the database. Run `plan` again after resolving the conflict. Keep the original maintenance evidence.
 
 **Choose the mode before planning.** On managed seekdb and OceanBase, omit the setting or use
 `POWERCONTEXT_SERVER_DATABASE_FOREIGN_KEYS=native` to keep foreign keys. If the deployment prohibits them,
 set `POWERCONTEXT_SERVER_DATABASE_FOREIGN_KEYS=logical` in the environment file used with `--env-file`.
 Use the same mode for every maintenance command, Server process and SDK client. Unmanaged storage does not
 support `logical`. SQLite keeps its existing boolean `foreign_keys` option.
+
+For OceanBase SDK access in `logical` mode, pass an `OceanBaseConfig` with `foreign_keys="logical"` to
+`OceanBaseProfile.open()` or `OceanBaseProfile.open_existing()`. For caller-owned engines,
+`OceanBaseProfile.attach()` supports only `native` mode.
 
 In `logical` mode, a direct SQL insert can leave a child row without a parent. Restrict direct writes and run
 `verify` after imports. Verification reports orphaned rows without deleting them. Parent lookups can add

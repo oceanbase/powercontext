@@ -42,7 +42,7 @@ SQLite、嵌入式 seekDB（自 `0.1.0` 起引入）与 OceanBase 共用同一�
 
 - **宽松结构识别**：未受管的历史库按实际结构和数据状态接入，不再要求 SQL 排版、列顺序、独立扩展表或额外普通索引匹配干净安装指纹。
 - **按需补齐与转换**：缺失结构由冻结检查点补齐，原有 Scope ID 保持不变；Processing 初始化与旧 Memory 转换仅在数据状态需要时执行，归一化验证通过后才登记检查点。
-- **独立扩展表保护**：独立扩展表及其数据在已登记升级和初始化恢复中保持不变。遇到未知破坏性转换、冲突约束或未完成领域状态时，命令会明确报错，避免丢弃数据。
+- **独立扩展表保护**：独立扩展表及其数据在已登记升级和初始化恢复中保持不变。在 seekdb 和 OceanBase 上，通过外键引用受管表的本地表不属于独立扩展表。遇到未知破坏性转换、冲突约束或未完成领域状态时，命令会明确报错，避免丢弃数据。
 - **失败回滚与断点记录**：`plan` 仅展示 `compatibility_steps` 与摘要，不修改数据库。`apply` 确认停写并完成备份后执行；SQLite 失败自动回滚，seekDB/OceanBase 在库外维护日志记录每条 DDL 的意图与完成条件，重试时识别已提交 DDL 并保留原备份。
 - **旧 Memory 向量重建**：配置向量检索的旧 Memory 会按 Atomic 输入格式重新生成向量，执行 `apply` 时须保证已配置的 embedding 服务可用。
 
@@ -97,12 +97,18 @@ SQLite、嵌入式 seekDB（自 `0.1.0` 起引入）与 OceanBase 共用同一�
 
 | 场景 | 迁移内容 |
 | --- | --- |
-| 已有 OceanBase（MySQL 模式）或嵌入式 seekdb，`native`（默认） | 新增 Dream 历史索引。保留已有索引和 24 张表上的全部 32 个外键。数据库对所有写入方执行引用约束，直接 SQL 写入也受保护。 |
-| 已有 OceanBase（MySQL 模式）或嵌入式 seekdb，`logical` | 保留原索引，新增 Dream 历史索引和 12 个关联查询索引，再移除 32 个外键。受管事务检查引用并执行级联或限制删除。迁移发现孤儿记录时停止。 |
+| 已有 OceanBase（MySQL 模式）或嵌入式 seekdb，`native`（默认） | 新增 Dream 历史索引和两个访问关系索引。保留已有索引和 24 张表上的全部 32 个外键。数据库对所有写入方执行引用约束，直接 SQL 写入也受保护。 |
+| 已有 OceanBase（MySQL 模式）或嵌入式 seekdb，`logical` | 保留原索引，新增 Dream 历史索引、两个访问关系索引和 12 个关联查询索引，再移除 32 个外键。受管事务检查引用并执行级联或限制删除。迁移发现孤儿记录时停止。 |
 | 新建 MySQL 兼容库 | 按配置直接创建目标结构，仅 `native` 模式创建外键。默认 74 张业务表另加版本表 `pc_schema_revision`。向量增加 4 张表，嵌入式 Code 增加 3 张表，Gateway 会话状态增加 2 张表。三者同时启用时共 84 张表、728 列。 |
-| SQLite | 创建 Dream 历史索引 `ix_pc_dream_operation_list` 并更新版本记录。保留表定义和原生外键。 |
+| SQLite | 创建 Dream 历史索引 `ix_pc_dream_operation_list` 和两个访问关系索引，再更新版本记录。保留表定义和原生外键。 |
+
+**升级前先检查本地扩展。** 1.6.4 上能正常运行的 seekdb 或 OceanBase 数据库，在 `native` 和 `logical` 模式下都可能无法通过 `db-migrate plan`。请检查是否有本地表通过外键引用受管表，以及受管表上是否有额外添加的带 `ON UPDATE CURRENT_TIMESTAMP(3)` 的列、生成列或 `FULLTEXT` 索引。即使这些列允许为空，也会受到影响。
+
+遇到以上对象时，`extension_conflict` 会指出表名以及相关外键列、列名或索引名。规划阶段会在执行 DDL 前停止。请保留数据，与 DBA 在数据库副本上检查提示中的扩展，解决冲突后重新运行 `plan`，并保留原有的维护证据。
 
 **制定计划前先选择模式。** 受管 seekdb 和 OceanBase 省略配置或指定 `POWERCONTEXT_SERVER_DATABASE_FOREIGN_KEYS=native` 时保留外键。部署禁止外键时，在 `--env-file` 指向的环境文件中设置 `POWERCONTEXT_SERVER_DATABASE_FOREIGN_KEYS=logical`。所有维护命令、Server 进程和 SDK 客户端使用相同模式。未受管存储不支持 `logical`。SQLite 沿用原有的布尔型 `foreign_keys` 配置。
+
+使用 OceanBase SDK 访问 `logical` 模式的数据库时，请在 `OceanBaseConfig` 中设置 `foreign_keys="logical"`，并将配置传给 `OceanBaseProfile.open()` 或 `OceanBaseProfile.open_existing()`。使用调用方自有引擎的 `OceanBaseProfile.attach()` 仅支持 `native` 模式。
 
 在 `logical` 模式下，直接执行 SQL 可能写入找不到父记录的子记录。请限制直接写入权限，导入后运行 `verify`。校验会报告孤儿记录，保留原数据供排查。查询父记录可能增加网络往返，请在上线前用副本对比典型写入的耗时。
 
