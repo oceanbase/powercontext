@@ -19,7 +19,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import math
 import sys
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass
@@ -27,7 +26,6 @@ from pathlib import Path
 from typing import Any, cast
 
 LARGEST_TOOLS_LIMIT = 10
-SERIALIZATION_DESCRIPTION = 'compact UTF-8 JSON (separators=(",",":"), ensure_ascii=False, all fields included)'
 ESTIMATOR_METHOD = "character:weighted@1"
 ESTIMATOR_ASSUMPTIONS = (
     "Computed on the compact UTF-8 JSON tools array (separators=(',',':'), ensure_ascii=False): "
@@ -81,7 +79,6 @@ class ExclusionPreview:
 class CatalogReport:
     tool_count: int
     total_bytes: int
-    serialization: str
     token_estimate: TokenEstimateInfo
     largest_tools: tuple[ToolSizeEntry, ...]
     exclusion_preview: ExclusionPreview
@@ -114,21 +111,12 @@ def _reject_duplicate_members(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return members
 
 
-def _parse_finite_float(token: str) -> float:
-    value = float(token)
-    if math.isinf(value):
-        message = "Malformed JSON input: a number is too large to represent as a finite value."
-        raise CatalogValidationError(message)
-    return value
-
-
 def parse_catalog_json(raw_text: str) -> Any:
     """Parse strict UTF-8 JSON without exposing raw source content on failure."""
     try:
         return json.loads(
             raw_text,
             parse_constant=_reject_json_constant,
-            parse_float=_parse_finite_float,
             object_pairs_hook=_reject_duplicate_members,
         )
     except json.JSONDecodeError as error:
@@ -151,27 +139,13 @@ def _read_utf8(path: Path, label: str) -> str:
 def load_exclude_file(path: Path) -> list[str]:
     """Read tool names to exclude, one per line, ignoring blank lines and '#' comments."""
     lines = (line.strip() for line in _read_utf8(path, "Exclude file").splitlines())
-    names = [line for line in lines if line and not line.startswith("#")]
-    if any(name.startswith(("{", "[")) for name in names):
-        message = "Unexpected JSON in --exclude-file. Supply one tool name per line."
-        raise CatalogValidationError(message)
-    return names
+    return [line for line in lines if line and not line.startswith("#")]
 
 
 def _validate_rpc_envelope(payload: dict[str, Any]) -> None:
     if "error" in payload:
         message = "Cannot report on a JSON-RPC error response."
         raise CatalogValidationError(message)
-    if "method" in payload or "params" in payload:
-        message = "Invalid JSON-RPC response: 'method' and 'params' belong to requests."
-        raise CatalogValidationError(message)
-    if "jsonrpc" in payload or "id" in payload:
-        if payload.get("jsonrpc") != "2.0":
-            message = "Invalid JSON-RPC response: 'jsonrpc' must be '2.0'."
-            raise CatalogValidationError(message)
-        if type(payload.get("id")) not in (str, int):
-            message = "Invalid JSON-RPC response: 'id' must be a string or integer."
-            raise CatalogValidationError(message)
 
 
 def _extract_result_object(payload: Any) -> dict[str, Any]:
@@ -202,15 +176,6 @@ def _extract_result_object(payload: Any) -> dict[str, Any]:
     return result
 
 
-def _valid_icon(icon: object) -> bool:
-    if not isinstance(icon, dict) or not isinstance(icon.get("src"), str):
-        return False
-    if "mimeType" in icon and not isinstance(icon.get("mimeType"), str):
-        return False
-    sizes = icon.get("sizes", [])
-    return isinstance(sizes, list) and all(isinstance(size, str) for size in sizes)
-
-
 def _validate_schema(tool: dict[str, Any], field: str, index: int) -> None:
     schema = tool.get(field)
     if not isinstance(schema, dict):
@@ -231,35 +196,6 @@ def _validate_schema(tool: dict[str, Any], field: str, index: int) -> None:
         or len(set(required)) != len(required)
     ):
         message = f"{path}.required must be an array of unique strings."
-        raise CatalogValidationError(message)
-
-
-def _validate_optional_fields(tool: dict[str, Any], index: int) -> None:
-    path = f"result.tools[{index}]"
-    for field in ("title", "description"):
-        if field in tool and not isinstance(tool[field], str):
-            message = f"{path}.{field} must be a string."
-            raise CatalogValidationError(message)
-    for field in ("annotations", "_meta", "execution"):
-        if field in tool and not isinstance(tool[field], dict):
-            message = f"{path}.{field} must be a JSON object."
-            raise CatalogValidationError(message)
-
-    annotations = tool.get("annotations", {})
-    if "title" in annotations and not isinstance(annotations["title"], str):
-        message = f"{path}.annotations.title must be a string."
-        raise CatalogValidationError(message)
-    for hint in ("readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"):
-        if hint in annotations and not isinstance(annotations[hint], bool):
-            message = f"{path}.annotations.{hint} must be a boolean."
-            raise CatalogValidationError(message)
-    icons = tool.get("icons", [])
-    if not isinstance(icons, list) or not all(_valid_icon(icon) for icon in icons):
-        message = f"{path}.icons must be an array of MCP icon objects with a string 'src'."
-        raise CatalogValidationError(message)
-    execution = tool.get("execution", {})
-    if "taskSupport" in execution and execution["taskSupport"] not in ("forbidden", "optional", "required"):
-        message = f"{path}.execution.taskSupport must be 'forbidden', 'optional' or 'required'."
         raise CatalogValidationError(message)
 
 
@@ -284,7 +220,6 @@ def _extract_complete_tools(payload: Any) -> tuple[list[dict[str, Any]], set[str
         _validate_schema(tool, "inputSchema", index)
         if "outputSchema" in tool:
             _validate_schema(tool, "outputSchema", index)
-        _validate_optional_fields(tool, index)
         if name in seen_names:
             duplicate_names.add(name)
         seen_names.add(name)
@@ -322,13 +257,7 @@ def analyze_catalog(
     """Measure a complete MCP tools/list export and preview exclusions on a copy."""
     tools, catalog_names = _extract_complete_tools(payload)
     before_json = serialize_compact(tools)
-    try:
-        before_bytes = len(before_json.encode("utf-8"))
-    except UnicodeEncodeError as error:
-        message = (
-            "Invalid MCP tools/list export: a string contains an unpaired surrogate escape, which is not valid UTF-8."
-        )
-        raise CatalogValidationError(message) from error
+    before_bytes = len(before_json.encode("utf-8"))
     before_tokens = estimate_tokens(before_json)
 
     entries: list[ToolSizeEntry] = []
@@ -377,7 +306,6 @@ def analyze_catalog(
     return CatalogReport(
         tool_count=len(tools),
         total_bytes=before_bytes,
-        serialization=SERIALIZATION_DESCRIPTION,
         token_estimate=token_estimate,
         largest_tools=largest_tools,
         exclusion_preview=preview,
@@ -396,7 +324,6 @@ def format_text_report(report: CatalogReport) -> str:
         "=======================",
         f"Tool count: {report.tool_count}",
         f"Total compact UTF-8 bytes: {report.total_bytes}",
-        f"Serialization: {report.serialization}",
         "",
         "Token estimate (heuristic, not measured model usage)",
         "----------------------------------------------------",

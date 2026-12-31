@@ -210,12 +210,6 @@ def test_top_ten_ranking_and_stable_name_tie_break() -> None:
         ("[]", "top-level JSON value must be an object"),
         ('{"jsonrpc": "2.0", "id": 1, "error": {"code": -32600, "message": "secret"}}', "error response"),
         ('{"error": null, "result": {"tools": []}}', "error response"),
-        ('{"jsonrpc": "1.0", "id": 1, "result": {"tools": []}}', "'jsonrpc'"),
-        ('{"jsonrpc": "2.0", "id": ["secret"], "result": {"tools": []}}', "'id'"),
-        ('{"jsonrpc": "2.0", "id": true, "result": {"tools": []}}', "'id'"),
-        ('{"jsonrpc": "2.0", "result": {"tools": []}}', "'id'"),
-        ('{"id": 1, "result": {"tools": []}}', "'jsonrpc'"),
-        ('{"method": "tools/list", "result": {"tools": []}}', "method"),
         ('{"jsonrpc": "2.0", "id": 1}', "missing 'result'"),
         ('{"result": []}', "'result' must be a JSON object"),
         ('{"result": {}}', "'result.tools' must be a JSON array"),
@@ -231,14 +225,6 @@ def test_top_ten_ranking_and_stable_name_tie_break() -> None:
         (
             '{"result": {"tools": [{"name": "a", "inputSchema": "secret"}]}}',
             "result.tools[0]: 'inputSchema' must be a JSON object",
-        ),
-        (
-            '{"result": {"tools": [{"name": "a", "inputSchema": {"properties": {"secret": {"default": 1e400}}}}]}}',
-            "too large to represent",
-        ),
-        (
-            '{"result": {"tools": [{"name": "a", "inputSchema": {"type": "object"}, "description": "secret \\ud800"}]}}',
-            "unpaired surrogate",
         ),
         (
             '{"result": {"tools": [{"name": "dup_b", "inputSchema": {"type": "object"}}, '
@@ -265,21 +251,11 @@ def test_rejects_malformed_duplicate_and_paginated_inputs(raw_input: str, expect
 @pytest.mark.parametrize(
     ("field", "value"),
     [
-        ("title", ["secret"]),
-        ("description", {"text": "secret"}),
         ("inputSchema", {}),
         ("inputSchema", {"type": "string"}),
         ("outputSchema", "secret"),
         ("outputSchema", {}),
         ("outputSchema", {"type": "array"}),
-        ("annotations", []),
-        ("annotations", {"readOnlyHint": "secret"}),
-        ("icons", "secret"),
-        ("icons", [{"sizes": ["secret"]}]),
-        ("icons", [{"src": "secret", "sizes": [48]}]),
-        ("_meta", "secret"),
-        ("execution", False),
-        ("execution", {"taskSupport": "secret"}),
     ],
 )
 def test_rejects_invalid_tool_fields(field: str, value: object) -> None:
@@ -308,22 +284,6 @@ def test_rejects_invalid_schema_fields(field: str, keyword: str, value: object) 
         mcp_catalog_report.analyze_catalog({"result": {"tools": [tool]}})
     assert f"result.tools[0].{field}.{keyword}" in str(error.value)
     assert "secret" not in str(error.value)
-
-
-@pytest.mark.parametrize("indent", [None, 2])
-@pytest.mark.parametrize("options", [[], ["--json"]])
-def test_rejects_catalog_as_exclude_file(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], indent: int | None, options: list[str]
-) -> None:
-    catalog = tmp_path / "catalog.json"
-    catalog.write_text(json.dumps(_two_tool_unicode_payload(), indent=indent, separators=(",", ":")), encoding="utf-8")
-
-    assert mcp_catalog_report.main([str(catalog), "--exclude-file", str(catalog), *options]) == 1
-    output = capsys.readouterr()
-    assert not output.out
-    assert "--exclude-file" in output.err
-    assert "Store one note." not in output.err
-    assert "inputSchema" not in output.err
 
 
 def test_human_readable_and_json_parity_and_no_source_content_leak(tmp_path: Path) -> None:

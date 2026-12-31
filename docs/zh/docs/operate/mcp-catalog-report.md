@@ -68,13 +68,11 @@ python3 scripts/mcp_catalog_report.py /tmp/mcp-tools-list.json --json
 | `token_estimate` | 启发式 Token 估算及其方法、假设和说明 |
 | `exclusion_preview` | 已移除和保留的名称及数量、保留数组大小 `after_bytes`、它与 `total_bytes` 的字节差值和缩减百分比，以及未知和重复的名称 |
 
-报告接受带字符串或整数 `id` 的 JSON-RPC 2.0 成功响应，也接受仅含 `result` 的 JSON 对象。如果提供了 `result._meta`，其值必须是对象。
-
-每个工具都必须有唯一且非空的 `name` 和一个 `inputSchema`。`inputSchema` 和可选的 `outputSchema` 都必须在根级别声明 `"type": "object"`。根级别的 `properties` 必须将属性名映射到对象或布尔值形式的子模式，`required` 必须是元素互不重复的字符串数组。这两个字段都可省略。报告还会检查已提供的 `title`、`description`、`annotations`、`icons`、`_meta` 和 `execution` 的类型。导出内容无效或不完整时，报告会输出错误信息并以退出码 1 结束。
+导出内容无效或不完整时（例如 JSON-RPC 错误响应、设置了 `nextCursor`、工具名称重复，或工具缺少非空 `name` 和对象类型的 `inputSchema`），报告会输出错误信息并以退出码 1 结束。
 
 ## 预览排除效果
 
-重复使用 `--exclude`，或通过 `--exclude-file` 传入每行一个名称的 UTF-8 文本文件。报告会忽略空行和以 `#` 开头的行，并拒绝以 `{` 或 `[` 开头的行，避免误传的目录内容出现在未知名称列表中。
+重复使用 `--exclude`，或通过 `--exclude-file` 传入每行一个名称的 UTF-8 文本文件。报告会忽略空行和以 `#` 开头的行。
 
 ```bash
 python3 scripts/mcp_catalog_report.py /tmp/mcp-tools-list.json \

@@ -75,20 +75,13 @@ Pass `-` to read the catalog from standard input. Input is read as UTF-8 and out
 | `token_estimate` | Heuristic token estimate with its method, assumptions, and caveat |
 | `exclusion_preview` | Removed and retained names and counts, the retained array size `after_bytes`, its byte difference from `total_bytes` and percentage reduction, and unknown and repeated names |
 
-The report accepts a JSON-RPC 2.0 success response with a string or integer `id`, or a JSON object containing
-only `result`. If present, `result._meta` must be an object.
-
-Each tool needs a unique, non-empty `name` and an `inputSchema`. Both `inputSchema` and the optional
-`outputSchema` must declare `"type": "object"` at the root. At that level, `properties` must map names to
-object or boolean schemas and `required` must be an array of unique strings. Both fields are optional.
-The report also checks the types of `title`, `description`, `annotations`, `icons`, `_meta`, and `execution`
-when present. Invalid or incomplete exports produce an error and exit code 1.
+Invalid or incomplete exports, such as a JSON-RPC error, a set `nextCursor`, a duplicate tool name, or a tool
+without a non-empty `name` and an object `inputSchema`, produce an error and exit code 1.
 
 ## Preview exclusions
 
 Repeat `--exclude`, or pass a UTF-8 text file to `--exclude-file` with one name per line. The report ignores blank
-lines and lines starting with `#`. It rejects lines starting with `{` or `[` so a catalog supplied by mistake
-cannot appear in the list of unknown names.
+lines and lines starting with `#`.
 
 ```bash
 python3 scripts/mcp_catalog_report.py /tmp/mcp-tools-list.json \
