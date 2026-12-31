@@ -848,7 +848,7 @@ async fn ingress_model(
         &format,
         // 只有 Codex 订阅端点用到它；其他上游不为它解析请求体。
         (subscription_kind == Some(pc_gateway_auth::Subscription::Codex))
-            .then(|| upstream_session(&headers, &body))
+            .then(|| upstream_session_from_request(&headers, &canonical))
             .flatten()
             .as_deref(),
     )
@@ -1936,20 +1936,28 @@ fn request_scope<'a>(
     ))
 }
 
-/// 请求带给上游的会话标识：请求的 `session-id` 头；没有时取请求体的 `prompt_cache_key`。Codex 给两者填同一个值，
-/// 不发这个头的 agent 往往仍带后者。值的规则与会话头相同，不合规则时按没有处理。
-fn upstream_session(headers: &HeaderMap, body: &[u8]) -> Option<String> {
+/// 请求带给上游的会话标识：请求的 `session-id` 头；没有时取请求体已解析出的 `prompt_cache_key`。
+/// Codex 给两者填同一个值，不发这个头的 agent 往往仍带后者。值的规则与会话头相同，不合规则时按没有处理。
+fn upstream_session_from_request(
+    headers: &HeaderMap,
+    canonical: &pc_gateway_protocol::CanonicalRequest,
+) -> Option<String> {
     if let Some(session) = header_id(headers, pc_gateway_core::UPSTREAM_SESSION_HEADER) {
         return Some(session.to_string());
     }
-    #[derive(Deserialize)]
-    struct CacheKey {
-        prompt_cache_key: Option<String>,
-    }
-    serde_json::from_slice::<CacheKey>(body)
-        .ok()?
-        .prompt_cache_key
+    canonical
+        .passthrough_fields
+        .as_ref()?
+        .get("prompt_cache_key")
+        .and_then(serde_json::Value::as_str)
         .filter(|key| valid_id(key))
+        .map(str::to_owned)
+}
+
+#[cfg(test)]
+fn upstream_session(headers: &HeaderMap, body: &[u8]) -> Option<String> {
+    let (canonical, _, _) = parse_request(body, Format::Responses, None).ok()?;
+    upstream_session_from_request(headers, &canonical)
 }
 
 const SCOPE_ID_HEADER: &str = "x-powercontext-scope-id";

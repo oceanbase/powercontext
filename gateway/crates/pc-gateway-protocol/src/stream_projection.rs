@@ -19,6 +19,7 @@ use crate::responses::ResponsesProjection;
 use serde::de::{IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 use serde_json::{json, Value};
+use std::borrow::Cow;
 use std::collections::{hash_map::DefaultHasher, BTreeMap, BTreeSet};
 use std::hash::{Hash, Hasher};
 use std::io::Read;
@@ -87,8 +88,8 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
     }
 }
 
-// No ignored subtrees. Unknown fields, escaped content, non-null usage,
-// multiple choices and terminal events all require the full projection.
+// No ignored subtrees. Unknown fields, non-null usage, multiple choices,
+// non-null role/refusal and terminal events all require the full projection.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct TextEvent<'a> {
@@ -104,6 +105,8 @@ struct TextEvent<'a> {
     _created: Option<u64>,
     #[serde(rename = "system_fingerprint", borrow)]
     _fingerprint: Option<&'a str>,
+    #[serde(rename = "service_tier", borrow)]
+    _service_tier: Option<&'a str>,
     #[serde(rename = "usage")]
     _usage: Option<()>,
 }
@@ -123,7 +126,33 @@ struct TextChoice<'a> {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct TextDelta<'a> {
-    content: &'a str,
+    #[serde(borrow)]
+    content: Cow<'a, str>,
+    #[serde(rename = "role")]
+    _role: Option<()>,
+    #[serde(rename = "refusal")]
+    _refusal: Option<()>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ResponsesTextDelta<'a> {
+    #[serde(rename = "type", borrow)]
+    kind: Option<&'a str>,
+    #[serde(default)]
+    output_index: u64,
+    #[serde(default)]
+    content_index: u64,
+    #[serde(borrow)]
+    delta: Cow<'a, str>,
+    #[serde(rename = "item_id", borrow)]
+    _item_id: Option<&'a str>,
+    #[serde(rename = "sequence_number")]
+    _sequence_number: Option<u64>,
+    #[serde(rename = "obfuscation", borrow)]
+    _obfuscation: Option<&'a str>,
+    #[serde(rename = "logprobs")]
+    _logprobs: Option<[(); 0]>,
 }
 
 fn function_delta(function: &mut Value, delta: &Value) -> Option<()> {
@@ -415,9 +444,41 @@ impl StreamProjection {
         if !current.tools.is_empty() || !current.function.is_null() {
             return None;
         }
-        let text = choice.delta.0.content;
+        let text = choice.delta.0.content.as_ref();
         current.text.push_str(text);
         self.retained = self.retained.saturating_add(text.len());
+        Some(())
+    }
+
+    fn append_plain_responses_text(&mut self, name: &str, data: &[u8]) -> Option<()> {
+        if !self.chat.is_empty() || self.invalid || self.ended || self.responses.terminal.is_some()
+        {
+            return None;
+        }
+        let Object(event) = serde_json::from_slice::<Object<ResponsesTextDelta<'_>>>(data).ok()?;
+        let kind = event
+            .kind
+            .or_else(|| name.starts_with("response.").then_some(name))?;
+        if kind != "response.output_text.delta"
+            || event.output_index > 4096
+            || event.content_index > 4096
+        {
+            return None;
+        }
+        let text = event.delta.as_ref();
+        self.sparse.observe_event(
+            "response.output_text.delta",
+            None,
+            None,
+            event.output_index,
+            None,
+        );
+        self.retained = self.retained.saturating_add(text.len());
+        self.responses.push_text_delta(
+            event.output_index as usize,
+            event.content_index as usize,
+            text,
+        );
         Some(())
     }
 
@@ -435,8 +496,9 @@ impl StreamProjection {
             self.metadata_only(name, data);
             return;
         }
-        if crate::json::SINGLE_PASS_BYTES.contains(&data.len())
-            && self.append_plain_text(data).is_some()
+        if data.len() <= *crate::json::SINGLE_PASS_BYTES.end()
+            && (self.append_plain_text(data).is_some()
+                || self.append_plain_responses_text(name, data).is_some())
         {
             return;
         }
@@ -1008,6 +1070,66 @@ mod identity_tests {
         assert_eq!(result["id"], "first");
         assert_eq!(result["choices"][0]["message"]["content"], "江河\nnext!");
         assert_eq!(result["usage"]["total_tokens"], 42);
+    }
+
+    #[test]
+    fn chat_text_fast_path_handles_service_tier_escapes_and_null_fields() {
+        let mut stream = StreamProjection::default();
+        stream.event(
+            "",
+            br#"{"id":"cmpl-1","object":"chat.completion.chunk","created":1,"model":"gpt-4o","service_tier":"default","choices":[{"index":0,"delta":{"role":"assistant","content":""},"logprobs":null,"finish_reason":null}]}"#,
+        );
+        let before = stream.retained_bytes();
+        stream.event(
+            "",
+            br#"{"id":"cmpl-1","object":"chat.completion.chunk","created":1,"model":"gpt-4o","service_tier":"default","system_fingerprint":"fp_1","choices":[{"index":0,"delta":{"content":"hi\n\"ok\"","role":null,"refusal":null},"logprobs":null,"finish_reason":null}],"usage":null}"#,
+        );
+        assert_eq!(stream.retained_bytes() - before, "hi\n\"ok\"".len());
+        // Non-null refusal must still fall back to full projection and be preserved.
+        stream.event(
+            "",
+            br#"{"id":"cmpl-1","service_tier":"default","choices":[{"index":0,"delta":{"refusal":"sorry"},"finish_reason":null}]}"#,
+        );
+        stream.event(
+            "",
+            br#"{"id":"cmpl-1","service_tier":"default","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}"#,
+        );
+        let result: Value = serde_json::from_slice(&stream.into_response().unwrap()).unwrap();
+        assert_eq!(result["service_tier"], "default");
+        assert_eq!(result["choices"][0]["message"]["content"], "hi\n\"ok\"");
+        assert_eq!(result["choices"][0]["message"]["refusal"], "sorry");
+    }
+
+    #[test]
+    fn responses_text_delta_fast_path_matches_projection_and_rejects_duplicates() {
+        let mut stream = StreamProjection::default();
+        stream.event(
+            "response.output_text.delta",
+            br#"{"type":"response.output_text.delta","sequence_number":1,"item_id":"msg_1","output_index":0,"content_index":0,"delta":"Hello","logprobs":[],"obfuscation":"xyz"}"#,
+        );
+        stream.event(
+            "response.output_text.delta",
+            br#"{"output_index":0,"content_index":0,"delta":"\nworld!"}"#,
+        );
+        assert_eq!(stream.retained_bytes(), "Hello\nworld!".len());
+        stream.event(
+            "response.completed",
+            br#"{"type":"response.completed","response":{"id":"resp_1","status":"completed","output":[]}}"#,
+        );
+        let result: Value = serde_json::from_slice(&stream.into_response().unwrap()).unwrap();
+        assert_eq!(result["output"][0]["content"][0]["text"], "Hello\nworld!");
+
+        // Duplicate keys on the Responses fast path must invalidate the stream.
+        let mut dup = StreamProjection::default();
+        dup.event(
+            "response.output_text.delta",
+            br#"{"type":"response.output_text.delta","delta":"a","d\u0065lta":"b"}"#,
+        );
+        dup.event(
+            "response.completed",
+            br#"{"type":"response.completed","response":{"id":"resp_1","status":"completed","output":[]}}"#,
+        );
+        assert!(dup.into_response().is_none());
     }
 
     #[test]
