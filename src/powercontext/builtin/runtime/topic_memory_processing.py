@@ -130,7 +130,7 @@ from powercontext.builtin.runtime.processing_contracts import (
     ArtifactProcessingWorkerOutcome,
 )
 from powercontext.builtin.runtime.processing_execution import bounded_map
-from powercontext.builtin.runtime.source_precompress import precompress_source_text, precompress_source_value
+from powercontext.builtin.runtime.source_precompress import precompress_source_value
 from powercontext.builtin.runtime.worker_observability import worker_observability
 from powercontext.builtin.source_eligibility import is_generation_eligible
 from powercontext.builtin.sources import (
@@ -1649,7 +1649,10 @@ async def _project_evidence(
 
 def _canonical_source_content(source_type: str, materialized: object, *, precompress: bool = False) -> str:
     if isinstance(materialized, str):
-        text = precompress_source_text(materialized) if precompress else materialized
+        # A Source adapter may return serialized JSON as a string. Fold it inside
+        # its own structure, so the carrier stays parseable and its fields, such
+        # as effective_at, keep reaching the reader that parses it.
+        text = precompress_source_value(materialized) if precompress else materialized
         if len(text) > MAX_TOPIC_MEMORY_SOURCE_CHARACTERS:
             raise TopicMemoryGenerationError("source_complexity_limit")
         if not text.strip():

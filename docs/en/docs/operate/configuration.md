@@ -647,6 +647,9 @@ The compaction keeps these rules:
   explicit `[code_folded, N chars]` marker.
 - A line longer than **4096 characters** is folded to its first 240 and last 80 characters, with an explicit
   `[line_folded, N chars]` marker. A line that reads as prose is exempt.
+- A Source that returns serialized JSON is folded inside its own JSON structure. The carrier stays parseable, so the
+  fields it carries, such as `effective_at`, keep reaching the reader that parses it, and only the noisy field inside
+  it is folded.
 - A run of three or more blank lines collapses to one blank line.
 
 Folded text leaves the model view, so it cannot become a memory. A pasted configuration, a decision, and any other

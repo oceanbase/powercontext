@@ -659,3 +659,82 @@ def test_topic_probe_keeps_decision_inside_long_prose():
             await manager.__aexit__(None, None, None)
 
     asyncio.run(scenario())
+
+
+# A Source adapter may return serialized JSON as a string. Folding that carrier
+# as plain text breaks the document, and every reader that parses it then loses
+# the fields it carries, including the time qualifier of a statement.
+_JSON_CARRIER = json.dumps(
+    {
+        "statement": "Use quarterly splits. " + ("Q0lQSUwgQUxJR0lOIEJZVEVT" * 180),
+        "subject": "quarterly splits",
+        "effective_at": "2026-01-01T00:00:00Z",
+        "recorded_at": "2026-02-01T00:00:00Z",
+    },
+    ensure_ascii=False,
+)
+
+
+def test_topic_probe_keeps_json_carrier_fields_and_time_qualifiers():
+    # The carrier is a single line above the long-line threshold, so a plain-text
+    # fold would truncate it into an invalid document.
+    assert len(_JSON_CARRIER) > 4096
+
+    async def scenario():
+        manager, profile, sources, topics = await _repositories()
+        try:
+            async with profile.database.transaction() as connection:
+                await sources.add(
+                    connection,
+                    "scope-a",
+                    NoteSource(name="note-1", materialization=SourceMaterialization.CAPTURED, body=_JSON_CARRIER),
+                )
+                await hold_claim(connection, "scope-a", TOPIC_MEMORY_SOURCE_WINDOW_BINDING, "worker-a")
+            stages = _stages(
+                probe=TopicMemoryProbeOutput(
+                    probes=(TopicMemoryProbe(query="quarterly splits", evidence_ids=("evidence-0001",)),)
+                ),
+                global_output=TopicMemoryGlobalOutput(
+                    proposals=(
+                        TopicMemoryProposal(
+                            content=TopicMemoryContent(
+                                title="quarterly splits",
+                                summary="the splits stay quarterly",
+                                detail="the splits stay quarterly",
+                            ),
+                            evidence_ids=("evidence-0001",),
+                        ),
+                    )
+                ),
+            )
+            publisher = TopicMemoryAtomicPublisher(profile.database, sources, topics)
+            processor = TopicMemoryProcessor(
+                database=profile.database,
+                sources=sources,
+                topics=topics,
+                stages=stages,
+                publisher=publisher,
+                precompress=True,
+            )
+            assert (await processor.process(_assignment())).outcome.value == "succeeded"
+
+            viewed = stages.probe.inputs[0].evidence[0].content
+            parsed = json.loads(viewed)
+            assert parsed["effective_at"] == "2026-01-01T00:00:00Z"
+            assert parsed["recorded_at"] == "2026-02-01T00:00:00Z"
+            assert parsed["subject"] == "quarterly splits"
+            # The noisy field is still folded; only the carrier structure is kept.
+            assert "[line_folded," in parsed["statement"]
+            assert parsed["statement"].startswith("Use quarterly splits.")
+            # The time qualifier survives the compaction, so the reader keeps it.
+            assert source_time_literals(viewed) == ("2026-01-01T00:00:00Z",)
+
+            # The persisted Source keeps its exact body; compression is a model view only.
+            async with profile.database.transaction() as connection:
+                stored = await sources.list(connection, "scope-a")
+                materialized = await sources.read_value(stored[0].value)
+            assert materialized == _JSON_CARRIER
+        finally:
+            await manager.__aexit__(None, None, None)
+
+    asyncio.run(scenario())
