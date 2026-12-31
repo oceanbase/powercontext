@@ -245,7 +245,7 @@ allow. When that Source directly follows the Cursor, the selector isolates it as
 persists rejection instead of repeatedly serializing it on every discovery pass.
 
 All generation stages (including temporary Topics and reduction), structured retries, and Embedding share a durable
-allowance at `(scope_id, binding_name, source_after)`: at most **3 processing attempts**, **512 reserved provider
+allowance at `(scope_id, binding_name, source_after)`: normally **3 processing attempts**, up to **5 total** after model unavailability or a model or Worker timeout, **512 reserved provider
 requests**, and **64,000,000 reserved token-capacity units** across all attempts. Before a generation delegate is
 called, a short fenced transaction reserves `generation_max_requests` requests and that many complete stage context
 windows. This includes input, schemas, retry transcript, and output capacity, even for fast empty outputs. Embedding
@@ -881,12 +881,12 @@ retry_states[(binding_name, scope_id)] = {
 Retries use jittered exponential backoff at approximately 30 seconds, 1 minute, and 2 minutes, up to a cap of about 30
 minutes. The Supervisor may continue checking a failed key, but Topic Worker's durable allowance caps recomputation.
 The attempt counter is committed before Source projection; each provider reservation is committed before I/O. The
-third attempt may finish using the remaining provider budget; a subsequent attempt is refused. An exhausted request
+last allowed attempt may finish using the remaining provider budget; a subsequent attempt is refused. An exhausted request
 or token allowance records `window_provider_budget_exceeded`, and an exhausted attempt count is reported as
 `window_attempt_limit`. Before dispatch, a Topic-owned metadata probe checks the current Cursor, target/Source head
 and work-budget row, including legacy rows whose attempt count is exhausted but whose failure code is empty.
 The probe does not select or materialize Sources, estimate tokens, or construct models. The Worker selector and
-pre-I/O reservations retain their guards against changes after admission; an already started third attempt may finish.
+pre-I/O reservations retain their guards against changes after admission; an already started last allowed attempt may finish.
 
 A durable rejection enters terminal waiting rather than ordinary failure backoff. It does not launch another Worker,
 consume provider allowance, increase the failure counter, acknowledge the invocation, or advance progress. The

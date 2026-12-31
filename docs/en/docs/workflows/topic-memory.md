@@ -67,6 +67,10 @@ with a Generation model require a persistent, file-backed database rather than a
 
 The normal limit is three attempts. After a new `model_unavailable`, `model_timeout` or `worker_timeout` failure, the scheduler applies capped exponential backoff with jitter. The next window takes at most half the previous range, rounded down to at least one Source. Only these failures can extend the limit to five total attempts at the same Cursor. All attempts share 512 requests and 64 million tokens. Permanent rejections and existing blocks still require remediation. Each successful commit that advances the Cursor doubles the recovery limit up to the configured maximum. With a limit of 8, three transient failures and four successful windows give `8 → 4 → 2 → 1 → 2 → 4 → 8`. Another transient failure at 4 cuts the next window to 2. A short final batch alone never reduces the limit. Input and token budgets can still shorten a window.
 
+For a new run of fast transient failures, the default waits before attempts two through five are 30, 60, 120 and 240 seconds before jitter. The fifth attempt starts roughly seven and a half minutes after the first (6–9 minutes with jitter), plus processing and scheduling time. If it also fails, each affected Scope remains blocked until an administrator retries it, even after the provider recovers. A Worker crash during recovery consumes that attempt and keeps its provider charges. A fourth-attempt crash leaves one attempt, and a fifth-attempt crash leaves none. A crash alone does not grant extra attempts.
+
+If a provider consistently fails above a certain batch size, doubling after each successful commit can repeatedly cross that threshold. Lower the configured window limit for sustained capacity constraints.
+
 The recovery limit is saved atomically with the Cursor for that Scope and binding. It survives worker changes, restarts and new processing targets. Cursors without a recovery limit use normal selection. Only an advance grants a fresh window budget during automatic processing.
 
 After processing exhausts its allowance, the same Scope's later Sources remain pending. The Supervisor stops launching

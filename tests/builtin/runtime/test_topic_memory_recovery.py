@@ -36,6 +36,7 @@ from powercontext.builtin.persistence.tables import TOPIC_MEMORY_WORK_BUDGETS_TA
 from powercontext.builtin.persistence.topic_memory_budget import (
     MAX_TOPIC_MEMORY_WORK_REQUESTS,
     MAX_TOPIC_MEMORY_WORK_TOKENS,
+    TopicMemoryWorkBudget,
     record_topic_memory_work_failure,
 )
 from powercontext.builtin.persistence.topic_memory_recovery_schema import recovery_statements
@@ -786,6 +787,86 @@ def test_transient_settlement_cannot_override_a_terminal_budget(overrides, reaso
             status = await TopicMemoryRecoveryService(profile.database).status("scope-a")
             assert status.block is not None and status.block.error_code == reason
             assert status.source_cursor == 0
+        finally:
+            await manager.__aexit__(None, None, None)
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("fourth_exit", ["worker_crash", "unsettled"])
+@pytest.mark.parametrize("fifth_crashes", [False, True])
+def test_crashed_transient_retry_keeps_only_the_remaining_attempt(fourth_exit, fifth_crashes):
+    async def scenario():
+        manager, profile, sources, topics = await _repositories()
+        try:
+            await _capture(profile, sources, 1)
+            assignment = await _assignment(profile)
+            service = TopicMemoryRecoveryService(profile.database)
+            charged = 5 if fifth_crashes else 4
+            for number in range(1, charged + 1):
+                budget = TopicMemoryWorkBudget(
+                    profile.database,
+                    scope_id="scope-a",
+                    binding_name=BINDING,
+                    source_after=0,
+                    source_through=1,
+                    cursor_generation=None,
+                    claim_token=assignment.worker_id,
+                )
+                await budget.begin()
+                await budget.reserve(requests=1, tokens=100)
+                assert (await service.status("scope-a")).block is None
+                if number == 4 and fourth_exit == "unsettled":
+                    # The process and its supervisor both disappear before settlement.
+                    continue
+                async with profile.database.transaction() as connection:
+                    await record_topic_memory_work_failure(
+                        connection, "scope-a", BINDING, "model_unavailable" if number <= 3 else "worker_crash"
+                    )
+            row = await _budget(profile.database)
+            assert (row["attempts"], row["requests"], row["tokens"]) == (charged, charged, charged * 100)
+            status = await service.status("scope-a")
+            if fifth_crashes:
+                assert status.block is not None and status.block.error_code == "window_attempt_limit"
+                assert status.source_cursor == 0
+            else:
+                assert status.block is None
+                processor = _processor(profile, sources, topics, _Probe())
+                assert (await processor.process(assignment)).outcome.value == "succeeded"
+                assert (await service.status("scope-a")).state == "idle"
+        finally:
+            await manager.__aexit__(None, None, None)
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("initial_error", ["worker_crash", "model_unavailable"])
+def test_crash_does_not_grant_recovery_or_override_a_permanent_rejection(initial_error):
+    async def scenario():
+        manager, profile, sources, _ = await _repositories()
+        try:
+            await _capture(profile, sources, 1)
+            assignment = await _assignment(profile)
+            for attempt in range(3):
+                budget = TopicMemoryWorkBudget(
+                    profile.database,
+                    scope_id="scope-a",
+                    binding_name=BINDING,
+                    source_after=0,
+                    source_through=1,
+                    cursor_generation=None,
+                    claim_token=assignment.worker_id,
+                )
+                await budget.begin()
+                if initial_error == "model_unavailable" and attempt == 2:
+                    await budget.fail("source_complexity_limit")
+                async with profile.database.transaction() as connection:
+                    await record_topic_memory_work_failure(connection, "scope-a", BINDING, initial_error)
+            status = await TopicMemoryRecoveryService(profile.database).status("scope-a")
+            assert status.block is not None
+            assert status.block.error_code == (
+                "window_attempt_limit" if initial_error == "worker_crash" else "source_complexity_limit"
+            )
         finally:
             await manager.__aexit__(None, None, None)
 
