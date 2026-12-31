@@ -44,7 +44,7 @@ def runner():
     return MySQLMigrationRunner(MaintenanceConnections(config), server_bundle(), evidence_directory=None, startup=True)
 
 
-@pytest.mark.parametrize("revision", ["v1_4_1_005", "v1_6_0", "v1_6_3", "v1_6_4", "000"])
+@pytest.mark.parametrize("revision", ["v1_4_1_005", "v1_6_0", "v1_6_3", "v1_6_4", "v1_6_5"])
 def test_interrupted_additions_resume_from_every_registered_prefix(runner, revision):
     source = runner.bundle.revisions[runner.bundle.revisions.index(revision) - 1]
     assert mysql._reviewed_additions(runner.schema, revision)
