@@ -307,9 +307,34 @@ Synchronous chunk edits also check the governance version at publication, so for
 
 `PATCH P/scopes/{s}/settings` accepts `{version,chunking:{max_chars,overlap,table_row_mode,max_chunks_per_doc}}` (partial updates preserve omitted chunking options; `table_row_mode` accepts `packed` or `per_row`, and `max_chunks_per_doc` accepts 100–20,000); existing documents change only after reprocessing.
 If reference links cannot fit within the chunk size, parsing fails without replacing the published document. Increase `max_chars` and retry the failed processing request.
-The deployment owns an independent, pinned `BAAI/bge-small-zh-v1.5` 512-dimensional embedding profile. It does not inherit core models.
-This release does not switch models online; a mismatched profile fails closed. Additional parsers can implement the internal parser
-contract and register extensions in `pc_knowledge_base/content.py` without adding another Artifact plugin.
+Additional parsers can implement the internal parser contract and register extensions in `pc_knowledge_base/content.py` without adding another Artifact plugin.
+
+### Choose a local embedding model
+
+Leave `POWERCONTEXT_KB_MODEL` unset or explicitly select the Chinese model to keep the existing 512-dimensional profile. Keep the same FastEmbed version when reusing an index. The Knowledge Base plugin selects its own local model independently of Server inference settings.
+
+| `POWERCONTEXT_KB_MODEL` | Dimensions | ONNX | Revision |
+| --- | ---: | --- | --- |
+| `BAAI/bge-small-zh-v1.5` | 512 | `Qdrant/bge-small-zh-v1.5` | `46fbe35fd4374a00fee7de77dfddaeb6dd6a2c59` |
+| `BAAI/bge-small-en-v1.5` | 384 | `Qdrant/bge-small-en-v1.5-onnx-Q` | `aa8f8b060edb00e03bfdd08813a2949946c8ba55` |
+
+For an English collection, start a **fresh deployment with empty plugin storage**. Set the same variable for the Server and every Worker before startup.
+
+```sh
+export POWERCONTEXT_KB_MODEL=BAAI/bge-small-en-v1.5
+```
+
+All knowledge bases in a deployment share vector storage. Creating another knowledge base or changing just the model cache directory does not isolate that storage. The plugin binds storage to one profile and dimension, checking existing settings and indexes on first adoption. A mismatch blocks startup. Restore the original configuration to use the original index again. The plugin never switches models in place or migrates the vector columns.
+
+The first embedding loads the pinned snapshot under `POWERCONTEXT_KB_DATA_DIR/models`. For offline use, populate that cache beforehand. The plugin checks all required files against their pinned digests. Both models use unprefixed document and query inputs and a 512-token limit including special tokens. Optional metadata can be shortened. If a document body or query alone is too long, reduce the chunk size or shorten the query. Full-text search checks the profile but does not run embedding inference.
+
+To test two manuals across a Server and Worker restart, point the following variables at local data directories containing the respective model caches. These tests use isolated SQLite stores.
+
+```sh
+POWERCONTEXT_TEST_KB_MODELS=/path/to/chinese-data \
+POWERCONTEXT_TEST_KB_EN_MODELS=/path/to/english-data \
+uv run --locked --extra knowledge-base pytest -q tests/e2e/test_knowledge_base_embedding_profiles.py
+```
 
 ## Read, edit and forget
 

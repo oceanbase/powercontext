@@ -242,7 +242,34 @@ OCR 的 `parser_profile` 包含 Pillow 版本。变更版本前，暂停提交�
 
 - **查看与更新设置**：`GET P/scopes/{s}/settings`（要求 Scope `read`）返回归属、配置和版本号；`PATCH P/scopes/{s}/settings` 提交 `{version, chunking: {max_chars, overlap, table_row_mode, max_chunks_per_doc}}`（局部更新会保留未传入的分块字段，`table_row_mode` 支持 `packed` 或 `per_row`，`max_chunks_per_doc` 范围 100–20,000），已有文档在重解析后生效。
 - **分块过小报错**：若引用链接无法容纳在 `max_chars` 内，解析会失败且已发布文档不受影响；调大 `max_chars` 后重试失败请求即可。
-- **固定向量模型与格式扩展**：插件独立使用固定版本的 `BAAI/bge-small-zh-v1.5`（512 维），不继承核心模型，暂不支持在线切换模型（指纹不一致会拒绝处理）。如需支持新文件格式，可实现内部解析协议并在 `pc_knowledge_base/content.py` 注册扩展名。
+- **格式扩展**：如需支持新文件格式，可实现内部解析协议并在 `pc_knowledge_base/content.py` 注册扩展名。
+
+### 选择本地向量模型
+
+不设置 `POWERCONTEXT_KB_MODEL` 或显式指定中文模型，都会沿用原有的 512 维配置。复用已有索引时应保持 FastEmbed 版本不变。知识库插件独立选择本地模型，不继承 Server 的推理配置。
+
+| `POWERCONTEXT_KB_MODEL` | 维度 | ONNX | 固定版本 |
+| --- | ---: | --- | --- |
+| `BAAI/bge-small-zh-v1.5` | 512 | `Qdrant/bge-small-zh-v1.5` | `46fbe35fd4374a00fee7de77dfddaeb6dd6a2c59` |
+| `BAAI/bge-small-en-v1.5` | 384 | `Qdrant/bge-small-en-v1.5-onnx-Q` | `aa8f8b060edb00e03bfdd08813a2949946c8ba55` |
+
+英文资料库请使用**全新的插件存储**。启动前在 Server 和全部 Worker 设置相同的环境变量。
+
+```sh
+export POWERCONTEXT_KB_MODEL=BAAI/bge-small-en-v1.5
+```
+
+同一部署下所有知识库共享向量存储，新建知识库或仅更换模型缓存目录都不能隔离已有索引。插件首次绑定存储时会核对已有知识库设置与文档索引，之后检查模型指纹和维度。配置不匹配会阻止启动，恢复原配置后即可继续使用原索引。插件不会原地切换模型或迁移向量列。
+
+首次向量化会加载 `POWERCONTEXT_KB_DATA_DIR/models` 下的固定版本快照。离线环境请提前准备缓存。插件校验全部必需文件的摘要。两个模型都不为正文或查询添加前缀，输入上限为 512 个 Token（含特殊标记）。可缩短可选元数据。正文或查询本身超限时，请减小分块大小或缩短查询。全文检索仍检查模型指纹，但不调用向量模型。
+
+要在独立的 SQLite 存储上验证两份手册建索引、Server 和 Worker 重启及检索，请将下列变量指向分别备有模型缓存的本地数据目录。
+
+```sh
+POWERCONTEXT_TEST_KB_MODELS=/path/to/chinese-data \
+POWERCONTEXT_TEST_KB_EN_MODELS=/path/to/english-data \
+uv run --locked --extra knowledge-base pytest -q tests/e2e/test_knowledge_base_embedding_profiles.py
+```
 
 ## 读取、编辑与遗忘
 

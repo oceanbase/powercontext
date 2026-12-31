@@ -50,7 +50,7 @@ from pc_knowledge_base.content import (
     recover_table_continuations,
     relative_path,
 )
-from pc_knowledge_base.embedding import Embedding
+from pc_knowledge_base.embedding import DEFAULT_MODEL, Embedding
 from pc_knowledge_base.models import ChunkEdit, Chunking, Retrieve, canonical, identity
 from pc_knowledge_base.parser_contract import can_reuse_parse, context_locator, parse_locator
 from pc_knowledge_base.sources import FileEvidence, ProcessEvidence
@@ -1866,9 +1866,9 @@ async def setup(ctx):
     root = os.environ.get("POWERCONTEXT_KB_DATA_DIR")
     if not root:
         raise RuntimeError("Set POWERCONTEXT_KB_DATA_DIR to a shared local directory for Server and Workers")  # noqa: TRY003
-    embedding = Embedding(os.environ.get("POWERCONTEXT_KB_MODEL", "BAAI/bge-small-zh-v1.5"), str(Path(root) / "models"))
+    embedding = Embedding(os.environ.get("POWERCONTEXT_KB_MODEL", DEFAULT_MODEL), str(Path(root) / "models"))
     store = Store(ctx.storage, embedding.dimension)
-    await store.initialize()
+    await store.initialize(embedding_profile=embedding.profile)
     roots = os.environ.get("POWERCONTEXT_KB_IMPORT_ROOTS", "").split(os.pathsep)
     snapshots = await asyncio.to_thread(Snapshots, Path(root) / "snapshots", [p for p in roots if p])
     return KnowledgeBase(ctx, store, snapshots, embedding)

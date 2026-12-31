@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import struct
 import time
 from typing import Any
@@ -63,6 +64,13 @@ _LEXICAL_VERSION = 1
 _LEXICAL_UPGRADE_BATCH = 128
 
 metadata = MetaData()
+embedding_config = Table(
+    "pc_knowledge_base_embedding_config",
+    metadata,
+    Column("id", Integer, primary_key=True, autoincrement=False),
+    Column("profile", String(128), nullable=False),
+    Column("dimension", Integer, nullable=False),
+)
 body_type = Text().with_variant(LONGTEXT(), "mysql").with_variant(LONGTEXT(), "oceanbase")
 spaces = Table(
     "pc_knowledge_base_spaces",
@@ -260,6 +268,7 @@ class Store:
         self.engine = storage.engine()
         self.backend = storage.backend
         self.dimension = dimension
+        self.embedding_profile = None
         if self.backend == "sqlite":
             import sqlite_vec
 
@@ -304,9 +313,44 @@ class Store:
             )
         )
 
-    async def initialize(self):
+    async def _bind_embedding(self, c, profile):
+        # 所有知识库共用向量投影。首次绑定前检查旧版索引和空知识库的设置。
+        key = embedding_config.c.id == 1
+        current = (await c.execute(select(embedding_config).where(key))).first()
+        mismatch = "Embedding profile mismatch. Restore the original POWERCONTEXT_KB_MODEL and FastEmbed version or use fresh plugin storage."
+        if current is None:
+            settings = await c.scalars(
+                select(resources.c.value).filter_by(resource_kind="scope", resource_key="settings")
+            )
+            if any(value.get("embedding_profile") != profile for value in settings):
+                raise RuntimeError(mismatch)
+            incompatible = select(doc_index.c.document_id).where(doc_index.c.embedding_profile != profile).limit(1)
+            wrong_size = select(chunks.c.row_id).where(func.length(chunks.c.embedding) != 4 * self.dimension).limit(1)
+            if await c.scalar(incompatible) is not None or await c.scalar(wrong_size) is not None:
+                raise RuntimeError(mismatch)
+            if self.backend != "sqlite":
+                # 即便旧表尚未写入向量也不能更改原生 VECTOR 列的维度。
+                column = await c.scalar(
+                    text(
+                        "SELECT COLUMN_TYPE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() "
+                        "AND TABLE_NAME = 'kb_search' AND COLUMN_NAME = 'embedding'"
+                    )
+                )
+                if column is not None and not re.fullmatch(rf"vector\(\s*{self.dimension}\s*\)", column, re.IGNORECASE):
+                    raise RuntimeError(mismatch)
+            # Server 和 Worker 可并发启动。唯一键决定首个成功的配置。冲突方只复核。
+            statement = insert(embedding_config).prefix_with("OR IGNORE" if self.backend == "sqlite" else "IGNORE")
+            await c.execute(statement.values(id=1, profile=profile, dimension=self.dimension))
+            current = (await c.execute(select(embedding_config).where(key).with_for_update())).one()
+        if (current.profile, current.dimension) != (profile, self.dimension):
+            raise RuntimeError(mismatch)
+
+    async def initialize(self, *, embedding_profile=None):
         async with self.engine.begin() as c:
             await self._ensure_tables(c)
+            if embedding_profile is not None:
+                await self._bind_embedding(c, embedding_profile)
+                self.embedding_profile = embedding_profile
             if self.backend == "sqlite":
                 await self._ensure_sqlite_schema(c)
             else:
@@ -538,6 +582,8 @@ class Store:
 
     async def cached_vectors(self, scope, document, result_id, *, embedding_profile):
         """Return {index_text_hash: list[float]} from a prior result_id for incremental vector reuse."""
+        if self.embedding_profile is not None and embedding_profile != self.embedding_profile:
+            return {}
         prior = await self.doc_index_row(scope, document, result_id) if result_id else None
         if not prior or prior["embedding_profile"] != embedding_profile:
             return {}
@@ -570,6 +616,14 @@ class Store:
         doc_index_entry=None,
         link_entries=None,
     ):
+        if (
+            self.embedding_profile is not None
+            and doc_index_entry is not None
+            and doc_index_entry["embedding_profile"] != self.embedding_profile
+        ):
+            raise RuntimeError("Cannot publish a document with a different embedding profile")  # noqa: TRY003
+        if len(vectors) != len(blocks) or any(len(vector) != self.dimension for vector in vectors):
+            raise RuntimeError("Vector count or dimension differs from the storage profile")  # noqa: TRY003
         # A result is either entirely durable (including indexes & metadata), or entirely absent.
         if await self._result_exists(scope, document, result, len(blocks)):
             return
