@@ -376,3 +376,70 @@ def test_single_oversized_source_bisects_on_probe_and_temporary_budget_exceeded(
     assert any(length <= 900 for length in probe_lengths)
     assert any(length > 900 for length in temp_lengths)
     assert any(length <= 900 for length in temp_lengths)
+
+
+@pytest.mark.parametrize("size", [1_200_000, 1_300_000])
+def test_json_lines_with_separate_work_items_fit_the_window_budget(size: int) -> None:
+    class Provider(_AdaptiveBisectStages):
+        async def generate(self, value, /):
+            if isinstance(value, TopicMemoryProbeInput):
+                if value.evidence[0].metadata.get("fragment_start", 0):
+                    return GenerationResult(output=TopicMemoryProbeOutput())
+                return GenerationResult(
+                    output=TopicMemoryProbeOutput(
+                        probes=tuple(
+                            TopicMemoryProbe(query=f"event {i}", evidence_ids=("evidence-0001",)) for i in range(11)
+                        )
+                    )
+                )
+            if isinstance(value, TopicMemoryEvolveInput):
+                return GenerationResult(output=TopicMemoryEvolveOutput())
+            return await super().generate(value)
+
+    async def run():
+        manager, profile, sources, topics = await _repositories()
+        try:
+            line = '{"event":"capture"}\n'
+            async with profile.database.transaction() as connection:
+                await sources.add(
+                    connection,
+                    "scope-a",
+                    NoteSource(
+                        name="log",
+                        materialization=SourceMaterialization.CAPTURED,
+                        body=line * (size // len(line)),
+                    ),
+                )
+                await hold_claim(connection, "scope-a", TOPIC_MEMORY_SOURCE_WINDOW_BINDING, "worker-a")
+            provider = Provider(max_chars=85_000)
+            planner = _QueueGenerator(
+                TopicMemoryPlannerOutput(
+                    items=tuple(TopicMemoryPlanItem(probe_ids=(f"probe-{i:04d}",)) for i in range(1, 12))
+                )
+            )
+            stages = TopicMemoryStageSet(
+                probe=provider,
+                global_evolver=provider,
+                planner=planner,
+                temporary=provider,
+                evolver=provider,
+                reconciler=_QueueGenerator(),
+                estimator=character_token_estimator(),
+                input_tokens_limit=100_000,
+            )
+            processor = TopicMemoryProcessor(
+                database=profile.database,
+                sources=sources,
+                topics=topics,
+                stages=stages,
+                publisher=TopicMemoryAtomicPublisher(profile.database, sources, topics),
+            )
+            await processor.process(_assignment(through=1))
+            async with profile.database.transaction() as connection:
+                cursor = await SourceCursorRepository().load(connection, "scope-a", TOPIC_MEMORY_SOURCE_WINDOW_BINDING)
+            assert cursor is not None and cursor.cursor.sequence == 1
+            assert sum(n for n in provider.temp_lengths if n <= provider.max_chars) == size * 11
+        finally:
+            await manager.__aexit__(None, None, None)
+
+    asyncio.run(run())

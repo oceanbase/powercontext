@@ -1239,12 +1239,26 @@ class TopicMemoryProcessor:
         work_evidence: tuple[TopicMemoryEvidence, ...],
         historical: TopicMemoryHistoricalSlot | None,
         known_ids: set[str],
+        rejected_batches: set[tuple[tuple[str, int, int], ...]],
     ) -> TopicMemoryEvolveInput:
         pending = list(self._evidence_batches(work_evidence, "temporary"))
         temporary: list[TopicMemoryProposal] = []
         batch_index = 0
         while pending:
             batch = pending.pop(0)
+            # Within this plan each evidence ID names one immutable Source. Reuse only
+            # the split decision for the same spans, never another Work Item's output.
+            spans = tuple(
+                (
+                    item.evidence_id,
+                    start if isinstance(start := item.metadata.get("fragment_start"), int) else 0,
+                    len(item.content),
+                )
+                for item in batch
+            )
+            if spans in rejected_batches and (split := self._bisect_evidence_batch(batch)) is not None:
+                pending[0:0] = list(split)
+                continue
             batch_index += 1
             temporary_input = TopicMemoryTemporaryInput(
                 work_id=work_id,
@@ -1259,6 +1273,7 @@ class TopicMemoryProcessor:
                 split = self._bisect_evidence_batch(batch)
                 if split is None:
                     raise
+                rejected_batches.add(spans)
                 pending[0:0] = list(split)
                 continue
             allowed_evidence = {source.evidence_id for source in batch}
@@ -1338,6 +1353,8 @@ class TopicMemoryProcessor:
         query_usage = Counter(query for item in items for query in {probe_map[pid].query for pid in item.probe_ids})
         evidence_map = {item.evidence_id: item for item in evidence}
 
+        rejected_batches: set[tuple[tuple[str, int, int], ...]] = set()
+
         async def evolve(
             indexed: tuple[int, TopicMemoryPlanItem],
         ) -> tuple[TopicMemoryProposal, frozenset[str]] | None:
@@ -1362,6 +1379,7 @@ class TopicMemoryProcessor:
                     work_evidence=work_evidence,
                     historical=historical,
                     known_ids=known_ids,
+                    rejected_batches=rejected_batches,
                 )
             # Two items can cite the same message. Distinguish their assignments
             # without making an otherwise fitting request require compaction.
@@ -1392,6 +1410,7 @@ class TopicMemoryProcessor:
                     work_evidence=work_evidence,
                     historical=historical,
                     known_ids=known_ids,
+                    rejected_batches=rejected_batches,
                 )
                 if assigned_focus:
                     focused = evolve_input.model_copy(update={"focus": assigned_focus})
