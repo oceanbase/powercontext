@@ -453,6 +453,90 @@ def validate_command(
     typer.echo(f"Configuration is valid: {env_file.resolve()}")
 
 
+@app.command("check-gateway-loop")
+def check_gateway_loop_command(
+    context: typer.Context,
+    env_file: Annotated[
+        Path | None,
+        typer.Option(help="Core configuration environment file to inspect."),
+    ] = None,
+    no_env_file: Annotated[
+        bool,
+        typer.Option("--no-env-file", help="Do not discover or load an environment file; read process env only."),
+    ] = False,
+    process_env_overrides: Annotated[
+        bool,
+        typer.Option(
+            "--process-env-overrides/--no-process-env-overrides",
+            help="Let process environment variables override --env-file (matches `powercontext server run`).",
+        ),
+    ] = False,
+    gateway_url: Annotated[
+        str | None,
+        typer.Option(
+            help="Standalone Gateway model endpoint or base URL (for example http://127.0.0.1:8787/gateway/v1)."
+        ),
+    ] = None,
+    gateway_capture: Annotated[
+        str | None,
+        typer.Option(help="Gateway capture setting (PC_GATEWAY_SEDIMENT): on, off, or unknown."),
+    ] = None,
+    verified_direct_route: Annotated[
+        bool,
+        typer.Option(
+            "--verified-direct-route",
+            help="Confirm that Core's background generation route reaches the model provider directly without the Gateway.",
+        ),
+    ] = False,
+    json_output: Annotated[
+        bool,
+        typer.Option("--json", help="Write the check result as JSON."),
+    ] = False,
+) -> None:
+    """Check offline whether Core background generation could form a Gateway capture feedback loop."""
+
+    from powercontext.server.configuration import resolve_server_environment_file
+    from powercontext.server.gateway_loop_check import (
+        CHECKED_ROUTE_BACKGROUND_GENERATION,
+        CheckStatus,
+        CoreRouteSummary,
+        GatewayLoopCheckResult,
+        GatewayTargetSummary,
+        RouteAssessment,
+        check_gateway_capture_loop,
+        format_text_report,
+    )
+
+    root_overrides = context.meta.get("powercontext.client.overrides")
+    emit_json = json_output or bool(getattr(root_overrides, "json_output", False))
+
+    if env_file is not None and no_env_file:
+        result = GatewayLoopCheckResult(
+            status=CheckStatus.INVALID_CONFIGURATION,
+            reason="conflicting_config_sources",
+            summary="Invalid input: --env-file cannot be combined with --no-env-file.",
+            checked_route=CHECKED_ROUTE_BACKGROUND_GENERATION,
+            route_assessment=RouteAssessment.UNKNOWN,
+            core=CoreRouteSummary(config_source="invalid"),
+            gateway=GatewayTargetSummary(),
+            operator_actions=("Pass either --env-file or --no-env-file, not both.",),
+            limitations=("This check applies only to the Core background generation route.",),
+        )
+    else:
+        selected_env_file = resolve_server_environment_file(env_file, discover=not no_env_file)
+        result = check_gateway_capture_loop(
+            env_file=selected_env_file,
+            process_environment_overrides=process_env_overrides,
+            gateway_url=gateway_url,
+            gateway_capture=gateway_capture,
+            verified_direct_route=verified_direct_route,
+        )
+
+    typer.echo(result.to_json() if emit_json else format_text_report(result))
+    if result.exit_code != 0:
+        raise typer.Exit(code=result.exit_code)
+
+
 def _print_summary(configuration: GeneratedConfiguration) -> None:
     generation_url = (
         next(

@@ -116,6 +116,39 @@ For an upgrade, stop the Gateway, download and verify the matching release, repl
 the existing configuration. Follow the Server's database maintenance requirements separately. Keep the previous binary
 for operational rollback; replacing a Gateway binary does not roll back Core's database.
 
+## Check for capture feedback loops
+
+In a standalone deployment where Core runs background generation and `pc-gateway` has capture enabled (`PC_GATEWAY_SEDIMENT=on`), routing Core's background generation through the Gateway without `X-PowerContext-Turn: internal` can cause the Gateway to capture Core's own background generation requests as new Sources.
+
+Use the offline, read-only configuration check to inspect Core's effective background generation route against a Gateway endpoint and capture setting without starting any service, connecting to a database, or calling a model:
+
+```bash
+powercontext config check-gateway-loop \
+  --env-file /path/to/core.env \
+  --gateway-url http://127.0.0.1:8787/gateway/v1 \
+  --gateway-capture on
+```
+
+Key options:
+
+- `--env-file <path>`: load Core settings from an environment file using Core's configuration loader (file-authoritative by default; omit to auto-discover `.env` in the current directory or fall back to process environment, or pass `--no-env-file` to inspect process environment only).
+- `--process-env-overrides`: let process environment variables override `--env-file`, matching `powercontext server run`.
+- `--gateway-url <url>`: standalone Gateway model endpoint or base URL (for example `http://127.0.0.1:8787/gateway/v1` or `http://127.0.0.1:8787/gateway/v1/chat/completions`). Endpoints that differ only by a trailing slash are treated as equal.
+- `--gateway-capture <on|off|unknown>`: Gateway `PC_GATEWAY_SEDIMENT` setting (`unknown` by default).
+- `--verified-direct-route`: confirm that you have independently verified that Core's background generation route reaches the model provider directly without passing through the Gateway. Different URL strings alone cannot prove a direct route.
+- `--json`: emit the structured JSON report instead of the terminal summary; both formats report the same status and findings and never expose secrets, API keys, bearer tokens, passwords, or raw header values.
+
+Possible statuses and exit codes:
+
+| Status | Exit code | Meaning |
+| --- | --- | --- |
+| `ruled_out` | `0` | This checked background generation capture path is ruled out by a valid single ASCII case-insensitive `X-PowerContext-Turn: internal` header, explicitly disabled capture (`off`), or `--verified-direct-route` without active outbound proxy variables. |
+| `potential_feedback_loop` | `1` | Core's background generation route matches the Gateway, capture is `on`, and `X-PowerContext-Turn` is absent. Verify the target Scope (`X-PowerContext-Scope-ID` or `PC_GATEWAY_DEFAULT_SCOPE`); an offline check cannot establish that a loop actually occurred. |
+| `invalid_configuration` | `2` | Invalid Core configuration, invalid CLI inputs, contradictory `--verified-direct-route`, or an invalid `X-PowerContext-Turn` value (such as `true`) on a known Gateway route (which the Gateway rejects with HTTP 400 `invalid_turn_header`). |
+| `insufficient_information` | `3` | Missing/unknown endpoint, unknown capture setting, active outbound proxy variables, or an unverified different URL prevents a conclusion; inspect the reported operator verification steps. |
+
+This check does not modify configuration files and applies only to the checked Core background generation route.
+
 
 ## Optional Core target binding
 
