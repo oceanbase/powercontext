@@ -341,6 +341,16 @@ Status reads have a separate three-second deadline and do not replace the saved-
 
 With Playwright available to Node, run `node scripts/dashboard_processing_browser.cjs SERVER_URL SCOPE_ID OTHER_SCOPE_ID` against two existing readable Scopes. Use `POWERCONTEXT_TOKEN` for an authenticated server. The script reads existing data and intercepts responses to exercise failures, expiration and navigation races; it does not write server data. A Scope containing a memory also exercises record selection.
 
+### Track a fixed Memory batch
+
+After importing conversations, open **Memories** and click **Refresh status**, then **Track up to here**. The panel saves the latest valid input position (`source_head`) as the target. Each manual refresh shows the current position (`source_cursor`), the fixed target and the latest input position. These positions measure progress through Source inputs. They do not count memories created.
+
+If you start at 40/60 and refresh at 50/70, the target stays at 60. Once the cursor reaches or passes 60, the panel reports completion and flags any newer inputs. If a refresh fails, progress is missing or the cursor exceeds the head, the panel marks the previous values as last known. Only a valid reading can mark the batch complete.
+
+**Reset** uses the latest valid head. **Cancel** stops tracking. Each tab keeps its target in memory while you browse other memories or result pages. If Back or Forward fails, use **Refresh status** to continue. Switching Scopes, leaving the page or losing access clears the target.
+
+`uv run --group website-tests pytest tests/test_dashboard_processing_tracking_browser.py` tests the panel in Chromium with scripted readings. Set `POWERCONTEXT_TEST_BROWSER_CHANNEL=chrome` to use an installed Chrome.
+
 ## Enablement and access
 
 Enable Dashboard with `POWERCONTEXT_SERVER_DASHBOARD_ENABLED=true`. Local `ACCESS_MODE=disabled` opens directly without a token. With `ACCESS_MODE=enforced`, it requires `AUTH_TOKEN` and uses the built-in static Bearer identity, with the same permissions for every token holder. Team deployments that inject authentication or authorization Providers must disable it. Pages follow the Server access mode and current authority, and provide no member or role management. See [Install and run](../docs/get-started/install-and-run.md) for personal setup.

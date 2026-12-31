@@ -22,6 +22,29 @@ limitations under the License.
   <p class="small text-secondary mb-2">{{ scope }} · {{ processing_family|artifact_family_label(t) }}<br>{{ t.ps_scope }}</p>
   <p class="text-secondary mb-0" data-processing-feedback role="status">{{ t.ps_loading }}</p>
   <div data-processing-result></div>
+  {% if processing_family == 'atomic-memory' %}
+  <div class="mt-3" data-processing-tracker>
+    <div class="d-flex gap-2 flex-wrap">
+      <button type="button" class="btn btn-sm" data-track="start" disabled>{{ t.ps_track }}</button>
+      <button type="button" class="btn btn-sm" data-track="reset" hidden>{{ t.ps_track_reset }}</button>
+      <button type="button" class="btn btn-sm" data-track="cancel" hidden>{{ t.ps_track_cancel }}</button>
+    </div>
+    <div class="mt-2" data-track="result" hidden>
+      <p class="small text-secondary mb-2">{{ t.ps_track_note }}</p>
+      <dl class="row mb-2">
+        <dt class="col-auto">{{ t.ps_track_cursor }}</dt><dd class="col-auto" data-track="cursor"></dd>
+        <dt class="col-auto">{{ t.ps_track_target }}</dt><dd class="col-auto" data-track="target"></dd>
+        <dt class="col-auto">{{ t.ps_track_head }}</dt><dd class="col-auto" data-track="head"></dd>
+      </dl>
+      <div role="status">
+        <p class="small text-secondary mb-1" data-track="last-known" hidden>{{ t.ps_track_last_known }}</p>
+        <p class="mb-1" data-track="pending" hidden>{{ t.ps_track_pending }}</p>
+        <p class="mb-1" data-track="complete" hidden>{{ t.ps_track_complete }}</p>
+        <p class="mb-1" data-track="newer" hidden>{{ t.ps_track_newer }}</p>
+      </div>
+    </div>
+  </div>
+  {% endif %}
   <noscript>{{ t.ps_no_script }}</noscript>
 </section>
 {% endif %}
