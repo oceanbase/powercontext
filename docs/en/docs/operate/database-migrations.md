@@ -731,11 +731,11 @@ initialization reports `not_required`. Unsupported, failed, or incomplete auto b
 It returns `backup_unsupported` or a backup failure category and never silently skips. Changing policy requires a new plan
 confirmation.
 
-The installed-release SQLite acceptance suite restores the generated automatic backup to a separate database.
-It compares the complete source schema and row digests, reads historical records with the installed source Server,
-then upgrades the restored copy and verifies target reads, retrieval and new writes. Code-enabled cases preserve
-their separate immutable caches as well. This exercise is specific to SQLite; it does not verify seekDB or
-OceanBase backup restoration. Keep the original recovery point until your own restored deployment is verified.
+For releases with startup migrations, the SQLite acceptance suite creates its own recovery point before startup.
+It restores a separate database and checks the source schema and every table's row digest before starting either
+Server. The suite reads historical records with the source Server, upgrades the restored copy and verifies target
+reads, retrieval and new writes. Code cases also preserve their separate immutable caches. This exercise covers
+SQLite only. Follow the [backup and recovery guide](database-backup-recovery.md) to validate your own recovery point.
 
 A separate `BackupProvider` reuses backend settings and maintenance connections. SQLite uses Online Backup API to create
 an independent file, including committed WAL, and checks integrity. seekdb and OceanBase executors reuse

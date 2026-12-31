@@ -414,6 +414,11 @@ powercontext server db-migrate verify --env-file oceanbase.env \
 
 自动备份不受支持或失败时，命令在写入前中止并返回 `backup_unsupported` 或备份失败类别，不会自动改用跳过策略。在确认升级后部署可用前，请始终保留原始备份与恢复点。
 
+对于在启动时迁移的版本，SQLite 验收套件在启动前自行创建恢复点。套件将其恢复到独立数据库，在启动任一版本
+Server 前核对源库结构和每张表的数据摘要。随后用源版本 Server 读取历史记录，升级恢复副本，再验证目标版本
+的读取、检索和新增写入。启用 Code 的用例还会保留独立的不可变缓存。该演练只覆盖 SQLite。请按
+[数据库备份与恢复](database-backup-recovery.md) 验证自己的恢复点。
+
 ### 后端备份实现与 Fork 版本起点
 
 独立 `BackupProvider` 复用后端配置与维护连接：
