@@ -128,14 +128,15 @@ def _codex_mcp(root: Directory, status: dict[str, Any], entry: dict[str, Any]) -
 
 
 @dataclass(frozen=True)
-class CodexCredentials:
+class HostCredentials:
     """Only the native source selected for this local probe. Never part of a discovery reply."""
 
     credential_file: Path | None = None
+    helper_url: str | None = None
     authorization: str | None = field(default=None, repr=False)
 
 
-def codex(root: Directory, status: dict[str, Any]) -> tuple[bool, CodexCredentials | None]:
+def codex(root: Directory, status: dict[str, Any]) -> tuple[bool, HostCredentials | None]:
     """A standalone MCP table is not evidence of a plugin or its credential helper."""
     config = mapping(tomllib.loads((root.optional("config.toml") or b"").decode("utf-8")))
     plugins = mapping(config.get("plugins", {}))
@@ -161,7 +162,7 @@ def codex(root: Directory, status: dict[str, Any]) -> tuple[bool, CodexCredentia
 
 def _codex_plugin(
     root: Directory, status: dict[str, Any], market: str, registration: dict[str, Any], plugins_enabled: bool
-) -> tuple[bool, CodexCredentials | None]:
+) -> tuple[bool, HostCredentials | None]:
     if not re.fullmatch(r"[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,95}", market):
         raise ValueError
     cache = codex_cache(market)
@@ -245,7 +246,7 @@ def _codex_headers(root: Directory, config: Path, entry: dict[str, Any]) -> Auth
 
 def _codex_credentials(
     root: Directory, plugin: Path, status: dict[str, Any], entry: dict[str, Any]
-) -> tuple[bool, CodexCredentials | None]:
+) -> tuple[bool, HostCredentials | None]:
     credentials = Path("powercontext/credentials.json")
     helper = entry.get("http_headers_helper")
     if helper is not None:
@@ -273,7 +274,7 @@ def _codex_credentials(
     native = _codex_headers(root, plugin / ".mcp.json", entry)
     status["credential_status"] = native.status
     if native.status != "not_configured":
-        return True, CodexCredentials(authorization=native.authorization)
+        return True, HostCredentials(authorization=native.authorization)
     stored = inspect_codex_authorization(
         lambda: root.read(credentials, private=True),
         server_url=status["configured_endpoint"],
@@ -284,7 +285,9 @@ def _codex_credentials(
             _repair(status, "plugin_damaged" if stored == "configured" else stored)
         return True, None
     status["credential_status"] = stored
-    return True, CodexCredentials(credential_file=root.path / credentials) if stored == "configured" else None
+    return True, HostCredentials(
+        credential_file=root.path / credentials, helper_url=entry["url"]
+    ) if stored == "configured" else None
 
 
 def _plugin_enabled(root: Directory) -> bool | None:
@@ -326,7 +329,7 @@ def _plugin_enabled(root: Directory) -> bool | None:
         connection.close()
 
 
-def minimax(root: Directory, status: dict[str, Any], record: dict[str, Any]) -> bool:
+def minimax(root: Directory, status: dict[str, Any], record: dict[str, Any]) -> tuple[bool, HostCredentials | None]:
     private = parse_mcp_entry(root.json("mcp.json"))
     plugin = Path("plugins/powercontext")
     manifest_path = plugin / ".minimax-plugin/plugin.json"
@@ -340,10 +343,10 @@ def minimax(root: Directory, status: dict[str, Any], record: dict[str, Any]) -> 
             _headers(root, status, private, "mcp.json")
         elif record:
             _repair(status, "plugin_damaged")
-        return False
+        return False, None
     if manifest is None or bundle is None:
         _repair(status, "plugin_damaged")
-        return False
+        return False, None
     metadata = mapping(decode(manifest))
     config = mapping(decode(bundle))
     if (
@@ -361,9 +364,12 @@ def minimax(root: Directory, status: dict[str, Any], record: dict[str, Any]) -> 
         raise ValueError
     enabled = _plugin_enabled(root)
     status["plugin_enabled"] = enabled
-    if not _minimax_connection(root, status, private, bundled, bundle_path, enabled):
-        return False
-    return _owned_minimax(status, record, {str(manifest_path.relative_to(plugin)): manifest, bundle_path.name: bundle})
+    valid, credentials = _minimax_connection(root, status, private, bundled, bundle_path, enabled)
+    if not valid or not _owned_minimax(
+        status, record, {str(manifest_path.relative_to(plugin)): manifest, bundle_path.name: bundle}
+    ):
+        return False, None
+    return True, credentials
 
 
 def _owned_minimax(status: dict[str, Any], record: dict[str, Any], files: dict[str, bytes]) -> bool:
@@ -385,13 +391,13 @@ def _minimax_connection(
     bundled: dict[str, Any],
     bundle_path: Path,
     enabled: bool | None,
-) -> bool:
+) -> tuple[bool, HostCredentials | None]:
     active = private if private_enabled(private) else bundled if enabled else None
     _mcp(status, active or bundled)
     if active is None:
         if enabled is None:
             _repair(status, "plugin_state_unknown")
-            return False
+            return False, None
         status["integration_status"] = "disabled"
     if (
         active is private
@@ -400,11 +406,13 @@ def _minimax_connection(
         and (endpoint_url(private) != endpoint_url(bundled) or private.get("headers", {}) != bundled.get("headers", {}))
     ):
         _repair(status, "endpoint_mismatch")
-        return False
+        return False, None
     _headers(root, status, active or bundled, "mcp.json" if active is private and private else bundle_path)
     if active is private and enabled and status["credential_status"] != "unsafe_permissions":
         _headers(root, status, bundled, bundle_path)
-    return True
+    if active and status["credential_status"] == "configured":
+        return True, HostCredentials(authorization=_authorization_header(active.get("headers", {})))
+    return True, None
 
 
 def _headers(root: Directory, status: dict[str, Any], entry: dict[str, Any], path: str | Path) -> None:
