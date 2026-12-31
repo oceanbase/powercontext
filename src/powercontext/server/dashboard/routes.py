@@ -407,6 +407,8 @@ def initial_context(request: Request, page: str) -> dict[str, Any]:
         "prompt_conflict": False,
         "prompt_draft": None,
         "prompt_write_error": None,
+        "bootstrap_selection": None,
+        "bootstrap_feedback": None,
         "return_to": collection_return(
             request.query_params.get("return_to"),
             request.query_params.get("scope", ""),
@@ -994,6 +996,113 @@ def _profile_prompt_saved_url(
     return _profile_prompt_url(request, ctx, scope=submission.scope, saved=True, revision=revision)
 
 
+@router.post("/notes/bootstrap-selection")
+async def note_bootstrap_selection(request: Request) -> Response:
+    """Add or remove the bootstrap-context tag on the current active Atomic Memory revision."""
+    from powercontext.server.dashboard.bootstrap_selection import (
+        MAX_BODY_BYTES as BOOTSTRAP_MAX_BODY_BYTES,
+    )
+    from powercontext.server.dashboard.bootstrap_selection import (
+        bootstrap_note_url,
+        load_bootstrap_selection,
+        submit_bootstrap_selection,
+    )
+    from powercontext.server.dashboard.bootstrap_selection import (
+        parse_submission as parse_bootstrap_submission,
+    )
+
+    ctx = initial_context(request, "notes")
+    if not same_origin(request):
+        ctx.update(page_error=ReadError(403, "cross_origin_request"), status=403)
+        return render(request, ctx)
+    if len(await request.body()) > BOOTSTRAP_MAX_BODY_BYTES:
+        ctx.update(page_error=ReadError(413, "request_too_large"), status=413)
+        return render(request, ctx)
+    try:
+        submission = parse_bootstrap_submission(await request.form())
+    except ReadError as error:
+        ctx.update(page_error=error, status=error.status)
+        return render(request, ctx)
+
+    ctx["scope"] = submission.scope
+    ctx["requested_note"] = submission.artifact_id
+    ctx["period"] = submission.preserved_params.get("period") or ctx["period"]
+    ctx["note_state"] = submission.preserved_params.get("note_state") or ctx["note_state"]
+    ctx["search_query"] = submission.preserved_params.get("q") or None
+    ctx["search_mode"] = submission.preserved_params.get("mode") or ctx["search_mode"]
+
+    api = DashboardAPI(request)
+    try:
+        await scope_context(api, ctx)
+        outcome = await submit_bootstrap_selection(request, api, submission)
+        if outcome.login:
+            return login_response(request=request, next_url=bootstrap_note_url(request, ctx, submission))
+        if outcome.action is not None:
+            return RedirectResponse(
+                bootstrap_note_url(request, ctx, submission, bootstrap_status=outcome.action),
+                status_code=303,
+            )
+        return await _render_bootstrap_rejection(
+            request,
+            api,
+            ctx,
+            submission,
+            outcome,
+            load_bootstrap_selection=load_bootstrap_selection,
+            note_url=bootstrap_note_url(request, ctx, submission),
+        )
+    except ReadError as error:
+        if error.status == 401:
+            return login_response(request=request, next_url=bootstrap_note_url(request, ctx, submission))
+        ctx.update(page_error=error, status=error.status)
+        return render(request, ctx)
+    finally:
+        await api.client.aclose()
+
+
+async def _render_bootstrap_rejection(
+    request: Request,
+    api: DashboardAPI,
+    ctx: dict[str, Any],
+    submission: Any,
+    outcome: Any,
+    *,
+    load_bootstrap_selection: Any,
+    note_url: str,
+) -> Response:
+    from powercontext.server.dashboard.content import load_note_history, load_notes
+
+    ctx["status"] = outcome.status
+    ctx["bootstrap_feedback"] = {"status": None, "conflict": outcome.conflict, "error": outcome.error}
+    try:
+        if not ctx["record_only"]:
+            await load_notes(api, request, ctx)
+        ctx["note_selection"] = {"artifact_id": submission.artifact_id, "revision": submission.revision}
+        await select_note(api, ctx)
+        await load_note_history(api, request, ctx)
+        await load_bootstrap_selection(api, request, ctx)
+        from powercontext.server.dashboard.processing import load_source_consumption
+
+        await load_source_consumption(api, ctx)
+        if ctx["scope_descriptor"] or ctx["record_only"]:
+            from powercontext.server.dashboard.operation_outcomes import load_operation_outcomes
+
+            await load_operation_outcomes(api, request, ctx)
+    except ReadError as error:
+        if error.status == 401:
+            return login_response(request=request, next_url=note_url)
+    base_params: dict[str, Any] = {
+        "scope": submission.scope,
+        "period": ctx["period"],
+        "artifact": submission.artifact_id,
+        "revision": submission.revision,
+    }
+    ctx["preference_url"] = lambda **values: "/dashboard/notes?" + urlencode({**base_params, **values})
+    response = render(request, ctx)
+    response.headers["HX-Push-Url"] = note_url
+    return response
+
+
 @router.get("/{page}")
 async def screen(request: Request, page: str) -> HTMLResponse:  # noqa: C901 -- Keep page loading, recovery and final rendering explicit.
     ctx = initial_context(request, page if page in PAGES else "home")
@@ -1023,6 +1132,10 @@ async def screen(request: Request, page: str) -> HTMLResponse:  # noqa: C901 -- 
                 await load_history(api, request, ctx)
             else:
                 await load_detail(api, request, ctx)
+        if page == "notes" and ctx["selected_note"]:
+            from powercontext.server.dashboard.bootstrap_selection import load_bootstrap_selection
+
+            await load_bootstrap_selection(api, request, ctx)
         if page in {"notes", "profile", "methods", "experience"}:
             from powercontext.server.dashboard.processing import load_source_consumption
 

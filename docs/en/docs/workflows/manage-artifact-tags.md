@@ -19,7 +19,7 @@ editing requires current `scope.admin` permission, even if an Artifact owner bin
 Profile, Experience, Skill, Handoff, and individual Memory entries use their target's `artifact.read` / `artifact.write`
 permissions. Insufficient permission returns **403**, and revoking a share also revokes tag access.
 
-Manage tags through the Python Client below or the public API. The Dashboard reads saved content and does not provide tag editing or query pages.
+Manage tags through the Python Client below or the public API. On the Memories page, the Dashboard also displays session startup selection for the current active revision of an Atomic Memory and lets authorized users add or remove the `bootstrap-context` tag with confirmation and `ETag` (`If-Match`) protection; ordinary tags are preserved and no new content revision is created. General tag editing and tag query pages remain API-driven.
 
 ## Use the Python Client
 

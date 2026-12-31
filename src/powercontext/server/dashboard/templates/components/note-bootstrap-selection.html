@@ -1,0 +1,108 @@
+<!--
+Copyright (c) 2026 OceanBase.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+-->
+{% if bootstrap_selection %}
+{% set bs = bootstrap_selection %}
+{% set reload_url = link('notes', artifact=item.artifact_id, revision=item.revision, fragment='') %}
+{% set scope_label = scope_descriptor.title if scope_descriptor else scope %}
+{% set bs_state = 'selected' if bs.loaded and bs.selected else ('unselected' if bs.loaded else ('read-failed' if bs.read_error else bs.reason)) %}
+<section class="card mb-4" aria-label="{{ t.bootstrap_heading }}" data-bootstrap-selection data-bootstrap-state="{{ bs_state }}">
+  <div class="card-body">
+    <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-2">
+      <h3 class="h4 mb-0">{{ t.bootstrap_heading }}</h3>
+      {% if bs.loaded and bs.selected %}
+        <span class="badge bg-green-lt" data-bootstrap-badge>{{ t.bootstrap_status_selected }}</span>
+      {% elif bs.loaded %}
+        <span class="badge bg-secondary-lt" data-bootstrap-badge>{{ t.bootstrap_status_not_selected }}</span>
+      {% elif bs.read_error %}
+        <span class="badge bg-warning-lt" data-bootstrap-badge>{{ t.bootstrap_status_read_failed }}</span>
+      {% elif bs.reason == 'historical' %}
+        <span class="badge bg-secondary-lt" data-bootstrap-badge>{{ t.bootstrap_status_historical }}</span>
+      {% else %}
+        <span class="badge bg-secondary-lt" data-bootstrap-badge>{{ t.bootstrap_status_inactive }}</span>
+      {% endif %}
+    </div>
+
+    {% if bootstrap_feedback %}
+      {% if bootstrap_feedback.status == 'added' %}
+        <p class="alert alert-success py-2 px-3 small mb-3" role="status" data-bootstrap-feedback="added">{{ t.bootstrap_feedback_added }}</p>
+      {% elif bootstrap_feedback.status == 'removed' %}
+        <p class="alert alert-success py-2 px-3 small mb-3" role="status" data-bootstrap-feedback="removed">{{ t.bootstrap_feedback_removed }}</p>
+      {% elif bootstrap_feedback.conflict %}
+        <p class="alert alert-warning py-2 px-3 small mb-3" role="alert" data-bootstrap-feedback="conflict">{{ t.bootstrap_conflict }} <a class="alert-link ms-1" href="{{ reload_url }}">{{ t.bootstrap_reload }} &rarr;</a></p>
+      {% elif bootstrap_feedback.error %}
+        <p class="alert alert-danger py-2 px-3 small mb-3" role="alert" data-bootstrap-feedback="{{ bootstrap_feedback.error }}">{{ t.get('bootstrap_error_' ~ bootstrap_feedback.error, t.bootstrap_error_service_unavailable) }}</p>
+      {% endif %}
+    {% endif %}
+
+    {% if bs.reason == 'inactive' %}
+      <p class="small text-secondary mb-0">{{ t.bootstrap_inactive_notice }}</p>
+    {% elif bs.reason == 'historical' %}
+      <p class="small text-secondary mb-0">{{ t.bootstrap_historical_notice }} <a href="{{ link('notes', artifact=item.current_artifact.artifact_id, revision=item.current_artifact.revision, fragment='') }}">{{ t.view_current_revision }} @{{ item.current_artifact.revision }} &rarr;</a></p>
+    {% elif bs.read_error %}
+      <p class="small text-warning mb-2" role="alert" data-bootstrap-read-error>{{ t.bootstrap_read_failed_notice }}</p>
+      <a class="btn btn-sm" href="{{ reload_url }}">{{ t.bootstrap_reload }}</a>
+    {% else %}
+      <p class="small text-secondary mb-2">{{ t.bootstrap_candidate_notice }}</p>
+      {% if bs.secret_kind %}
+        <p class="small text-warning mb-2" data-bootstrap-secret-notice>{{ t.bootstrap_secret_kind_notice }}</p>
+      {% endif %}
+      <div class="small mb-2" data-bootstrap-tags>
+        <span class="text-secondary me-1">{{ t.bootstrap_tags_label }}:</span>
+        {% if bs.tag_items %}
+          {% for tag_item in bs.tag_items %}
+            <span class="badge {{ 'bg-blue-lt' if tag_item.is_startup else 'bg-secondary-lt' }} me-1">{{ tag_item.label }}</span>
+          {% endfor %}
+        {% else %}
+          <span class="text-secondary">{{ t.bootstrap_tags_none }}</span>
+        {% endif %}
+      </div>
+
+      {% if bootstrap_feedback and bootstrap_feedback.conflict %}
+        {# Require an explicit reload after a 412 conflict so the user reviews the concurrent changes first. #}
+      {% elif not bs.can_edit %}
+        <p class="small text-secondary mb-0" data-bootstrap-readonly>{{ t.bootstrap_read_only_notice }}</p>
+      {% else %}
+        {% set action_url = '/dashboard/notes/bootstrap-selection' ~ ('?lang=' ~ language if 'lang' in request.query_params else '') %}
+        <details class="mt-3" data-bootstrap-confirm>
+          <summary class="btn btn-sm {{ 'btn-outline-danger' if bs.selected else 'btn-outline-primary' }}" data-bootstrap-toggle>{{ t.bootstrap_action_remove if bs.selected else t.bootstrap_action_add }}</summary>
+          <div class="border rounded p-3 mt-2 bg-surface-secondary">
+            <p class="small mb-2">{{ t.bootstrap_confirm_scope.format(scope=scope_label) }}</p>
+            <p class="small mb-2">{{ t.bootstrap_confirm_revisions_remove if bs.selected else t.bootstrap_confirm_revisions_add }}</p>
+            <p class="small text-secondary mb-3">{{ t.bootstrap_confirm_host_opt_in }}</p>
+            <form method="post" action="{{ action_url }}" hx-swap="outerHTML show:none" data-bootstrap-form>
+              <input type="hidden" name="scope" value="{{ scope }}">
+              <input type="hidden" name="artifact_id" value="{{ item.artifact_id }}">
+              <input type="hidden" name="revision" value="{{ item.revision }}">
+              <input type="hidden" name="action" value="{{ 'remove' if bs.selected else 'add' }}">
+              <input type="hidden" name="expected_etag" value="{{ bs.etag }}">
+              <input type="hidden" name="period" value="{{ period }}">
+              <input type="hidden" name="note_state" value="{{ note_state }}">
+              {% if search_query %}<input type="hidden" name="q" value="{{ search_query }}"><input type="hidden" name="mode" value="{{ search_mode }}">{% endif %}
+              {% if request.query_params.get('notes_cursor') %}<input type="hidden" name="notes_cursor" value="{{ request.query_params.get('notes_cursor') }}">{% endif %}
+              {% if request.query_params.get('notes_history') %}<input type="hidden" name="notes_history" value="{{ request.query_params.get('notes_history') }}">{% endif %}
+              {% if request.query_params.get('notes_page') %}<input type="hidden" name="notes_page" value="{{ request.query_params.get('notes_page') }}">{% endif %}
+              <div class="d-flex flex-wrap gap-2">
+                <button type="submit" class="btn btn-sm {{ 'btn-danger' if bs.selected else 'btn-primary' }}" data-bootstrap-submit>{{ t.bootstrap_confirm_remove if bs.selected else t.bootstrap_confirm_add }}</button>
+                <button type="button" class="btn btn-sm btn-link" data-bootstrap-cancel>{{ t.bootstrap_cancel }}</button>
+              </div>
+            </form>
+          </div>
+        </details>
+      {% endif %}
+    {% endif %}
+  </div>
+</section>
+{% endif %}
