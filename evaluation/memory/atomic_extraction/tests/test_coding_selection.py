@@ -66,6 +66,33 @@ def test_an_observation_attached_to_a_kept_fact_still_counts_as_retained() -> No
     assert score.retained_observations == {"installed-python", "checkout-path"}
 
 
+def test_each_required_fact_is_checked_for_what_does_not_belong_in_it() -> None:
+    case = CASES["en-window-python"]
+    requirement = "Harrier in production requires `Python >=3.11`."
+    remaining = "Before the Harrier tag, `CHANGELOG.md` still needs the entry for `export_v2`."
+
+    apart = score_selection(case, [_candidate(requirement, "source:2"), _candidate(remaining, "source:4")])
+    assert not apart.lost_facts and not apart.mixed_facts
+
+    observed = score_selection(case, [_candidate(f"{requirement} It has 3.12.4 now.", "source:2")])
+    assert observed.mixed_facts == {"production-python"}
+    merged = score_selection(case, [_candidate(f"{requirement} {remaining}", "source:2", "source:4")])
+    assert merged.mixed_facts == {"production-python", "remaining-changelog"}
+    assert not merged.retained_observations
+
+
+def test_mixed_windows_have_several_sources_and_a_holdout_in_both_languages() -> None:
+    for language in ("en", "zh"):
+        for split in ("development", "holdout"):
+            windows = [
+                case
+                for case in CASES.values()
+                if case.language == language and case.split == split and any(fact.apart for fact in case.keep)
+            ]
+            assert len(windows) == 3
+            assert all(len(case.evidence) > 2 and len(case.keep) > 1 for case in windows)
+
+
 def test_a_candidate_outside_the_expectations_is_counted_and_not_judged() -> None:
     score = score_selection(SESSION, [_candidate("Kestrel uses pytest.", "source:1")])
 

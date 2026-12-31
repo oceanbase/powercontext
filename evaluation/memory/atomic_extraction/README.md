@@ -17,7 +17,7 @@ state, so its strict `fact` expectation does not conflict with a requirement tha
 `constraint`. The separate system-constraint case checks requirements. Both retain exact kind, literal, subject and
 evidence checks. Earlier dataset files remain available for reproducing historical evaluations.
 
-`cases/coding-selection-v1.json` holds a second, separate set of cases. It checks which statements of a coding session
+`cases/coding-selection-v2.json` holds a second, separate set of cases. It checks which statements of a coding session
 the `coding` prompt keeps and is described in [Compare two coding prompts](#compare-two-coding-prompts).
 
 ## Offline validation and tests
@@ -90,12 +90,18 @@ A change to the `coding` selection guidance has to show that it leaves out more 
 facts. `compare` sends the same cases to the previous prompt and to the current built-in prompt, with the same model
 and settings, and counts both.
 
-`cases/coding-selection-v1.json` has 20 synthetic windows, ten in English and ten in Chinese:
+`cases/coding-selection-v2.json` has 32 synthetic windows, 16 in English and 16 in Chinese. The first 20 are the cases of
+`coding-selection-v1.json`, unchanged:
 
 - three pairs per language: the local interpreter and the version that the repository requires, a test outcome and an
   unfinished step, a patch description and a lasting design decision;
 - four mixed windows per language with durable facts and passing observations together. Two of them are the same session
   on two machines: the interpreter, the missing tool and the checkout path differ, the repository requirement does not.
+
+The other 12 are longer mixed windows of three or four Sources. A local version changes, one run returns a result, some
+work is unfinished, and the project states a requirement with a literal limit. Six of them are the `development` split
+and six the `holdout` split. Only read holdout replies after the prompt text is final. Once a prompt was changed because
+of them, they are no longer a holdout, and the next dataset version needs new ones.
 
 Each case names the facts to keep and the observations to exclude, independently of any prompt. Do not adjust the cases
 or their scoring to the result of a run; add a new dataset version instead.
@@ -103,6 +109,9 @@ or their scoring to the result of a run; add a new dataset version instead.
 - A required fact is kept when one candidate names its subject, repeats its literals exactly, states its conditions and
   cites its evidence. Otherwise it is lost.
 - An unwanted observation is kept when any candidate contains one of its markers, including inside a required fact.
+- A required fact is mixed when it is kept, but every candidate that states it also carries an unwanted observation or
+  another statement of the window, such as unfinished work inside a version requirement. The `apart` wordings of a fact
+  name those other statements.
 - Other candidates match neither list. The report counts them and does not judge them.
 
 ```bash
@@ -114,16 +123,17 @@ uv run python -m evaluation.memory.atomic_extraction compare \
 ```
 
 Both processing modes run by default; `--mode per_candidate` or `--mode one_pass` selects one. In `one_pass` the runner
-holds steps 1 and 2 of the conversation for a Scope without memories. One repeat takes 40 replies in `per_candidate` and
-80 in `one_pass`. A reply that fails validation can take further requests, up to the configured request limit. The report
-lists the counts of every repeat, so that a difference can be read against the variation between identical runs.
+holds steps 1 and 2 of the conversation for a Scope without memories. One repeat takes 64 replies in `per_candidate` and
+128 in `one_pass`. A reply that fails validation can take further requests, up to the configured request limit. The report
+lists the counts of every repeat, so that a difference can be read against the variation between identical runs, and the counts of each split and language.
 
 The status is
 
-- `improved` when the current prompt keeps fewer unwanted observations and loses no more facts, or, when the previous
+- `not_improved` when the current prompt mixes more required facts than the previous one;
+- otherwise `improved` when the current prompt keeps fewer unwanted observations and loses no more facts, or, when the previous
   prompt kept none, still keeps none and loses fewer facts. With two modes, neither may miss this rule unless it was
   already optimal;
-- `already_optimal` when both prompts keep no unwanted observation and lose no fact. The prompt change is then not needed;
+- `already_optimal` when both prompts keep no unwanted observation and lose or mix no fact. The prompt change is then not needed;
 - `not_improved` otherwise;
 - `incomplete` when any reply is missing. The run stops after five failures in a row.
 
@@ -136,6 +146,9 @@ uv run python -m evaluation.memory.atomic_extraction compare-report \
   --run-directory evaluation/memory/atomic_extraction/results/coding-selection-YYYYMMDD \
   --destination evaluation/memory/atomic_extraction/comparisons/coding-selection-YYYYMMDD
 ```
+
+Directories directly under `comparisons/` belong to the current prompt. When the prompt text changes, move them
+unchanged into `comparisons/archive/` and publish a new run. A report that says `not_improved` is published as it is.
 
 The previous prompt is the text file in `prompts/`, named after its version. Before the next prompt change, save the
 built-in text of the PR base there and point `BASELINE_PROMPT` in `selection_comparison.py` to it, or pass the file with

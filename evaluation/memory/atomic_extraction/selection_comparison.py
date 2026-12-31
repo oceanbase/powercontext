@@ -59,8 +59,8 @@ from .coding_selection import LoadedSelectionCases, SelectionCase, SelectionScor
 from .models import CandidateObservation, CaseObservation, ProviderRunIdentity
 from .runner import extraction_input, prepare_output_directory, provider_run_identity
 
-COMPARISON_RUN_SCHEMA = "powercontext.coding-selection-run.v1"
-COMPARISON_REPORT_SCHEMA = "powercontext.coding-selection-report.v1"
+COMPARISON_RUN_SCHEMA = "powercontext.coding-selection-run.v2"
+COMPARISON_REPORT_SCHEMA = "powercontext.coding-selection-report.v2"
 BASELINE_PROMPT = Path(__file__).resolve().parent / "prompts" / "powercontext.atomic-memory.extract.coding.v4.txt"
 Mode = Literal["per_candidate", "one_pass"]
 Arm = Literal["baseline", "candidate"]
@@ -77,6 +77,8 @@ class SelectionPrompt(BaseModel):
 
     builtin_version: str = Field(min_length=1)
     instructions_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    # The complete one-pass instructions around the prompt, which can differ for another prompt text.
+    one_pass_instructions_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
 
 
 class ComparisonRunManifest(BaseModel):
@@ -84,7 +86,7 @@ class ComparisonRunManifest(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    schema_version: Literal["powercontext.coding-selection-run.v1"] = COMPARISON_RUN_SCHEMA
+    schema_version: Literal["powercontext.coding-selection-run.v2"] = COMPARISON_RUN_SCHEMA
     run_id: str = Field(min_length=1, pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
     started_at: AwareDatetime
     dataset_version: str
@@ -137,8 +139,15 @@ def comparison_prompts(baseline: Path = BASELINE_PROMPT) -> dict[Arm, _Prompt]:
 
 
 def _prompt(version: str, instructions: str) -> _Prompt:
-    digest = sha256(instructions.encode()).hexdigest()
-    return _Prompt(instructions, SelectionPrompt(builtin_version=version, instructions_sha256=digest))
+    digest, one_pass_digest = (
+        sha256(text.encode()).hexdigest() for text in (instructions, one_pass_instructions(instructions))
+    )
+    return _Prompt(
+        instructions,
+        SelectionPrompt(
+            builtin_version=version, instructions_sha256=digest, one_pass_instructions_sha256=one_pass_digest
+        ),
+    )
 
 
 async def run_selection_comparison(
@@ -327,13 +336,14 @@ def _arm_counts(
     replies: Mapping[tuple[str, str, int, str], CaseObservation],
 ) -> dict[str, Any]:
     cases: dict[str, dict[str, int]] = {}
-    runs = [{"unwanted_retained": 0, "facts_lost": 0} for _ in range(manifest.repeat)]
+    runs = [dict.fromkeys(("unwanted_retained", "facts_lost", "facts_mixed"), 0) for _ in range(manifest.repeat)]
     unobserved, other, usage = 0, 0, InferenceUsage(requests=0, input_tokens=0, output_tokens=0)
     for case in loaded.manifest.cases:
         counts = {
             "unwanted_retained": 0,
             "unwanted_total": len(case.exclude) * manifest.repeat,
             "facts_lost": 0,
+            "facts_mixed": 0,
             "facts_total": len(case.keep) * manifest.repeat,
         }
         for index, run in enumerate(runs, 1):
@@ -347,12 +357,17 @@ def _arm_counts(
             for name, amount in (
                 ("unwanted_retained", len(score.retained_observations)),
                 ("facts_lost", len(score.lost_facts)),
+                ("facts_mixed", len(score.mixed_facts)),
             ):
                 counts[name] += amount
                 run[name] += amount
         cases[case.case_id] = counts
+    groups: dict[str, list[dict[str, int]]] = {}
+    for case in loaded.manifest.cases:
+        groups.setdefault(f"{case.split}/{case.language}", []).append(cases[case.case_id])
     return {
-        **{name: sum(item[name] for item in cases.values()) for name in next(iter(cases.values()))},
+        **_total(cases.values()),
+        "groups": {name: _total(items) for name, items in groups.items()},
         "unobserved_replies": unobserved,
         "other_candidates": other,
         "per_repeat": runs,
@@ -361,14 +376,23 @@ def _arm_counts(
     }
 
 
+def _total(counts: Iterable[Mapping[str, int]]) -> dict[str, int]:
+    items = list(counts)
+    return {name: sum(item[name] for item in items) for name in items[0]}
+
+
 def _verdict(baseline: Mapping[str, Any], candidate: Mapping[str, Any]) -> str:
     """Apply the acceptance rule, which was fixed together with the cases."""
 
     if baseline["unobserved_replies"] or candidate["unobserved_replies"]:
         return "incomplete"
-    unwanted, lost = ((baseline[name], candidate[name]) for name in ("unwanted_retained", "facts_lost"))
-    if unwanted == lost == (0, 0):
+    unwanted, lost, mixed = (
+        (baseline[name], candidate[name]) for name in ("unwanted_retained", "facts_lost", "facts_mixed")
+    )
+    if unwanted == lost == mixed == (0, 0):
         return "already_optimal"
+    if mixed[1] > mixed[0]:
+        return "not_improved"
     if unwanted[0] == 0:
         return "improved" if unwanted[1] == 0 and lost[1] < lost[0] else "not_improved"
     return "improved" if unwanted[1] < unwanted[0] and lost[1] <= lost[0] else "not_improved"
@@ -401,39 +425,50 @@ def render_comparison_markdown(report: Mapping[str, Any]) -> str:
             for arm in ARMS
         ),
         "",
-        "| Mode | Prompt | Unwanted observations kept | Required facts lost | Per repeat (unwanted, lost) "
-        "| Other candidates | Missing replies |",
-        "| --- | --- | --- | --- | --- | --- | --- |",
+        "| Mode | Prompt | Unwanted observations kept | Required facts lost | Required facts mixed "
+        "| Per repeat (unwanted, lost, mixed) | Other candidates | Missing replies |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- |",
     ]
     for mode, result in report["modes"].items():
         for arm in ARMS:
             item = result[arm]
-            repeats = "; ".join(f"{value['unwanted_retained']}, {value['facts_lost']}" for value in item["per_repeat"])
+            repeats = "; ".join(
+                f"{value['unwanted_retained']}, {value['facts_lost']}, {value['facts_mixed']}"
+                for value in item["per_repeat"]
+            )
             lines.append(
                 f"| `{mode}` | {arm} | {item['unwanted_retained']}/{item['unwanted_total']} "
-                f"| {item['facts_lost']}/{item['facts_total']} | {repeats} | {item['other_candidates']} "
+                f"| {item['facts_lost']}/{item['facts_total']} | {item['facts_mixed']}/{item['facts_total']} "
+                f"| {repeats} | {item['other_candidates']} "
                 f"| {item['unobserved_replies']} |"
             )
     lines.extend(["", *(f"- `{mode}`: `{result['verdict']}`" for mode, result in report["modes"].items())])
     for mode, result in report["modes"].items():
-        lines.extend([
-            "",
-            f"## Cases in `{mode}`",
-            "",
-            "| Case | Unwanted kept, baseline | Unwanted kept, candidate | Facts lost, baseline | Facts lost, candidate |",
-            "| --- | --- | --- | --- | --- |",
-        ])
-        for case_id in result["baseline"]["cases"]:
-            before, after = (result[arm]["cases"][case_id] for arm in ARMS)
-            cells = [
-                f"{item[name]}/{item[total]}" if item[total] else "-"
-                for name, total in (("unwanted_retained", "unwanted_total"), ("facts_lost", "facts_total"))
-                for item in (before, after)
-            ]
-            lines.append(f"| `{case_id}` | {' | '.join(cells)} |")
+        for title, kind in (("Groups", "groups"), ("Cases", "cases")):
+            lines.extend([
+                "",
+                f"## {title} in `{mode}`",
+                "",
+                "Each cell is baseline / candidate, out of the total.",
+                "",
+                f"| {title.removesuffix('s')} | Unwanted kept | Facts lost | Facts mixed |",
+                "| --- | --- | --- | --- |",
+            ])
+            for name in result["baseline"][kind]:
+                before, after = (result[arm][kind][name] for arm in ARMS)
+                cells = [
+                    f"{before[count]} / {after[count]} of {before[total]}" if before[total] else "-"
+                    for count, total in (
+                        ("unwanted_retained", "unwanted_total"),
+                        ("facts_lost", "facts_total"),
+                        ("facts_mixed", "facts_total"),
+                    )
+                ]
+                lines.append(f"| `{name}` | {' | '.join(cells)} |")
     lines.extend([
         "",
-        "Counts cover the replies that arrived. The cases are synthetic, and generated text stays in the ignored run "
+        "Counts cover the replies that arrived. A mixed fact is kept, but only in memories that also carry an unwanted "
+        "observation or another statement of the window. The cases are synthetic, and generated text stays in the ignored run "
         "directory.",
         "",
     ])

@@ -120,7 +120,9 @@ def test_both_prompts_get_the_same_inputs_in_both_modes_and_the_report_counts_ev
     for mode, requests in (("per_candidate", 1), ("one_pass", 2)):
         baseline, candidate = (report["modes"][mode][arm] for arm in ("baseline", "candidate"))
         assert (baseline["unwanted_retained"], baseline["unwanted_total"]) == (2 * EXCLUDE, 2 * EXCLUDE)
-        assert baseline["per_repeat"] == [{"unwanted_retained": EXCLUDE, "facts_lost": 0}] * 2
+        assert baseline["per_repeat"] == [{"unwanted_retained": EXCLUDE, "facts_lost": 0, "facts_mixed": 0}] * 2
+        assert sum(item["unwanted_retained"] for item in baseline["groups"].values()) == 2 * EXCLUDE
+        assert set(baseline["groups"]) == {"development/en", "development/zh", "holdout/en", "holdout/zh"}
         assert (candidate["unwanted_retained"], candidate["facts_lost"]) == (0, 0)
         assert candidate["facts_total"] == 2 * KEEP
         assert baseline["usage"]["requests"] == 2 * len(CASES) * requests
@@ -212,6 +214,14 @@ def test_the_verdict_follows_the_acceptance_rule(baseline, candidate, status) ->
     assert build_comparison_report(LOADED, manifest, observations)["status"] == status
     # One reply that never arrived is enough to withhold a verdict.
     assert build_comparison_report(LOADED, manifest, observations[1:])["status"] == "incomplete"
+
+
+def test_an_observation_moved_into_a_required_fact_is_not_an_improvement() -> None:
+    baseline = {"unwanted_retained": 5, "facts_lost": 0, "facts_mixed": 0, "unobserved_replies": 0}
+    candidate = {**baseline, "unwanted_retained": 2, "facts_mixed": 1}
+
+    assert selection_comparison._verdict(baseline, candidate) == "not_improved"
+    assert selection_comparison._verdict(candidate, {**baseline, "unwanted_retained": 0}) == "improved"
 
 
 def test_the_baseline_text_is_the_prompt_that_the_recorded_evaluation_ran() -> None:

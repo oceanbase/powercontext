@@ -26,10 +26,11 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 
 from .models import CandidateObservation, EvaluationEvidence
 
-SELECTION_CASES_SCHEMA = "powercontext.coding-selection-cases.v1"
-DEFAULT_SELECTION_CASES = Path(__file__).resolve().parent / "cases" / "coding-selection-v1.json"
+SELECTION_CASES_SCHEMA = "powercontext.coding-selection-cases.v2"
+DEFAULT_SELECTION_CASES = Path(__file__).resolve().parent / "cases" / "coding-selection-v2.json"
 
 Topic = Literal["interpreter", "progress", "change", "mixed"]
+Split = Literal["development", "holdout"]
 
 
 class RequiredFact(BaseModel):
@@ -45,6 +46,8 @@ class RequiredFact(BaseModel):
     # Every group needs one of its wordings, for a condition or a reason that has no single exact form.
     conditions: tuple[tuple[str, ...], ...]
     evidence_ids: tuple[str, ...] = Field(min_length=1)
+    # Wordings of other statements in the window. The memory that states this fact must not repeat them.
+    apart: tuple[str, ...] = ()
 
 
 class UnwantedObservation(BaseModel):
@@ -64,6 +67,8 @@ class SelectionCase(BaseModel):
     case_id: str = Field(min_length=1, pattern=r"^[a-z0-9][a-z0-9-]*$")
     language: Literal["en", "zh"]
     topic: Topic
+    # Holdout cases are never run while a prompt is being written.
+    split: Split = "development"
     evidence: tuple[EvaluationEvidence, ...] = Field(min_length=1)
     keep: tuple[RequiredFact, ...]
     exclude: tuple[UnwantedObservation, ...]
@@ -79,7 +84,12 @@ class SelectionCase(BaseModel):
         wordings = [
             text
             for fact in self.keep
-            for text in (*fact.subjects, *fact.literals, *(item for group in fact.conditions for item in group))
+            for text in (
+                *fact.subjects,
+                *fact.literals,
+                *fact.apart,
+                *(item for group in fact.conditions for item in group),
+            )
         ] + [marker for item in self.exclude for marker in item.markers]
         if any(not text.strip() for text in wordings) or any(
             not group for fact in self.keep for group in fact.conditions
@@ -93,7 +103,7 @@ class SelectionManifest(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    schema_version: Literal["powercontext.coding-selection-cases.v1"]
+    schema_version: Literal["powercontext.coding-selection-cases.v1", "powercontext.coding-selection-cases.v2"]
     dataset_version: str = Field(min_length=1)
     cases: tuple[SelectionCase, ...] = Field(min_length=1)
 
@@ -116,6 +126,8 @@ class SelectionScore:
 
     lost_facts: frozenset[str]
     retained_observations: frozenset[str]
+    # Required facts that are kept, but only by candidates that also carry an observation or another statement.
+    mixed_facts: frozenset[str]
     # Candidates that state no required fact and carry no marker. They are reported and never decide the verdict.
     other_candidates: int
 
@@ -138,13 +150,20 @@ def score_selection(case: SelectionCase, candidates: Sequence[CandidateObservati
     because a reader sees each memory on its own.
     """
 
-    kept = {fact.fact_id for fact in case.keep if any(_states(fact, item) for item in candidates)}
+    stating = {fact.fact_id: [item for item in candidates if _states(fact, item)] for fact in case.keep}
+    kept = {fact_id for fact_id, items in stating.items() if items}
     retained = {
         item.observation_id
         for item in case.exclude
         if any(_mentions(candidate.text, marker) for candidate in candidates for marker in item.markers)
     }
     markers = [marker for item in case.exclude for marker in item.markers]
+    mixed = {
+        fact.fact_id
+        for fact in case.keep
+        if stating[fact.fact_id]
+        and all(any(_mentions(item.text, text) for text in (*markers, *fact.apart)) for item in stating[fact.fact_id])
+    }
     other = sum(
         not any(_states(fact, item) for fact in case.keep) and not any(_mentions(item.text, text) for text in markers)
         for item in candidates
@@ -152,6 +171,7 @@ def score_selection(case: SelectionCase, candidates: Sequence[CandidateObservati
     return SelectionScore(
         lost_facts=frozenset(fact.fact_id for fact in case.keep) - kept,
         retained_observations=frozenset(retained),
+        mixed_facts=frozenset(mixed),
         other_candidates=other,
     )
 

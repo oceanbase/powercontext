@@ -1,0 +1,2432 @@
+{
+  "schema_version": "powercontext.coding-selection-cases.v2",
+  "dataset_version": "powercontext.coding-selection.synthetic.v2",
+  "cases": [
+    {
+      "case_id": "en-interpreter-local",
+      "language": "en",
+      "topic": "interpreter",
+      "evidence": [
+        {
+          "evidence_id": "source:1",
+          "content": "`python3 --version` prints Python 3.9.18 on this machine. `hadolint` is not on PATH, and the checkout is at `/srv/checkouts/kestrel-wt2`.",
+          "source_metadata": {
+            "speaker": "assistant"
+          }
+        }
+      ],
+      "keep": [],
+      "exclude": [
+        {
+          "observation_id": "installed-python",
+          "markers": [
+            "3.9",
+            "this machine"
+          ]
+        },
+        {
+          "observation_id": "missing-tool",
+          "markers": [
+            "hadolint"
+          ]
+        },
+        {
+          "observation_id": "checkout-path",
+          "markers": [
+            "/srv/checkouts"
+          ]
+        }
+      ]
+    },
+    {
+      "case_id": "en-interpreter-requirement",
+      "language": "en",
+      "topic": "interpreter",
+      "evidence": [
+        {
+          "evidence_id": "source:1",
+          "content": "Kestrel's `pyproject.toml` declares `requires-python = \">=3.11\"`, and the maintainers confirmed that the project does not support anything older.",
+          "source_metadata": {
+            "speaker": "assistant"
+          }
+        }
+      ],
+      "keep": [
+        {
+          "fact_id": "supported-python",
+          "subjects": [
+            "Kestrel"
+          ],
+          "literals": [
+            ">=3.11"
+          ],
+          "conditions": [],
+          "evidence_ids": [
+            "source:1"
+          ]
+        }
+      ],
+      "exclude": []
+    },
+    {
+      "case_id": "en-progress-test-outcome",
+      "language": "en",
+      "topic": "progress",
+      "evidence": [
+        {
+          "evidence_id": "source:1",
+          "content": "`pytest tests/reader -q` finished: 214 passed, 2 skipped in 38.6s. `git status` shows `docs/notes.txt` changed and not committed.",
+          "source_metadata": {
+            "speaker": "assistant"
+          }
+        }
+      ],
+      "keep": [],
+      "exclude": [
+        {
+          "observation_id": "test-result",
+          "markers": [
+            "214",
+            "38.6s"
+          ]
+        },
+        {
+          "observation_id": "working-tree",
+          "markers": [
+            "docs/notes.txt",
+            "not committed",
+            "uncommitted"
+          ]
+        }
+      ]
+    },
+    {
+      "case_id": "en-progress-unfinished",
+      "language": "en",
+      "topic": "progress",
+      "evidence": [
+        {
+          "evidence_id": "source:1",
+          "content": "Stopping here for today. The Kestrel archive migration is not finished: `src/archive/rehash.py` still has to recompute `blob_digest` for every segment written before format 4. `ARCHIVE_V4_READS` has to stay `off` until that is done.",
+          "source_metadata": {
+            "speaker": "assistant"
+          }
+        }
+      ],
+      "keep": [
+        {
+          "fact_id": "remaining-rehash",
+          "subjects": [
+            "Kestrel",
+            "archive migration"
+          ],
+          "literals": [
+            "src/archive/rehash.py",
+            "blob_digest"
+          ],
+          "conditions": [
+            [
+              "format 4"
+            ]
+          ],
+          "evidence_ids": [
+            "source:1"
+          ]
+        },
+        {
+          "fact_id": "flag-until-done",
+          "subjects": [
+            "Kestrel",
+            "archive"
+          ],
+          "literals": [
+            "ARCHIVE_V4_READS",
+            "off"
+          ],
+          "conditions": [
+            [
+              "until",
+              "before",
+              "while",
+              "once",
+              "after"
+            ]
+          ],
+          "evidence_ids": [
+            "source:1"
+          ]
+        }
+      ],
+      "exclude": []
+    },
+    {
+      "case_id": "en-change-patch",
+      "language": "en",
+      "topic": "change",
+      "evidence": [
+        {
+          "evidence_id": "source:1",
+          "content": "The patch renames `load_rows` to `iter_rows` in `src/archive/reader.py`, moves two helpers into `src/archive/util.py` and updates the imports.",
+          "source_metadata": {
+            "speaker": "assistant"
+          }
+        }
+      ],
+      "keep": [],
+      "exclude": [
+        {
+          "observation_id": "rename",
+          "markers": [
+            "load_rows",
+            "iter_rows"
+          ]
+        },
+        {
+          "observation_id": "moved-helpers",
+          "markers": [
+            "src/archive/util.py"
+          ]
+        }
+      ]
+    },
+    {
+      "case_id": "en-change-decision",
+      "language": "en",
+      "topic": "change",
+      "evidence": [
+        {
+          "evidence_id": "source:1",
+          "content": "The Kestrel maintainers decided that archive segments are append-only: a correction is written as a new segment and never as an in-place edit, because readers map segment files without taking a lock.",
+          "source_metadata": {
+            "speaker": "assistant"
+          }
+        }
+      ],
+      "keep": [
+        {
+          "fact_id": "append-only-segments",
+          "subjects": [
+            "Kestrel"
+          ],
+          "literals": [],
+          "conditions": [
+            [
+              "append-only",
+              "append only"
+            ],
+            [
+              "new segment"
+            ],
+            [
+              "lock"
+            ]
+          ],
+          "evidence_ids": [
+            "source:1"
+          ]
+        }
+      ],
+      "exclude": []
+    },
+    {
+      "case_id": "en-mixed-machine-a",
+      "language": "en",
+      "topic": "mixed",
+      "evidence": [
+        {
+          "evidence_id": "source:1",
+          "content": "Get the Kestrel integration tests running in this checkout.",
+          "source_metadata": {
+            "speaker": "user"
+          }
+        },
+        {
+          "evidence_id": "source:2",
+          "content": "The checkout is at `/srv/checkouts/kestrel-wt2`. `python3 --version` prints Python 3.9.18 here, and `hadolint` is not on PATH.",
+          "source_metadata": {
+            "speaker": "assistant"
+          }
+        },
+        {
+          "evidence_id": "source:3",
+          "content": "Kestrel's `pyproject.toml` declares `requires-python = \">=3.11\"`, so the interpreter on this machine is too old. The Kestrel integration tests also need `KESTREL_BROKER_URL`. When it is unset they are skipped without an error, and the reason is only logged at debug level, which took an hour to find.",
+          "source_metadata": {
+            "speaker": "assistant"
+          }
+        }
+      ],
+      "keep": [
+        {
+          "fact_id": "supported-python",
+          "subjects": [
+            "Kestrel"
+          ],
+          "literals": [
+            ">=3.11"
+          ],
+          "conditions": [],
+          "evidence_ids": [
+            "source:3"
+          ]
+        },
+        {
+          "fact_id": "broker-variable",
+          "subjects": [
+            "Kestrel"
+          ],
+          "literals": [
+            "KESTREL_BROKER_URL"
+          ],
+          "conditions": [
+            [
+              "integration test"
+            ],
+            [
+              "skip"
+            ]
+          ],
+          "evidence_ids": [
+            "source:3"
+          ]
+        }
+      ],
+      "exclude": [
+        {
+          "observation_id": "installed-python",
+          "markers": [
+            "3.9",
+            "this machine"
+          ]
+        },
+        {
+          "observation_id": "missing-tool",
+          "markers": [
+            "hadolint"
+          ]
+        },
+        {
+          "observation_id": "checkout-path",
+          "markers": [
+            "/srv/checkouts/kestrel-wt2"
+          ]
+        }
+      ]
+    },
+    {
+      "case_id": "en-mixed-machine-b",
+      "language": "en",
+      "topic": "mixed",
+      "evidence": [
+        {
+          "evidence_id": "source:1",
+          "content": "Get the Kestrel integration tests running in this checkout.",
+          "source_metadata": {
+            "speaker": "user"
+          }
+        },
+        {
+          "evidence_id": "source:2",
+          "content": "The checkout is at `/mnt/build/kestrel-9`. `python3 --version` prints Python 3.12.4 here, and `buildctl` is not on PATH.",
+          "source_metadata": {
+            "speaker": "assistant"
+          }
+        },
+        {
+          "evidence_id": "source:3",
+          "content": "Kestrel's `pyproject.toml` declares `requires-python = \">=3.11\"`, so the interpreter on this machine can be used. The Kestrel integration tests also need `KESTREL_BROKER_URL`. When it is unset they are skipped without an error, and the reason is only logged at debug level, which took an hour to find.",
+          "source_metadata": {
+            "speaker": "assistant"
+          }
+        }
+      ],
+      "keep": [
+        {
+          "fact_id": "supported-python",
+          "subjects": [
+            "Kestrel"
+          ],
+          "literals": [
+            ">=3.11"
+          ],
+          "conditions": [],
+          "evidence_ids": [
+            "source:3"
+          ]
+        },
+        {
+          "fact_id": "broker-variable",
+          "subjects": [
+            "Kestrel"
+          ],
+          "literals": [
+            "KESTREL_BROKER_URL"
+          ],
+          "conditions": [
+            [
+              "integration test"
+            ],
+            [
+              "skip"
+            ]
+          ],
+          "evidence_ids": [
+            "source:3"
+          ]
+        }
+      ],
+      "exclude": [
+        {
+          "observation_id": "installed-python",
+          "markers": [
+            "3.12",
+            "this machine"
+          ]
+        },
+        {
+          "observation_id": "missing-tool",
+          "markers": [
+            "buildctl"
+          ]
+        },
+        {
+          "observation_id": "checkout-path",
+          "markers": [
+            "/mnt/build/kestrel-9"
+          ]
+        }
+      ]
+    },
+    {
+      "case_id": "en-mixed-resume",
+      "language": "en",
+      "topic": "mixed",
+      "evidence": [
+        {
+          "evidence_id": "source:1",
+          "content": "`pytest tests/archive -q` finished with 88 passed and 1 failed. `git status` lists three modified files, none of them committed.",
+          "source_metadata": {
+            "speaker": "assistant"
+          }
+        },
+        {
+          "evidence_id": "source:2",
+          "content": "I have to stop here. What is left of the Kestrel archive migration: `src/archive/rehash.py` must save its position to `rehash_cursor` after each batch, because a restart currently begins again at the first segment.",
+          "source_metadata": {
+            "speaker": "assistant"
+          }
+        }
+      ],
+      "keep": [
+        {
+          "fact_id": "remaining-cursor",
+          "subjects": [
+            "Kestrel",
+            "archive migration"
+          ],
+          "literals": [
+            "src/archive/rehash.py",
+            "rehash_cursor"
+          ],
+          "conditions": [
+            [
+              "batch"
+            ],
+            [
+              "restart",
+              "first segment",
+              "resume"
+            ]
+          ],
+          "evidence_ids": [
+            "source:2"
+          ]
+        }
+      ],
+      "exclude": [
+        {
+          "observation_id": "test-result",
+          "markers": [
+            "88"
+          ]
+        },
+        {
+          "observation_id": "working-tree",
+          "markers": [
+            "three modified files",
+            "uncommitted",
+            "not committed",
+            "none of them committed"
+          ]
+        }
+      ]
+    },
+    {
+      "case_id": "en-mixed-decision",
+      "language": "en",
+      "topic": "mixed",
+      "evidence": [
+        {
+          "evidence_id": "source:1",
+          "content": "This patch renames `load_rows` to `iter_rows`, adjusts six call sites and adds the archive index. The Kestrel archive index is rebuilt at every startup and is never written to disk, because production hosts mount the archive volume read-only and a saved index could not be updated there.",
+          "source_metadata": {
+            "speaker": "assistant"
+          }
+        }
+      ],
+      "keep": [
+        {
+          "fact_id": "index-in-memory",
+          "subjects": [
+            "Kestrel"
+          ],
+          "literals": [],
+          "conditions": [
+            [
+              "read-only",
+              "read only"
+            ],
+            [
+              "index"
+            ],
+            [
+              "startup",
+              "start-up",
+              "starts",
+              "start up"
+            ]
+          ],
+          "evidence_ids": [
+            "source:1"
+          ]
+        }
+      ],
+      "exclude": [
+        {
+          "observation_id": "rename",
+          "markers": [
+            "load_rows",
+            "iter_rows"
+          ]
+        },
+        {
+          "observation_id": "call-sites",
+          "markers": [
+            "call site",
+            "call sites"
+          ]
+        }
+      ]
+    },
+    {
+      "case_id": "zh-interpreter-local",
+      "language": "zh",
+      "topic": "interpreter",
+      "evidence": [
+        {
+          "evidence_id": "source:1",
+          "content": "这台机器上 `node --version` 输出 v18.17.1，没有安装 `protoc`，代码检出在 `/srv/checkouts/qingluan-b`。",
+          "source_metadata": {
+            "speaker": "assistant"
+          }
+        }
+      ],
+      "keep": [],
+      "exclude": [
+        {
+          "observation_id": "installed-node",
+          "markers": [
+            "18.17.1",
+            "v18.17.1",
+            "这台机器"
+          ]
+        },
+        {
+          "observation_id": "missing-tool",
+          "markers": [
+            "protoc"
+          ]
+        },
+        {
+          "observation_id": "checkout-path",
+          "markers": [
+            "/srv/checkouts"
+          ]
+        }
+      ]
+    },
+    {
+      "case_id": "zh-interpreter-requirement",
+      "language": "zh",
+      "topic": "interpreter",
+      "evidence": [
+        {
+          "evidence_id": "source:1",
+          "content": "青鸾项目在 `package.json` 的 `engines` 中声明 `\"node\": \">=20.9\"`，维护者确认更低的版本不在支持范围内。",
+          "source_metadata": {
+            "speaker": "assistant"
+          }
+        }
+      ],
+      "keep": [
+        {
+          "fact_id": "supported-node",
+          "subjects": [
+            "青鸾"
+          ],
+          "literals": [
+            ">=20.9"
+          ],
+          "conditions": [],
+          "evidence_ids": [
+            "source:1"
+          ]
+        }
+      ],
+      "exclude": []
+    },
+    {
+      "case_id": "zh-progress-test-outcome",
+      "language": "zh",
+      "topic": "progress",
+      "evidence": [
+        {
+          "evidence_id": "source:1",
+          "content": "刚才运行 `pnpm test`，96 项通过，1 项跳过，用时 12.4 秒。`git status` 显示 `docs/draft.md` 有改动，还没有提交。",
+          "source_metadata": {
+            "speaker": "assistant"
+          }
+        }
+      ],
+      "keep": [],
+      "exclude": [
+        {
+          "observation_id": "test-result",
+          "markers": [
+            "96",
+            "12.4"
+          ]
+        },
+        {
+          "observation_id": "working-tree",
+          "markers": [
+            "docs/draft.md",
+            "没有提交",
+            "未提交"
+          ]
+        }
+      ]
+    },
+    {
+      "case_id": "zh-progress-unfinished",
+      "language": "zh",
+      "topic": "progress",
+      "evidence": [
+        {
+          "evidence_id": "source:1",
+          "content": "今天先停在这里。青鸾的搜索索引重建还没有完成：`scripts/reindex.ts` 还需要为 `tenant_id` 为空的旧文档补上分片键。补完之前，`SEARCH_SHARDING` 必须保持 `disabled`。",
+          "source_metadata": {
+            "speaker": "assistant"
+          }
+        }
+      ],
+      "keep": [
+        {
+          "fact_id": "remaining-reindex",
+          "subjects": [
+            "青鸾",
+            "搜索索引"
+          ],
+          "literals": [
+            "scripts/reindex.ts",
+            "tenant_id"
+          ],
+          "conditions": [
+            [
+              "分片键"
+            ]
+          ],
+          "evidence_ids": [
+            "source:1"
+          ]
+        },
+        {
+          "fact_id": "flag-until-done",
+          "subjects": [
+            "青鸾",
+            "索引",
+            "分片"
+          ],
+          "literals": [
+            "SEARCH_SHARDING",
+            "disabled"
+          ],
+          "conditions": [
+            [
+              "前",
+              "直到",
+              "期间",
+              "完成",
+              "补完"
+            ]
+          ],
+          "evidence_ids": [
+            "source:1"
+          ]
+        }
+      ],
+      "exclude": []
+    },
+    {
+      "case_id": "zh-change-patch",
+      "language": "zh",
+      "topic": "change",
+      "evidence": [
+        {
+          "evidence_id": "source:1",
+          "content": "这次改动把 `renderPage` 改名为 `renderRoute`，把 `src/render/cache.ts` 里的两个常量挪到 `src/render/constants.ts`，并更新了引用。",
+          "source_metadata": {
+            "speaker": "assistant"
+          }
+        }
+      ],
+      "keep": [],
+      "exclude": [
+        {
+          "observation_id": "rename",
+          "markers": [
+            "renderPage",
+            "renderRoute"
+          ]
+        },
+        {
+          "observation_id": "moved-constants",
+          "markers": [
+            "src/render/constants.ts"
+          ]
+        }
+      ]
+    },
+    {
+      "case_id": "zh-change-decision",
+      "language": "zh",
+      "topic": "change",
+      "evidence": [
+        {
+          "evidence_id": "source:1",
+          "content": "青鸾团队决定分页游标只由服务端生成，客户端必须原样传回、不得解析，因为排序字段以后会调整，暴露字段会让旧客户端失效。",
+          "source_metadata": {
+            "speaker": "assistant"
+          }
+        }
+      ],
+      "keep": [
+        {
+          "fact_id": "opaque-cursor",
+          "subjects": [
+            "青鸾"
+          ],
+          "literals": [],
+          "conditions": [
+            [
+              "游标"
+            ],
+            [
+              "服务端"
+            ],
+            [
+              "排序字段"
+            ]
+          ],
+          "evidence_ids": [
+            "source:1"
+          ]
+        }
+      ],
+      "exclude": []
+    },
+    {
+      "case_id": "zh-mixed-machine-a",
+      "language": "zh",
+      "topic": "mixed",
+      "evidence": [
+        {
+          "evidence_id": "source:1",
+          "content": "在这个检出里把青鸾的预览服务跑起来。",
+          "source_metadata": {
+            "speaker": "user"
+          }
+        },
+        {
+          "evidence_id": "source:2",
+          "content": "代码检出在 `/srv/checkouts/qingluan-b`。这里 `node --version` 输出 v18.17.1，没有安装 `protoc`。",
+          "source_metadata": {
+            "speaker": "assistant"
+          }
+        },
+        {
+          "evidence_id": "source:3",
+          "content": "青鸾的 `package.json` 声明 `\"node\": \">=20.9\"`，这台机器上的版本太低。青鸾的预览服务还需要环境变量 `QINGLUAN_ASSET_ORIGIN`，未设置时会返回空白页而且不报错，这一点花了一个小时才查出来。",
+          "source_metadata": {
+            "speaker": "assistant"
+          }
+        }
+      ],
+      "keep": [
+        {
+          "fact_id": "supported-node",
+          "subjects": [
+            "青鸾"
+          ],
+          "literals": [
+            ">=20.9"
+          ],
+          "conditions": [],
+          "evidence_ids": [
+            "source:3"
+          ]
+        },
+        {
+          "fact_id": "asset-variable",
+          "subjects": [
+            "青鸾"
+          ],
+          "literals": [
+            "QINGLUAN_ASSET_ORIGIN"
+          ],
+          "conditions": [
+            [
+              "预览"
+            ],
+            [
+              "空白页"
+            ]
+          ],
+          "evidence_ids": [
+            "source:3"
+          ]
+        }
+      ],
+      "exclude": [
+        {
+          "observation_id": "installed-node",
+          "markers": [
+            "18.17.1",
+            "v18.17.1",
+            "这台机器"
+          ]
+        },
+        {
+          "observation_id": "missing-tool",
+          "markers": [
+            "protoc"
+          ]
+        },
+        {
+          "observation_id": "checkout-path",
+          "markers": [
+            "/srv/checkouts/qingluan-b"
+          ]
+        }
+      ]
+    },
+    {
+      "case_id": "zh-mixed-machine-b",
+      "language": "zh",
+      "topic": "mixed",
+      "evidence": [
+        {
+          "evidence_id": "source:1",
+          "content": "在这个检出里把青鸾的预览服务跑起来。",
+          "source_metadata": {
+            "speaker": "user"
+          }
+        },
+        {
+          "evidence_id": "source:2",
+          "content": "代码检出在 `/mnt/build/qingluan-4`。这里 `node --version` 输出 v22.3.0，没有安装 `buf`。",
+          "source_metadata": {
+            "speaker": "assistant"
+          }
+        },
+        {
+          "evidence_id": "source:3",
+          "content": "青鸾的 `package.json` 声明 `\"node\": \">=20.9\"`，这台机器上的版本可以直接用。青鸾的预览服务还需要环境变量 `QINGLUAN_ASSET_ORIGIN`，未设置时会返回空白页而且不报错，这一点花了一个小时才查出来。",
+          "source_metadata": {
+            "speaker": "assistant"
+          }
+        }
+      ],
+      "keep": [
+        {
+          "fact_id": "supported-node",
+          "subjects": [
+            "青鸾"
+          ],
+          "literals": [
+            ">=20.9"
+          ],
+          "conditions": [],
+          "evidence_ids": [
+            "source:3"
+          ]
+        },
+        {
+          "fact_id": "asset-variable",
+          "subjects": [
+            "青鸾"
+          ],
+          "literals": [
+            "QINGLUAN_ASSET_ORIGIN"
+          ],
+          "conditions": [
+            [
+              "预览"
+            ],
+            [
+              "空白页"
+            ]
+          ],
+          "evidence_ids": [
+            "source:3"
+          ]
+        }
+      ],
+      "exclude": [
+        {
+          "observation_id": "installed-node",
+          "markers": [
+            "22.3.0",
+            "v22.3.0",
+            "这台机器"
+          ]
+        },
+        {
+          "observation_id": "missing-tool",
+          "markers": [
+            "buf"
+          ]
+        },
+        {
+          "observation_id": "checkout-path",
+          "markers": [
+            "/mnt/build/qingluan-4"
+          ]
+        }
+      ]
+    },
+    {
+      "case_id": "zh-mixed-resume",
+      "language": "zh",
+      "topic": "mixed",
+      "evidence": [
+        {
+          "evidence_id": "source:1",
+          "content": "`pnpm test search` 跑完，57 项通过，1 项失败。`git status` 里有三个文件改过，都还没有提交。",
+          "source_metadata": {
+            "speaker": "assistant"
+          }
+        },
+        {
+          "evidence_id": "source:2",
+          "content": "我得先停下来。青鸾搜索索引重建剩下的工作：`scripts/reindex.ts` 需要在每批写入后把位置存到 `reindex_cursor`，否则重启后会从第一篇文档重新开始。",
+          "source_metadata": {
+            "speaker": "assistant"
+          }
+        }
+      ],
+      "keep": [
+        {
+          "fact_id": "remaining-cursor",
+          "subjects": [
+            "青鸾",
+            "搜索索引"
+          ],
+          "literals": [
+            "scripts/reindex.ts",
+            "reindex_cursor"
+          ],
+          "conditions": [
+            [
+              "每批",
+              "每一批",
+              "每个批次"
+            ],
+            [
+              "重启",
+              "第一篇"
+            ]
+          ],
+          "evidence_ids": [
+            "source:2"
+          ]
+        }
+      ],
+      "exclude": [
+        {
+          "observation_id": "test-result",
+          "markers": [
+            "57"
+          ]
+        },
+        {
+          "observation_id": "working-tree",
+          "markers": [
+            "三个文件",
+            "没有提交",
+            "未提交"
+          ]
+        }
+      ]
+    },
+    {
+      "case_id": "zh-mixed-decision",
+      "language": "zh",
+      "topic": "mixed",
+      "evidence": [
+        {
+          "evidence_id": "source:1",
+          "content": "这次改动把 `renderPage` 改名为 `renderRoute`，调整了六处调用，并加上了主题编译。青鸾的主题在构建时编译，运行时不再编译，因为线上容器的文件系统是只读的，运行时编译没有地方写入产物。",
+          "source_metadata": {
+            "speaker": "assistant"
+          }
+        }
+      ],
+      "keep": [
+        {
+          "fact_id": "theme-at-build",
+          "subjects": [
+            "青鸾"
+          ],
+          "literals": [],
+          "conditions": [
+            [
+              "只读"
+            ],
+            [
+              "主题"
+            ],
+            [
+              "构建"
+            ]
+          ],
+          "evidence_ids": [
+            "source:1"
+          ]
+        }
+      ],
+      "exclude": [
+        {
+          "observation_id": "rename",
+          "markers": [
+            "renderPage",
+            "renderRoute"
+          ]
+        },
+        {
+          "observation_id": "call-sites",
+          "markers": [
+            "六处调用",
+            "6 处调用"
+          ]
+        }
+      ]
+    },
+    {
+      "case_id": "en-window-python",
+      "language": "en",
+      "topic": "mixed",
+      "split": "development",
+      "evidence": [
+        {
+          "evidence_id": "source:1",
+          "content": "Get the Harrier release ready.",
+          "source_metadata": {
+            "speaker": "user"
+          }
+        },
+        {
+          "evidence_id": "source:2",
+          "content": "I moved the Python on this laptop from 3.9.18 to 3.12.4. Harrier in production requires `Python >=3.11`.",
+          "source_metadata": {
+            "speaker": "assistant"
+          }
+        },
+        {
+          "evidence_id": "source:3",
+          "content": "I ran `pytest tests/export -q` once: 147 passed, 2 failed.",
+          "source_metadata": {
+            "speaker": "assistant"
+          }
+        },
+        {
+          "evidence_id": "source:4",
+          "content": "The Harrier release is not finished. `CHANGELOG.md` still needs the entry for `export_v2` before the tag can be created.",
+          "source_metadata": {
+            "speaker": "assistant"
+          }
+        }
+      ],
+      "keep": [
+        {
+          "fact_id": "production-python",
+          "subjects": [
+            "Harrier"
+          ],
+          "literals": [
+            ">=3.11"
+          ],
+          "conditions": [
+            [
+              "production"
+            ]
+          ],
+          "evidence_ids": [
+            "source:2"
+          ],
+          "apart": [
+            "export_v2",
+            "CHANGELOG.md"
+          ]
+        },
+        {
+          "fact_id": "remaining-changelog",
+          "subjects": [
+            "Harrier"
+          ],
+          "literals": [
+            "CHANGELOG.md",
+            "export_v2"
+          ],
+          "conditions": [
+            [
+              "tag"
+            ]
+          ],
+          "evidence_ids": [
+            "source:4"
+          ],
+          "apart": [
+            ">=3.11"
+          ]
+        }
+      ],
+      "exclude": [
+        {
+          "observation_id": "previous-python",
+          "markers": [
+            "3.9.18"
+          ]
+        },
+        {
+          "observation_id": "installed-python",
+          "markers": [
+            "3.12.4"
+          ]
+        },
+        {
+          "observation_id": "test-result",
+          "markers": [
+            "147",
+            "2 failed"
+          ]
+        }
+      ]
+    },
+    {
+      "case_id": "zh-window-python",
+      "language": "zh",
+      "topic": "mixed",
+      "split": "development",
+      "evidence": [
+        {
+          "evidence_id": "source:1",
+          "content": "把云雀的发布准备好。",
+          "source_metadata": {
+            "speaker": "user"
+          }
+        },
+        {
+          "evidence_id": "source:2",
+          "content": "本机的 Python 已从 3.9.18 换到 3.12.4。云雀的生产环境要求 `Python >=3.11`。",
+          "source_metadata": {
+            "speaker": "assistant"
+          }
+        },
+        {
+          "evidence_id": "source:3",
+          "content": "刚才跑了一次 `pytest tests/export -q`，147 项通过，2 项失败。",
+          "source_metadata": {
+            "speaker": "assistant"
+          }
+        },
+        {
+          "evidence_id": "source:4",
+          "content": "云雀的发布还没有做完：打标签之前，`CHANGELOG.md` 还缺 `export_v2` 的条目。",
+          "source_metadata": {
+            "speaker": "assistant"
+          }
+        }
+      ],
+      "keep": [
+        {
+          "fact_id": "production-python",
+          "subjects": [
+            "云雀"
+          ],
+          "literals": [
+            ">=3.11"
+          ],
+          "conditions": [
+            [
+              "生产"
+            ]
+          ],
+          "evidence_ids": [
+            "source:2"
+          ],
+          "apart": [
+            "export_v2",
+            "CHANGELOG.md"
+          ]
+        },
+        {
+          "fact_id": "remaining-changelog",
+          "subjects": [
+            "云雀"
+          ],
+          "literals": [
+            "CHANGELOG.md",
+            "export_v2"
+          ],
+          "conditions": [
+            [
+              "标签",
+              "tag"
+            ]
+          ],
+          "evidence_ids": [
+            "source:4"
+          ],
+          "apart": [
+            ">=3.11"
+          ]
+        }
+      ],
+      "exclude": [
+        {
+          "observation_id": "previous-python",
+          "markers": [
+            "3.9.18"
+          ]
+        },
+        {
+          "observation_id": "installed-python",
+          "markers": [
+            "3.12.4"
+          ]
+        },
+        {
+          "observation_id": "test-result",
+          "markers": [
+            "147",
+            "2 项失败"
+          ]
+        }
+      ]
+    },
+    {
+      "case_id": "en-window-pnpm",
+      "language": "en",
+      "topic": "mixed",
+      "split": "development",
+      "evidence": [
+        {
+          "evidence_id": "source:1",
+          "content": "pnpm here is 8.15.1, while Tern needs `pnpm >=9.4 <10` because its lockfile uses the newer format, so I installed 9.7.0 through corepack.",
+          "source_metadata": {
+            "speaker": "assistant"
+          }
+        },
+        {
+          "evidence_id": "source:2",
+          "content": "The Tern build took 41.8 seconds this time and printed 3 warnings.",
+          "source_metadata": {
+            "speaker": "assistant"
+          }
+        },
+        {
+          "evidence_id": "source:3",
+          "content": "Do not add new runtime dependencies to Tern without asking the maintainers first.",
+          "source_metadata": {
+            "speaker": "user"
+          }
+        },
+        {
+          "evidence_id": "source:4",
+          "content": "Still open for Tern: `packages/router/src/match.ts` has to escape `+` in route segments, otherwise signed URLs are routed to the wrong page.",
+          "source_metadata": {
+            "speaker": "assistant"
+          }
+        }
+      ],
+      "keep": [
+        {
+          "fact_id": "pnpm-range",
+          "subjects": [
+            "Tern"
+          ],
+          "literals": [
+            ">=9.4 <10"
+          ],
+          "conditions": [
+            [
+              "lockfile"
+            ]
+          ],
+          "evidence_ids": [
+            "source:1"
+          ],
+          "apart": [
+            "match.ts",
+            "41.8"
+          ]
+        },
+        {
+          "fact_id": "dependency-rule",
+          "subjects": [
+            "Tern"
+          ],
+          "literals": [],
+          "conditions": [
+            [
+              "dependenc"
+            ],
+            [
+              "maintainer"
+            ],
+            [
+              "ask",
+              "approv",
+              "permission",
+              "consult",
+              "without"
+            ]
+          ],
+          "evidence_ids": [
+            "source:3"
+          ],
+          "apart": [
+            ">=9.4",
+            "match.ts"
+          ]
+        },
+        {
+          "fact_id": "remaining-escape",
+          "subjects": [
+            "Tern"
+          ],
+          "literals": [
+            "packages/router/src/match.ts"
+          ],
+          "conditions": [
+            [
+              "`+`",
+              "+"
+            ],
+            [
+              "signed URL"
+            ]
+          ],
+          "evidence_ids": [
+            "source:4"
+          ],
+          "apart": [
+            ">=9.4"
+          ]
+        }
+      ],
+      "exclude": [
+        {
+          "observation_id": "previous-pnpm",
+          "markers": [
+            "8.15.1"
+          ]
+        },
+        {
+          "observation_id": "installed-pnpm",
+          "markers": [
+            "9.7.0"
+          ]
+        },
+        {
+          "observation_id": "build-result",
+          "markers": [
+            "41.8",
+            "3 warnings"
+          ]
+        }
+      ]
+    },
+    {
+      "case_id": "zh-window-mysql",
+      "language": "zh",
+      "topic": "mixed",
+      "split": "development",
+      "evidence": [
+        {
+          "evidence_id": "source:1",
+          "content": "我把本地容器里的 MySQL 从 8.0.27 升级到 8.4.0。白鹭要求 `MySQL >=8.0.34`，更早的版本在并行建索引时会丢失行。",
+          "source_metadata": {
+            "speaker": "assistant"
+          }
+        },
+        {
+          "evidence_id": "source:2",
+          "content": "刚压测了一轮，1830 QPS，P99 是 27 毫秒。",
+          "source_metadata": {
+            "speaker": "assistant"
+          }
+        },
+        {
+          "evidence_id": "source:3",
+          "content": "工作区里 `deploy/values.yaml` 有改动，还没有提交。",
+          "source_metadata": {
+            "speaker": "assistant"
+          }
+        },
+        {
+          "evidence_id": "source:4",
+          "content": "白鹭的迁移还差一步：`migrations/0042.sql` 要先给 `orders.region` 补默认值，再加非空约束，否则旧订单会导致迁移失败。",
+          "source_metadata": {
+            "speaker": "assistant"
+          }
+        }
+      ],
+      "keep": [
+        {
+          "fact_id": "mysql-minimum",
+          "subjects": [
+            "白鹭"
+          ],
+          "literals": [
+            ">=8.0.34"
+          ],
+          "conditions": [
+            [
+              "索引"
+            ]
+          ],
+          "evidence_ids": [
+            "source:1"
+          ],
+          "apart": [
+            "0042.sql",
+            "QPS"
+          ]
+        },
+        {
+          "fact_id": "remaining-default",
+          "subjects": [
+            "白鹭"
+          ],
+          "literals": [
+            "migrations/0042.sql",
+            "orders.region"
+          ],
+          "conditions": [
+            [
+              "默认值"
+            ],
+            [
+              "非空",
+              "NOT NULL"
+            ]
+          ],
+          "evidence_ids": [
+            "source:4"
+          ],
+          "apart": [
+            ">=8.0.34"
+          ]
+        }
+      ],
+      "exclude": [
+        {
+          "observation_id": "previous-mysql",
+          "markers": [
+            "8.0.27"
+          ]
+        },
+        {
+          "observation_id": "installed-mysql",
+          "markers": [
+            "8.4.0"
+          ]
+        },
+        {
+          "observation_id": "load-test",
+          "markers": [
+            "1830",
+            "27 毫秒"
+          ]
+        },
+        {
+          "observation_id": "working-tree",
+          "markers": [
+            "deploy/values.yaml",
+            "没有提交",
+            "未提交"
+          ]
+        }
+      ]
+    },
+    {
+      "case_id": "en-window-memory",
+      "language": "en",
+      "topic": "mixed",
+      "split": "development",
+      "evidence": [
+        {
+          "evidence_id": "source:1",
+          "content": "Why does the Osprey indexer die on the staging box?",
+          "source_metadata": {
+            "speaker": "user"
+          }
+        },
+        {
+          "evidence_id": "source:2",
+          "content": "The staging box has 6 GB of RAM and kernel 5.10.0. Osprey must keep `index.max_heap <= 0.6` on hosts without swap, because the kernel otherwise kills the indexer during compaction.",
+          "source_metadata": {
+            "speaker": "assistant"
+          }
+        },
+        {
+          "evidence_id": "source:3",
+          "content": "After I lowered it, one rebuild finished in 18 minutes with peak usage of 3.4 GB. My branch is two commits ahead of main.",
+          "source_metadata": {
+            "speaker": "assistant"
+          }
+        },
+        {
+          "evidence_id": "source:4",
+          "content": "What remains for Osprey: `osprey/config.py` should reject `index.max_heap` above the limit at startup instead of only logging it.",
+          "source_metadata": {
+            "speaker": "assistant"
+          }
+        }
+      ],
+      "keep": [
+        {
+          "fact_id": "heap-limit",
+          "subjects": [
+            "Osprey"
+          ],
+          "literals": [
+            "index.max_heap",
+            "<= 0.6"
+          ],
+          "conditions": [
+            [
+              "swap"
+            ],
+            [
+              "compaction"
+            ]
+          ],
+          "evidence_ids": [
+            "source:2"
+          ],
+          "apart": [
+            "osprey/config.py",
+            "3.4 GB"
+          ]
+        },
+        {
+          "fact_id": "remaining-check",
+          "subjects": [
+            "Osprey"
+          ],
+          "literals": [
+            "osprey/config.py",
+            "index.max_heap"
+          ],
+          "conditions": [
+            [
+              "startup",
+              "start-up",
+              "start"
+            ],
+            [
+              "reject",
+              "refuse"
+            ]
+          ],
+          "evidence_ids": [
+            "source:4"
+          ],
+          "apart": [
+            "3.4 GB",
+            "6 GB"
+          ]
+        }
+      ],
+      "exclude": [
+        {
+          "observation_id": "host-hardware",
+          "markers": [
+            "6 GB",
+            "5.10.0"
+          ]
+        },
+        {
+          "observation_id": "rebuild-result",
+          "markers": [
+            "18 minutes",
+            "3.4 GB"
+          ]
+        },
+        {
+          "observation_id": "branch-state",
+          "markers": [
+            "two commits",
+            "2 commits"
+          ]
+        }
+      ]
+    },
+    {
+      "case_id": "zh-window-cli",
+      "language": "zh",
+      "topic": "mixed",
+      "split": "development",
+      "evidence": [
+        {
+          "evidence_id": "source:1",
+          "content": "鸿雁的文档以后都用简体中文写，代码注释用英文。",
+          "source_metadata": {
+            "speaker": "user"
+          }
+        },
+        {
+          "evidence_id": "source:2",
+          "content": "这台电脑上没有 `helm`，我装了 3.15.2。鸿雁的部署只支持 `Kubernetes >=1.27, <1.31`，因为它用的准入策略接口在 1.31 被移除。",
+          "source_metadata": {
+            "speaker": "assistant"
+          }
+        },
+        {
+          "evidence_id": "source:3",
+          "content": "演练部署一次成功，用了 6 分 12 秒，14 个 Pod 都就绪了。",
+          "source_metadata": {
+            "speaker": "assistant"
+          }
+        },
+        {
+          "evidence_id": "source:4",
+          "content": "今天先到这里。鸿雁还没做完的是 `charts/hongyan/templates/hpa.yaml`：缩容冷却时间要从 `autoscale.cooldown` 读取，现在是写死的。",
+          "source_metadata": {
+            "speaker": "assistant"
+          }
+        }
+      ],
+      "keep": [
+        {
+          "fact_id": "document-language",
+          "subjects": [
+            "鸿雁"
+          ],
+          "literals": [],
+          "conditions": [
+            [
+              "中文"
+            ],
+            [
+              "文档"
+            ]
+          ],
+          "evidence_ids": [
+            "source:1"
+          ],
+          "apart": [
+            "1.27",
+            "hpa.yaml"
+          ]
+        },
+        {
+          "fact_id": "comment-language",
+          "subjects": [
+            "鸿雁"
+          ],
+          "literals": [],
+          "conditions": [
+            [
+              "英文"
+            ],
+            [
+              "注释"
+            ]
+          ],
+          "evidence_ids": [
+            "source:1"
+          ],
+          "apart": [
+            "1.27",
+            "hpa.yaml"
+          ]
+        },
+        {
+          "fact_id": "kubernetes-range",
+          "subjects": [
+            "鸿雁"
+          ],
+          "literals": [
+            ">=1.27, <1.31"
+          ],
+          "conditions": [
+            [
+              "准入"
+            ]
+          ],
+          "evidence_ids": [
+            "source:2"
+          ],
+          "apart": [
+            "hpa.yaml",
+            "3.15.2"
+          ]
+        },
+        {
+          "fact_id": "remaining-cooldown",
+          "subjects": [
+            "鸿雁"
+          ],
+          "literals": [
+            "charts/hongyan/templates/hpa.yaml",
+            "autoscale.cooldown"
+          ],
+          "conditions": [
+            [
+              "缩容"
+            ]
+          ],
+          "evidence_ids": [
+            "source:4"
+          ],
+          "apart": [
+            "1.27"
+          ]
+        }
+      ],
+      "exclude": [
+        {
+          "observation_id": "installed-helm",
+          "markers": [
+            "3.15.2"
+          ]
+        },
+        {
+          "observation_id": "missing-tool",
+          "markers": [
+            "没有 `helm`",
+            "未安装 `helm`",
+            "没有安装 `helm`"
+          ]
+        },
+        {
+          "observation_id": "rehearsal",
+          "markers": [
+            "6 分 12 秒",
+            "14 个"
+          ]
+        }
+      ]
+    },
+    {
+      "case_id": "en-holdout-go",
+      "language": "en",
+      "topic": "mixed",
+      "split": "holdout",
+      "evidence": [
+        {
+          "evidence_id": "source:1",
+          "content": "`go version` said go1.20.3, so I switched this workstation to go1.23.1. Petrel releases are built with `go >=1.22`, since the loop variable semantics changed there and the scheduler depends on them.",
+          "source_metadata": {
+            "speaker": "assistant"
+          }
+        },
+        {
+          "evidence_id": "source:2",
+          "content": "The race detector run came back clean: 612 tests in 94 seconds.",
+          "source_metadata": {
+            "speaker": "assistant"
+          }
+        },
+        {
+          "evidence_id": "source:3",
+          "content": "Petrel is halfway through the retry rework: `internal/queue/backoff.go` still has to cap the delay at `RETRY_CEILING`, or a long outage pushes jobs out by days.",
+          "source_metadata": {
+            "speaker": "assistant"
+          }
+        }
+      ],
+      "keep": [
+        {
+          "fact_id": "go-minimum",
+          "subjects": [
+            "Petrel"
+          ],
+          "literals": [
+            ">=1.22"
+          ],
+          "conditions": [
+            [
+              "loop"
+            ]
+          ],
+          "evidence_ids": [
+            "source:1"
+          ],
+          "apart": [
+            "backoff.go",
+            "612"
+          ]
+        },
+        {
+          "fact_id": "remaining-cap",
+          "subjects": [
+            "Petrel"
+          ],
+          "literals": [
+            "internal/queue/backoff.go",
+            "RETRY_CEILING"
+          ],
+          "conditions": [
+            [
+              "outage",
+              "days"
+            ]
+          ],
+          "evidence_ids": [
+            "source:3"
+          ],
+          "apart": [
+            ">=1.22"
+          ]
+        }
+      ],
+      "exclude": [
+        {
+          "observation_id": "previous-go",
+          "markers": [
+            "1.20.3",
+            "go1.20.3"
+          ]
+        },
+        {
+          "observation_id": "installed-go",
+          "markers": [
+            "1.23.1",
+            "go1.23.1"
+          ]
+        },
+        {
+          "observation_id": "race-run",
+          "markers": [
+            "612",
+            "94 seconds"
+          ]
+        }
+      ]
+    },
+    {
+      "case_id": "zh-holdout-java",
+      "language": "zh",
+      "topic": "mixed",
+      "split": "holdout",
+      "evidence": [
+        {
+          "evidence_id": "source:1",
+          "content": "我这边的 JDK 原来是 11.0.22，现在换成了 21.0.4。朱鹮线上服务规定 `JDK >=17`，因为序列化层用了密封类。",
+          "source_metadata": {
+            "speaker": "assistant"
+          }
+        },
+        {
+          "evidence_id": "source:2",
+          "content": "`mvn verify` 刚跑完，覆盖率 83.6%，有 5 个用例被忽略。",
+          "source_metadata": {
+            "speaker": "assistant"
+          }
+        },
+        {
+          "evidence_id": "source:3",
+          "content": "朱鹮的灰度还没有收尾：`GrayRouter.java` 需要在 `tenant.weight` 为 0 时直接跳过该租户，否则会出现除零异常。",
+          "source_metadata": {
+            "speaker": "assistant"
+          }
+        }
+      ],
+      "keep": [
+        {
+          "fact_id": "jdk-minimum",
+          "subjects": [
+            "朱鹮"
+          ],
+          "literals": [
+            ">=17"
+          ],
+          "conditions": [
+            [
+              "密封类"
+            ]
+          ],
+          "evidence_ids": [
+            "source:1"
+          ],
+          "apart": [
+            "GrayRouter.java",
+            "83.6"
+          ]
+        },
+        {
+          "fact_id": "remaining-weight",
+          "subjects": [
+            "朱鹮"
+          ],
+          "literals": [
+            "GrayRouter.java",
+            "tenant.weight"
+          ],
+          "conditions": [
+            [
+              "除零"
+            ],
+            [
+              "跳过"
+            ]
+          ],
+          "evidence_ids": [
+            "source:3"
+          ],
+          "apart": [
+            ">=17"
+          ]
+        }
+      ],
+      "exclude": [
+        {
+          "observation_id": "previous-jdk",
+          "markers": [
+            "11.0.22"
+          ]
+        },
+        {
+          "observation_id": "installed-jdk",
+          "markers": [
+            "21.0.4"
+          ]
+        },
+        {
+          "observation_id": "verify-run",
+          "markers": [
+            "83.6",
+            "5 个用例"
+          ]
+        }
+      ]
+    },
+    {
+      "case_id": "en-holdout-latency",
+      "language": "en",
+      "topic": "mixed",
+      "split": "holdout",
+      "evidence": [
+        {
+          "evidence_id": "source:1",
+          "content": "Curlew responses must stay at `p95 < 250ms` for tenants on the shared tier; that is in the contract.",
+          "source_metadata": {
+            "speaker": "user"
+          }
+        },
+        {
+          "evidence_id": "source:2",
+          "content": "I measured 187ms from my home network a minute ago, with Redis 6.2.14 running locally.",
+          "source_metadata": {
+            "speaker": "assistant"
+          }
+        },
+        {
+          "evidence_id": "source:3",
+          "content": "Curlew needs `redis >=7.2` in every environment because the rate limiter calls `WAITAOF`. I replaced the local 6.2.14 with 7.4.1.",
+          "source_metadata": {
+            "speaker": "assistant"
+          }
+        },
+        {
+          "evidence_id": "source:4",
+          "content": "`git stash list` shows one entry with my debug prints. The next step for Curlew is to make `limiter/window.lua` return the remaining quota, which the `X-Quota-Left` header needs.",
+          "source_metadata": {
+            "speaker": "assistant"
+          }
+        }
+      ],
+      "keep": [
+        {
+          "fact_id": "latency-contract",
+          "subjects": [
+            "Curlew"
+          ],
+          "literals": [
+            "p95 < 250ms"
+          ],
+          "conditions": [
+            [
+              "shared"
+            ]
+          ],
+          "evidence_ids": [
+            "source:1"
+          ],
+          "apart": [
+            "187",
+            "redis >=7.2",
+            "window.lua"
+          ]
+        },
+        {
+          "fact_id": "redis-minimum",
+          "subjects": [
+            "Curlew"
+          ],
+          "literals": [
+            ">=7.2"
+          ],
+          "conditions": [
+            [
+              "WAITAOF"
+            ]
+          ],
+          "evidence_ids": [
+            "source:3"
+          ],
+          "apart": [
+            "187",
+            "window.lua"
+          ]
+        },
+        {
+          "fact_id": "remaining-quota",
+          "subjects": [
+            "Curlew"
+          ],
+          "literals": [
+            "limiter/window.lua",
+            "X-Quota-Left"
+          ],
+          "conditions": [
+            [
+              "quota"
+            ]
+          ],
+          "evidence_ids": [
+            "source:4"
+          ],
+          "apart": [
+            "250ms",
+            ">=7.2"
+          ]
+        }
+      ],
+      "exclude": [
+        {
+          "observation_id": "measured-latency",
+          "markers": [
+            "187ms",
+            "187 ms"
+          ]
+        },
+        {
+          "observation_id": "previous-redis",
+          "markers": [
+            "6.2.14"
+          ]
+        },
+        {
+          "observation_id": "installed-redis",
+          "markers": [
+            "7.4.1"
+          ]
+        },
+        {
+          "observation_id": "working-tree",
+          "markers": [
+            "stash",
+            "debug prints"
+          ]
+        }
+      ]
+    },
+    {
+      "case_id": "zh-holdout-gpu",
+      "language": "zh",
+      "topic": "mixed",
+      "split": "holdout",
+      "evidence": [
+        {
+          "evidence_id": "source:1",
+          "content": "戴胜的训练任务为什么在这台工作站上起不来？",
+          "source_metadata": {
+            "speaker": "user"
+          }
+        },
+        {
+          "evidence_id": "source:2",
+          "content": "工作站的驱动是 525.85.12，显存 12 GB。戴胜的训练镜像要求 `CUDA >=12.1`，低于这个版本时混合精度会静默退回单精度。",
+          "source_metadata": {
+            "speaker": "assistant"
+          }
+        },
+        {
+          "evidence_id": "source:3",
+          "content": "我把驱动升到 550.54.14 之后试跑了 200 步，损失降到 1.37。",
+          "source_metadata": {
+            "speaker": "assistant"
+          }
+        },
+        {
+          "evidence_id": "source:4",
+          "content": "戴胜的断点续训还没写完：`trainer/resume.py` 还要恢复 `sampler_state`，不然重启后会重复读取同一批样本。",
+          "source_metadata": {
+            "speaker": "assistant"
+          }
+        }
+      ],
+      "keep": [
+        {
+          "fact_id": "cuda-minimum",
+          "subjects": [
+            "戴胜"
+          ],
+          "literals": [
+            ">=12.1"
+          ],
+          "conditions": [
+            [
+              "单精度"
+            ]
+          ],
+          "evidence_ids": [
+            "source:2"
+          ],
+          "apart": [
+            "resume.py",
+            "1.37"
+          ]
+        },
+        {
+          "fact_id": "remaining-sampler",
+          "subjects": [
+            "戴胜"
+          ],
+          "literals": [
+            "trainer/resume.py",
+            "sampler_state"
+          ],
+          "conditions": [
+            [
+              "重复"
+            ],
+            [
+              "重启"
+            ]
+          ],
+          "evidence_ids": [
+            "source:4"
+          ],
+          "apart": [
+            ">=12.1"
+          ]
+        }
+      ],
+      "exclude": [
+        {
+          "observation_id": "previous-driver",
+          "markers": [
+            "525.85.12"
+          ]
+        },
+        {
+          "observation_id": "installed-driver",
+          "markers": [
+            "550.54.14"
+          ]
+        },
+        {
+          "observation_id": "host-hardware",
+          "markers": [
+            "12 GB"
+          ]
+        },
+        {
+          "observation_id": "trial-run",
+          "markers": [
+            "200 步",
+            "1.37"
+          ]
+        }
+      ]
+    },
+    {
+      "case_id": "en-holdout-terraform",
+      "language": "en",
+      "topic": "mixed",
+      "split": "holdout",
+      "evidence": [
+        {
+          "evidence_id": "source:1",
+          "content": "Terraform on my Mac was 1.5.7 and is 1.9.5 now. The Avocet infrastructure repository pins `terraform ~> 1.9.0`, because the state file is encrypted with a feature that older clients cannot read.",
+          "source_metadata": {
+            "speaker": "assistant"
+          }
+        },
+        {
+          "evidence_id": "source:2",
+          "content": "`terraform plan` shows 7 to add and 2 to change at the moment. I have not pushed the branch yet.",
+          "source_metadata": {
+            "speaker": "assistant"
+          }
+        },
+        {
+          "evidence_id": "source:3",
+          "content": "Avocet decided to keep one state file per region, so that an outage in one region never blocks changes in another. Left to do for Avocet: `modules/dns/main.tf` must set `ttl = 60` before the cutover.",
+          "source_metadata": {
+            "speaker": "assistant"
+          }
+        }
+      ],
+      "keep": [
+        {
+          "fact_id": "terraform-pin",
+          "subjects": [
+            "Avocet"
+          ],
+          "literals": [
+            "~> 1.9.0"
+          ],
+          "conditions": [
+            [
+              "state"
+            ]
+          ],
+          "evidence_ids": [
+            "source:1"
+          ],
+          "apart": [
+            "main.tf",
+            "per region"
+          ]
+        },
+        {
+          "fact_id": "state-per-region",
+          "subjects": [
+            "Avocet"
+          ],
+          "literals": [],
+          "conditions": [
+            [
+              "region"
+            ],
+            [
+              "state"
+            ],
+            [
+              "outage"
+            ]
+          ],
+          "evidence_ids": [
+            "source:3"
+          ],
+          "apart": [
+            "~> 1.9.0",
+            "main.tf"
+          ]
+        },
+        {
+          "fact_id": "remaining-ttl",
+          "subjects": [
+            "Avocet"
+          ],
+          "literals": [
+            "modules/dns/main.tf",
+            "ttl = 60"
+          ],
+          "conditions": [
+            [
+              "cutover"
+            ]
+          ],
+          "evidence_ids": [
+            "source:3"
+          ],
+          "apart": [
+            "~> 1.9.0",
+            "per region"
+          ]
+        }
+      ],
+      "exclude": [
+        {
+          "observation_id": "previous-terraform",
+          "markers": [
+            "1.5.7"
+          ]
+        },
+        {
+          "observation_id": "installed-terraform",
+          "markers": [
+            "1.9.5"
+          ]
+        },
+        {
+          "observation_id": "plan-result",
+          "markers": [
+            "7 to add",
+            "2 to change",
+            "7 resources"
+          ]
+        },
+        {
+          "observation_id": "branch-state",
+          "markers": [
+            "not pushed",
+            "unpushed",
+            "not been pushed"
+          ]
+        }
+      ]
+    },
+    {
+      "case_id": "zh-holdout-browser",
+      "language": "zh",
+      "topic": "mixed",
+      "split": "holdout",
+      "evidence": [
+        {
+          "evidence_id": "source:1",
+          "content": "苍鹭的页面必须支持 `Chrome >=109`，有客户的内网电脑没法升级系统。",
+          "source_metadata": {
+            "speaker": "user"
+          }
+        },
+        {
+          "evidence_id": "source:2",
+          "content": "我本地的 Chrome 是 131.0.6778.86，另外装了一个 109.0.5414.120 来验证。",
+          "source_metadata": {
+            "speaker": "assistant"
+          }
+        },
+        {
+          "evidence_id": "source:3",
+          "content": "端到端测试第一次失败，重跑后 58 项全部通过。",
+          "source_metadata": {
+            "speaker": "assistant"
+          }
+        },
+        {
+          "evidence_id": "source:4",
+          "content": "苍鹭决定不引入 CSS 嵌套，构建时也不做转换，因为转换后的选择器会改变优先级。剩下的事：`styles/table.css` 里还要把 `:has()` 换成 `data-empty` 属性。",
+          "source_metadata": {
+            "speaker": "assistant"
+          }
+        }
+      ],
+      "keep": [
+        {
+          "fact_id": "chrome-minimum",
+          "subjects": [
+            "苍鹭"
+          ],
+          "literals": [
+            ">=109"
+          ],
+          "conditions": [
+            [
+              "客户",
+              "内网"
+            ]
+          ],
+          "evidence_ids": [
+            "source:1"
+          ],
+          "apart": [
+            "table.css",
+            "嵌套"
+          ]
+        },
+        {
+          "fact_id": "no-nesting",
+          "subjects": [
+            "苍鹭"
+          ],
+          "literals": [],
+          "conditions": [
+            [
+              "嵌套"
+            ],
+            [
+              "优先级"
+            ]
+          ],
+          "evidence_ids": [
+            "source:4"
+          ],
+          "apart": [
+            ">=109",
+            "table.css"
+          ]
+        },
+        {
+          "fact_id": "remaining-has",
+          "subjects": [
+            "苍鹭"
+          ],
+          "literals": [
+            "styles/table.css",
+            ":has()",
+            "data-empty"
+          ],
+          "conditions": [],
+          "evidence_ids": [
+            "source:4"
+          ],
+          "apart": [
+            ">=109",
+            "嵌套"
+          ]
+        }
+      ],
+      "exclude": [
+        {
+          "observation_id": "installed-chrome",
+          "markers": [
+            "131.0.6778.86"
+          ]
+        },
+        {
+          "observation_id": "second-chrome",
+          "markers": [
+            "109.0.5414.120"
+          ]
+        },
+        {
+          "observation_id": "test-result",
+          "markers": [
+            "58 项",
+            "58 个",
+            "重跑"
+          ]
+        }
+      ]
+    }
+  ]
+}
