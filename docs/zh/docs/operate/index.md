@@ -19,5 +19,6 @@ description: 持续运行 Server，查找部署、监控与恢复步骤。
 | 将 Trace 发送到分析服务 | [Phoenix](trace-with-phoenix.md)、[Langfuse](trace-with-langfuse.md) |
 | 诊断失败并恢复服务或数据 | [诊断与恢复](troubleshoot.md) |
 | 查找默认值和环境变量 | [配置](configuration.md) |
+| 测量 MCP 工具目录并预览更小的工具集 | [测量 MCP 工具目录](mcp-tool-catalog-size.md) |
 
 原生个人服务在 Linux 使用 `systemd`，在 macOS 使用 `LaunchAgent`，在 Windows 使用 `Task Scheduler`。Windows 支持目前处于 `experimental` 阶段，安装时需遵循对应的服务与环境文件要求。
