@@ -118,20 +118,21 @@ def exercise_memory(
     # The global Scope switcher is hidden on Services & Agents.
     page.button("记忆")
     page.click("//button[contains(@class, 'scope-switcher')]")
-    page.click(f"//*[@role='menuitemradio' and .//small[normalize-space(.)='{scope}']]")
+    page.type("//input[@role='combobox' and @aria-autocomplete='list']", "installed")
+    page.click(f"//*[@role='option' and .//small[normalize-space(.)='{scope}']]")
     page.wait(
         "return document.querySelector('.scope-switcher')?.getAttribute('aria-label')?.includes(arguments[0])",
         ["Desktop installed CI"],
     )
     page.click("//button[contains(@class, 'scope-switcher')]")
     page.wait(
-        """return [...document.querySelectorAll('[role=menuitemradio]')].some(item =>
+        """return [...document.querySelectorAll('[role=option]')].some(item =>
           item.querySelector('small')?.textContent.trim() === arguments[0] &&
-          item.getAttribute('aria-checked') === 'true');""",
+          item.getAttribute('aria-selected') === 'true');""",
         [scope],
     )
     page.press_escape()
-    page.wait("return !document.querySelector('[role=menuitemradio]')")
+    page.wait("return document.querySelector('.scope-switcher')?.getAttribute('aria-expanded') === 'false'")
     page.button("录入记忆")
     page.type("//textarea[@id='memory-content']", NOTE)
     page.button("保存到当前空间")

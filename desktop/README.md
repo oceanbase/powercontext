@@ -87,6 +87,12 @@ Saved profiles remain available after you quit Desktop. When you reopen it, Desk
 
 To change a saved remote address, choose **Edit connection** from the same menu. For Bearer connections, enter the credential for the new address. Saving the edit ends the active context for that connection. Use the edited connection and select a space before writing again.
 
+## Find a memory space by name
+
+On **Home** or **Memories**, open the space picker next to the service name in the top bar. Type a continuous part of a name in **Search by space name**. For example, `ase Ass` finds `Release Assistant` even when the space is beyond the first 50 entries. The service searches titles across pages. **Load more spaces** continues the same search. Clearing the field returns to the first page of the unfiltered list.
+
+Compare the IDs under matching names. Use `↑` and `↓` to highlight a space, then press `Enter` to open it. The check mark identifies the current space. Press `Esc` to close the picker without switching. Use `Tab` to reach actions such as **Retry** if a request fails. If listing is unavailable, **Select space by ID** still works when the service allows exact lookup. Enter the full ID of a space you can access.
+
 ## Save, search, edit, forget, and read a memory
 
 Open **Memories** to browse the selected space. Use **Status** to filter and **Load more memories** to continue. Keyword search returns up to ten in-use memories. Open any row to read the exact revision, use **Copy content** to copy the text, and expand **Revision details** to copy its citation. **Memory sources** lists attached references. To save, choose **Record memory** and confirm the service and space. When supported by the active connection, use **Edit** to save a new revision with an `If-Match` precondition or **Forget** to remove the memory from active recall while preserving historical revisions. When editing, **Keep the existing summary** preserves the current label. Desktop leaves it unchecked when the summary matches the default prefix of the old text. Check it to retain a matching custom label, or clear it to regenerate the summary from the new text. If a write has an unknown outcome, search the original space to check its state before trying again.
