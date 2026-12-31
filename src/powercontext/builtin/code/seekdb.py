@@ -65,8 +65,13 @@ _EDGE_COLUMNS = "ordinal, source_id, target_id, kind, resolution, payload"
 def _path_clause(prefix: str, column: str = "path") -> tuple[str, tuple[str, ...]]:
     if not prefix:
         return "1", ()
-    # Binary comparisons preserve case and trailing spaces, including in path components.
-    return f"(BINARY {column} = BINARY %s OR LOCATE(BINARY %s, BINARY {column}) = 1)", (prefix, prefix + "/")
+    # Binary comparisons preserve case and trailing spaces, including in path components;
+    # the uncast range bounds let SeekDB use ix_code_path before exact binary verification.
+    return (
+        f"(({column} = %s AND BINARY {column} = BINARY %s) "
+        f"OR ({column} >= %s AND {column} < %s AND LOCATE(BINARY %s, BINARY {column}) = 1))",
+        (prefix, prefix, prefix + "/", prefix + "0", prefix + "/"),
+    )
 
 
 class SeekDBGraphReader:
@@ -289,7 +294,11 @@ class SeekDBGraphStore:
         ):
             raise CodeError("index_integrity_failed")
         size = 0
+        batch_size = 500
+        node_sql = f"INSERT INTO pc_code_nodes (generation_id, {_NODE_COLUMNS}) VALUES ({', '.join(['%s'] * 12)})"  # noqa: S608 - constant column names.
+        edge_sql = "INSERT INTO pc_code_edges VALUES (%s, %s, %s, %s, %s, %s, %s)"
         with self.connection(deadline) as connection, connection.cursor() as cursor:
+            node_batch: list[tuple[Any, ...]] = []
             for node in sorted(nodes, key=lambda item: item["id"]):
                 check_deadline(deadline)
                 searchable = " ".join(
@@ -323,12 +332,15 @@ class SeekDBGraphStore:
                     json_bytes(node).decode(),
                     searchable,
                 )
-                encoded = json_bytes(row)
-                size += len(encoded)
-                cursor.execute(
-                    f"INSERT INTO pc_code_nodes (generation_id, {_NODE_COLUMNS}) VALUES ({', '.join(['%s'] * 12)})",  # noqa: S608 - constant column names.
-                    (reference["id"], *row),
-                )
+                size += len(json_bytes(row))
+                node_batch.append((reference["id"], *row))
+                if len(node_batch) >= batch_size:
+                    cursor.executemany(node_sql, node_batch)
+                    node_batch.clear()
+            if node_batch:
+                cursor.executemany(node_sql, node_batch)
+                node_batch.clear()
+            edge_batch: list[tuple[Any, ...]] = []
             for ordinal, edge in enumerate(edges):
                 check_deadline(deadline)
                 row = (
@@ -339,9 +351,14 @@ class SeekDBGraphStore:
                     edge["resolution"],
                     json_bytes(edge).decode(),
                 )
-                encoded = json_bytes(row)
-                size += len(encoded)
-                cursor.execute("INSERT INTO pc_code_edges VALUES (%s, %s, %s, %s, %s, %s, %s)", (reference["id"], *row))
+                size += len(json_bytes(row))
+                edge_batch.append((reference["id"], *row))
+                if len(edge_batch) >= batch_size:
+                    cursor.executemany(edge_sql, edge_batch)
+                    edge_batch.clear()
+            if edge_batch:
+                cursor.executemany(edge_sql, edge_batch)
+                edge_batch.clear()
             checksum, node_count, edge_count = self._checksum(SeekDBGraphReader(connection, reference["id"], deadline))
             if (node_count, edge_count) != (len(nodes), len(edges)):
                 raise CodeError("index_integrity_failed")

@@ -11,7 +11,6 @@
 
 from __future__ import annotations
 
-import json
 import os
 import shutil
 import stat
@@ -23,7 +22,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from powercontext.builtin.code.capture import check_deadline, digest_bytes, json_bytes, write_private
+from powercontext.builtin.code.capture import check_deadline, digest_bytes, json_bytes, json_loads, write_private
 from powercontext.builtin.code.errors import CodeError
 from powercontext.builtin.code.graph import GraphReader, GraphStore
 from powercontext.builtin.code.store import SQLiteGraphStore
@@ -82,7 +81,7 @@ def read_private(path: Path, *, maximum: int = 64 * 1024 * 1024) -> bytes:
 
 def read_json(path: Path, *, maximum: int = 64 * 1024 * 1024) -> dict[str, Any]:
     try:
-        value = json.loads(read_private(path, maximum=maximum))
+        value = json_loads(read_private(path, maximum=maximum))
     except (UnicodeError, ValueError) as error:
         raise CodeError("index_integrity_failed") from error
     if not isinstance(value, dict):
@@ -165,7 +164,7 @@ class GenerationCache:
         if digest_bytes(content) != reference.get("manifest_sha256"):
             raise CodeError("index_integrity_failed")
         try:
-            manifest = json.loads(content)
+            manifest = json_loads(content)
             if not isinstance(manifest, dict):
                 raise CodeError("index_integrity_failed")
             self.store.verify(directory, manifest, deadline)

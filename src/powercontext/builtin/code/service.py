@@ -19,7 +19,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from powercontext.builtin.code.cache import Generation, GenerationCache, file_lock, hash_file, read_json, read_private
+from powercontext.builtin.code.cache import Generation, GenerationCache, file_lock, read_json, read_private
 from powercontext.builtin.code.capture import (
     Capture,
     capture_repository,
@@ -27,6 +27,8 @@ from powercontext.builtin.code.capture import (
     compatible_baseline,
     digest_bytes,
     json_bytes,
+    json_loads,
+    link_or_write_private,
     source_lines,
     worktree_digests,
     write_private,
@@ -145,9 +147,21 @@ class CodeService:
         for attempt in range(2):
             staging = cache.staging()
             try:
+                can_reuse = previous is not None and not full
+                previous_sha256 = (
+                    {path: record["sha256"] for path, record in previous.manifest["included_files"].items()}
+                    if can_reuse and previous is not None
+                    else None
+                )
+                known_index = self._known_index_matches(previous.manifest) if previous is not None else None
                 with stage("capture"):
                     captured = capture_repository(
-                        repository, self.config.limits, deadline, content_dir=staging / "source"
+                        repository,
+                        self.config.limits,
+                        deadline,
+                        content_dir=None if can_reuse else staging / "source",
+                        previous_sha256=previous_sha256,
+                        known_index_matches_commit=known_index,
                     )
                 fingerprint = self._fingerprint(binding, repository, captured)
                 if previous and previous.fingerprint == fingerprint and not full and self._intact(previous, deadline):
@@ -158,6 +172,10 @@ class CodeService:
                         "extracted_files": 0,
                         "reused_files": len(previous.manifest["included_files"]),
                     }
+                if can_reuse and previous is not None:
+                    self._materialize_sources(
+                        staging / "source", captured, previous, repository, self.config.limits, deadline
+                    )
                 facts, entries, extracted = self._facts(staging, captured, previous, deadline, full=full)
                 with stage("resolve") as attributes:
                     edges, diagnostics = resolve_facts(facts, repository.source_roots, deadline)
@@ -169,10 +187,19 @@ class CodeService:
                 for path, issues in diagnostics.items():
                     key = entries[path]["extraction_key"]
                     content = json_bytes({"items": issues})
-                    write_private(staging / "diagnostics" / f"{key}.json", content)
+                    write_private(staging / "diagnostics" / f"{key}.json", content, sync=False)
                     entries[path]["diagnostics_sha256"] = digest_bytes(content)
                 with stage("verify"):
-                    after = capture_repository(repository, self.config.limits, deadline)
+                    after = capture_repository(
+                        repository,
+                        self.config.limits,
+                        deadline,
+                        known_index_matches_commit=(
+                            (captured.commit, captured.git_state, captured.index_matches_commit)
+                            if captured.index_matches_commit is not None
+                            else None
+                        ),
+                    )
                 if captured.content_identity != after.content_identity:
                     if attempt == 0:
                         continue
@@ -196,6 +223,68 @@ class CodeService:
                     self.store.remove(staging, time.monotonic() + self.config.limits.query_seconds)
                     shutil.rmtree(staging)
         raise CodeError("workspace_busy", status=409)
+
+    @staticmethod
+    def _known_index_matches(manifest: dict[str, Any]) -> tuple[str | None, str, bool] | None:
+        capture = manifest.get("capture")
+        matches = manifest.get("index_matches_commit")
+        if not isinstance(capture, dict) or not isinstance(matches, bool):
+            return None
+        commit = capture.get("commit")
+        git_state = capture.get("git_state")
+        if not isinstance(git_state, str) or (commit is not None and not isinstance(commit, str)):
+            return None
+        return (commit, git_state, matches)
+
+    @staticmethod
+    def _materialize_sources(
+        source_dir: Path,
+        captured: Capture,
+        previous: Generation,
+        repository: CodeRepositoryConfig,
+        limits: Any,
+        deadline: float,
+    ) -> None:
+        """Populate staging/source by hardlinking verified unchanged blobs and writing changed ones."""
+        import os
+
+        from powercontext.builtin.code.capture import _read_relative
+
+        previous_source_dir = previous.directory / "source"
+        previous_hashes = {record["sha256"] for record in previous.manifest["included_files"].values()}
+        written: set[str] = set()
+        root_fd: int | None = None
+        try:
+            for item in captured.files:
+                if item.reason is not None or item.sha256 is None or item.sha256 in written:
+                    continue
+                check_deadline(deadline)
+                destination = source_dir / item.sha256
+                if item.sha256 in captured.changed_bytes:
+                    write_private(destination, captured.changed_bytes[item.sha256], sync=False)
+                elif item.sha256 in previous_hashes:
+                    source_file = previous_source_dir / item.sha256
+                    try:
+                        content = read_private(source_file, maximum=item.size)
+                    except CodeError:
+                        content = None
+                    if content is not None and digest_bytes(content) == item.sha256:
+                        link_or_write_private(source_file, destination, content)
+                    else:
+                        if root_fd is None:
+                            root_fd = os.open(
+                                repository.root.resolve(strict=True), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+                            )
+                        live, _, _, _ = _read_relative(root_fd, item.path, limits.max_file_bytes, deadline)
+                        if live is None or digest_bytes(live) != item.sha256:
+                            raise CodeError("workspace_busy", status=409)
+                        write_private(destination, live, sync=False)
+                else:
+                    raise CodeError("index_integrity_failed")
+                written.add(item.sha256)
+        finally:
+            if root_fd is not None:
+                os.close(root_fd)
 
     @staticmethod
     def _intact(generation: Generation, deadline: float) -> bool:
@@ -233,6 +322,7 @@ class CodeService:
         full: bool,
     ) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]], int]:
         entries: dict[str, dict[str, Any]] = {}
+        reused_facts: dict[str, tuple[str, dict[str, Any]]] = {}
         jobs = []
         for item in captured.files:
             if item.reason is not None or item.sha256 is None:
@@ -242,16 +332,29 @@ class CodeService:
             entries[item.path] = record
             old = previous.manifest["included_files"].get(item.path) if previous and not full else None
             reused = self._reuse_facts(previous, old, key, staging)
-            if not reused:
+            if reused is not None:
+                reused_facts[item.path] = reused
+            else:
                 jobs.append(record)
         if jobs:
             self._extract_jobs(staging, jobs, deadline)
         facts = []
         for path, entry in entries.items():
             check_deadline(deadline)
-            fact_file = staging / "facts" / f"{entry['extraction_key']}.json"
-            entry["facts_sha256"] = hash_file(fact_file, deadline)
-            fact = read_json(fact_file)
+            cached = reused_facts.get(path)
+            if cached is not None:
+                facts_sha256, fact = cached
+            else:
+                fact_file = staging / "facts" / f"{entry['extraction_key']}.json"
+                raw = read_private(fact_file)
+                facts_sha256 = digest_bytes(raw)
+                try:
+                    fact = json_loads(raw)
+                except (UnicodeError, ValueError) as error:
+                    raise CodeError("index_integrity_failed") from error
+                if not isinstance(fact, dict):
+                    raise CodeError("index_integrity_failed")
+            entry["facts_sha256"] = facts_sha256
             if fact["path"] != path or fact["file_sha256"] != entry["sha256"]:
                 raise CodeError("index_integrity_failed")
             entry["parse_status"] = fact["nodes"][0]["parse_status"]
@@ -259,17 +362,27 @@ class CodeService:
         return facts, entries, len(jobs)
 
     @staticmethod
-    def _reuse_facts(previous: Generation | None, old: dict[str, Any] | None, key: str, staging: Path) -> bool:
+    def _reuse_facts(
+        previous: Generation | None, old: dict[str, Any] | None, key: str, staging: Path
+    ) -> tuple[str, dict[str, Any]] | None:
         if previous is None or old is None or old["extraction_key"] != key:
-            return False
+            return None
+        source_file = previous.directory / "facts" / f"{key}.json"
         try:
-            content = read_private(previous.directory / "facts" / f"{key}.json")
+            content = read_private(source_file)
         except CodeError:
-            return False
-        if digest_bytes(content) != old["facts_sha256"]:
-            return False
-        write_private(staging / "facts" / f"{key}.json", content)
-        return True
+            return None
+        expected_sha = old["facts_sha256"]
+        if digest_bytes(content) != expected_sha:
+            return None
+        try:
+            parsed = json_loads(content)
+        except (UnicodeError, ValueError):
+            return None
+        if not isinstance(parsed, dict):
+            return None
+        link_or_write_private(source_file, staging / "facts" / f"{key}.json", content)
+        return expected_sha, parsed
 
     def _extract_jobs(self, staging: Path, jobs: list[dict[str, Any]], deadline: float) -> None:
         extract_jobs(
@@ -328,6 +441,7 @@ class CodeService:
             "fingerprint": fingerprint,
             "capture_identity": capture.content_identity,
             "capture": capture.identity(),
+            "index_matches_commit": capture.index_matches_commit,
             "commit": capture.commit,
             "git_object_format": capture.object_format,
             "dirty": capture.dirty,
@@ -340,7 +454,12 @@ class CodeService:
 
     @observed("verify")
     def _verify(self, repository: CodeRepositoryConfig, generation: Generation, deadline: float) -> None:
-        captured = capture_repository(repository, self.config.limits, deadline)
+        captured = capture_repository(
+            repository,
+            self.config.limits,
+            deadline,
+            known_index_matches_commit=self._known_index_matches(generation.manifest),
+        )
         if captured.content_identity != generation.manifest["capture_identity"]:
             raise CodeError("code_changed", status=409)
         if (

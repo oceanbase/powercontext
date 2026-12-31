@@ -11,7 +11,6 @@
 
 from __future__ import annotations
 
-import json
 import re
 import sqlite3
 import time
@@ -20,35 +19,42 @@ from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import Any
 
-from powercontext.builtin.code.capture import check_deadline, json_bytes
+from powercontext.builtin.code.capture import check_deadline, json_bytes, json_loads
 from powercontext.builtin.code.errors import CodeError
 from powercontext.builtin.code.graph import GraphReader
 
 SCHEMA_VERSION = 1
-_SCHEMA = """
+_TABLES_SCHEMA = """
 CREATE TABLE code_nodes (
     id TEXT PRIMARY KEY, kind TEXT NOT NULL, path TEXT NOT NULL,
     file_id TEXT, parent_id TEXT, name TEXT NOT NULL, qualified_name TEXT NOT NULL,
     start_line INTEGER NOT NULL, end_line INTEGER NOT NULL, payload TEXT NOT NULL
 );
-CREATE INDEX code_nodes_path ON code_nodes(path, start_line);
-CREATE INDEX code_nodes_name ON code_nodes(name);
-CREATE INDEX code_nodes_qualified ON code_nodes(qualified_name);
-CREATE INDEX code_nodes_parent ON code_nodes(parent_id);
 CREATE TABLE code_edges (
     source_id TEXT NOT NULL REFERENCES code_nodes(id), target_id TEXT NOT NULL REFERENCES code_nodes(id),
     kind TEXT NOT NULL, resolution TEXT NOT NULL, payload TEXT NOT NULL
 );
-CREATE INDEX code_edges_source ON code_edges(source_id, kind);
-CREATE INDEX code_edges_target ON code_edges(target_id, kind);
 CREATE VIRTUAL TABLE code_search_fts USING fts5(node_id UNINDEXED, name, path, terms, body, tokenize='unicode61');
 """
+_INDEXES_SCHEMA = """
+CREATE INDEX code_nodes_path ON code_nodes(path, start_line);
+CREATE INDEX code_nodes_kind_path ON code_nodes(kind, path, start_line);
+CREATE INDEX code_nodes_name ON code_nodes(name);
+CREATE INDEX code_nodes_qualified ON code_nodes(qualified_name);
+CREATE INDEX code_nodes_parent ON code_nodes(parent_id);
+CREATE INDEX code_edges_source ON code_edges(source_id, kind);
+CREATE INDEX code_edges_target ON code_edges(target_id, kind);
+"""
+_SCHEMA = _TABLES_SCHEMA + _INDEXES_SCHEMA
+_CAMEL_LOWER_UPPER = re.compile(r"([a-z\d])([A-Z])")
+_CAMEL_ACRONYM = re.compile(r"([A-Z]+)([A-Z][a-z])")
+_WORD_TOKEN = re.compile(r"[^\W_]+", re.UNICODE)
 
 
 def identifier_terms(value: str) -> list[str]:
-    segmented = re.sub(r"([a-z\d])([A-Z])", r"\1 \2", value)
-    segmented = re.sub(r"([A-Z]+)([A-Z][a-z])", r"\1 \2", segmented)
-    return list(dict.fromkeys(word.casefold() for word in re.findall(r"[^\W_]+", segmented, re.UNICODE)))
+    segmented = _CAMEL_LOWER_UPPER.sub(r"\1 \2", value)
+    segmented = _CAMEL_ACRONYM.sub(r"\1 \2", segmented)
+    return list(dict.fromkeys(word.casefold() for word in _WORD_TOKEN.findall(segmented)))
 
 
 def create_graph(path: Path, nodes: list[dict[str, Any]], edges: list[dict[str, Any]], deadline: float) -> None:
@@ -58,29 +64,33 @@ def create_graph(path: Path, nodes: list[dict[str, Any]], edges: list[dict[str, 
             connection.execute("PRAGMA journal_mode=DELETE")
             connection.execute("PRAGMA synchronous=FULL")
             connection.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
-            connection.executescript(_SCHEMA)
+            connection.executescript(_TABLES_SCHEMA)
+            node_rows: list[tuple[Any, ...]] = []
+            fts_rows: list[tuple[str, str, str, str, str]] = []
             for node in nodes:
                 check_deadline(deadline)
-                connection.execute(
-                    "INSERT INTO code_nodes VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    (
-                        node["id"],
-                        node["kind"],
-                        node["path"],
-                        node["file_id"],
-                        node["parent_id"],
-                        node["name"],
-                        node["qualified_name"],
-                        node["start_line"],
-                        node["end_line"],
-                        json_bytes(node).decode(),
-                    ),
-                )
+                node_rows.append((
+                    node["id"],
+                    node["kind"],
+                    node["path"],
+                    node["file_id"],
+                    node["parent_id"],
+                    node["name"],
+                    node["qualified_name"],
+                    node["start_line"],
+                    node["end_line"],
+                    json_bytes(node).decode(),
+                ))
                 terms = " ".join(identifier_terms(node["qualified_name"] + " " + node["path"]))
-                connection.execute(
-                    "INSERT INTO code_search_fts VALUES (?, ?, ?, ?, ?)",
-                    (node["id"], node["name"], node["path"], terms, node["signature"] + "\n" + node["docstring"]),
-                )
+                fts_rows.append((
+                    node["id"],
+                    node["name"],
+                    node["path"],
+                    terms,
+                    node["signature"] + "\n" + node["docstring"],
+                ))
+            connection.executemany("INSERT INTO code_nodes VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", node_rows)
+            connection.executemany("INSERT INTO code_search_fts VALUES (?, ?, ?, ?, ?)", fts_rows)
             connection.executemany(
                 "INSERT INTO code_edges VALUES (?, ?, ?, ?, ?)",
                 (
@@ -88,6 +98,7 @@ def create_graph(path: Path, nodes: list[dict[str, Any]], edges: list[dict[str, 
                     for edge in edges
                 ),
             )
+            connection.executescript(_INDEXES_SCHEMA)
             if connection.execute("PRAGMA foreign_key_check").fetchone() is not None:
                 raise CodeError("index_integrity_failed")
             connection.execute("INSERT INTO code_search_fts(code_search_fts) VALUES ('integrity-check')")
@@ -115,13 +126,14 @@ def open_graph(path: Path, deadline: float) -> Iterator[sqlite3.Connection]:
 def path_clause(prefix: str, *, column: str = "path") -> tuple[str, tuple[str, ...]]:
     if not prefix:
         return "1", ()
-    # instr avoids LIKE wildcard behavior for legitimate '%' and '_' filenames.
-    return f"({column} = ? OR instr({column}, ?) = 1)", (prefix, prefix + "/")
+    # ASCII '/' (0x2f) immediately precedes '0' (0x30), so under SQLite's BINARY collation
+    # this range matches prefix + '/' exactly while allowing a B-tree range scan on code_nodes_path.
+    return f"({column} = ? OR ({column} >= ? AND {column} < ?))", (prefix, prefix + "/", prefix + "0")
 
 
 def node_by_id(connection: sqlite3.Connection, node_id: str) -> dict[str, Any] | None:
     row = connection.execute("SELECT payload FROM code_nodes WHERE id = ?", (node_id,)).fetchone()
-    return json.loads(row[0]) if row else None
+    return json_loads(row[0]) if row else None
 
 
 def search_nodes(connection: sqlite3.Connection, query: str, prefix: str, limit: int) -> list[dict[str, Any]]:
@@ -133,7 +145,7 @@ def search_nodes(connection: sqlite3.Connection, query: str, prefix: str, limit:
             (*parameters, query, limit),
         )
         for row in rows:
-            node = json.loads(row[0])
+            node = json_loads(row[0])
             results.setdefault(node["id"], node)
         if len(results) >= limit:
             return list(results.values())[:limit]
@@ -147,7 +159,7 @@ def search_nodes(connection: sqlite3.Connection, query: str, prefix: str, limit:
             (expression, *parameters, limit),
         )
         for row in rows:
-            node = json.loads(row[0])
+            node = json_loads(row[0])
             results.setdefault(node["id"], node)
     return list(results.values())[:limit]
 
@@ -175,7 +187,7 @@ class SQLiteGraphReader:
             "SELECT payload FROM code_nodes WHERE " + " AND ".join(predicates) + " ORDER BY path, start_line",  # noqa: S608 - fixed predicates.
             parameters,
         )
-        return (json.loads(row[0]) for row in rows)
+        return (json_loads(row[0]) for row in rows)
 
     def neighbors(
         self, node_id: str, prefix: str, *, reverse: bool, impact: bool, count_boundary: bool
@@ -193,7 +205,7 @@ class SQLiteGraphReader:
             f"SELECT e.payload, n.payload {join} AND {clause} ORDER BY n.path, n.start_line LIMIT 1001",
             (node_id, *parameters),
         )
-        return [(json.loads(row[0]), json.loads(row[1])) for row in rows], boundary
+        return [(json_loads(row[0]), json_loads(row[1])) for row in rows], boundary
 
 
 class SQLiteGraphStore:

@@ -52,7 +52,7 @@ def run(manifest_path: Path) -> None:
             facts = text_facts(entry["path"], content)
             facts["nodes"][0].update(language=entry["language"], parse_status="failed")
             facts["errors"] = [{"reason": "parse_timeout", "line": 1}]
-        write_private(directory / "facts" / f"{entry['extraction_key']}.json", json_bytes(facts))
+        write_private(directory / "facts" / f"{entry['extraction_key']}.json", json_bytes(facts), sync=False)
         print(f"end:{number}", flush=True)
 
 
