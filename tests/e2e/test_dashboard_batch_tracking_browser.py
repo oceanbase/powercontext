@@ -37,7 +37,6 @@ def _rewrite_snapshot(
     head: int | None,
     availability: str = "available",
     executor_text: str | None = None,
-    extra_html: str = "",
 ) -> str:
     """Adjust rendered snapshot progress attributes and text for controlled browser scenarios."""
     updated = re.sub(r' data-progress-availability="[^"]*"', "", body)
@@ -62,8 +61,6 @@ def _rewrite_snapshot(
             rf"\1{executor_text}\2",
             updated,
         )
-    if extra_html:
-        updated = updated.replace('</div>\n<div class="offcanvas', f'{extra_html}</div>\n<div class="offcanvas', 1)
     return updated
 
 
@@ -91,7 +88,7 @@ def test_fixed_batch_tracking_progression_reset_failure_recovery_and_cancel(dash
         {"cursor": 60, "head": 70},
         {"status": 503},
         {"cursor": 65, "head": 80},
-        {"cursor": 70, "head": 80},
+        {"cursor": 72, "head": 80},
     ]
     index = 0
 
@@ -180,7 +177,6 @@ def test_fixed_batch_tracking_progression_reset_failure_recovery_and_cancel(dash
             # 6. Failed refresh (503) -> retains 60/70/70 marked as Last known result, no completion notice.
             _refresh(page)
             playwright.expect(tracker).to_have_attribute("data-batch-state", "retained")
-            playwright.expect(tracker).to_have_attribute("data-batch-retained", "true")
             playwright.expect(tracker.locator("[data-batch-retained-badge]")).to_be_visible()
             playwright.expect(tracker.locator("[data-batch-retained-badge]")).to_have_text("Last known result")
             playwright.expect(tracker.locator("[data-batch-cursor]")).to_have_text("60")
@@ -197,11 +193,14 @@ def test_fixed_batch_tracking_progression_reset_failure_recovery_and_cancel(dash
             playwright.expect(tracker.locator("[data-batch-target]")).to_have_text("70")
             playwright.expect(tracker.locator("[data-batch-head]")).to_have_text("80")
 
-            # 8. Reach 70/80 -> original batch (70) complete + newer inputs (80).
+            # 8. Pass target at 72/80 -> original batch (70) complete + newer inputs (80).
             _refresh(page)
             playwright.expect(tracker).to_have_attribute("data-batch-state", "complete")
+            playwright.expect(tracker.locator("[data-batch-cursor]")).to_have_text("72")
             playwright.expect(tracker.locator("[data-batch-target]")).to_have_text("70")
             playwright.expect(tracker.locator("[data-batch-head]")).to_have_text("80")
+            playwright.expect(tracker.locator("[data-batch-status]")).to_contain_text("Original batch complete")
+            playwright.expect(tracker.locator("[data-batch-status]")).to_contain_text("Newer inputs have arrived")
 
             # 9. Cancel restores ordinary panel without persistent storage.
             tracker.locator("[data-batch-cancel]").click()
@@ -221,7 +220,8 @@ def test_missing_inconsistent_already_caught_up_and_access_loss(dashboard: TestC
         {"cursor": 25, "head": 25},  # Already caught up on initial load
         {"cursor": 40, "head": 60},  # Valid pending
         {"cursor": None, "head": None},  # Missing progress
-        {"cursor": 75, "head": 70, "availability": "unavailable"},  # Inconsistent (cursor > head, and 75 >= 60!)
+        {"cursor": 75, "head": 70, "availability": "unavailable"},  # Inconsistent (unavailable, cursor > head)
+        {"cursor": 75, "head": 70, "availability": "available"},  # Inconsistent even when marked available
         {"status": 403},  # Access lost
         {"cursor": 60, "head": 60},  # Access restored later
     ]
@@ -283,12 +283,13 @@ def test_missing_inconsistent_already_caught_up_and_access_loss(dashboard: TestC
             playwright.expect(tracker.locator("[data-batch-status]")).to_contain_text("omitted progress")
 
             # Inconsistent positions (75 > 70, even though 75 >= 60!) cannot trigger completion.
-            _refresh(page)
-            playwright.expect(tracker).to_have_attribute("data-batch-state", "retained")
-            playwright.expect(tracker.locator("[data-batch-cursor]")).to_have_text("40")
-            playwright.expect(tracker.locator("[data-batch-target]")).to_have_text("60")
-            playwright.expect(tracker.locator("[data-batch-head]")).to_have_text("60")
-            playwright.expect(tracker.locator("[data-batch-status]")).to_contain_text("inconsistent positions")
+            for _ in range(2):
+                _refresh(page)
+                playwright.expect(tracker).to_have_attribute("data-batch-state", "retained")
+                playwright.expect(tracker.locator("[data-batch-cursor]")).to_have_text("40")
+                playwright.expect(tracker.locator("[data-batch-target]")).to_have_text("60")
+                playwright.expect(tracker.locator("[data-batch-head]")).to_have_text("60")
+                playwright.expect(tracker.locator("[data-batch-status]")).to_contain_text("inconsistent positions")
             # Reset after inconsistent snapshot must use most recent valid head (60), not invalid 70.
             tracker.locator("[data-batch-reset]").click()
             playwright.expect(tracker.locator("[data-batch-target]")).to_have_text("60")
@@ -312,13 +313,18 @@ def test_missing_inconsistent_already_caught_up_and_access_loss(dashboard: TestC
 
 async def _launch_playwright_browser_async(playwright_api: Any, runtime: Any) -> Any:
     channel = os.environ.get("POWERCONTEXT_TEST_BROWSER_CHANNEL")
-    for candidate in (channel,) if channel else (None, "chrome", "msedge"):
-        try:
-            return await runtime.chromium.launch(channel=candidate)
-        except playwright_api.Error as error:
-            if "Executable doesn't exist" not in str(error):
-                raise
-    pytest.skip("Install Playwright Chromium or set POWERCONTEXT_TEST_BROWSER_CHANNEL")
+    try:
+        return await runtime.chromium.launch(channel=channel)
+    except playwright_api.Error as error:
+        if "Executable doesn't exist" in str(error) and not channel:
+            for fallback in ("chrome", "msedge"):
+                try:
+                    return await runtime.chromium.launch(channel=fallback)
+                except playwright_api.Error:
+                    continue
+        if "Executable doesn't exist" in str(error):
+            pytest.skip("Install Playwright Chromium or set POWERCONTEXT_TEST_BROWSER_CHANNEL")
+        raise
 
 
 async def _wait_settled_async(page: Any) -> None:

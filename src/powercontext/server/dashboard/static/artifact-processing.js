@@ -61,7 +61,6 @@ limitations under the License.
     if (!isActiveTracker(root)) {
       panel.hidden = true;
       delete panel.dataset.batchState;
-      delete panel.dataset.batchRetained;
       cursorNode.textContent = '';
       targetNode.textContent = '';
       headNode.textContent = '';
@@ -71,18 +70,17 @@ limitations under the License.
       startButton.disabled = state.suspended || !state.currentValid;
       return;
     }
-    const {target, lastValid, retained, retainedReason, completed} = batchTracker;
+    const {target, lastValid, retainedReason} = batchTracker;
     startButton.hidden = true;
     panel.hidden = false;
     cursorNode.textContent = String(lastValid.cursor);
     targetNode.textContent = String(target);
     headNode.textContent = String(lastValid.head);
-    retainedBadge.hidden = !retained;
+    retainedBadge.hidden = !retainedReason;
     panel.querySelector('[data-batch-reset]').disabled = state.suspended;
     panel.querySelector('[data-batch-cancel]').disabled = state.suspended;
-    if (retained) {
+    if (retainedReason) {
       panel.dataset.batchState = 'retained';
-      panel.dataset.batchRetained = 'true';
       const key = retainedReason === 'missing'
         ? 'retainedMissing'
         : retainedReason === 'inconsistent'
@@ -91,7 +89,7 @@ limitations under the License.
       statusNode.textContent = panel.dataset[key];
       return;
     }
-    delete panel.dataset.batchRetained;
+    const completed = lastValid.cursor >= target;
     panel.dataset.batchState = completed ? 'complete' : 'in-progress';
     const newer = lastValid.head > target;
     const key = completed
@@ -110,14 +108,11 @@ limitations under the License.
       state.currentValid = {cursor: reading.cursor, head: reading.head};
       if (isActiveTracker(root)) {
         batchTracker.lastValid = {cursor: reading.cursor, head: reading.head};
-        batchTracker.retained = false;
         batchTracker.retainedReason = null;
-        batchTracker.completed = reading.cursor >= batchTracker.target;
       }
     } else {
       state.currentValid = null;
       if (isActiveTracker(root)) {
-        batchTracker.retained = true;
         batchTracker.retainedReason = reading.kind;
       }
     }
@@ -128,7 +123,6 @@ limitations under the License.
     if (!root.hasAttribute('data-batch-tracking')) return;
     state.currentValid = null;
     if (isActiveTracker(root)) {
-      batchTracker.retained = true;
       batchTracker.retainedReason = 'refresh';
     }
     renderTracker(root, state);
@@ -249,18 +243,13 @@ limitations under the License.
         family: root.dataset.family,
         target: head,
         lastValid: {cursor, head},
-        retained: false,
         retainedReason: null,
-        completed: cursor >= head,
       };
       renderTracker(root, state);
     });
     root.querySelector('[data-batch-reset]')?.addEventListener('click', () => {
       if (state.suspended || !isActiveTracker(root)) return;
       batchTracker.target = batchTracker.lastValid.head;
-      batchTracker.completed = batchTracker.retained
-        ? (batchTracker.completed && batchTracker.lastValid.cursor >= batchTracker.target)
-        : (batchTracker.lastValid.cursor >= batchTracker.target);
       renderTracker(root, state);
     });
     root.querySelector('[data-batch-cancel]')?.addEventListener('click', () => {
