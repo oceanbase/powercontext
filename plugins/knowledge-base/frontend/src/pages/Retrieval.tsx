@@ -15,11 +15,16 @@ limitations under the License.
 */
 import { useState } from "react";
 import { Alert, Button, Card, Empty, Flex, Input, Select, Typography } from "@oceanbase/design";
-import { SearchOutlined } from "@oceanbase/icons";
+import { BarChartOutlined, SearchOutlined } from "@oceanbase/icons";
 import { useDocumentChanges, useRetrieve } from "../hooks";
-import type { KB, Location } from "../types";
-import { SearchHit } from "../components/SearchHit";
+import { ApiError, isForbidden } from "../services";
+import { retrievalModes, type KB, type Location, type RetrievalMode } from "../types";
+import { hitKey, SearchHit } from "../components/SearchHit";
+import { RetrievalComparison, modeNames } from "../components/RetrievalComparison";
 import { Failure } from "../components/Feedback";
+
+type Submission = { signature: string; view: "single" | "compare" | "denied" };
+
 export function Retrieval({
   space,
   libraries,
@@ -33,23 +38,51 @@ export function Retrieval({
 }) {
   const [scopes, setScopes] = useState<string[]>(initialScope ? [initialScope] : libraries.map((k) => k.scope_id));
   const [query, setQuery] = useState("");
-  const [mode, setMode] = useState("hybrid");
-  const [submitted, setSubmitted] = useState("");
+  const [mode, setMode] = useState<RetrievalMode>("hybrid");
+  const [submitted, setSubmitted] = useState<Submission>();
   const [generation, setGeneration] = useState(0);
-  const mutation = useRetrieve();
+  const searches = { fts: useRetrieve("fts"), vector: useRetrieve("vector"), hybrid: useRetrieve("hybrid") };
   const changes = useDocumentChanges(scopes);
   const signature = JSON.stringify({ space, scopes, query, mode, generation, changes });
-  const hits = submitted === signature ? mutation.data?.hits : undefined;
+  const view = submitted?.signature === signature ? submitted.view : undefined;
+  const single = view === "single" ? searches[mode] : undefined;
+  const hits = single?.data;
+  const valid = !!query.trim() && scopes.length > 0 && scopes.length <= 20;
+  // Reset detaches each mutation observer, including its callbacks, from any in-flight request.
+  const reset = () => retrievalModes.forEach((key) => searches[key].reset());
   const invalidate = () => {
+    if (!view) return;
     setGeneration((value) => value + 1);
-    mutation.reset();
+    reset();
+  };
+  const search = (key: RetrievalMode, limit: number) => {
+    searches[key].mutate(
+      { space, scopes, query, limit },
+      {
+        onError(error) {
+          // The plugin also reports an inaccessible space as "Space not found".
+          if (isForbidden(error) || (error instanceof ApiError && error.status === 404)) {
+            reset();
+            setSubmitted({ signature, view: "denied" });
+          }
+        },
+      },
+    );
+  };
+  const compare = (key: RetrievalMode) => search(key, 5);
+  const submit = (kind: "single" | "compare") => {
+    if (!valid) return;
+    reset();
+    setSubmitted({ signature, view: kind });
+    if (kind === "single") search(mode, 10);
+    else retrievalModes.forEach(compare);
   };
   return (
     <Flex vertical gap="middle">
       <Card title="检索测试">
         <Flex vertical gap="middle">
           <Typography.Text type="secondary">
-            选择当前空间内的知识库，检查哪些分块能回答你的问题。仅展示检索结果，不生成回答。
+            选择当前空间内的 1–20 个知识库。检索仅展示命中分块，不生成回答。
           </Typography.Text>
           <Select
             aria-label="检索知识库"
@@ -62,9 +95,10 @@ export function Retrieval({
             placeholder="选择知识库"
             options={libraries.map((k) => ({ value: k.scope_id, label: k.value.title }))}
           />
-          <Flex gap="small">
+          <Flex gap="small" wrap>
             <Input
               aria-label="检索问题"
+              style={{ flex: "1 1 240px" }}
               placeholder="例如：重启数据库前需要检查什么？"
               maxLength={2000}
               value={query}
@@ -73,10 +107,7 @@ export function Retrieval({
                 invalidate();
               }}
               onPressEnter={() => {
-                if (query.trim() && scopes.length && scopes.length <= 20 && !mutation.isPending) {
-                  setSubmitted(signature);
-                  mutation.mutate({ space, scopes, query, mode });
-                }
+                if (!single?.isPending) submit("single");
               }}
             />
             <Select
@@ -87,36 +118,47 @@ export function Retrieval({
                 setMode(value);
                 invalidate();
               }}
-              options={[
-                { value: "hybrid", label: "混合检索" },
-                { value: "fts", label: "全文检索" },
-                { value: "vector", label: "向量检索" },
-              ]}
+              options={retrievalModes.map((value) => ({ value, label: `${modeNames[value]}检索` }))}
             />
             <Button
               type="primary"
               icon={<SearchOutlined aria-hidden />}
-              loading={mutation.isPending}
-              disabled={!query.trim() || !scopes.length || scopes.length > 20}
-              onClick={() => {
-                setSubmitted(signature);
-                mutation.mutate({ space, scopes, query, mode });
-              }}
+              loading={single?.isPending}
+              disabled={!valid}
+              onClick={() => submit("single")}
             >
               检索
             </Button>
+            <Button
+              icon={<BarChartOutlined aria-hidden />}
+              loading={view === "compare" && retrievalModes.some((key) => searches[key].isPending)}
+              disabled={!valid}
+              onClick={() => submit("compare")}
+            >
+              对比
+            </Button>
           </Flex>
-          <Typography.Text type="secondary">最多选择 20 个知识库；未选择时不会搜索其他知识库。</Typography.Text>
+          <Typography.Text type={scopes.length > 20 ? "danger" : "secondary"}>
+            {scopes.length > 20
+              ? `已选择 ${scopes.length} 个知识库，请减少到 20 个以内。`
+              : "按回车使用所选方式检索。点击“对比”查看全文、向量和混合检索各自排名前 5 的分块。"}
+          </Typography.Text>
         </Flex>
       </Card>
-      <Failure error={submitted === signature ? mutation.error : null} />
-      {submitted && submitted !== signature && (
+      <Failure error={single?.error} />
+      {submitted && !view && (
         <Alert type="info" showIcon message="内容或检索条件已变化，请重新检索。" />
+      )}
+      {view === "denied" && (
+        <Alert type="warning" showIcon message="无法访问所选空间或知识库，已清空结果。请检查权限或重新选择知识库。" />
+      )}
+      {view === "compare" && (
+        <RetrievalComparison searches={searches} libraries={libraries} onRetry={compare} onOpen={onOpen} />
       )}
       {hits && <Typography.Text type="secondary">找到 {hits.length} 个相关分块</Typography.Text>}
       {hits?.map((hit) => (
         <SearchHit
-          key={`${hit.scope_id}:${hit.document.artifact_id}:${hit.document.revision}:${hit.chunk_id}`}
+          key={hitKey(hit)}
           hit={hit}
           library={libraries.find((k) => k.scope_id === hit.scope_id)?.value.title}
           onOpen={onOpen}

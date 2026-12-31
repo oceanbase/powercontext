@@ -27,7 +27,7 @@ import {
   trackProcessing,
 } from "../hooks";
 import { useQueryClient } from "@tanstack/react-query";
-import { isForbidden } from "../services";
+import { ApiError, isForbidden } from "../services";
 import type { Location } from "../types";
 import { Failure } from "../components/Feedback";
 import { Markdown } from "../components/Markdown";
@@ -70,10 +70,19 @@ export function Reader({
         ? location.chunk
         : chunks[0]?.chunk_id || "";
   const body = useChunk(scope, id, revision, selectedId);
-  if ([documents, head, governance, history, directory, body].some((query) => isForbidden(query.error))) {
+  const denied = [documents, head, governance, history, directory, body].some((query) => isForbidden(query.error));
+  const unavailable =
+    location.revision === revision &&
+    location.chunk === selectedId &&
+    [directory.error, body.error].some((error) => error instanceof ApiError && error.status === 404);
+  if (denied || unavailable) {
     return (
       <PageContainer className="kb-page reader-page" title="文档详情" onBack={onBack}>
-        <Alert type="warning" showIcon message="无权查看此文档" />
+        <Alert
+          type="warning"
+          showIcon
+          message={denied ? "无权查看此文档" : `命中的文档版本 v${revision} 或分块已不可用，请返回重新检索。`}
+        />
       </PageContainer>
     );
   }
