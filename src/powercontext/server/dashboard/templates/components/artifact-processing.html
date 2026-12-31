@@ -18,9 +18,30 @@ limitations under the License.
          data-url="/dashboard/artifact-processing-status?{{ {'scope':scope,'family':processing_family,'lang':language}|urlencode }}"
          data-error="{{ t.ps_error }}" data-denied="{{ t.ps_denied }}" data-stale="{{ t.ps_stale }}" data-previous="{{ t.ps_previous }}">
   <div class="d-flex justify-content-between align-items-center gap-3 flex-wrap mb-2"><h2 class="h3 m-0">{{ t.ps_title }}</h2>
-    <button type="button" class="btn btn-sm" data-processing-refresh>{{ t.ps_refresh }}</button></div>
+    <div class="d-flex flex-wrap gap-2">
+      {% if processing_family == 'atomic-memory' %}
+        <button type="button" class="btn btn-sm" data-processing-track data-start="{{ t.ps_track }}" data-reset="{{ t.ps_reset }}" disabled>{{ t.ps_track }}</button>
+        <button type="button" class="btn btn-sm" data-processing-cancel hidden>{{ t.ps_cancel }}</button>
+      {% endif %}
+      <button type="button" class="btn btn-sm" data-processing-refresh>{{ t.ps_refresh }}</button>
+    </div>
+  </div>
   <p class="small text-secondary mb-2">{{ scope }} · {{ processing_family|artifact_family_label(t) }}<br>{{ t.ps_scope }}</p>
   <p class="text-secondary mb-0" data-processing-feedback role="status">{{ t.ps_loading }}</p>
+  {% if processing_family == 'atomic-memory' %}
+    <div data-processing-batch hidden class="bg-surface-secondary rounded p-3 my-3" role="status">
+      <div class="mb-2">
+        <strong data-batch-status data-pending="{{ t.ps_batch_pending }}" data-complete="{{ t.ps_batch_complete }}" data-stale="{{ t.ps_batch_stale }}"></strong>
+        <span data-batch-newer hidden>{{ t.ps_batch_newer }}</span>
+      </div>
+      <dl class="row row-cols-3 g-2 mb-2">
+        <div class="col d-flex flex-column"><dt class="subheader flex-grow-1">{{ t.ps_batch_cursor }}</dt><dd class="h2 mb-0" data-batch-cursor></dd></div>
+        <div class="col d-flex flex-column"><dt class="subheader flex-grow-1">{{ t.ps_batch_target }}</dt><dd class="h2 mb-0" data-batch-target></dd></div>
+        <div class="col d-flex flex-column"><dt class="subheader flex-grow-1">{{ t.ps_batch_head }}</dt><dd class="h2 mb-0" data-batch-head></dd></div>
+      </dl>
+      <p class="small text-secondary mb-0">{{ t.ps_batch_hint }}</p>
+    </div>
+  {% endif %}
   <div data-processing-result></div>
   <noscript>{{ t.ps_no_script }}</noscript>
 </section>

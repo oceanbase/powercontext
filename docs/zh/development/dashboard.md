@@ -326,6 +326,14 @@ Source 消费、调用意图、执行观察、阻塞和 Dream 记录是独立证
 
 Node 可加载 Playwright 时，可执行 `node scripts/dashboard_processing_browser.cjs SERVER_URL SCOPE_ID OTHER_SCOPE_ID`，选择两个已有且可读取的 Scope。需要鉴权时设置 `POWERCONTEXT_TOKEN`。脚本读取现有数据，并拦截响应来验证失败、过期和导航竞态，不写入服务端数据。第一个 Scope 包含记忆时，还会检查记录选择行为。
 
+### 跟踪一批会话的处理进度
+
+导入后，在对应的 Scope 打开**记忆**，在**产物处理概览**中选择**跟踪到这里**，将当前显示的输入头部位置（`source_head`）固定为本批目标。点击**刷新状态**，查看消费游标（`source_cursor`）是否到达目标。跟踪沿用手动刷新的快照，不启动任务或轮询。
+
+例如，开始时游标为 40，输入头部为 60。刷新后即使读到 50/70，目标仍为 60。读到 60/70 时，面板会显示本批输入已处理完毕，并提示有新输入到达。消费输入不保证发布记忆。仍可在概览和详情中查看重试和失败信息。
+
+点击**重置**将目标移至最新有效的输入头部，点击**取消**停止跟踪。刷新失败或进度不可用时，面板会标注上次有效位置，直到刷新成功。失去访问权限时会清除这些位置。每个标签页在页面内存中独立跟踪，切换 Scope 或离开页面会清除目标。
+
 ## 启用与访问
 
 通过 `POWERCONTEXT_SERVER_DASHBOARD_ENABLED=true` 启用 Dashboard。本地 `ACCESS_MODE=disabled` 时直接访问，无需 token；`ACCESS_MODE=enforced` 时要求 `AUTH_TOKEN`，使用内置静态 Bearer 身份，所有 token 持有者共享同一权限。注入认证或授权 Provider 的团队部署必须关闭它。页面遵循服务的访问模式和当前权限，不提供成员或角色管理。个人启用步骤见[安装和运行](../docs/get-started/install-and-run.md)。

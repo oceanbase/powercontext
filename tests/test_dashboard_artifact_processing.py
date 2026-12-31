@@ -72,6 +72,7 @@ def test_empty_artifact_pages_offer_independent_status(dashboard, page, params, 
     assert response.status_code == 200, response.text
     assert f'data-family="{family}"' in response.text
     assert "data-artifact-processing" in response.text
+    assert ("Track up to here" in response.text) == (family == "atomic-memory")
     status = dashboard.get(
         "/dashboard/artifact-processing-status", params={"scope": scope, "family": family, "lang": "en"}
     )
