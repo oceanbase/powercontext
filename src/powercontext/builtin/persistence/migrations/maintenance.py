@@ -34,7 +34,8 @@ from .models import MigrationError, MigrationPlan, MigrationResult, digest
 from .mysql import MySQLMigrationRunner, _Evidence, _Journal, require_completed_domain_maintenance
 from .server_readiness import check_server_schema
 from .sources import MigrationSources
-from .sqlite import SQLiteMigrationRunner, read_maintenance_evidence, verify_release_checksums, verify_retained_objects
+from .sqlite import SQLiteMigrationRunner, read_maintenance_evidence, verify_retained_objects
+from .vector_enablement import source_configuration, verify_enablement_history
 from .vector_profile import read_embedding_profile
 
 
@@ -71,10 +72,19 @@ class ManagedMaintenanceRunner:
         }
         self.checksum = digest({"bundle": bundle.checksum, **self._checksum_inputs})
 
-    def _select_source(self, evidence) -> None:
-        self.bundle = self.sources.from_evidence(evidence)
-        self.bundle.assert_unchanged()
+    def _select_source(self, connection: Connection, evidence) -> None:
+        target = self.sources.from_evidence(evidence)
+        target.assert_unchanged()
+        self.bundle = self._storage_bundle(connection, target)
         self.checksum = digest({"bundle": self.bundle.checksum, **self._checksum_inputs})
+
+    @property
+    def _pending_embedding(self) -> bool:
+        return self.sources.default.vector_profile is not None and self.bundle.vector_profile is None
+
+    @property
+    def _domain_configuration(self):
+        return source_configuration(self.configuration) if self._pending_embedding else self.configuration
 
     def _journal(self, identity: BackendIdentity) -> _Journal:
         return _Journal(self.directory / self.operation, identity)
@@ -83,7 +93,6 @@ class ManagedMaintenanceRunner:
         self.bundle.assert_unchanged()
         if connection is None:
             raise MigrationError("migration_required", "Initialize or upgrade the full Server bundle first.")
-        self._check_vector_profile(connection)
         self._check_previous_maintenance(connection, identity)
         fingerprint, required, completed = self._state(connection, identity)
         evidence = self._journal(identity).read()
@@ -131,6 +140,8 @@ class ManagedMaintenanceRunner:
             "coordination": coordination,
             "readiness_scope": "server",
         }
+        if self._pending_embedding:
+            fields.update(readiness_scope="registered_bundle", pending_operation="embedding_enablement")
         return MigrationPlan.model_validate({"plan_id": digest(fields), **fields})
 
     def plan(self, **options) -> MigrationPlan:
@@ -140,7 +151,7 @@ class ManagedMaintenanceRunner:
         plan = self.plan()
         if plan.state != "ready":
             raise MigrationError(plan.state, "Apply the registered maintenance operation first.")
-        return MigrationResult(revision=self.bundle.head, changed=False, readiness_scope="server")
+        return plan.result(changed=False)
 
     def _provider(self, connection: Connection, identity: BackendIdentity):
         config = self.connections.config
@@ -186,7 +197,7 @@ class ManagedMaintenanceRunner:
                 raise MigrationError("plan_changed", "Maintenance state changed while acquiring the shared lock.")
             if not current.domain_steps:
                 guard()
-                return MigrationResult(revision=self.bundle.head, changed=False, readiness_scope="server")
+                return current.result(changed=False)
             journal = self._journal(identity)
             evidence = journal.read()
             if evidence is None or evidence.state == "complete":
@@ -238,7 +249,7 @@ class ManagedMaintenanceRunner:
             guard()
             check_server_schema(connection)
             self.bundle.domains.validate(
-                connection, self.bundle.head, backend=identity.product, configuration=self.configuration
+                connection, self.bundle.head, backend=identity.product, configuration=self._domain_configuration
             )
             connection.commit()
             evidence.state = "complete"
@@ -246,10 +257,8 @@ class ManagedMaintenanceRunner:
             backup_state = evidence.backup_state
             if backup_state == "pending":
                 raise MigrationError("backup_failed", "The registered maintenance recovery point has not completed.")
-            return MigrationResult(
-                revision=self.bundle.head,
+            return locked.result(
                 changed=True,
-                readiness_scope="server",
                 backup_state=backup_state,
                 backup_ref=evidence.backup.location if evidence.backup else evidence.manual_ref,
             )
@@ -262,13 +271,14 @@ class ManagedMaintenanceRunner:
     def _apply_operation(self, connection: Connection, guard) -> None:
         raise NotImplementedError
 
-    def _check_vector_profile(self, connection: Connection) -> None:
+    def _storage_bundle(self, connection: Connection, target: MigrationBundle) -> MigrationBundle:
         """Refuse stored vectors unless the operation registers a vector configuration path."""
         if read_embedding_profile(connection) is not None:
             raise MigrationError(
                 "unsupported_upgrade_configuration",
                 "This partial maintenance bundle has no registered vector configuration path.",
             )
+        return target
 
     def _check_previous_maintenance(self, connection: Connection, identity: BackendIdentity) -> None:
         require_completed_domain_maintenance(self.directory, identity, excluding=self.operation)
@@ -281,18 +291,18 @@ class ManagedMaintenanceRunner:
             main = read_maintenance_evidence(main_path, identity.database_id)
             if main is not None and main["state"] != "complete":
                 raise MigrationError("recovery_required", "Complete the original full Server maintenance first.")
-            self._select_source(main)
+            self._select_source(connection, main)
             if main is not None:
-                verify_release_checksums(main["release_checksums"], self.bundle.checksums)
+                verify_enablement_history(main, self.bundle)
             verify_retained_objects(sqlite_inventory(connection), self.bundle.head, bundle=self.bundle, evidence=main)
         else:
             main = _Journal(self.directory, identity).read()
-            self._select_source(main.model_dump() if main is not None else None)
+            self._select_source(connection, main.model_dump() if main is not None else None)
             if main is not None:
                 runner = MySQLMigrationRunner(
                     self.connections,
                     self.bundle,
-                    configuration=self.configuration,
+                    configuration=self._domain_configuration,
                     evidence_directory=self.directory,
                 )
                 revisions = connection.exec_driver_sql("SELECT version_num FROM pc_schema_revision").scalars().all()

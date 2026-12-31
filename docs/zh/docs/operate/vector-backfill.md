@@ -22,6 +22,8 @@ description: 在单个受管 Server 中补齐历史 Atomic Memory 和 Topic Memo
    ```
 
    即使 schema 已是最新，计划仍会包含 `embedding_enablement`。维护过程准备向量存储及 profile 声明，不计算历史 embedding。OceanBase 还需要[数据库迁移](database-migrations.md)说明的证据目录和协调参数。
+
+   如果同一份 `server.env` 还首次配置了 Generation，且 `verify` 返回 `pending_operation=processing_configuration`，请继续使用这份文件完成[Processing 配置切换](database-migrations.md#processing-配置维护)。SQLite 和嵌入式 seekDB 也可以在下一步启动时自动完成仅新增能力的切换。OceanBase 必须先完成离线切换。
 3. 启动 Server：
 
    ```bash

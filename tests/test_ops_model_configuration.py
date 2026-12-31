@@ -678,24 +678,26 @@ def test_agent_staging_validation_and_secret_rejection(model_ops, tmp_path: Path
     assert after["embedding"]["model"] == "text-embedding-3-small"
 
 
-def test_database_processing_migration_required_preserves_model_free_sqlite_workspace(model_ops) -> None:
-    ops, _adapter, _state, endpoint, data_dir, environment = model_ops
+def test_a_first_generation_model_is_admitted_and_preserves_the_model_free_sqlite_workspace(model_ops) -> None:
+    ops, adapter, state, endpoint, data_dir, environment = model_ops
     before_env = read_protected_file(environment)
 
-    async def seed_model_free_memory() -> None:
+    async def seed_model_free_memory() -> str:
         with server_settings_context(env_file=environment, data_dir=data_dir) as settings:
             prepare_server_storage(settings)
             async with open_builtin_contexts(BuiltinConfig(database=settings.database)) as contexts:
                 await contexts.get("model-free-scope")
-                await contexts.records.create_artifact(
+                created = await contexts.records.create_artifact(
                     "model-free-scope",
                     "atomic-memory",
                     ArtifactWrite(content={"kind": "fact", "text": "Model-free memory fact."}),
                 )
+                return created.artifact_id
 
-    asyncio.run(seed_model_free_memory())
+    memory_id = asyncio.run(seed_model_free_memory())
 
-    blocked = ops.handle(
+    # Admission reads a snapshot. The Server adopts the added capabilities when it starts, so nothing blocks the change.
+    admitted = ops.handle(
         _request(
             "preflight",
             operation="config_apply",
@@ -706,9 +708,36 @@ def test_database_processing_migration_required_preserves_model_free_sqlite_work
             },
         )
     )
-    assert blocked["outcome"] == "rejected"
-    assert blocked["error"]["code"] == "database_processing_migration_required"
+    assert admitted["outcome"] == "succeeded", admitted
     assert read_protected_file(environment) == before_env
+    applied = ops.handle({
+        **_apply_request(admitted["plan"], "apply-model-free-generation"),
+        "secrets": {"generation_api_key": state.expected_bearer},
+    })
+    assert applied["outcome"] == "succeeded", applied
+    assert adapter.definition is not None and adapter.definition.env_file is not None
+    effective = Path(adapter.definition.env_file.path)
+
+    async def reads_the_memory_with_the_model() -> None:
+        # The next start records the capabilities itself, and the Memory stored without a model is still found.
+        with server_settings_context(env_file=effective, data_dir=data_dir) as settings:
+            prepare_server_storage(settings)
+            async with open_builtin_contexts(
+                BuiltinConfig(database=settings.database, inference=settings.inference)
+            ) as contexts:
+                hits = (
+                    await contexts.atomic_memory.for_scope("model-free-scope").search("Model-free memory fact")
+                ).hits
+                assert [hit.hit.artifact_ref.artifact_id for hit in hits] == [memory_id]
+
+    asyncio.run(reads_the_memory_with_the_model())
+
+    # A capability the workspace owns is withdrawn. Only the offline switch records that, so this change stays blocked.
+    with_model_env = read_protected_file(effective)
+    blocked = ops.handle(_request("preflight", operation="config_apply", options={"generation_clear": True}))
+    assert blocked["outcome"] == "rejected", blocked
+    assert blocked["error"]["code"] == "database_processing_migration_required"
+    assert read_protected_file(effective) == with_model_env
 
 
 def test_per_capability_revisions_and_superseded_env_pruning(model_ops) -> None:

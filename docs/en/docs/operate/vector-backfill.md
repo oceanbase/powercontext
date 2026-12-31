@@ -22,6 +22,8 @@ A single managed Server can compute missing historical Atomic Memory and Topic M
    ```
 
    The plan includes `embedding_enablement`, even when the schema is already current. Maintenance prepares vector storage and its profile declaration without computing historical embeddings. OceanBase also requires the evidence directory and coordination arguments described in [Database migrations](database-migrations.md).
+
+   If the same `server.env` also adds Generation and `verify` reports `pending_operation=processing_configuration`, use that file for the [Processing switch](database-migrations.md#processing-configuration-maintenance). SQLite and embedded seekDB can also adopt a pure capability increase at the next start. OceanBase requires the offline switch before startup.
 3. Start the Server:
 
    ```bash
