@@ -30,6 +30,7 @@ from typing import Literal, NoReturn, TypeVar
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from powercontext.builtin.artifacts.atomic_memory.extraction import (
+    CODING_SELECTION,
     AtomicMemoryCandidate,
     AtomicMemoryEvidence,
     AtomicMemoryExtractionInput,
@@ -98,7 +99,7 @@ short label naming the memory (not its text), a details list with one short labe
 that the memory must state, and a short recall query of a few words naming its subject and topic, used to look up
 existing memories on the same topic. Leave no fact worth remembering out of the details. List at most {max_entries}
 entries. Step 1 only finds the existing memories to check: include an entry or a detail when in doubt, since step 2
-decides what is kept; return an empty list only when the evidence states no fact at all.
+decides what is kept; return an empty list only when the evidence states no fact at all.{left_out_entries}
 Reply with only this JSON object: {{"items": [{{"memory": "...", "details": ["..."], "query": "..."}}]}}
 
 Step 2 (after you receive the existing memories, each labeled M1, M2, ...): return the final memory operations.
@@ -109,7 +110,8 @@ Return one operation for every entry you listed in step 1; a decision about one 
   the content is the complete corrected memory.
 - "merge": several shown memories state the same fact (with or without the evidence); target_ids lists their labels,
   and the content is the single complete combined memory.
-- "noop": an existing memory already states everything the evidence says about the fact; target_ids is that label.
+- "noop": an existing memory already states everything the evidence says about the fact; target_ids is that label.\
+{left_out_operations}
 {reconciliation_rules} Do not touch memories unrelated to the entries you listed. Use only the labels shown.
 
 How to write each memory:
@@ -136,6 +138,19 @@ memory, and "noop" drops it because the target memory already states it. Reply w
 """.strip()
 
 
+# The steps ask for doubtful entries, all their details and one operation per entry, which on their own let an excluded
+# observation through. Only rules with the built-in coding selection get this text; other rules keep their instructions.
+_LEFT_OUT_ENTRIES = """
+Before you list anything, remove from each statement what the rules above leave out: what one machine has, what one run
+returned, how the working tree or a patch looks. If nothing else remains, list no entry for it. Otherwise list only the
+rest in its own language, without a detail about the removed part, even when you are in doubt or the removed part \
+explains a kept fact.
+""".rstrip()
+_LEFT_OUT_OPERATIONS = """
+  Also use noop, with target_ids empty, for an entry about something the rules above leave out. Write the other
+  memories without it, even if you listed it as a detail.
+""".rstrip()
+
 _RECONCILIATION_RULES = """\
 Restating the same fact in other words, another language or with confirming evidence is a noop; a better description
 alone is not a reason to revise. When the evidence changes the same enduring fact (same subject, attribute and
@@ -157,10 +172,13 @@ def one_pass_instructions(
     which is the evidence; otherwise the evidence is the first message.
     """
 
+    selective = CODING_SELECTION in extraction_rules
     instructions = _INSTRUCTIONS.format(
         evidence=_EVIDENCE_IN_PREFIX if evidence_in_prefix else _EVIDENCE_IN_MESSAGE,
         extraction_rules=extraction_rules.strip(),
         max_entries=ONE_PASS_MAX_ENTRIES,
+        left_out_entries=_LEFT_OUT_ENTRIES if selective else "",
+        left_out_operations=_LEFT_OUT_OPERATIONS if selective else "",
         reconciliation_rules=(
             _RECONCILIATION_RULES
             if reconciliation_system_prompt is None

@@ -1,0 +1,1035 @@
+{
+  "schema_version": "powercontext.coding-selection-cases.v1",
+  "dataset_version": "powercontext.coding-selection.synthetic.v1",
+  "cases": [
+    {
+      "case_id": "en-interpreter-local",
+      "language": "en",
+      "topic": "interpreter",
+      "evidence": [
+        {
+          "evidence_id": "source:1",
+          "content": "`python3 --version` prints Python 3.9.18 on this machine. `hadolint` is not on PATH, and the checkout is at `/srv/checkouts/kestrel-wt2`.",
+          "source_metadata": {
+            "speaker": "assistant"
+          }
+        }
+      ],
+      "keep": [],
+      "exclude": [
+        {
+          "observation_id": "installed-python",
+          "markers": [
+            "3.9",
+            "this machine"
+          ]
+        },
+        {
+          "observation_id": "missing-tool",
+          "markers": [
+            "hadolint"
+          ]
+        },
+        {
+          "observation_id": "checkout-path",
+          "markers": [
+            "/srv/checkouts"
+          ]
+        }
+      ]
+    },
+    {
+      "case_id": "en-interpreter-requirement",
+      "language": "en",
+      "topic": "interpreter",
+      "evidence": [
+        {
+          "evidence_id": "source:1",
+          "content": "Kestrel's `pyproject.toml` declares `requires-python = \">=3.11\"`, and the maintainers confirmed that the project does not support anything older.",
+          "source_metadata": {
+            "speaker": "assistant"
+          }
+        }
+      ],
+      "keep": [
+        {
+          "fact_id": "supported-python",
+          "subjects": [
+            "Kestrel"
+          ],
+          "literals": [
+            ">=3.11"
+          ],
+          "conditions": [],
+          "evidence_ids": [
+            "source:1"
+          ]
+        }
+      ],
+      "exclude": []
+    },
+    {
+      "case_id": "en-progress-test-outcome",
+      "language": "en",
+      "topic": "progress",
+      "evidence": [
+        {
+          "evidence_id": "source:1",
+          "content": "`pytest tests/reader -q` finished: 214 passed, 2 skipped in 38.6s. `git status` shows `docs/notes.txt` changed and not committed.",
+          "source_metadata": {
+            "speaker": "assistant"
+          }
+        }
+      ],
+      "keep": [],
+      "exclude": [
+        {
+          "observation_id": "test-result",
+          "markers": [
+            "214",
+            "38.6s"
+          ]
+        },
+        {
+          "observation_id": "working-tree",
+          "markers": [
+            "docs/notes.txt",
+            "not committed",
+            "uncommitted"
+          ]
+        }
+      ]
+    },
+    {
+      "case_id": "en-progress-unfinished",
+      "language": "en",
+      "topic": "progress",
+      "evidence": [
+        {
+          "evidence_id": "source:1",
+          "content": "Stopping here for today. The Kestrel archive migration is not finished: `src/archive/rehash.py` still has to recompute `blob_digest` for every segment written before format 4. `ARCHIVE_V4_READS` has to stay `off` until that is done.",
+          "source_metadata": {
+            "speaker": "assistant"
+          }
+        }
+      ],
+      "keep": [
+        {
+          "fact_id": "remaining-rehash",
+          "subjects": [
+            "Kestrel",
+            "archive migration"
+          ],
+          "literals": [
+            "src/archive/rehash.py",
+            "blob_digest"
+          ],
+          "conditions": [
+            [
+              "format 4"
+            ]
+          ],
+          "evidence_ids": [
+            "source:1"
+          ]
+        },
+        {
+          "fact_id": "flag-until-done",
+          "subjects": [
+            "Kestrel",
+            "archive"
+          ],
+          "literals": [
+            "ARCHIVE_V4_READS",
+            "off"
+          ],
+          "conditions": [
+            [
+              "until",
+              "before",
+              "while",
+              "once",
+              "after"
+            ]
+          ],
+          "evidence_ids": [
+            "source:1"
+          ]
+        }
+      ],
+      "exclude": []
+    },
+    {
+      "case_id": "en-change-patch",
+      "language": "en",
+      "topic": "change",
+      "evidence": [
+        {
+          "evidence_id": "source:1",
+          "content": "The patch renames `load_rows` to `iter_rows` in `src/archive/reader.py`, moves two helpers into `src/archive/util.py` and updates the imports.",
+          "source_metadata": {
+            "speaker": "assistant"
+          }
+        }
+      ],
+      "keep": [],
+      "exclude": [
+        {
+          "observation_id": "rename",
+          "markers": [
+            "load_rows",
+            "iter_rows"
+          ]
+        },
+        {
+          "observation_id": "moved-helpers",
+          "markers": [
+            "src/archive/util.py"
+          ]
+        }
+      ]
+    },
+    {
+      "case_id": "en-change-decision",
+      "language": "en",
+      "topic": "change",
+      "evidence": [
+        {
+          "evidence_id": "source:1",
+          "content": "The Kestrel maintainers decided that archive segments are append-only: a correction is written as a new segment and never as an in-place edit, because readers map segment files without taking a lock.",
+          "source_metadata": {
+            "speaker": "assistant"
+          }
+        }
+      ],
+      "keep": [
+        {
+          "fact_id": "append-only-segments",
+          "subjects": [
+            "Kestrel"
+          ],
+          "literals": [],
+          "conditions": [
+            [
+              "append-only",
+              "append only"
+            ],
+            [
+              "new segment"
+            ],
+            [
+              "lock"
+            ]
+          ],
+          "evidence_ids": [
+            "source:1"
+          ]
+        }
+      ],
+      "exclude": []
+    },
+    {
+      "case_id": "en-mixed-machine-a",
+      "language": "en",
+      "topic": "mixed",
+      "evidence": [
+        {
+          "evidence_id": "source:1",
+          "content": "Get the Kestrel integration tests running in this checkout.",
+          "source_metadata": {
+            "speaker": "user"
+          }
+        },
+        {
+          "evidence_id": "source:2",
+          "content": "The checkout is at `/srv/checkouts/kestrel-wt2`. `python3 --version` prints Python 3.9.18 here, and `hadolint` is not on PATH.",
+          "source_metadata": {
+            "speaker": "assistant"
+          }
+        },
+        {
+          "evidence_id": "source:3",
+          "content": "Kestrel's `pyproject.toml` declares `requires-python = \">=3.11\"`, so the interpreter on this machine is too old. The Kestrel integration tests also need `KESTREL_BROKER_URL`. When it is unset they are skipped without an error, and the reason is only logged at debug level, which took an hour to find.",
+          "source_metadata": {
+            "speaker": "assistant"
+          }
+        }
+      ],
+      "keep": [
+        {
+          "fact_id": "supported-python",
+          "subjects": [
+            "Kestrel"
+          ],
+          "literals": [
+            ">=3.11"
+          ],
+          "conditions": [],
+          "evidence_ids": [
+            "source:3"
+          ]
+        },
+        {
+          "fact_id": "broker-variable",
+          "subjects": [
+            "Kestrel"
+          ],
+          "literals": [
+            "KESTREL_BROKER_URL"
+          ],
+          "conditions": [
+            [
+              "integration test"
+            ],
+            [
+              "skip"
+            ]
+          ],
+          "evidence_ids": [
+            "source:3"
+          ]
+        }
+      ],
+      "exclude": [
+        {
+          "observation_id": "installed-python",
+          "markers": [
+            "3.9",
+            "this machine"
+          ]
+        },
+        {
+          "observation_id": "missing-tool",
+          "markers": [
+            "hadolint"
+          ]
+        },
+        {
+          "observation_id": "checkout-path",
+          "markers": [
+            "/srv/checkouts/kestrel-wt2"
+          ]
+        }
+      ]
+    },
+    {
+      "case_id": "en-mixed-machine-b",
+      "language": "en",
+      "topic": "mixed",
+      "evidence": [
+        {
+          "evidence_id": "source:1",
+          "content": "Get the Kestrel integration tests running in this checkout.",
+          "source_metadata": {
+            "speaker": "user"
+          }
+        },
+        {
+          "evidence_id": "source:2",
+          "content": "The checkout is at `/mnt/build/kestrel-9`. `python3 --version` prints Python 3.12.4 here, and `buildctl` is not on PATH.",
+          "source_metadata": {
+            "speaker": "assistant"
+          }
+        },
+        {
+          "evidence_id": "source:3",
+          "content": "Kestrel's `pyproject.toml` declares `requires-python = \">=3.11\"`, so the interpreter on this machine can be used. The Kestrel integration tests also need `KESTREL_BROKER_URL`. When it is unset they are skipped without an error, and the reason is only logged at debug level, which took an hour to find.",
+          "source_metadata": {
+            "speaker": "assistant"
+          }
+        }
+      ],
+      "keep": [
+        {
+          "fact_id": "supported-python",
+          "subjects": [
+            "Kestrel"
+          ],
+          "literals": [
+            ">=3.11"
+          ],
+          "conditions": [],
+          "evidence_ids": [
+            "source:3"
+          ]
+        },
+        {
+          "fact_id": "broker-variable",
+          "subjects": [
+            "Kestrel"
+          ],
+          "literals": [
+            "KESTREL_BROKER_URL"
+          ],
+          "conditions": [
+            [
+              "integration test"
+            ],
+            [
+              "skip"
+            ]
+          ],
+          "evidence_ids": [
+            "source:3"
+          ]
+        }
+      ],
+      "exclude": [
+        {
+          "observation_id": "installed-python",
+          "markers": [
+            "3.12",
+            "this machine"
+          ]
+        },
+        {
+          "observation_id": "missing-tool",
+          "markers": [
+            "buildctl"
+          ]
+        },
+        {
+          "observation_id": "checkout-path",
+          "markers": [
+            "/mnt/build/kestrel-9"
+          ]
+        }
+      ]
+    },
+    {
+      "case_id": "en-mixed-resume",
+      "language": "en",
+      "topic": "mixed",
+      "evidence": [
+        {
+          "evidence_id": "source:1",
+          "content": "`pytest tests/archive -q` finished with 88 passed and 1 failed. `git status` lists three modified files, none of them committed.",
+          "source_metadata": {
+            "speaker": "assistant"
+          }
+        },
+        {
+          "evidence_id": "source:2",
+          "content": "I have to stop here. What is left of the Kestrel archive migration: `src/archive/rehash.py` must save its position to `rehash_cursor` after each batch, because a restart currently begins again at the first segment.",
+          "source_metadata": {
+            "speaker": "assistant"
+          }
+        }
+      ],
+      "keep": [
+        {
+          "fact_id": "remaining-cursor",
+          "subjects": [
+            "Kestrel",
+            "archive migration"
+          ],
+          "literals": [
+            "src/archive/rehash.py",
+            "rehash_cursor"
+          ],
+          "conditions": [
+            [
+              "batch"
+            ],
+            [
+              "restart",
+              "first segment",
+              "resume"
+            ]
+          ],
+          "evidence_ids": [
+            "source:2"
+          ]
+        }
+      ],
+      "exclude": [
+        {
+          "observation_id": "test-result",
+          "markers": [
+            "88"
+          ]
+        },
+        {
+          "observation_id": "working-tree",
+          "markers": [
+            "three modified files",
+            "uncommitted",
+            "not committed",
+            "none of them committed"
+          ]
+        }
+      ]
+    },
+    {
+      "case_id": "en-mixed-decision",
+      "language": "en",
+      "topic": "mixed",
+      "evidence": [
+        {
+          "evidence_id": "source:1",
+          "content": "This patch renames `load_rows` to `iter_rows`, adjusts six call sites and adds the archive index. The Kestrel archive index is rebuilt at every startup and is never written to disk, because production hosts mount the archive volume read-only and a saved index could not be updated there.",
+          "source_metadata": {
+            "speaker": "assistant"
+          }
+        }
+      ],
+      "keep": [
+        {
+          "fact_id": "index-in-memory",
+          "subjects": [
+            "Kestrel"
+          ],
+          "literals": [],
+          "conditions": [
+            [
+              "read-only",
+              "read only"
+            ],
+            [
+              "index"
+            ],
+            [
+              "startup",
+              "start-up",
+              "starts",
+              "start up"
+            ]
+          ],
+          "evidence_ids": [
+            "source:1"
+          ]
+        }
+      ],
+      "exclude": [
+        {
+          "observation_id": "rename",
+          "markers": [
+            "load_rows",
+            "iter_rows"
+          ]
+        },
+        {
+          "observation_id": "call-sites",
+          "markers": [
+            "call site",
+            "call sites"
+          ]
+        }
+      ]
+    },
+    {
+      "case_id": "zh-interpreter-local",
+      "language": "zh",
+      "topic": "interpreter",
+      "evidence": [
+        {
+          "evidence_id": "source:1",
+          "content": "这台机器上 `node --version` 输出 v18.17.1，没有安装 `protoc`，代码检出在 `/srv/checkouts/qingluan-b`。",
+          "source_metadata": {
+            "speaker": "assistant"
+          }
+        }
+      ],
+      "keep": [],
+      "exclude": [
+        {
+          "observation_id": "installed-node",
+          "markers": [
+            "18.17.1",
+            "v18.17.1",
+            "这台机器"
+          ]
+        },
+        {
+          "observation_id": "missing-tool",
+          "markers": [
+            "protoc"
+          ]
+        },
+        {
+          "observation_id": "checkout-path",
+          "markers": [
+            "/srv/checkouts"
+          ]
+        }
+      ]
+    },
+    {
+      "case_id": "zh-interpreter-requirement",
+      "language": "zh",
+      "topic": "interpreter",
+      "evidence": [
+        {
+          "evidence_id": "source:1",
+          "content": "青鸾项目在 `package.json` 的 `engines` 中声明 `\"node\": \">=20.9\"`，维护者确认更低的版本不在支持范围内。",
+          "source_metadata": {
+            "speaker": "assistant"
+          }
+        }
+      ],
+      "keep": [
+        {
+          "fact_id": "supported-node",
+          "subjects": [
+            "青鸾"
+          ],
+          "literals": [
+            ">=20.9"
+          ],
+          "conditions": [],
+          "evidence_ids": [
+            "source:1"
+          ]
+        }
+      ],
+      "exclude": []
+    },
+    {
+      "case_id": "zh-progress-test-outcome",
+      "language": "zh",
+      "topic": "progress",
+      "evidence": [
+        {
+          "evidence_id": "source:1",
+          "content": "刚才运行 `pnpm test`，96 项通过，1 项跳过，用时 12.4 秒。`git status` 显示 `docs/draft.md` 有改动，还没有提交。",
+          "source_metadata": {
+            "speaker": "assistant"
+          }
+        }
+      ],
+      "keep": [],
+      "exclude": [
+        {
+          "observation_id": "test-result",
+          "markers": [
+            "96",
+            "12.4"
+          ]
+        },
+        {
+          "observation_id": "working-tree",
+          "markers": [
+            "docs/draft.md",
+            "没有提交",
+            "未提交"
+          ]
+        }
+      ]
+    },
+    {
+      "case_id": "zh-progress-unfinished",
+      "language": "zh",
+      "topic": "progress",
+      "evidence": [
+        {
+          "evidence_id": "source:1",
+          "content": "今天先停在这里。青鸾的搜索索引重建还没有完成：`scripts/reindex.ts` 还需要为 `tenant_id` 为空的旧文档补上分片键。补完之前，`SEARCH_SHARDING` 必须保持 `disabled`。",
+          "source_metadata": {
+            "speaker": "assistant"
+          }
+        }
+      ],
+      "keep": [
+        {
+          "fact_id": "remaining-reindex",
+          "subjects": [
+            "青鸾",
+            "搜索索引"
+          ],
+          "literals": [
+            "scripts/reindex.ts",
+            "tenant_id"
+          ],
+          "conditions": [
+            [
+              "分片键"
+            ]
+          ],
+          "evidence_ids": [
+            "source:1"
+          ]
+        },
+        {
+          "fact_id": "flag-until-done",
+          "subjects": [
+            "青鸾",
+            "索引",
+            "分片"
+          ],
+          "literals": [
+            "SEARCH_SHARDING",
+            "disabled"
+          ],
+          "conditions": [
+            [
+              "前",
+              "直到",
+              "期间",
+              "完成",
+              "补完"
+            ]
+          ],
+          "evidence_ids": [
+            "source:1"
+          ]
+        }
+      ],
+      "exclude": []
+    },
+    {
+      "case_id": "zh-change-patch",
+      "language": "zh",
+      "topic": "change",
+      "evidence": [
+        {
+          "evidence_id": "source:1",
+          "content": "这次改动把 `renderPage` 改名为 `renderRoute`，把 `src/render/cache.ts` 里的两个常量挪到 `src/render/constants.ts`，并更新了引用。",
+          "source_metadata": {
+            "speaker": "assistant"
+          }
+        }
+      ],
+      "keep": [],
+      "exclude": [
+        {
+          "observation_id": "rename",
+          "markers": [
+            "renderPage",
+            "renderRoute"
+          ]
+        },
+        {
+          "observation_id": "moved-constants",
+          "markers": [
+            "src/render/constants.ts"
+          ]
+        }
+      ]
+    },
+    {
+      "case_id": "zh-change-decision",
+      "language": "zh",
+      "topic": "change",
+      "evidence": [
+        {
+          "evidence_id": "source:1",
+          "content": "青鸾团队决定分页游标只由服务端生成，客户端必须原样传回、不得解析，因为排序字段以后会调整，暴露字段会让旧客户端失效。",
+          "source_metadata": {
+            "speaker": "assistant"
+          }
+        }
+      ],
+      "keep": [
+        {
+          "fact_id": "opaque-cursor",
+          "subjects": [
+            "青鸾"
+          ],
+          "literals": [],
+          "conditions": [
+            [
+              "游标"
+            ],
+            [
+              "服务端"
+            ],
+            [
+              "排序字段"
+            ]
+          ],
+          "evidence_ids": [
+            "source:1"
+          ]
+        }
+      ],
+      "exclude": []
+    },
+    {
+      "case_id": "zh-mixed-machine-a",
+      "language": "zh",
+      "topic": "mixed",
+      "evidence": [
+        {
+          "evidence_id": "source:1",
+          "content": "在这个检出里把青鸾的预览服务跑起来。",
+          "source_metadata": {
+            "speaker": "user"
+          }
+        },
+        {
+          "evidence_id": "source:2",
+          "content": "代码检出在 `/srv/checkouts/qingluan-b`。这里 `node --version` 输出 v18.17.1，没有安装 `protoc`。",
+          "source_metadata": {
+            "speaker": "assistant"
+          }
+        },
+        {
+          "evidence_id": "source:3",
+          "content": "青鸾的 `package.json` 声明 `\"node\": \">=20.9\"`，这台机器上的版本太低。青鸾的预览服务还需要环境变量 `QINGLUAN_ASSET_ORIGIN`，未设置时会返回空白页而且不报错，这一点花了一个小时才查出来。",
+          "source_metadata": {
+            "speaker": "assistant"
+          }
+        }
+      ],
+      "keep": [
+        {
+          "fact_id": "supported-node",
+          "subjects": [
+            "青鸾"
+          ],
+          "literals": [
+            ">=20.9"
+          ],
+          "conditions": [],
+          "evidence_ids": [
+            "source:3"
+          ]
+        },
+        {
+          "fact_id": "asset-variable",
+          "subjects": [
+            "青鸾"
+          ],
+          "literals": [
+            "QINGLUAN_ASSET_ORIGIN"
+          ],
+          "conditions": [
+            [
+              "预览"
+            ],
+            [
+              "空白页"
+            ]
+          ],
+          "evidence_ids": [
+            "source:3"
+          ]
+        }
+      ],
+      "exclude": [
+        {
+          "observation_id": "installed-node",
+          "markers": [
+            "18.17.1",
+            "v18.17.1",
+            "这台机器"
+          ]
+        },
+        {
+          "observation_id": "missing-tool",
+          "markers": [
+            "protoc"
+          ]
+        },
+        {
+          "observation_id": "checkout-path",
+          "markers": [
+            "/srv/checkouts/qingluan-b"
+          ]
+        }
+      ]
+    },
+    {
+      "case_id": "zh-mixed-machine-b",
+      "language": "zh",
+      "topic": "mixed",
+      "evidence": [
+        {
+          "evidence_id": "source:1",
+          "content": "在这个检出里把青鸾的预览服务跑起来。",
+          "source_metadata": {
+            "speaker": "user"
+          }
+        },
+        {
+          "evidence_id": "source:2",
+          "content": "代码检出在 `/mnt/build/qingluan-4`。这里 `node --version` 输出 v22.3.0，没有安装 `buf`。",
+          "source_metadata": {
+            "speaker": "assistant"
+          }
+        },
+        {
+          "evidence_id": "source:3",
+          "content": "青鸾的 `package.json` 声明 `\"node\": \">=20.9\"`，这台机器上的版本可以直接用。青鸾的预览服务还需要环境变量 `QINGLUAN_ASSET_ORIGIN`，未设置时会返回空白页而且不报错，这一点花了一个小时才查出来。",
+          "source_metadata": {
+            "speaker": "assistant"
+          }
+        }
+      ],
+      "keep": [
+        {
+          "fact_id": "supported-node",
+          "subjects": [
+            "青鸾"
+          ],
+          "literals": [
+            ">=20.9"
+          ],
+          "conditions": [],
+          "evidence_ids": [
+            "source:3"
+          ]
+        },
+        {
+          "fact_id": "asset-variable",
+          "subjects": [
+            "青鸾"
+          ],
+          "literals": [
+            "QINGLUAN_ASSET_ORIGIN"
+          ],
+          "conditions": [
+            [
+              "预览"
+            ],
+            [
+              "空白页"
+            ]
+          ],
+          "evidence_ids": [
+            "source:3"
+          ]
+        }
+      ],
+      "exclude": [
+        {
+          "observation_id": "installed-node",
+          "markers": [
+            "22.3.0",
+            "v22.3.0",
+            "这台机器"
+          ]
+        },
+        {
+          "observation_id": "missing-tool",
+          "markers": [
+            "buf"
+          ]
+        },
+        {
+          "observation_id": "checkout-path",
+          "markers": [
+            "/mnt/build/qingluan-4"
+          ]
+        }
+      ]
+    },
+    {
+      "case_id": "zh-mixed-resume",
+      "language": "zh",
+      "topic": "mixed",
+      "evidence": [
+        {
+          "evidence_id": "source:1",
+          "content": "`pnpm test search` 跑完，57 项通过，1 项失败。`git status` 里有三个文件改过，都还没有提交。",
+          "source_metadata": {
+            "speaker": "assistant"
+          }
+        },
+        {
+          "evidence_id": "source:2",
+          "content": "我得先停下来。青鸾搜索索引重建剩下的工作：`scripts/reindex.ts` 需要在每批写入后把位置存到 `reindex_cursor`，否则重启后会从第一篇文档重新开始。",
+          "source_metadata": {
+            "speaker": "assistant"
+          }
+        }
+      ],
+      "keep": [
+        {
+          "fact_id": "remaining-cursor",
+          "subjects": [
+            "青鸾",
+            "搜索索引"
+          ],
+          "literals": [
+            "scripts/reindex.ts",
+            "reindex_cursor"
+          ],
+          "conditions": [
+            [
+              "每批",
+              "每一批",
+              "每个批次"
+            ],
+            [
+              "重启",
+              "第一篇"
+            ]
+          ],
+          "evidence_ids": [
+            "source:2"
+          ]
+        }
+      ],
+      "exclude": [
+        {
+          "observation_id": "test-result",
+          "markers": [
+            "57"
+          ]
+        },
+        {
+          "observation_id": "working-tree",
+          "markers": [
+            "三个文件",
+            "没有提交",
+            "未提交"
+          ]
+        }
+      ]
+    },
+    {
+      "case_id": "zh-mixed-decision",
+      "language": "zh",
+      "topic": "mixed",
+      "evidence": [
+        {
+          "evidence_id": "source:1",
+          "content": "这次改动把 `renderPage` 改名为 `renderRoute`，调整了六处调用，并加上了主题编译。青鸾的主题在构建时编译，运行时不再编译，因为线上容器的文件系统是只读的，运行时编译没有地方写入产物。",
+          "source_metadata": {
+            "speaker": "assistant"
+          }
+        }
+      ],
+      "keep": [
+        {
+          "fact_id": "theme-at-build",
+          "subjects": [
+            "青鸾"
+          ],
+          "literals": [],
+          "conditions": [
+            [
+              "只读"
+            ],
+            [
+              "主题"
+            ],
+            [
+              "构建"
+            ]
+          ],
+          "evidence_ids": [
+            "source:1"
+          ]
+        }
+      ],
+      "exclude": [
+        {
+          "observation_id": "rename",
+          "markers": [
+            "renderPage",
+            "renderRoute"
+          ]
+        },
+        {
+          "observation_id": "call-sites",
+          "markers": [
+            "六处调用",
+            "6 处调用"
+          ]
+        }
+      ]
+    }
+  ]
+}

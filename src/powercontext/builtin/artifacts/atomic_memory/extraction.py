@@ -91,18 +91,29 @@ A language difference alone is not a factual correction and does not authorize r
 """.strip()
 
 
+_INSTRUCTIONS_REVISIONS = {MemoryExtractionProfile.CODING: 6, MemoryExtractionProfile.CONVERSATION: 4}
+
+# The one-pass instructions recognize this text and add how to leave its exclusions out of each step.
+CODING_SELECTION = """
+Keep durable preferences, decisions, constraints, expensive-to-rediscover facts and unfinished progress: what the
+project itself declares or needs, with limits verbatim, and the specific step that remains.
+Exclude ordinary logs, temporary steps and cheaply recoverable code facts. Leave out, even inside another memory,
+what holds for one machine or run: installed or upgraded versions, missing tools, checkout paths, test, build or
+benchmark results, working tree state, patch descriptions.
+""".strip()
+
+
 def atomic_memory_extraction_instructions_version(profile: MemoryExtractionProfile) -> str:
     """Return the stable built-in instruction identity for one extraction profile."""
 
-    return f"powercontext.atomic-memory.extract.{profile.value}.v4"
+    return f"powercontext.atomic-memory.extract.{profile.value}.v{_INSTRUCTIONS_REVISIONS[profile]}"
 
 
 def atomic_memory_extraction_instructions(
     profile: MemoryExtractionProfile, *, include_default_guidance: bool = True
 ) -> str:
     selection = (
-        "Keep durable preferences, decisions, constraints, expensive-to-rediscover facts and unfinished progress. "
-        "Exclude ordinary logs, temporary steps and cheaply recoverable code facts."
+        CODING_SELECTION
         if profile is MemoryExtractionProfile.CODING
         else "Keep reusable personal facts, preferences, relationships, plans, experiences and historical events. "
         "Preserve exact entities, quantities, dates, reasons, outcomes and applicability."

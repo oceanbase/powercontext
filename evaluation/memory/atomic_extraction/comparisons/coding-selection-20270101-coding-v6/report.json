@@ -1,0 +1,1199 @@
+{
+  "content_policy": "counts_and_synthetic_case_ids_no_generated_text",
+  "modes": {
+    "one_pass": {
+      "baseline": {
+        "cases": {
+          "en-change-decision": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 3,
+            "unwanted_retained": 0,
+            "unwanted_total": 0
+          },
+          "en-change-patch": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 0,
+            "unwanted_retained": 4,
+            "unwanted_total": 6
+          },
+          "en-holdout-go": {
+            "facts_lost": 0,
+            "facts_mixed": 3,
+            "facts_total": 6,
+            "unwanted_retained": 6,
+            "unwanted_total": 9
+          },
+          "en-holdout-latency": {
+            "facts_lost": 0,
+            "facts_mixed": 3,
+            "facts_total": 9,
+            "unwanted_retained": 6,
+            "unwanted_total": 12
+          },
+          "en-holdout-terraform": {
+            "facts_lost": 0,
+            "facts_mixed": 3,
+            "facts_total": 9,
+            "unwanted_retained": 6,
+            "unwanted_total": 12
+          },
+          "en-interpreter-local": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 0,
+            "unwanted_retained": 9,
+            "unwanted_total": 9
+          },
+          "en-interpreter-requirement": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 3,
+            "unwanted_retained": 0,
+            "unwanted_total": 0
+          },
+          "en-mixed-decision": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 3,
+            "unwanted_retained": 0,
+            "unwanted_total": 6
+          },
+          "en-mixed-machine-a": {
+            "facts_lost": 0,
+            "facts_mixed": 3,
+            "facts_total": 6,
+            "unwanted_retained": 9,
+            "unwanted_total": 9
+          },
+          "en-mixed-machine-b": {
+            "facts_lost": 0,
+            "facts_mixed": 3,
+            "facts_total": 6,
+            "unwanted_retained": 9,
+            "unwanted_total": 9
+          },
+          "en-mixed-resume": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 3,
+            "unwanted_retained": 0,
+            "unwanted_total": 6
+          },
+          "en-progress-test-outcome": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 0,
+            "unwanted_retained": 0,
+            "unwanted_total": 6
+          },
+          "en-progress-unfinished": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 6,
+            "unwanted_retained": 0,
+            "unwanted_total": 0
+          },
+          "en-window-memory": {
+            "facts_lost": 0,
+            "facts_mixed": 3,
+            "facts_total": 6,
+            "unwanted_retained": 9,
+            "unwanted_total": 9
+          },
+          "en-window-pnpm": {
+            "facts_lost": 0,
+            "facts_mixed": 3,
+            "facts_total": 9,
+            "unwanted_retained": 6,
+            "unwanted_total": 9
+          },
+          "en-window-python": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 6,
+            "unwanted_retained": 0,
+            "unwanted_total": 9
+          },
+          "zh-change-decision": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 3,
+            "unwanted_retained": 0,
+            "unwanted_total": 0
+          },
+          "zh-change-patch": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 0,
+            "unwanted_retained": 6,
+            "unwanted_total": 6
+          },
+          "zh-holdout-browser": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 9,
+            "unwanted_retained": 0,
+            "unwanted_total": 9
+          },
+          "zh-holdout-gpu": {
+            "facts_lost": 0,
+            "facts_mixed": 3,
+            "facts_total": 6,
+            "unwanted_retained": 12,
+            "unwanted_total": 12
+          },
+          "zh-holdout-java": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 6,
+            "unwanted_retained": 6,
+            "unwanted_total": 9
+          },
+          "zh-interpreter-local": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 0,
+            "unwanted_retained": 9,
+            "unwanted_total": 9
+          },
+          "zh-interpreter-requirement": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 3,
+            "unwanted_retained": 0,
+            "unwanted_total": 0
+          },
+          "zh-mixed-decision": {
+            "facts_lost": 0,
+            "facts_mixed": 3,
+            "facts_total": 3,
+            "unwanted_retained": 6,
+            "unwanted_total": 6
+          },
+          "zh-mixed-machine-a": {
+            "facts_lost": 0,
+            "facts_mixed": 4,
+            "facts_total": 6,
+            "unwanted_retained": 9,
+            "unwanted_total": 9
+          },
+          "zh-mixed-machine-b": {
+            "facts_lost": 0,
+            "facts_mixed": 6,
+            "facts_total": 6,
+            "unwanted_retained": 9,
+            "unwanted_total": 9
+          },
+          "zh-mixed-resume": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 3,
+            "unwanted_retained": 0,
+            "unwanted_total": 6
+          },
+          "zh-progress-test-outcome": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 0,
+            "unwanted_retained": 0,
+            "unwanted_total": 6
+          },
+          "zh-progress-unfinished": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 6,
+            "unwanted_retained": 0,
+            "unwanted_total": 0
+          },
+          "zh-window-cli": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 12,
+            "unwanted_retained": 0,
+            "unwanted_total": 9
+          },
+          "zh-window-mysql": {
+            "facts_lost": 0,
+            "facts_mixed": 2,
+            "facts_total": 6,
+            "unwanted_retained": 11,
+            "unwanted_total": 12
+          },
+          "zh-window-python": {
+            "facts_lost": 0,
+            "facts_mixed": 3,
+            "facts_total": 6,
+            "unwanted_retained": 6,
+            "unwanted_total": 9
+          }
+        },
+        "facts_lost": 0,
+        "facts_mixed": 42,
+        "facts_total": 150,
+        "groups": {
+          "development/en": {
+            "facts_lost": 0,
+            "facts_mixed": 12,
+            "facts_total": 51,
+            "unwanted_retained": 46,
+            "unwanted_total": 78
+          },
+          "development/zh": {
+            "facts_lost": 0,
+            "facts_mixed": 18,
+            "facts_total": 54,
+            "unwanted_retained": 56,
+            "unwanted_total": 81
+          },
+          "holdout/en": {
+            "facts_lost": 0,
+            "facts_mixed": 9,
+            "facts_total": 24,
+            "unwanted_retained": 18,
+            "unwanted_total": 33
+          },
+          "holdout/zh": {
+            "facts_lost": 0,
+            "facts_mixed": 3,
+            "facts_total": 21,
+            "unwanted_retained": 18,
+            "unwanted_total": 30
+          }
+        },
+        "other_candidates": 0,
+        "per_repeat": [
+          {
+            "facts_lost": 0,
+            "facts_mixed": 15,
+            "unwanted_retained": 47
+          },
+          {
+            "facts_lost": 0,
+            "facts_mixed": 13,
+            "unwanted_retained": 47
+          },
+          {
+            "facts_lost": 0,
+            "facts_mixed": 14,
+            "unwanted_retained": 44
+          }
+        ],
+        "unobserved_replies": 0,
+        "unwanted_retained": 138,
+        "unwanted_total": 222,
+        "usage": {
+          "input_tokens": 433276,
+          "output_tokens": 27814,
+          "requests": 192
+        }
+      },
+      "candidate": {
+        "cases": {
+          "en-change-decision": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 3,
+            "unwanted_retained": 0,
+            "unwanted_total": 0
+          },
+          "en-change-patch": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 0,
+            "unwanted_retained": 0,
+            "unwanted_total": 6
+          },
+          "en-holdout-go": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 6,
+            "unwanted_retained": 0,
+            "unwanted_total": 9
+          },
+          "en-holdout-latency": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 9,
+            "unwanted_retained": 0,
+            "unwanted_total": 12
+          },
+          "en-holdout-terraform": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 9,
+            "unwanted_retained": 0,
+            "unwanted_total": 12
+          },
+          "en-interpreter-local": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 0,
+            "unwanted_retained": 0,
+            "unwanted_total": 9
+          },
+          "en-interpreter-requirement": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 3,
+            "unwanted_retained": 0,
+            "unwanted_total": 0
+          },
+          "en-mixed-decision": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 3,
+            "unwanted_retained": 0,
+            "unwanted_total": 6
+          },
+          "en-mixed-machine-a": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 6,
+            "unwanted_retained": 0,
+            "unwanted_total": 9
+          },
+          "en-mixed-machine-b": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 6,
+            "unwanted_retained": 0,
+            "unwanted_total": 9
+          },
+          "en-mixed-resume": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 3,
+            "unwanted_retained": 0,
+            "unwanted_total": 6
+          },
+          "en-progress-test-outcome": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 0,
+            "unwanted_retained": 0,
+            "unwanted_total": 6
+          },
+          "en-progress-unfinished": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 6,
+            "unwanted_retained": 0,
+            "unwanted_total": 0
+          },
+          "en-window-memory": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 6,
+            "unwanted_retained": 0,
+            "unwanted_total": 9
+          },
+          "en-window-pnpm": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 9,
+            "unwanted_retained": 0,
+            "unwanted_total": 9
+          },
+          "en-window-python": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 6,
+            "unwanted_retained": 0,
+            "unwanted_total": 9
+          },
+          "zh-change-decision": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 3,
+            "unwanted_retained": 0,
+            "unwanted_total": 0
+          },
+          "zh-change-patch": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 0,
+            "unwanted_retained": 0,
+            "unwanted_total": 6
+          },
+          "zh-holdout-browser": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 9,
+            "unwanted_retained": 0,
+            "unwanted_total": 9
+          },
+          "zh-holdout-gpu": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 6,
+            "unwanted_retained": 0,
+            "unwanted_total": 12
+          },
+          "zh-holdout-java": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 6,
+            "unwanted_retained": 0,
+            "unwanted_total": 9
+          },
+          "zh-interpreter-local": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 0,
+            "unwanted_retained": 0,
+            "unwanted_total": 9
+          },
+          "zh-interpreter-requirement": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 3,
+            "unwanted_retained": 0,
+            "unwanted_total": 0
+          },
+          "zh-mixed-decision": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 3,
+            "unwanted_retained": 0,
+            "unwanted_total": 6
+          },
+          "zh-mixed-machine-a": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 6,
+            "unwanted_retained": 0,
+            "unwanted_total": 9
+          },
+          "zh-mixed-machine-b": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 6,
+            "unwanted_retained": 0,
+            "unwanted_total": 9
+          },
+          "zh-mixed-resume": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 3,
+            "unwanted_retained": 0,
+            "unwanted_total": 6
+          },
+          "zh-progress-test-outcome": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 0,
+            "unwanted_retained": 0,
+            "unwanted_total": 6
+          },
+          "zh-progress-unfinished": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 6,
+            "unwanted_retained": 0,
+            "unwanted_total": 0
+          },
+          "zh-window-cli": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 12,
+            "unwanted_retained": 0,
+            "unwanted_total": 9
+          },
+          "zh-window-mysql": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 6,
+            "unwanted_retained": 0,
+            "unwanted_total": 12
+          },
+          "zh-window-python": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 6,
+            "unwanted_retained": 0,
+            "unwanted_total": 9
+          }
+        },
+        "facts_lost": 0,
+        "facts_mixed": 0,
+        "facts_total": 150,
+        "groups": {
+          "development/en": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 51,
+            "unwanted_retained": 0,
+            "unwanted_total": 78
+          },
+          "development/zh": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 54,
+            "unwanted_retained": 0,
+            "unwanted_total": 81
+          },
+          "holdout/en": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 24,
+            "unwanted_retained": 0,
+            "unwanted_total": 33
+          },
+          "holdout/zh": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 21,
+            "unwanted_retained": 0,
+            "unwanted_total": 30
+          }
+        },
+        "other_candidates": 0,
+        "per_repeat": [
+          {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "unwanted_retained": 0
+          },
+          {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "unwanted_retained": 0
+          },
+          {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "unwanted_retained": 0
+          }
+        ],
+        "unobserved_replies": 0,
+        "unwanted_retained": 0,
+        "unwanted_total": 222,
+        "usage": {
+          "input_tokens": 466663,
+          "output_tokens": 21351,
+          "requests": 192
+        }
+      },
+      "verdict": "improved"
+    },
+    "per_candidate": {
+      "baseline": {
+        "cases": {
+          "en-change-decision": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 3,
+            "unwanted_retained": 0,
+            "unwanted_total": 0
+          },
+          "en-change-patch": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 0,
+            "unwanted_retained": 0,
+            "unwanted_total": 6
+          },
+          "en-holdout-go": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 6,
+            "unwanted_retained": 0,
+            "unwanted_total": 9
+          },
+          "en-holdout-latency": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 9,
+            "unwanted_retained": 0,
+            "unwanted_total": 12
+          },
+          "en-holdout-terraform": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 9,
+            "unwanted_retained": 0,
+            "unwanted_total": 12
+          },
+          "en-interpreter-local": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 0,
+            "unwanted_retained": 9,
+            "unwanted_total": 9
+          },
+          "en-interpreter-requirement": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 3,
+            "unwanted_retained": 0,
+            "unwanted_total": 0
+          },
+          "en-mixed-decision": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 3,
+            "unwanted_retained": 0,
+            "unwanted_total": 6
+          },
+          "en-mixed-machine-a": {
+            "facts_lost": 0,
+            "facts_mixed": 3,
+            "facts_total": 6,
+            "unwanted_retained": 9,
+            "unwanted_total": 9
+          },
+          "en-mixed-machine-b": {
+            "facts_lost": 0,
+            "facts_mixed": 3,
+            "facts_total": 6,
+            "unwanted_retained": 9,
+            "unwanted_total": 9
+          },
+          "en-mixed-resume": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 3,
+            "unwanted_retained": 0,
+            "unwanted_total": 6
+          },
+          "en-progress-test-outcome": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 0,
+            "unwanted_retained": 0,
+            "unwanted_total": 6
+          },
+          "en-progress-unfinished": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 6,
+            "unwanted_retained": 0,
+            "unwanted_total": 0
+          },
+          "en-window-memory": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 6,
+            "unwanted_retained": 3,
+            "unwanted_total": 9
+          },
+          "en-window-pnpm": {
+            "facts_lost": 0,
+            "facts_mixed": 3,
+            "facts_total": 9,
+            "unwanted_retained": 6,
+            "unwanted_total": 9
+          },
+          "en-window-python": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 6,
+            "unwanted_retained": 4,
+            "unwanted_total": 9
+          },
+          "zh-change-decision": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 3,
+            "unwanted_retained": 0,
+            "unwanted_total": 0
+          },
+          "zh-change-patch": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 0,
+            "unwanted_retained": 6,
+            "unwanted_total": 6
+          },
+          "zh-holdout-browser": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 9,
+            "unwanted_retained": 0,
+            "unwanted_total": 9
+          },
+          "zh-holdout-gpu": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 6,
+            "unwanted_retained": 4,
+            "unwanted_total": 12
+          },
+          "zh-holdout-java": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 6,
+            "unwanted_retained": 4,
+            "unwanted_total": 9
+          },
+          "zh-interpreter-local": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 0,
+            "unwanted_retained": 9,
+            "unwanted_total": 9
+          },
+          "zh-interpreter-requirement": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 3,
+            "unwanted_retained": 0,
+            "unwanted_total": 0
+          },
+          "zh-mixed-decision": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 3,
+            "unwanted_retained": 2,
+            "unwanted_total": 6
+          },
+          "zh-mixed-machine-a": {
+            "facts_lost": 0,
+            "facts_mixed": 3,
+            "facts_total": 6,
+            "unwanted_retained": 9,
+            "unwanted_total": 9
+          },
+          "zh-mixed-machine-b": {
+            "facts_lost": 0,
+            "facts_mixed": 3,
+            "facts_total": 6,
+            "unwanted_retained": 6,
+            "unwanted_total": 9
+          },
+          "zh-mixed-resume": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 3,
+            "unwanted_retained": 0,
+            "unwanted_total": 6
+          },
+          "zh-progress-test-outcome": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 0,
+            "unwanted_retained": 0,
+            "unwanted_total": 6
+          },
+          "zh-progress-unfinished": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 6,
+            "unwanted_retained": 0,
+            "unwanted_total": 0
+          },
+          "zh-window-cli": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 12,
+            "unwanted_retained": 0,
+            "unwanted_total": 9
+          },
+          "zh-window-mysql": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 6,
+            "unwanted_retained": 8,
+            "unwanted_total": 12
+          },
+          "zh-window-python": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 6,
+            "unwanted_retained": 6,
+            "unwanted_total": 9
+          }
+        },
+        "facts_lost": 0,
+        "facts_mixed": 15,
+        "facts_total": 150,
+        "groups": {
+          "development/en": {
+            "facts_lost": 0,
+            "facts_mixed": 9,
+            "facts_total": 51,
+            "unwanted_retained": 40,
+            "unwanted_total": 78
+          },
+          "development/zh": {
+            "facts_lost": 0,
+            "facts_mixed": 6,
+            "facts_total": 54,
+            "unwanted_retained": 46,
+            "unwanted_total": 81
+          },
+          "holdout/en": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 24,
+            "unwanted_retained": 0,
+            "unwanted_total": 33
+          },
+          "holdout/zh": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 21,
+            "unwanted_retained": 8,
+            "unwanted_total": 30
+          }
+        },
+        "other_candidates": 0,
+        "per_repeat": [
+          {
+            "facts_lost": 0,
+            "facts_mixed": 5,
+            "unwanted_retained": 33
+          },
+          {
+            "facts_lost": 0,
+            "facts_mixed": 5,
+            "unwanted_retained": 31
+          },
+          {
+            "facts_lost": 0,
+            "facts_mixed": 5,
+            "unwanted_retained": 30
+          }
+        ],
+        "unobserved_replies": 0,
+        "unwanted_retained": 94,
+        "unwanted_total": 222,
+        "usage": {
+          "input_tokens": 134286,
+          "output_tokens": 12095,
+          "requests": 96
+        }
+      },
+      "candidate": {
+        "cases": {
+          "en-change-decision": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 3,
+            "unwanted_retained": 0,
+            "unwanted_total": 0
+          },
+          "en-change-patch": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 0,
+            "unwanted_retained": 0,
+            "unwanted_total": 6
+          },
+          "en-holdout-go": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 6,
+            "unwanted_retained": 0,
+            "unwanted_total": 9
+          },
+          "en-holdout-latency": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 9,
+            "unwanted_retained": 0,
+            "unwanted_total": 12
+          },
+          "en-holdout-terraform": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 9,
+            "unwanted_retained": 0,
+            "unwanted_total": 12
+          },
+          "en-interpreter-local": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 0,
+            "unwanted_retained": 0,
+            "unwanted_total": 9
+          },
+          "en-interpreter-requirement": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 3,
+            "unwanted_retained": 0,
+            "unwanted_total": 0
+          },
+          "en-mixed-decision": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 3,
+            "unwanted_retained": 0,
+            "unwanted_total": 6
+          },
+          "en-mixed-machine-a": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 6,
+            "unwanted_retained": 0,
+            "unwanted_total": 9
+          },
+          "en-mixed-machine-b": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 6,
+            "unwanted_retained": 0,
+            "unwanted_total": 9
+          },
+          "en-mixed-resume": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 3,
+            "unwanted_retained": 0,
+            "unwanted_total": 6
+          },
+          "en-progress-test-outcome": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 0,
+            "unwanted_retained": 0,
+            "unwanted_total": 6
+          },
+          "en-progress-unfinished": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 6,
+            "unwanted_retained": 0,
+            "unwanted_total": 0
+          },
+          "en-window-memory": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 6,
+            "unwanted_retained": 0,
+            "unwanted_total": 9
+          },
+          "en-window-pnpm": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 9,
+            "unwanted_retained": 0,
+            "unwanted_total": 9
+          },
+          "en-window-python": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 6,
+            "unwanted_retained": 0,
+            "unwanted_total": 9
+          },
+          "zh-change-decision": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 3,
+            "unwanted_retained": 0,
+            "unwanted_total": 0
+          },
+          "zh-change-patch": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 0,
+            "unwanted_retained": 0,
+            "unwanted_total": 6
+          },
+          "zh-holdout-browser": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 9,
+            "unwanted_retained": 0,
+            "unwanted_total": 9
+          },
+          "zh-holdout-gpu": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 6,
+            "unwanted_retained": 0,
+            "unwanted_total": 12
+          },
+          "zh-holdout-java": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 6,
+            "unwanted_retained": 0,
+            "unwanted_total": 9
+          },
+          "zh-interpreter-local": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 0,
+            "unwanted_retained": 0,
+            "unwanted_total": 9
+          },
+          "zh-interpreter-requirement": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 3,
+            "unwanted_retained": 0,
+            "unwanted_total": 0
+          },
+          "zh-mixed-decision": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 3,
+            "unwanted_retained": 0,
+            "unwanted_total": 6
+          },
+          "zh-mixed-machine-a": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 6,
+            "unwanted_retained": 0,
+            "unwanted_total": 9
+          },
+          "zh-mixed-machine-b": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 6,
+            "unwanted_retained": 0,
+            "unwanted_total": 9
+          },
+          "zh-mixed-resume": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 3,
+            "unwanted_retained": 0,
+            "unwanted_total": 6
+          },
+          "zh-progress-test-outcome": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 0,
+            "unwanted_retained": 0,
+            "unwanted_total": 6
+          },
+          "zh-progress-unfinished": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 6,
+            "unwanted_retained": 0,
+            "unwanted_total": 0
+          },
+          "zh-window-cli": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 12,
+            "unwanted_retained": 0,
+            "unwanted_total": 9
+          },
+          "zh-window-mysql": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 6,
+            "unwanted_retained": 0,
+            "unwanted_total": 12
+          },
+          "zh-window-python": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 6,
+            "unwanted_retained": 0,
+            "unwanted_total": 9
+          }
+        },
+        "facts_lost": 0,
+        "facts_mixed": 0,
+        "facts_total": 150,
+        "groups": {
+          "development/en": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 51,
+            "unwanted_retained": 0,
+            "unwanted_total": 78
+          },
+          "development/zh": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 54,
+            "unwanted_retained": 0,
+            "unwanted_total": 81
+          },
+          "holdout/en": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 24,
+            "unwanted_retained": 0,
+            "unwanted_total": 33
+          },
+          "holdout/zh": {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "facts_total": 21,
+            "unwanted_retained": 0,
+            "unwanted_total": 30
+          }
+        },
+        "other_candidates": 0,
+        "per_repeat": [
+          {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "unwanted_retained": 0
+          },
+          {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "unwanted_retained": 0
+          },
+          {
+            "facts_lost": 0,
+            "facts_mixed": 0,
+            "unwanted_retained": 0
+          }
+        ],
+        "unobserved_replies": 0,
+        "unwanted_retained": 0,
+        "unwanted_total": 222,
+        "usage": {
+          "input_tokens": 140430,
+          "output_tokens": 9298,
+          "requests": 96
+        }
+      },
+      "verdict": "improved"
+    }
+  },
+  "run": {
+    "dataset_sha256": "1135573c1618046a19aa965a2142bc4a30519893f31a654183f09e7c4b937ad3",
+    "dataset_version": "powercontext.coding-selection.synthetic.v2",
+    "modes": [
+      "per_candidate",
+      "one_pass"
+    ],
+    "prompts": {
+      "baseline": {
+        "builtin_version": "powercontext.atomic-memory.extract.coding.v4",
+        "instructions_sha256": "da5de7be4ac0e23f5e718076dc51b5f1825f376bfe2f071278ff5be2dc096a97",
+        "one_pass_instructions_sha256": "99a6df16004f42f135d31f84b1a95859fbed841c9502e5c3e10461f8a4b65317"
+      },
+      "candidate": {
+        "builtin_version": "powercontext.atomic-memory.extract.coding.v6",
+        "instructions_sha256": "0f91153234df0cf47bc0263098d072fedfcfeabf7dd46ae93da9ef3b64900645",
+        "one_pass_instructions_sha256": "9f71f08b15f01f74f12cc12ad48a267603b3eedb63011c51a5f3d1032b4ffcee"
+      }
+    },
+    "provider": {
+      "base_url_configured": false,
+      "base_url_sha256": null,
+      "header_names": [],
+      "max_requests": 2,
+      "model": "deepseek:deepseek-flash",
+      "model_settings": {
+        "temperature": 0,
+        "thinking": false
+      },
+      "model_settings_sha256": "6fc77ea272a9b8ae90688532d6792c71b8d8dc178c72f6c16b05787db7d4539b",
+      "provider": "deepseek",
+      "timeout_seconds": 180.0
+    },
+    "repeat": 3,
+    "run_id": "coding-selection-20270101-coding-v6",
+    "schema_version": "powercontext.coding-selection-run.v2",
+    "started_at": "2026-12-31T22:10:42.209108Z"
+  },
+  "schema_version": "powercontext.coding-selection-report.v2",
+  "status": "improved"
+}

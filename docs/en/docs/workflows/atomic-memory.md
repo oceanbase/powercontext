@@ -82,6 +82,30 @@ Replace the example revision and state_version with the values actually read. Fo
 revision. Ordinary Replace can edit active or forgotten content and preserves its state. Merged and retired content
 cannot be edited directly. The lifecycle endpoint currently accepts only `forgotten`.
 
+## What extraction keeps from coding sessions
+
+With the default `coding` profile, automatic extraction proposes what would still be true and useful in a fresh checkout
+on another machine. The `per_candidate` and `one_pass` processing modes follow the same built-in guidance.
+
+| Kept | Left out |
+| --- | --- |
+| What the project declares or needs, such as a supported Python version or a required environment variable | What one machine has, such as an installed Python version, a missing tool or the absolute path of a checkout |
+| The specific step that remains, with the file, value or condition needed to resume it | The result of one test run and the state of the working tree |
+| A lasting design decision together with its reason | A description of what a patch changed, which can be read in the code |
+| Repository facts that take effort to find again | Ordinary logs and facts that are cheap to find in the code |
+
+Suppose a session reports that `python3` is 3.9.18 on this machine and that `pyproject.toml` declares
+`requires-python = ">=3.11"`. The requirement is proposed as a memory; the installed version is not. The requirement stays
+valid when the next session runs on a machine with Python 3.12.
+
+A generation model applies this guidance, so an occasional observation can still be stored. Forget such a memory as
+described above. The guidance applies to new extraction only: stored memories do not change, and a memory that you create
+through the API is stored as you wrote it.
+
+Custom guidance for `atomic_memory.extract` in a [Scope Prompt](manage-prompts.md) is added to the built-in guidance. To
+replace the built-in selection, bind a [deployment system prompt](manage-prompts.md#deployment-system-prompts). The
+`conversation` profile has its own guidance.
+
 ## Search and administrative listing
 
 Submit to `POST /v1/atomic-memory/search`:
