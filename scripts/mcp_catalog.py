@@ -151,7 +151,12 @@ def _reject_json_constant(token: str) -> Any:
 
 def compact_json_bytes(value: Any) -> bytes:
     """Serialize a JSON value compactly as UTF-8 without extra whitespace or ASCII escaping."""
-    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
+    serialized = json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+    try:
+        return serialized.encode("utf-8")
+    except UnicodeEncodeError:
+        message = "Tool catalog contains unpaired Unicode surrogate code points that cannot be encoded as UTF-8."
+        raise CatalogValidationError(message) from None
 
 
 def estimate_tokens(utf8_bytes: int) -> int:
@@ -228,7 +233,6 @@ def analyze_catalog(
     tools: Sequence[dict[str, Any]],
     *,
     exclude_names: Sequence[str] = (),
-    top_limit: int = TOP_TOOL_LIMIT,
 ) -> CatalogReport:
     """Measure compact UTF-8 sizes, rank the largest definitions, and preview exclusions."""
     catalog_copy = list(tools)
@@ -245,7 +249,7 @@ def analyze_catalog(
             share_percent=round((size_bytes / total_bytes) * 100, 2) if total_bytes else 0.0,
             estimated_tokens=estimate_tokens(size_bytes),
         )
-        for index, (name, size_bytes) in enumerate(ranked[:top_limit], start=1)
+        for index, (name, size_bytes) in enumerate(ranked[:TOP_TOOL_LIMIT], start=1)
     ]
 
     requested_names: list[str] = []
@@ -456,15 +460,22 @@ def _run_export(args: argparse.Namespace) -> int:
     return 0
 
 
+def _read_stdin_utf8() -> str:
+    buffer = getattr(sys.stdin, "buffer", None)
+    try:
+        if buffer is not None:
+            return buffer.read().decode("utf-8")
+        return sys.stdin.read()
+    except OSError as exc:
+        message = f"Failed to read stdin: {exc.strerror or exc}."
+        raise CatalogValidationError(message) from None
+    except UnicodeDecodeError as exc:
+        message = f"Failed to decode stdin as UTF-8: {exc.reason}."
+        raise CatalogValidationError(message) from None
+
+
 def _run_report(args: argparse.Namespace) -> int:
-    if args.input == "-":
-        try:
-            raw_text = sys.stdin.read()
-        except UnicodeDecodeError as exc:
-            message = f"Failed to decode stdin as UTF-8: {exc.reason}."
-            raise CatalogValidationError(message) from None
-    else:
-        raw_text = _read_utf8_text(Path(args.input), label="catalog file")
+    raw_text = _read_stdin_utf8() if args.input == "-" else _read_utf8_text(Path(args.input), label="catalog file")
 
     exclude_names = list(args.exclude)
     for file_path in args.exclude_file:

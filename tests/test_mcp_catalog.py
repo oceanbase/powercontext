@@ -337,11 +337,41 @@ def test_cli_report_returns_exit_code_2_for_missing_or_invalid_files(
     assert captured.out == ""
     assert "Failed to read catalog file" in captured.err
 
+    # Directory path instead of file.
+    assert main(["report", str(tmp_path)]) == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "Failed to read catalog file" in captured.err
+
     bad_utf8 = tmp_path / "bad.json"
     bad_utf8.write_bytes(b"\xff\xfe\x00")
     assert main(["report", str(bad_utf8)]) == 2
     captured = capsys.readouterr()
     assert "Failed to decode catalog file" in captured.err
+
+    # Valid UTF-8 JSON carrying an escaped unpaired UTF-16 surrogate must exit 2 without leaking content.
+    surrogate_file = tmp_path / "surrogate.json"
+    surrogate_file.write_text(
+        '{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"bad_tool","description":"\\ud800LEAK_MARKER_4455"}]}}',
+        encoding="utf-8",
+    )
+    assert main(["report", str(surrogate_file)]) == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "unpaired Unicode surrogate" in captured.err
+    assert "LEAK_MARKER_4455" not in captured.err
+
+
+def test_cli_report_rejects_non_utf8_stdin_under_isolated_python() -> None:
+    bad_stdin = subprocess.run(
+        [sys.executable, "-I", str(SCRIPT_PATH), "report", "-"],
+        input=b'{"result":{"tools":[{"name":"\xff"}]}}',
+        check=False,
+        capture_output=True,
+    )
+    assert bad_stdin.returncode == 2
+    assert bad_stdin.stdout == b""
+    assert b"Failed to decode stdin as UTF-8" in bad_stdin.stderr
 
 
 def test_export_and_report_roundtrip_on_real_powercontext_catalog(tmp_path: Path) -> None:
