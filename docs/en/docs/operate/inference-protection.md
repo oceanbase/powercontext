@@ -7,7 +7,7 @@ description: Check final model requests and complete raw responses at owned prov
 
 PowerContext checks model requests before transmission and complete raw responses before delivery at its owned inference transports. Protection is opt-in, requires a verified target profile, and introduces no database tables.
 
-The Server also applies `InferenceConfig.protection.max_payload_bytes` and `max_response_bytes` to its own generation, embedding and reranking calls. Both default to 16 MiB. In `enforcing` mode, requests or responses over the corresponding limit are withheld. The default concurrency allows up to 16 buffered responses, or 256 MiB before decoding and inspection overhead. Set lower limits to constrain memory use.
+The Server also applies `InferenceConfig.protection.max_payload_bytes` and `max_response_bytes` to its own generation, embedding and reranking calls. Both default to 16 MiB. In `enforcing` mode, requests or responses over the corresponding limit are withheld. `InferenceConfig.protection.max_concurrent_responses` caps the responses that each model client buffers, not the Server as a whole: with the default of 16, one client buffers up to 16 responses, or 256 MiB before decoding and inspection overhead. A Server that opens a generation and an embedding client holds two protected clients, which together buffer 32 responses, or 512 MiB. Set lower limits to constrain memory use.
 
 ## Inspection preserves content
 

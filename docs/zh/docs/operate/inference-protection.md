@@ -7,7 +7,7 @@ description: 在受控供应商传输边界检查最终模型请求与完整原�
 
 PowerContext 可以在自身控制的推理传输边界上，对发往供应商的最终请求与返回给调用方的完整原始响应执行检查。该保护机制通过配置显式启用，不新增数据库表。
 
-Server 自身的生成、嵌入与重排调用也使用 `InferenceConfig.protection.max_payload_bytes` 和 `max_response_bytes`，两者默认均为 16 MiB。在 `enforcing` 模式下，超过对应限制的请求或响应会被拒绝。默认并发下最多可缓冲 16 个响应，仅正文就可占用 256 MiB，另需计入解码与检查开销。可调低上限以控制内存占用。
+Server 自身的生成、嵌入与重排调用也使用 `InferenceConfig.protection.max_payload_bytes` 和 `max_response_bytes`，两者默认均为 16 MiB。在 `enforcing` 模式下，超过对应限制的请求或响应会被拒绝。`InferenceConfig.protection.max_concurrent_responses` 限制的是每个模型客户端缓冲的响应数量，而非整个 Server：默认值为 16 时，单个客户端最多缓冲 16 个响应，仅正文就占用 256 MiB，另需计入解码与检查开销。同时开启生成与嵌入的 Server 会打开两个受保护客户端，两者合计最多缓冲 32 个响应、占用 512 MiB。可调低上限以控制内存占用。
 
 ## 检查原则与原文保留
 
