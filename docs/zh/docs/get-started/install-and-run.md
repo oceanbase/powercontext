@@ -297,6 +297,7 @@ export POWERCONTEXT_SERVER_DATABASE_URL='mysql+aoceanbase://user%40tenant:encode
 
 - **URL 格式**：使用 `mysql+aoceanbase` 驱动、显式端口与 `charset=utf8mb4`，用户名和密码中的保留字符需百分号编码（如 `user@tenant` 写为 `user%40tenant`）。
 - **库名规则**：省略路径时默认使用 `powercontext`；自定义库名放在 URL 路径中（如 `/team_context?charset=utf8mb4`，不支持 `db`/`database` 查询参数）。库名支持 1～64 个 BMP 字符，禁止控制字符、斜杠、反斜杠、点、反引号、首尾空白及系统库名。
+- **事务隔离级别**：PowerContext 会将托管的 OceanBase 连接会话自动设为 OceanBase 默认的 `READ COMMITTED`（即使租户全局默认值被改为了 `REPEATABLE READ`）；通过自定义 SQLAlchemy Engine 接入的调用方也必须将会话隔离级别保持为 `READ COMMITTED`。`READ COMMITTED` 使并发写入按行锁排队而非触发 OceanBase 快照隔离序列化冲突（`6235`）；需要跨语句一致性视图的读取会由框架按单事务自动开启一致性快照，不会损失读一致性。
 
 ### 建库与表结构初始化
 
