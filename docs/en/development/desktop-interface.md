@@ -161,6 +161,8 @@ When **Health check** appears on an Agent card, select it to check that host’s
 
 Codex runs with an isolated PowerContext MCP entry, excluding unrelated servers. It uses a saved credential only when the selected MCP entry references it. For npm installations Desktop starts the launcher with a locally verified Node executable. Refreshing an unchanged card keeps its health check open. MiniMax Code loads a disposable plugin snapshot and reads enablement from a copy of the local database and its write-ahead log. If the default directory or service address (including the path prefix) changes after discovery, Desktop stops the check. Refresh the Agent list before trying again. The check leaves host settings unchanged. A successful check shows neither a memory match nor use of a result by the model. To test recall, save a memory and look for it in a new session.
 
+When the service is reachable, Desktop sends one MCP `initialize` request to the selected host’s configured service. It uses the host’s credential when present. The result distinguishes a request accepted with a credential from one accepted anonymously. An authentication failure (401) calls for a valid credential. For access denied (403), check the host’s permissions. If the service is unavailable, MCP access remains unchecked. A healthy service or a valid local credential file alone cannot establish access. Successful MCP initialization does not prove access to a particular scope or tool.
+
 ## 7. Settings
 
 Settings holds Desktop preferences only. It does not mix in service or space configuration:
