@@ -702,6 +702,15 @@ def rejected_legacy_commands(case, historical):
     return True
 
 
+def sqlite_supervisor_term(case):
+    with closing(sqlite3.connect((case["work"] / "database").as_uri() + "?mode=ro", uri=True)) as connection:
+        ((group, holder, generation),) = connection.execute(
+            "SELECT supervisor_group, holder_id, supervisor_generation FROM pc_artifact_processing_leases"
+        )
+    assert group == "global" and holder and generation > 0
+    return holder, generation
+
+
 @pytest.fixture(scope="session")
 def migrated(case, historical, rejected_legacy_commands):
     embedding_requests = len(case["model"]["embeddings"])
@@ -760,13 +769,22 @@ def migrated(case, historical, rejected_legacy_commands):
     assert verified["migration"] == status["target_migration"]
     assert verified["state"] == "ready" and verified["readiness_scope"] == "server"
     before_repeat = snapshot(case, "target", "before-repeat")
+    previous_term = sqlite_supervisor_term(case) if case["backend"] == "sqlite" else None
     start_and_stop("repeat")
     repeated = migration("status", label="repeat-")
     assert repeated["state"] == "ready" and repeated["pending_migrations"] == []
     assert migration("verify", label="repeat-") == verified
     after_repeat = snapshot(case, "target", "after-repeat")
     assert canonical_schema(before_repeat) == canonical_schema(after_repeat)
-    assert before_repeat["data_sha256"] == after_repeat["data_sha256"]
+    # A real Server restart can renew the supervisor lease even when no migration runs.
+    before_data, after_data = before_repeat["data_sha256"], after_repeat["data_sha256"]
+    assert before_data.keys() == after_data.keys()
+    changed = {table for table in before_data if before_data[table] != after_data[table]}
+    assert changed <= {"pc_artifact_processing_leases"}
+    if previous_term is not None:
+        holder, generation = sqlite_supervisor_term(case)
+        # Both acquisition and graceful shutdown can advance the generation.
+        assert holder != previous_term[0] and generation > previous_term[1]
     # Capture pending work before later behavioral tests legitimately dirty the
     # same scope by publishing new Artifacts. Compare exact old counters here.
     processing = task_state(case, "target", "verify", historical["scope"])

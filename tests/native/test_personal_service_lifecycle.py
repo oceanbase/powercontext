@@ -177,8 +177,8 @@ def test_native_public_migration_upgrades_a_stopped_historical_database(tmp_path
             )
     finally:
         engine.dispose()
-    # Same interpreter, old package version. Startup may update only that field.
-    definition = replace(controller.preview_definition(environment), package_version="1.3.0")
+    # Keep the s1300 schema, but predate even a shallow checkout's 0.1.dev1 wheel in the simulated registration.
+    definition = replace(controller.preview_definition(environment), package_version="0.0.0.dev0")
     try:
         adapter.write(adapter.render(definition))
         adapter.update_suspended()
