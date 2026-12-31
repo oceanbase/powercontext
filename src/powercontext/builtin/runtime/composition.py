@@ -2549,6 +2549,9 @@ async def _open_pydantic_ai_model(
 
 
 _STREAMING_AGGREGATED_PROVIDERS = frozenset({"anthropic", "openai", "openai-chat", "openai-responses"})
+# Providers built on the OpenAI SDK client, the only one besides Anthropic generation that accepts a
+# custom endpoint, configured headers or the protected transport.
+_OPENAI_SDK_PROVIDERS = frozenset({"openai", "openai-chat", "openai-responses"})
 
 
 def _provider_factory(
@@ -2643,7 +2646,7 @@ def _protected_provider_factory(
             headers={"Accept-Encoding": "identity"},
         )
         resources.push_async_callback(client.aclose)
-        if provider_name in {"openai", "openai-chat", "openai-responses"}:
+        if provider_name in _OPENAI_SDK_PROVIDERS:
             from openai import AsyncOpenAI
             from pydantic_ai.providers.openai import OpenAIProvider
 
@@ -2704,7 +2707,7 @@ def _unbounded_provider_factory(  # noqa: C901 - provider-specific SDK and authe
                 return codex_cli_provider(resources)
             if provider_name != "anthropic" or not os.getenv("ANTHROPIC_BASE_URL"):
                 return infer_provider(provider_name)
-        if provider_name in {"openai", "openai-chat", "openai-responses"}:
+        if provider_name in _OPENAI_SDK_PROVIDERS:
             from pydantic_ai.providers.openai import OpenAIProvider
 
             if headers:

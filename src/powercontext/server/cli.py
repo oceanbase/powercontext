@@ -63,6 +63,14 @@ from powercontext.builtin.runtime.config import BuiltinConfig
 from powercontext.builtin.runtime.processing_registry import canonical_processing_manifest
 from powercontext.env_file import environment_context
 from powercontext.server import database_migration
+from powercontext.server.capture_feedback_check import (
+    GatewayCapture,
+    VerifiedRoute,
+    check_capture_feedback,
+    render_debug,
+    render_json,
+    render_text,
+)
 from powercontext.server.configuration import (
     ServerConfigurationError,
     resolve_server_environment_file,
@@ -826,6 +834,57 @@ async def _atomic_memory_maintenance(
                 )
         typer.echo(report.model_dump_json())
         return report.ready if action != "plan" else not report.errors
+
+
+@app.command("check-gateway-capture")
+def check_gateway_capture(
+    gateway_url: Annotated[
+        str | None,
+        typer.Option(help="Gateway model base URL without credentials, e.g. http://127.0.0.1:8787/gateway/v1."),
+    ] = None,
+    gateway_capture: Annotated[
+        GatewayCapture,
+        typer.Option(help="The Gateway's PC_GATEWAY_SEDIMENT capture setting, if known."),
+    ] = GatewayCapture.UNKNOWN,
+    verified_route: Annotated[
+        VerifiedRoute | None,
+        typer.Option(help="Where you have verified that background generation requests are delivered."),
+    ] = None,
+    env_file: Annotated[
+        Path | None,
+        typer.Option(help="Load Core settings from this environment file."),
+    ] = None,
+    no_env_file: Annotated[
+        bool,
+        typer.Option("--no-env-file", help="Do not discover or load an environment file."),
+    ] = False,
+    process_env_overrides: Annotated[
+        bool,
+        typer.Option(
+            help="Let process variables override the file, as `server run` does; disable to match native services."
+        ),
+    ] = True,
+    json_output: Annotated[bool, typer.Option("--json", help="Write the report as one JSON object.")] = False,
+    debug: Annotated[bool, typer.Option(help="Also write non-secret resolution details to stderr.")] = False,
+) -> None:
+    """Check offline whether a Gateway can capture Core's background generation requests.
+
+    Exit codes: 0 ruled out, 1 potential feedback loop, 2 input error, 3 insufficient information.
+    """
+
+    if env_file is not None and no_env_file:
+        raise typer.BadParameter("cannot be combined with --env-file", param_hint="--no-env-file")  # noqa: TRY003
+    report = check_capture_feedback(
+        env_file=resolve_server_environment_file(env_file, discover=not no_env_file),
+        process_environment_overrides=process_env_overrides,
+        gateway_url=gateway_url,
+        capture=gateway_capture,
+        verified_route=verified_route,
+    )
+    if debug and report.diagnostics:
+        typer.echo(render_debug(report), err=True)
+    typer.echo(render_json(report) if json_output else render_text(report))
+    raise typer.Exit(code=report.exit_code)
 
 
 @app.command()
