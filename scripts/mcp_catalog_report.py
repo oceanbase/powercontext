@@ -144,9 +144,9 @@ def _validate_tools_list_payload(payload: Any) -> list[dict[str, Any]]:
         msg = "Invalid catalog export: top-level JSON value must be an object containing 'result.tools'."
         raise CatalogReportError(msg)
 
-    if "error" in payload and "result" not in payload:
+    if "error" in payload:
         msg = (
-            "Invalid catalog export: JSON-RPC response contains 'error' instead of 'result.tools'. "
+            "Invalid catalog export: JSON-RPC response contains 'error' instead of a valid 'result.tools' response. "
             "Export a successful MCP tools/list response."
         )
         raise CatalogReportError(msg)
@@ -295,8 +295,9 @@ def load_catalog_file(path: Path) -> Any:
     """Read and parse a UTF-8 JSON catalog export without modifying the file."""
     try:
         raw_text = path.read_text(encoding="utf-8")
-    except OSError as exc:
-        msg = f"Failed to read catalog file '{path}': {exc.strerror or exc}."
+    except (OSError, UnicodeDecodeError) as exc:
+        detail = exc.strerror if isinstance(exc, OSError) and exc.strerror else str(exc)
+        msg = f"Failed to read catalog file '{path}' as UTF-8: {detail}."
         raise CatalogReportError(msg) from exc
 
     try:
@@ -356,8 +357,9 @@ def format_text_report(report: CatalogReport) -> str:
 def _read_exclude_file(path: Path) -> list[str]:
     try:
         content = path.read_text(encoding="utf-8")
-    except OSError as exc:
-        msg = f"Failed to read exclude file '{path}': {exc.strerror or exc}."
+    except (OSError, UnicodeDecodeError) as exc:
+        detail = exc.strerror if isinstance(exc, OSError) and exc.strerror else str(exc)
+        msg = f"Failed to read exclude file '{path}' as UTF-8: {detail}."
         raise CatalogReportError(msg) from exc
 
     names: list[str] = []

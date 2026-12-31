@@ -248,6 +248,31 @@ def test_cli_rejects_malformed_json_file(
     assert "Invalid JSON" in captured.err
 
 
+def test_cli_rejects_non_utf8_file_and_supports_exclude_file(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    binary_file = tmp_path / "binary.json"
+    binary_file.write_bytes(b"\xff\xfe\x00\x80")
+
+    exit_bin = report_mod.main([str(binary_file)])
+    assert exit_bin == 1
+    assert "as UTF-8" in capsys.readouterr().err
+
+    payload = _two_tool_payload()
+    input_path = tmp_path / "catalog.json"
+    input_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+
+    exclude_file = tmp_path / "exclude.txt"
+    exclude_file.write_text("# comment line\n\nsearch_memory\n", encoding="utf-8")
+
+    exit_ok = report_mod.main([str(input_path), "--exclude-file", str(exclude_file), "--json"])
+    assert exit_ok == 0
+    parsed = json.loads(capsys.readouterr().out)
+    assert parsed["exclusion_preview"]["removed_names"] == ["search_memory"]
+    assert parsed["exclusion_preview"]["retained_names"] == ["remember_memory"]
+
+
 def test_real_local_export_roundtrip_and_independent_serialization(tmp_path: Path) -> None:
     """Verify the separate export helper produces a valid input for the offline analyzer."""
     import mcp_catalog
