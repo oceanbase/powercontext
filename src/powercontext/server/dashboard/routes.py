@@ -468,6 +468,39 @@ async def artifact_processing_status(
     return await inspect(request, scope, family)
 
 
+@router.get("/notes/similar")
+async def similar_notes(
+    request: Request,
+    scope: str = Query(min_length=1, max_length=256),
+    artifact: str = Query(min_length=1, max_length=128),
+    revision: str = Query(min_length=1, max_length=32),
+) -> HTMLResponse:
+    from powercontext.server.dashboard.memory_compare import similar_memories
+
+    return await similar_memories(request, scope=scope, artifact=artifact, revision=revision)
+
+
+@router.get("/notes/compare")
+async def compare_notes(
+    request: Request,
+    scope: str = Query(min_length=1, max_length=256),
+    left_artifact: str = Query(min_length=1, max_length=128),
+    left_revision: str = Query(min_length=1, max_length=32),
+    right_artifact: str = Query(min_length=1, max_length=128),
+    right_revision: str = Query(min_length=1, max_length=32),
+) -> HTMLResponse:
+    from powercontext.server.dashboard.memory_compare import compare_memories
+
+    return await compare_memories(
+        request,
+        scope=scope,
+        left_artifact=left_artifact,
+        left_revision=left_revision,
+        right_artifact=right_artifact,
+        right_revision=right_revision,
+    )
+
+
 @router.get("/scope-options")
 async def scope_options(
     request: Request,
