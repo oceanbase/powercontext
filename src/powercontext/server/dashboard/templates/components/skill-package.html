@@ -1,0 +1,79 @@
+<!--
+Copyright (c) 2026 OceanBase.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+-->
+{% if data.skill %}
+{% set pkg = data.skill.get('package') %}
+<section class="card mb-4 skill-package-card"
+         data-skill-package
+         data-package-kind="{{ 'standard' if pkg else 'instruction-only' }}"
+         data-scope="{{ scope }}"
+         data-artifact="{{ data.skill.artifact_id }}"
+         data-revision="{{ data.skill.revision }}"
+         {% if pkg %}
+         data-manifest-url="/dashboard/skill-package/manifest?{{ {'scope': scope, 'artifact': data.skill.artifact_id, 'revision': data.skill.revision}|urlencode }}"
+         data-download-url="/dashboard/skill-package/download?{{ {'scope': scope, 'artifact': data.skill.artifact_id, 'revision': data.skill.revision}|urlencode }}"
+         {% endif %}>
+  <div class="card-header d-flex flex-wrap align-items-center justify-content-between gap-2">
+    <div>
+      <h2 class="card-title mb-1">{{ t.skill_package_heading }}<span data-skill-package-revision-label> · {{ t.revision }} {{ data.skill.revision }}</span></h2>
+      <p class="small text-secondary mb-0">{{ t.skill_package_metadata_only }}</p>
+    </div>
+    <div class="d-flex flex-wrap align-items-center gap-2" data-skill-package-actions></div>
+  </div>
+  <div class="card-body">
+    <div data-skill-package-feedback role="status" aria-live="polite">
+      {% if pkg %}
+        <p class="text-secondary mb-0">{{ t.skill_package_loading }}</p>
+      {% else %}
+        <p class="text-secondary mb-0" data-skill-package-instruction-only>{{ t.skill_package_instruction_only }}</p>
+      {% endif %}
+    </div>
+    <div data-skill-package-summary></div>
+    <div data-skill-package-files></div>
+    {% if pkg %}<noscript><p class="text-secondary mt-2 mb-0">{{ t.skill_package_no_script }}</p></noscript>{% endif %}
+  </div>
+  <script type="application/json" data-skill-package-labels>{{ {
+    "revision": t.revision,
+    "login": t.login,
+    "retry": t.retry,
+    "loading": t.skill_package_loading,
+    "instruction_only": t.skill_package_instruction_only,
+    "files_count": t.skill_package_files_count,
+    "archive_size": t.skill_package_archive_size,
+    "unpacked_size": t.skill_package_unpacked_size,
+    "digest": t.skill_package_digest,
+    "directory_root": t.skill_package_directory_root,
+    "category_instructions": t.skill_package_category_instructions,
+    "category_references": t.skill_package_category_references,
+    "category_scripts": t.skill_package_category_scripts,
+    "category_other": t.skill_package_category_other,
+    "file_column": t.skill_package_file_column,
+    "type_column": t.skill_package_type_column,
+    "size_column": t.skill_package_size_column,
+    "mode_column": t.skill_package_mode_column,
+    "executable_yes": t.skill_package_executable_yes,
+    "executable_no": t.skill_package_executable_no,
+    "download": t.skill_package_download,
+    "downloading": t.skill_package_downloading,
+    "downloaded": t.skill_package_downloaded,
+    "integrity_failed": t.skill_package_integrity_failed,
+    "error_401": t.skill_package_error_401,
+    "error_403": t.skill_package_error_403,
+    "error_404": t.skill_package_error_404,
+    "error_transfer": t.skill_package_error_transfer,
+    "reload": t.skill_package_reload,
+  }|tojson }}</script>
+</section>
+{% endif %}

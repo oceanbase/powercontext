@@ -147,7 +147,7 @@ def reading_return(raw: str | None) -> str | None:
             if params.keys() - COMMON:
                 return None
             return path + "?" + urlencode(params)
-        if path not in {"/dashboard/profile", "/dashboard/handoff-detail", "/dashboard/notes"}:
+        if path not in {"/dashboard/profile", "/dashboard/handoff-detail", "/dashboard/notes", "/dashboard/skill"}:
             return None
         allowed = COMMON | {"revision", "return_to"}
         allowed |= _reading_fields(path, params)
@@ -156,9 +156,10 @@ def reading_return(raw: str | None) -> str | None:
         if params.keys() - allowed:
             return None
         if "return_to" in params:
-            destination = collection_return(
-                params.pop("return_to"), params["scope"], page="profile" if path.endswith("profile") else "handoff"
+            return_page = (
+                "profile" if path.endswith("profile") else "methods" if path == "/dashboard/skill" else "handoff"
             )
+            destination = collection_return(params.pop("return_to"), params["scope"], page=return_page)
             if destination:
                 params["return_to"] = destination
     except (ValueError, UnicodeError, ReadError):
@@ -193,7 +194,7 @@ def request_reading_return(request: Request) -> str | None:
         return reading_return(path + "?" + urlencode({key: query[key] for key in keys if key in query}))
     if path == "/dashboard/handoff-download":
         path = "/dashboard/handoff-detail"
-    if path == "/dashboard/notes":
+    if path in {"/dashboard/notes", "/dashboard/skill"}:
         keys = ("scope", "period", "lang", "theme", "artifact", "revision", "return_to")
         return reading_return(
             path + "?" + urlencode({key: request.query_params[key] for key in keys if key in request.query_params})

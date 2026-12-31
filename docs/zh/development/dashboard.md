@@ -353,7 +353,7 @@ Node 可加载 Playwright 时，可执行 `node scripts/dashboard_processing_bro
 | 记忆目录与正文 | `POST /v1/atomic-memory/list`、`POST /v1/memory/search`、Atomic Memory 精确版本与状态读取 | 保留独立制品身份、生命周期筛选、搜索模式与命中依据；最多 50 条匹配结果 |
 | 交接目录与正文 | `GET /v1/scopes/{scope_id}/artifacts/handoff` 及精确版本读取 | 保留游标；列表顺序不解释为时间顺序 |
 | 经验目录与正文 | `GET /v1/scopes/{scope_id}/artifacts/experience`、`POST /v1/experience/get`、`POST /v1/scopes/{scope_id}/artifacts/experience/search` | Dashboard 提供分页浏览与 Family 相关性搜索；搜索只覆盖 approved 且 active 的当前版本，最多返回 200 条，达到上限时提示缩小查询 |
-| 技能目录与正文 | `POST /v1/skill/library`、`POST /v1/skill/get` | 库检索最多 200 项，达到上限时提示缩小查询；保留来源身份 |
+| 技能目录与正文 | `POST /v1/skill/library`、`POST /v1/skill/get`、`POST /v1/skill/package/manifest`、`POST /v1/skill/package/download` | 库检索最多 200 项，达到上限时提示缩小查询；保留来源身份，并将技能包预览与校验下载绑定到精确版本 |
 | 原始材料 | `GET /v1/scopes/{scope_id}/sources/{source_type}/{source_id}` | 验证材料与记录的关联；当前可读取正文的来源类型为 `content` |
 | 用量 | `POST /v1/stats` | 以 `exact` 读取当前范围，使用服务端周期与统计口径 |
 
@@ -366,6 +366,14 @@ Node 可加载 Playwright 时，可执行 `node scripts/dashboard_processing_bro
 经验与技能页面提供“生成经验”和“生成 Skill”入口。用户选择当前 Scope 的精确依据，提交当前页勾选项。经验支持资料、有效记忆版本和正式经验；Skill 支持资料或正式经验，按选择匹配来源类型。补充说明仅作为候选元数据保存。
 
 Dashboard 使用当前凭据调用已有 Generate 接口，并要求请求同源。生成后不会自动审核：待审核候选进入审核收件箱，未生成候选时明确提示。等待上限为 120 秒，不自动重试。直接 Generate 不会创建 Dream 执行记录。
+
+### 技能包文件清单预览与精确版本下载
+
+技能详情与版本历史视图为当前选中的精确 Scope、技能 ID 和版本提供只读的**技能包**区块。对于标准打包版本，Dashboard 通过已鉴权的控制台接口（`/dashboard/skill-package/manifest` 与 `/dashboard/skill-package/download`）复用现有 `POST /v1/skill/package/manifest` 与 `POST /v1/skill/package/download` 能力，并仅使用浏览器已有的会话 Cookie，不在页面脚本中存放凭据。
+
+清单仅展示文件元数据：版本号、文件数、压缩包大小、解压后总大小、压缩包 SHA-256 摘要，以及按目录分组的相对路径（支持中文/Unicode 路径与嵌套目录），标注每个文件的大小、可执行标记与类别（`指令`、`参考资料`、`脚本`、`其他`）。预览和下载均不会执行脚本、安装文件、创建公开分享链接或修改包格式。
+
+下载操作获取所选精确版本在服务端存储的原始 ZIP，在服务端返回前及浏览器保存 `<slug>-r<rev>.zip` 前均按清单的 `archive_size` 校验字节数并按 `archive_digest` 校验 SHA-256；校验失败时阻止下载并明确报错。仅包含指令的历史版本保持正文可读，并明确提示没有可下载的技能包，不生成空 ZIP。访问被拒（`401`/`403`）、版本不可用（`404`）和传输或服务失败（`5xx`/网络错误）分别提示。切换版本、切换 Scope 或浏览器前进／后退恢复历史（`htmx:historyCacheMiss`）时会立即中止进行中的请求并清空旧版本的清单与下载按钮，确保旧版本数据不会停留在其他 URL 下；历史恢复失败时仅提供当前 URL 的登录或重新加载入口，不重新激活上一版本。
 
 ### 来源消费状态
 

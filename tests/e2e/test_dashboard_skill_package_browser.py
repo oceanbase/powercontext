@@ -1,0 +1,457 @@
+# Copyright (c) 2026 OceanBase.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Browser E2E tests for Dashboard Skill package preview, verified download, and HTMX history invariants."""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import os
+import socket
+import sqlite3
+import threading
+import time
+import zipfile
+from collections.abc import Iterator
+from contextlib import contextmanager
+from pathlib import Path
+from secrets import token_urlsafe
+from typing import Any, cast
+
+import pytest
+import uvicorn
+from fastapi.testclient import TestClient
+from pydantic import SecretStr
+
+from powercontext.builtin.persistence.sqlite import SQLiteConfig
+from powercontext.server.dashboard.preferences import CATALOGS
+from powercontext.server.factory import create_server_app
+from powercontext.server.settings import (
+    AccessControlConfig,
+    BearerAuthConfig,
+    DashboardConfig,
+    McpConfig,
+    ServerSettings,
+)
+from tests.test_dashboard import create_scope
+from tests.test_dashboard import dashboard as dashboard
+from tests.test_dashboard_profile_prompts import _launch_playwright_browser
+from tests.test_dashboard_skill_package import build_skill_zip, publish_skill_package
+
+
+@contextmanager
+def _live_enforced_dashboard(tmp_path: Path, token: str) -> Iterator[tuple[str, TestClient]]:
+    """Run an enforced Dashboard server on localhost so real HttpOnly cookies and history back/forward work."""
+
+    app = create_server_app(
+        settings=ServerSettings(
+            database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'live-skill-dashboard.db'}"),
+            mcp=McpConfig(enabled=False),
+            dashboard=DashboardConfig(enabled=True),
+            access=AccessControlConfig(mode="enforced"),
+            auth=BearerAuthConfig(token=SecretStr(token)),
+        )
+    )
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.bind(("127.0.0.1", 0))
+    port = sock.getsockname()[1]
+    sock.listen(64)
+    config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error")
+    server = uvicorn.Server(config)
+    thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
+    thread.start()
+    deadline = time.monotonic() + 15.0
+    while not server.started:
+        assert time.monotonic() < deadline, "uvicorn server failed to start"
+        time.sleep(0.05)
+    base_url = f"http://127.0.0.1:{port}"
+    try:
+        with TestClient(app, headers={"Authorization": f"Bearer {token}"}) as api_client:
+            yield base_url, api_client
+    finally:
+        server.should_exit = True
+        thread.join(timeout=10.0)
+        sock.close()
+
+
+def _screenshot_dir() -> Path | None:
+    raw = os.environ.get("POWERCONTEXT_SKILL_PACKAGE_SCREENSHOTS")
+    if not raw:
+        return None
+    target = Path(raw)
+    target.mkdir(parents=True, exist_ok=True)
+    return target
+
+
+def _maybe_screenshot(page: Any, name: str) -> None:
+    directory = _screenshot_dir()
+    if directory is None:
+        return
+    page.screenshot(path=str(directory / name), full_page=True)
+
+
+def test_skill_package_preview_revision_race_download_tamper_errors_and_scope_clear(
+    dashboard: TestClient,
+) -> None:
+    playwright = pytest.importorskip("playwright.sync_api")
+    scope_a = create_scope(dashboard, "Release Engineering")["scope_id"]
+    scope_b = create_scope(dashboard, "Platform Operations")["scope_id"]
+
+    r1_zip = build_skill_zip(
+        name="release-verification",
+        description="Verify release artifacts before rollout",
+        instructions="Check the release checklist and references before shipping.",
+        extra_files={
+            "references/发布说明/检查清单.md": ("# 发布检查清单\n确认所有检查通过。\n".encode(), 0o100644),
+            "references/runbook.md": (b"Runbook v1 steps.\n", 0o100644),
+            "assets/配置模板.json": (b'{"env":"staging"}\n', 0o100644),
+        },
+    )
+    r2_zip = build_skill_zip(
+        name="release-verification",
+        description="Verify release artifacts with automated script",
+        instructions="Inspect the script metadata and runbook before rollout.",
+        extra_files={
+            "references/发布说明/检查清单.md": ("# 发布检查清单 v2\n包含脚本校验。\n".encode(), 0o100644),
+            "scripts/部署/检查脚本.sh": (b"#!/bin/sh\necho verify-release\n", 0o100755),
+        },
+    )
+    r1 = publish_skill_package(dashboard, scope_a, r1_zip, reason="Initial release checklist package")
+    r2 = publish_skill_package(dashboard, scope_a, r2_zip, target=r1, reason="Add deployment verification script")
+
+    # Seed an instruction-only legacy skill as well.
+    legacy = {
+        "name": "legacy-manual-review",
+        "description": "Legacy manual release review",
+        "instructions": "Review the release notes manually.",
+        "validation": ["Release notes reviewed"],
+    }
+    legacy_created = dashboard.post(f"/v1/scopes/{scope_a}/artifacts", json={"family": "skill", "content": legacy})
+    assert legacy_created.status_code == 201, legacy_created.text
+    legacy_id = legacy_created.json()["artifact_id"]
+    database = Path(str(cast(Any, dashboard.app).state.application.primary_database.engine.url.database))
+    with sqlite3.connect(database) as connection:
+        connection.execute(
+            "UPDATE pc_artifacts SET content = ? WHERE scope_id = ? AND family = 'skill' AND artifact_id = ? "
+            "AND revision = 1",
+            (json.dumps(legacy).encode(), scope_a, legacy_id),
+        )
+
+    with playwright.sync_playwright() as runtime:
+        browser = _launch_playwright_browser(playwright, runtime)
+        try:
+            context = browser.new_context(viewport={"width": 1280, "height": 900}, accept_downloads=True)
+            page = context.new_page()
+            errors: list[Any] = []
+            page.on("pageerror", lambda error: errors.append(error))
+
+            mode: dict[str, Any] = {"delay_r2_manifest": False, "tamper_digest": False, "manifest_status": None}
+
+            def serve(route: Any) -> None:
+                request = route.request
+                url = request.url
+                if "/dashboard/skill-package/manifest?" in url:
+                    if mode["manifest_status"] is not None:
+                        status_code = mode["manifest_status"]
+                        route.fulfill(
+                            status=status_code,
+                            headers={"content-type": "application/json", "cache-control": "no-store"},
+                            body=json.dumps({"error": {"code": f"err_{status_code}"}}).encode(),
+                        )
+                        return
+                    if mode["delay_r2_manifest"] and "revision=2" in url:
+                        time.sleep(0.5)
+                req_headers = {
+                    key: value
+                    for key, value in request.headers.items()
+                    if key.lower() not in {"host", "content-length"}
+                }
+                response = dashboard.request(
+                    request.method,
+                    url,
+                    content=request.post_data_buffer,
+                    headers=req_headers,
+                )
+                body = response.content
+                headers = {
+                    key: value
+                    for key, value in response.headers.items()
+                    if key.lower() not in {"content-length", "content-encoding", "transfer-encoding"}
+                }
+                if (
+                    "/dashboard/skill-package/manifest?" in url
+                    and mode["tamper_digest"]
+                    and response.status_code == 200
+                ):
+                    payload = json.loads(body.decode("utf-8"))
+                    payload["package"]["archive_digest"] = "0" * 64
+                    body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+                route.fulfill(status=response.status_code, headers=headers, body=body)
+
+            page.route("http://testserver/**", serve)
+
+            # 1. Open r2 in EN: verify grouped nested Unicode paths, executable script badge, metrics.
+            page.goto(
+                f"http://testserver/dashboard/skill?scope={scope_a}&artifact={r2['artifact_id']}&revision=2&lang=en"
+            )
+            card = page.locator("[data-skill-package]")
+            playwright.expect(card.locator('[data-skill-package-metric="revision"]')).to_contain_text("Revision 2")
+            playwright.expect(card.locator('[data-skill-package-metric="file-count"]')).to_contain_text("3")
+            playwright.expect(card.locator('[data-skill-package-group="."]')).to_be_visible()
+            playwright.expect(card.locator('[data-skill-package-group="references/发布说明/"]')).to_be_visible()
+            playwright.expect(card.locator('[data-skill-package-group="scripts/部署/"]')).to_be_visible()
+            script_row = card.locator('tr[data-file-path="scripts/部署/检查脚本.sh"]')
+            playwright.expect(script_row).to_have_attribute("data-file-category", "scripts")
+            playwright.expect(script_row).to_have_attribute("data-file-executable", "true")
+            playwright.expect(script_row).to_contain_text(CATALOGS["en"]["skill_package_executable_yes"])
+            ref_row = card.locator('tr[data-file-path="references/发布说明/检查清单.md"]')
+            playwright.expect(ref_row).to_have_attribute("data-file-category", "references")
+            playwright.expect(ref_row).to_have_attribute("data-file-executable", "false")
+            _maybe_screenshot(page, "en-r2-preview.png")
+
+            # 2. Switch to ZH on r2 and verify bilingual rendering & screenshot.
+            page.goto(
+                f"http://testserver/dashboard/skill?scope={scope_a}&artifact={r2['artifact_id']}&revision=2&lang=zh"
+            )
+            playwright.expect(page.locator('[data-skill-package-metric="revision"]')).to_contain_text("版本 2")
+            playwright.expect(page.locator('tr[data-file-path="scripts/部署/检查脚本.sh"]')).to_contain_text(
+                CATALOGS["zh"]["skill_package_executable_yes"]
+            )
+            _maybe_screenshot(page, "zh-r2-preview.png")
+
+            # 3. Race test: delay r2 manifest, open r2, immediately click Revision 1 in revision history.
+            # Late r2 response must NOT overwrite r1; downloading r1 saves release-verification-r1.zip without r2 script.
+            mode["delay_r2_manifest"] = True
+            page.goto(
+                f"http://testserver/dashboard/skill?scope={scope_a}&artifact={r2['artifact_id']}&revision=2&lang=en",
+                wait_until="domcontentloaded",
+            )
+            page.locator("#revision-history a.btn", has_text="Revision 1").first.click()
+            page.wait_for_url("**/dashboard/skill?**revision=1**")
+            playwright.expect(page.locator('[data-skill-package-metric="revision"]')).to_contain_text("Revision 1")
+            # Wait longer than the delayed r2 manifest to prove the late response did not overwrite r1.
+            page.wait_for_timeout(700)
+            mode["delay_r2_manifest"] = False
+            playwright.expect(page.locator('[data-skill-package-metric="revision"]')).to_contain_text("Revision 1")
+            playwright.expect(page.locator('tr[data-file-path="assets/配置模板.json"]')).to_have_attribute(
+                "data-file-category", "other"
+            )
+            playwright.expect(page.locator('tr[data-file-path="scripts/部署/检查脚本.sh"]')).to_have_count(0)
+            _maybe_screenshot(page, "en-r1-preview.png")
+
+            # Verify exact r1 ZIP download & SHA-256 verification (even on non-secure http://testserver).
+            with page.expect_download() as download_info:
+                page.locator("[data-skill-package-download]").click()
+            download = download_info.value
+            assert download.suggested_filename == "release-verification-r1.zip"
+            downloaded_bytes = Path(download.path()).read_bytes()
+            expected_manifest_r1 = dashboard.get(
+                "/dashboard/skill-package/manifest",
+                params={"scope": scope_a, "artifact": r1["artifact_id"], "revision": "1"},
+            ).json()
+            assert len(downloaded_bytes) == expected_manifest_r1["package"]["archive_size"]
+            assert hashlib.sha256(downloaded_bytes).hexdigest() == expected_manifest_r1["package"]["archive_digest"]
+            with zipfile.ZipFile(io.BytesIO(downloaded_bytes), "r") as zf:
+                assert set(zf.namelist()) == {
+                    "SKILL.md",
+                    "assets/配置模板.json",
+                    "references/runbook.md",
+                    "references/发布说明/检查清单.md",
+                }
+                assert "scripts/部署/检查脚本.sh" not in zf.namelist()
+            playwright.expect(page.locator("[data-skill-package-feedback]")).to_contain_text(
+                "release-verification-r1.zip"
+            )
+
+            # 4. Tampered digest blocks download and surfaces clear integrity error.
+            mode["tamper_digest"] = True
+            page.goto(
+                f"http://testserver/dashboard/skill?scope={scope_a}&artifact={r1['artifact_id']}&revision=1&lang=en"
+            )
+            playwright.expect(page.locator("[data-skill-package-download]")).to_be_visible()
+            downloads_triggered: list[Any] = []
+            page.on("download", lambda item: downloads_triggered.append(item))
+            page.locator("[data-skill-package-download]").click()
+            playwright.expect(page.locator('[data-skill-package-error="integrity"]')).to_be_visible()
+            playwright.expect(page.locator('[data-skill-package-error="integrity"]')).to_contain_text(
+                CATALOGS["en"]["skill_package_integrity_failed"]
+            )
+            assert downloads_triggered == []
+            _maybe_screenshot(page, "en-tampered-digest-error.png")
+            mode["tamper_digest"] = False
+
+            # 5. Instruction-only revision stays readable with clear explanation and no download button.
+            page.goto(f"http://testserver/dashboard/skill?scope={scope_a}&artifact={legacy_id}&revision=1&lang=en")
+            playwright.expect(page.locator("[data-skill-package-instruction-only]")).to_contain_text(
+                CATALOGS["en"]["skill_package_instruction_only"]
+            )
+            playwright.expect(page.locator("[data-skill-package-download]")).to_have_count(0)
+            playwright.expect(page.locator(".reading-body")).to_contain_text("Review the release notes manually.")
+            _maybe_screenshot(page, "en-instruction-only.png")
+
+            # 6. Distinct 401 / 403 / 404 / 503 errors + retry recovery.
+            for status_code, expected_code, label_key in (
+                (401, "unauthorized", "skill_package_error_401"),
+                (403, "forbidden", "skill_package_error_403"),
+                (404, "not_found", "skill_package_error_404"),
+                (503, "transfer", "skill_package_error_transfer"),
+            ):
+                mode["manifest_status"] = status_code
+                page.goto(
+                    f"http://testserver/dashboard/skill?scope={scope_a}&artifact={r1['artifact_id']}&revision=1&lang=en"
+                )
+                error_box = page.locator(f'[data-skill-package-error="{expected_code}"]')
+                playwright.expect(error_box).to_be_visible()
+                playwright.expect(error_box).to_contain_text(CATALOGS["en"][label_key])
+                playwright.expect(page.locator("[data-skill-package-download]")).to_have_count(0)
+                playwright.expect(page.locator("[data-skill-package-files] tr")).to_have_count(0)
+
+            # Retry after 503 recovers cleanly.
+            mode["manifest_status"] = None
+            page.locator("[data-skill-package-retry]").click()
+            playwright.expect(page.locator("[data-skill-package-download]")).to_be_visible()
+            playwright.expect(page.locator('tr[data-file-path="references/runbook.md"]')).to_be_visible()
+
+            # 7. Scope switch clears old package data immediately.
+            page.locator(".scope-picker .ts-control").click()
+            search = page.locator(".scope-picker .dropdown-input")
+            search.fill("Platform Operations")
+            option = page.locator(f'.scope-picker .option[data-value="{scope_b}"]')
+            option.wait_for(state="visible")
+            option.click()
+            page.wait_for_url(f"**scope={scope_b}**")
+            playwright.expect(page.locator("[data-skill-package-download]")).to_have_count(0)
+            playwright.expect(page.locator("[data-skill-package-files] tr")).to_have_count(0)
+
+            assert errors == []
+        finally:
+            browser.close()
+
+
+def test_browser_history_back_failure_401_and_503_clears_old_revision_and_download(tmp_path: Path) -> None:
+    """Verify the critical HTMX htmx:historyCacheMiss invariant on real session expiry (401) and 503."""
+
+    playwright = pytest.importorskip("playwright.sync_api")
+    token = token_urlsafe(24)
+
+    with _live_enforced_dashboard(tmp_path, token) as (base_url, api_client):
+        scope = api_client.post(
+            "/v1/scopes",
+            json={"title": "History Invariant Scope", "summary": "History back/forward", "idempotency_key": "hist"},
+        ).json()["scope_id"]
+        r1 = publish_skill_package(
+            api_client,
+            scope,
+            build_skill_zip(
+                name="deploy-guard",
+                instructions="Revision 1 instructions.",
+                extra_files={"references/r1-only.md": (b"R1 only file\n", 0o100644)},
+            ),
+            reason="Rev 1",
+        )
+        r2 = publish_skill_package(
+            api_client,
+            scope,
+            build_skill_zip(
+                name="deploy-guard",
+                instructions="Revision 2 instructions.",
+                extra_files={"scripts/r2-only.sh": (b"#!/bin/sh\necho r2\n", 0o100755)},
+            ),
+            target=r1,
+            reason="Rev 2",
+        )
+        r2_url = f"{base_url}/dashboard/skill?scope={scope}&artifact={r2['artifact_id']}&revision=2&lang=en"
+
+        with playwright.sync_playwright() as runtime:
+            browser = _launch_playwright_browser(playwright, runtime)
+            try:
+                context = browser.new_context(viewport={"width": 1280, "height": 900}, accept_downloads=True)
+                page = context.new_page()
+                errors: list[Any] = []
+                page.on("pageerror", lambda error: errors.append(error))
+
+                # Sign in through the real Dashboard login form to obtain the HttpOnly session cookie.
+                page.goto(r2_url)
+                page.locator('input[name="token"]').fill(token)
+                page.locator('button[type="submit"]').click()
+                page.wait_for_url("**/dashboard/skill?**revision=2**")
+                playwright.expect(page.locator('tr[data-file-path="scripts/r2-only.sh"]')).to_be_visible()
+
+                # Navigate via HTMX revision history link from r2 -> r1.
+                page.locator("#revision-history a.btn", has_text="Revision 1").first.click()
+                page.wait_for_url("**/dashboard/skill?**revision=1**")
+                playwright.expect(page.locator('tr[data-file-path="references/r1-only.md"]')).to_be_visible()
+                playwright.expect(page.locator("[data-skill-package-download]")).to_contain_text(
+                    "Revision 1", ignore_case=True
+                )
+
+                # Case A: Expire/clear the real session cookie -> Browser Back triggers htmx:historyCacheMiss -> HTTP 401.
+                context.clear_cookies()
+                page.go_back()
+                page.wait_for_url("**/dashboard/skill?**revision=2**")
+                # Old r1 file list and download button MUST be immediately gone and stay gone.
+                playwright.expect(page.locator('tr[data-file-path="references/r1-only.md"]')).to_have_count(0)
+                playwright.expect(page.locator("[data-skill-package-files] tr")).to_have_count(0)
+                playwright.expect(page.locator("[data-skill-package-download]")).to_have_count(0)
+                unauth_alert = page.locator('[data-skill-package-error="unauthorized"]')
+                playwright.expect(unauth_alert).to_be_visible()
+                sign_in_link = unauth_alert.locator("a", has_text=CATALOGS["en"]["login"])
+                playwright.expect(sign_in_link).to_be_visible()
+                _maybe_screenshot(page, "en-history-back-401-cleared.png")
+
+                # Clicking the Sign-in link takes us to login and back to r2 cleanly.
+                sign_in_link.click()
+                page.locator('input[name="token"]').fill(token)
+                page.locator('button[type="submit"]').click()
+                page.wait_for_url("**/dashboard/skill?**revision=2**")
+                playwright.expect(page.locator('tr[data-file-path="scripts/r2-only.sh"]')).to_be_visible()
+
+                # Case B: Navigate r2 -> r1, simulate 503 on history restore of r2 -> Browser Back.
+                page.locator("#revision-history a.btn", has_text="Revision 1").first.click()
+                page.wait_for_url("**/dashboard/skill?**revision=1**")
+                playwright.expect(page.locator('tr[data-file-path="references/r1-only.md"]')).to_be_visible()
+                playwright.expect(page.locator("[data-skill-package-download]")).to_be_visible()
+
+                fail_r2 = {"active": True}
+
+                def fail_history_503(route: Any) -> None:
+                    if fail_r2["active"] and "revision=2" in route.request.url:
+                        route.fulfill(status=503, content_type="text/plain", body="Service Unavailable")
+                        return
+                    route.continue_()
+
+                page.route(f"{base_url}/dashboard/skill**", fail_history_503)
+                page.go_back()
+                page.wait_for_url("**/dashboard/skill?**revision=2**")
+                # Old r1 file list and download button MUST be gone; reload link must be offered without reactivating r1.
+                playwright.expect(page.locator('tr[data-file-path="references/r1-only.md"]')).to_have_count(0)
+                playwright.expect(page.locator("[data-skill-package-files] tr")).to_have_count(0)
+                playwright.expect(page.locator("[data-skill-package-download]")).to_have_count(0)
+                transfer_alert = page.locator('[data-skill-package-error="transfer"]')
+                playwright.expect(transfer_alert).to_be_visible()
+                reload_link = transfer_alert.locator("a", has_text=CATALOGS["en"]["skill_package_reload"])
+                playwright.expect(reload_link).to_be_visible()
+
+                # Recover from 503 via the reload link -> r2 loads cleanly.
+                fail_r2["active"] = False
+                reload_link.click()
+                page.wait_for_url("**/dashboard/skill?**revision=2**")
+                playwright.expect(page.locator('tr[data-file-path="scripts/r2-only.sh"]')).to_be_visible()
+                playwright.expect(page.locator("[data-skill-package-download]")).to_be_visible()
+
+                assert errors == []
+            finally:
+                browser.close()
