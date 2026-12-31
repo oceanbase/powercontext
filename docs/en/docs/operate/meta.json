@@ -16,6 +16,7 @@
     "atomic-memory-migration",
     "observability",
     "gateway-evidence",
+    "gateway-capture-check",
     "reference-observability-stack",
     "trace-with-phoenix",
     "trace-with-langfuse",
