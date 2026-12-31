@@ -74,7 +74,9 @@ description: 导入 Markdown、HTML 和图片，维护文档版本，并跨知�
    mkdir -p "$POWERCONTEXT_KB_DATA_DIR"
    ```
 
-   在 Server 与 Worker 的环境文件或服务定义中，将 `POWERCONTEXT_KB_DATA_DIR` 设为同一个绝对路径，并将 `POWERCONTEXT_SERVER_PLUGINS_DIR` 设为第 3 步的插件目录。所有进程都要能写入该数据目录，且目录在重启后仍须保留，其中保存上传快照和向量模型缓存。若插件已有索引，请沿用原有[本地向量模型](#选择本地向量模型)和数据目录。使用容器时，将同一个持久化本地目录挂载到两端的同一路径。重启原有 Server 和所有 Worker，让环境变量生效。在终端执行 `export` 或等待插件重新扫描，都不会更新正在运行的进程环境。
+   在 Server 与 Worker 的环境文件或服务定义中，将 `POWERCONTEXT_KB_DATA_DIR` 设为同一个绝对路径，并将 `POWERCONTEXT_SERVER_PLUGINS_DIR` 设为第 3 步的插件目录。所有进程都要能写入该数据目录，且目录在重启后仍须保留，其中保存上传快照和向量模型缓存。使用容器时，将该目录挂载到 Server 和所有 Worker 的同一路径。升级时，请沿用原有的插件数据库、数据目录、[本地向量模型](#选择本地向量模型)和 FastEmbed 版本。
+
+   重启原有 Server 和所有 Worker，让环境变量生效。在终端执行 `export` 或等待插件重新扫描，都不会更新正在运行的进程环境。
 
 5. 在原 Server 地址检查插件是否被发现，并验证插件接口实际可用。使用部署的管理员 token；若未启用鉴权，可省略认证请求头。
 

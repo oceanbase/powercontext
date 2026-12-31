@@ -97,9 +97,11 @@ the same Python environment, plugin files, and local filesystem.
    Set `POWERCONTEXT_KB_DATA_DIR` to the same absolute path in the Server and Worker environment files or service
    definitions, and set `POWERCONTEXT_SERVER_PLUGINS_DIR` there to the plugin directory from step 3. Keep the data directory
    writable by both processes and preserve it across restarts: it holds the uploaded snapshots and embedding model cache.
-   Keep the [local embedding model](#choose-a-local-embedding-model) and data directory of an existing index.
-   In containers, mount that directory at the same path in both. Restart the Server and every Worker so they
-   pick up the environment changes.
+   In containers, mount that directory at the same path for the Server and all Workers.
+   When upgrading, reuse the plugin database and data directory. Keep the same
+   [local embedding model](#choose-a-local-embedding-model) and FastEmbed version.
+
+   Restart the existing Server and all Workers to apply the environment changes.
    A shell export or a plugin rescan does not update the environment of a running process.
 
 5. Verify plugin discovery and a working plugin request on the original Server address. Use the deployment's admin token,
