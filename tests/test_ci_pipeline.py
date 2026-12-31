@@ -354,7 +354,7 @@ def test_automatic_host_workflows_share_one_scope_and_admission_gate():
             "",
             {
                 "windows-x86_64": "windows-2025",
-                "macos-arm64": "macos-15",
+                "macos-arm64": "powercontext-ci-macos-arm64",
                 "macos-x86_64": "macos-15-intel",
             },
             False,
@@ -376,7 +376,7 @@ def test_automatic_host_workflows_share_one_scope_and_admission_gate():
             "",
             {
                 "windows-x86_64": "windows-2025",
-                "macos-arm64": "macos-15",
+                "macos-arm64": "powercontext-ci-macos-arm64",
                 "macos-x86_64": "macos-15-intel",
             },
             True,
