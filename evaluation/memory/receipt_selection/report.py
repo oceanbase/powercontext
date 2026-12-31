@@ -37,13 +37,14 @@ def report_to_dict(report: Report) -> dict[str, Any]:
 
 def render_json(report: Report) -> str:
     """Render a deterministic, pretty-formatted JSON report string."""
-    return json.dumps(report_to_dict(report), indent=2, ensure_ascii=False) + "\n"
+    return json.dumps(report_to_dict(report), indent=2, ensure_ascii=False, allow_nan=False) + "\n"
 
 
 def _fmt_share(value: float | None) -> str:
     if value is None:
         return "unavailable"
-    return f"{value:.2f}%"
+    display = 0.0 if round(value, 2) == 0.0 else value
+    return f"{display:.2f}%"
 
 
 def _fmt_signed_int(value: int, suffix: str = "") -> str:
@@ -54,8 +55,9 @@ def _fmt_signed_int(value: int, suffix: str = "") -> str:
 def _fmt_signed_pp(value: float | None) -> str:
     if value is None:
         return "unavailable"
-    sign = "+" if value > 0 else ""
-    return f"{sign}{value:.2f} pp"
+    display = 0.0 if round(value, 2) == 0.0 else value
+    sign = "+" if display > 0 else ""
+    return f"{sign}{display:.2f} pp"
 
 
 def _render_top_table(memories: tuple[MemoryStats, ...]) -> list[str]:

@@ -51,10 +51,6 @@ class ReceiptAnalysisError(ValueError):
         return cls((f"{label}: input contains no receipt rows",))
 
     @classmethod
-    def missing_request_scope(cls, label: str) -> ReceiptAnalysisError:
-        return cls((f"{label}: could not determine request scope_id",))
-
-    @classmethod
     def duplicate_window_labels(cls) -> ReceiptAnalysisError:
         return cls(("window labels must be distinct for two-window comparison",))
 

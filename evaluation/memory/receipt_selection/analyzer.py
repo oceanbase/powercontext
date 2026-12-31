@@ -142,58 +142,87 @@ def _parse_atomic_item(item: Mapping[Any, Any], prefix: str, index: int) -> tupl
     )
 
 
-def _extract_receipt_container(row: dict[str, Any], prefix: str) -> tuple[bool, dict[str, Any] | None, str | None]:
-    """Return (is_missing_receipt, receipt_dict, error_message)."""
+@dataclass(frozen=True)
+class _ParseError:
+    scope_id: str | None
+    message: str
+
+
+@dataclass(frozen=True)
+class _MissingReceiptRow:
+    scope_id: str
+
+
+@dataclass(frozen=True)
+class _ValidReceiptRow:
+    scope_id: str
+    receipt_id: str
+    canonical: _CanonicalReceipt
+
+
+_ParsedRow = _ParseError | _MissingReceiptRow | _ValidReceiptRow
+
+
+def _reject_json_constant(_value: str) -> Any:
+    raise ValueError
+
+
+def _alias_index(alias: str) -> int:
+    return int(alias.rsplit("-", 1)[1])
+
+
+def _extract_receipt_container(row: dict[str, Any], prefix: str) -> dict[str, Any] | None | str:
+    """Return receipt dict, None when receipt is missing, or a sanitized error string."""
     has_receipt = "receipt" in row
     has_payload = "receipt_payload" in row
     if has_receipt and has_payload:
-        return False, None, f"{prefix}: row cannot include both receipt and receipt_payload"
+        return f"{prefix}: row cannot include both receipt and receipt_payload"
 
     if has_receipt or has_payload:
         key = "receipt" if has_receipt else "receipt_payload"
         raw_receipt = row[key]
         if raw_receipt is None:
-            return True, None, None
+            return None
         if not isinstance(raw_receipt, dict):
-            return False, None, f"{prefix}: {key} must be a JSON object or null"
-        return False, raw_receipt, None
+            return f"{prefix}: {key} must be a JSON object or null"
+        return raw_receipt
 
     if row.get("status") in _RAW_RESPONSE_STATUSES:
-        return True, None, None
-    return False, None, f"{prefix}: missing receipt or receipt_payload field"
+        return None
+    return f"{prefix}: missing receipt or receipt_payload field"
 
 
 def _parse_receipt_items(
     raw_selected: Any,
     prefix: str,
-) -> tuple[tuple[_AtomicSelection, ...] | None, str | None]:
+) -> tuple[_AtomicSelection, ...] | str:
     if not isinstance(raw_selected, list):
-        return None, f"{prefix}: selected must be a JSON array"
+        return f"{prefix}: selected must be a JSON array"
 
     items: list[_AtomicSelection] = []
     for index, raw_item in enumerate(raw_selected):
         if not isinstance(raw_item, dict):
-            return None, f"{prefix}: selected item {index} must be a JSON object"
+            return f"{prefix}: selected item {index} must be a JSON object"
         kind = raw_item.get("kind")
         if not _is_nonempty_trimmed_str(kind):
-            return None, f"{prefix}: selected item {index} is missing a valid kind"
+            return f"{prefix}: selected item {index} is missing a valid kind"
         if kind != ATOMIC_MEMORY_KIND:
             continue
         parsed, error = _parse_atomic_item(raw_item, prefix, index)
         if error is not None or parsed is None:
-            return None, error
+            return error or f"{prefix}: selected item {index} is invalid"
         items.append(parsed)
-    return tuple(items), None
+    return tuple(items)
 
 
 def _read_jsonl_lines(path: Path, label: str) -> list[tuple[int, str]]:
     try:
-        text = path.read_text(encoding="utf-8")
+        with path.open("r", encoding="utf-8") as handle:
+            return [(line_no, raw_line) for line_no, raw_line in enumerate(handle, start=1) if raw_line.strip()]
     except UnicodeDecodeError as exc:
         raise ReceiptAnalysisError.invalid_utf8(label) from exc
     except OSError as exc:
         raise ReceiptAnalysisError.unreadable_file(label) from exc
-    return [(line_no, raw_line) for line_no, raw_line in enumerate(text.splitlines(), start=1) if raw_line.strip()]
 
 
 def _record_receipt_metrics(
@@ -230,46 +259,38 @@ def _record_receipt_metrics(
     return receipt_bytes, receipt_truncated
 
 
-def _parse_row(
-    raw_line: str,
-    prefix: str,
-) -> tuple[str | None, bool, str | None, _CanonicalReceipt | None, str | None]:
-    """Parse one non-empty JSONL line into (request_scope_id, is_missing, receipt_id, canonical, error)."""
+def _parse_row(raw_line: str, prefix: str) -> _ParsedRow:
+    """Parse one non-empty JSONL line into a typed receipt row or sanitized error."""
     try:
-        parsed = json.loads(raw_line)
-    except json.JSONDecodeError:
-        return None, False, None, None, f"{prefix}: invalid JSON"
+        parsed = json.loads(raw_line, parse_constant=_reject_json_constant)
+    except (json.JSONDecodeError, ValueError):
+        return _ParseError(scope_id=None, message=f"{prefix}: invalid JSON")
 
     if not isinstance(parsed, dict):
-        return None, False, None, None, f"{prefix}: row must be a JSON object"
+        return _ParseError(scope_id=None, message=f"{prefix}: row must be a JSON object")
 
     request_scope_id = parsed.get("scope_id")
     if not _is_nonempty_trimmed_str(request_scope_id):
-        return None, False, None, None, f"{prefix}: missing or invalid scope_id"
+        return _ParseError(scope_id=None, message=f"{prefix}: missing or invalid scope_id")
 
-    is_missing, raw_receipt, container_error = _extract_receipt_container(parsed, prefix)
-    if container_error is not None:
-        return request_scope_id, False, None, None, container_error
-    if is_missing:
-        return request_scope_id, True, None, None, None
+    container = _extract_receipt_container(parsed, prefix)
+    if isinstance(container, str):
+        return _ParseError(scope_id=request_scope_id, message=container)
+    if container is None:
+        return _MissingReceiptRow(scope_id=request_scope_id)
 
-    if raw_receipt is None:
-        return request_scope_id, False, None, None, f"{prefix}: missing receipt object"
-
-    receipt_id = raw_receipt.get("receipt_id")
+    receipt_id = container.get("receipt_id")
     if not _is_nonempty_trimmed_str(receipt_id):
-        return request_scope_id, False, None, None, f"{prefix}: missing or invalid receipt_id"
+        return _ParseError(scope_id=request_scope_id, message=f"{prefix}: missing or invalid receipt_id")
 
-    items, items_error = _parse_receipt_items(raw_receipt.get("selected"), prefix)
-    if items_error is not None or items is None:
-        return request_scope_id, False, None, None, items_error
+    items = _parse_receipt_items(container.get("selected"), prefix)
+    if isinstance(items, str):
+        return _ParseError(scope_id=request_scope_id, message=items)
 
-    return (
-        request_scope_id,
-        False,
-        receipt_id,
-        _CanonicalReceipt(request_scope_id=request_scope_id, items=items),
-        None,
+    return _ValidReceiptRow(
+        scope_id=request_scope_id,
+        receipt_id=receipt_id,
+        canonical=_CanonicalReceipt(request_scope_id=request_scope_id, items=items),
     )
 
 
@@ -303,19 +324,16 @@ class _WindowState:
 
     def ingest_line(self, line_no: int, raw_line: str) -> None:
         prefix = f"{self.label} line {line_no}"
-        row_scope, is_missing, receipt_id, canonical, error = _parse_row(raw_line, prefix)
-        if not self.check_request_scope(row_scope, line_no, prefix):
+        outcome = _parse_row(raw_line, prefix)
+        if not self.check_request_scope(outcome.scope_id, line_no, prefix):
             return
-        if error is not None:
-            self.issues.append(error)
+        if isinstance(outcome, _ParseError):
+            self.issues.append(outcome.message)
             return
-        if is_missing:
+        if isinstance(outcome, _MissingReceiptRow):
             self.missing_receipt_count += 1
             return
-        if receipt_id is None or canonical is None:
-            self.issues.append(f"{prefix}: invalid receipt record")
-            return
-        self._ingest_receipt(line_no, prefix, receipt_id, canonical)
+        self._ingest_receipt(line_no, prefix, outcome.receipt_id, outcome.canonical)
 
     def _ingest_receipt(self, line_no: int, prefix: str, receipt_id: str, canonical: _CanonicalReceipt) -> None:
         existing = self.seen_receipts.get(receipt_id)
@@ -348,14 +366,13 @@ def _load_window(path: Path, label: str) -> _ParsedWindow:
     for line_no, raw_line in lines:
         state.ingest_line(line_no, raw_line)
 
-    if state.issues:
+    request_scope_id = state.request_scope_id
+    if state.issues or request_scope_id is None:
         raise ReceiptAnalysisError(tuple(state.issues))
-    if state.request_scope_id is None:
-        raise ReceiptAnalysisError.missing_request_scope(label)
 
     return _ParsedWindow(
         label=label,
-        request_scope_id=state.request_scope_id,
+        request_scope_id=request_scope_id,
         total_rows=len(lines),
         measured_request_count=state.measured_request_count,
         empty_selection_request_count=state.empty_selection_request_count,
@@ -377,26 +394,34 @@ def _share_fraction(rendered_bytes: int, total_rendered_bytes: int) -> Fraction 
 def _round_share(value: Fraction | None) -> float | None:
     if value is None:
         return None
-    return round(float(value), _SHARE_ROUND_DIGITS)
+    rounded = float(round(value, _SHARE_ROUND_DIGITS))
+    return 0.0 if rounded == 0.0 else rounded
 
 
 def _assign_aliases(windows: tuple[_ParsedWindow, ...]) -> tuple[dict[str, str], dict[MemoryKey, str]]:
-    """Assign deterministic, order-independent aliases across one or two windows."""
+    """Assign deterministic, symmetric, order-independent aliases across one or two windows."""
     request_scope_id = windows[0].request_scope_id
     scope_aliases: dict[str, str] = {request_scope_id: "scope-1"}
+    scope_ranks: dict[str, int] = {request_scope_id: 1}
 
     scope_totals: dict[str, tuple[int, int, int]] = {}
-    memory_keys: set[MemoryKey] = set()
+    memory_totals: dict[MemoryKey, tuple[int, int, int]] = {}
     for window in windows:
-        for (source_scope_id, artifact_id), acc in window.memories.items():
-            memory_keys.add((source_scope_id, artifact_id))
+        for key, acc in window.memories.items():
+            prev_m_bytes, prev_m_sel, prev_m_req = memory_totals.get(key, (0, 0, 0))
+            memory_totals[key] = (
+                prev_m_bytes + acc.rendered_bytes,
+                prev_m_sel + acc.selection_count,
+                prev_m_req + len(acc.receipt_ids),
+            )
+            source_scope_id = key[0]
             if source_scope_id == request_scope_id:
                 continue
-            prev_bytes, prev_sel, prev_req = scope_totals.get(source_scope_id, (0, 0, 0))
+            prev_s_bytes, prev_s_sel, prev_s_req = scope_totals.get(source_scope_id, (0, 0, 0))
             scope_totals[source_scope_id] = (
-                prev_bytes + acc.rendered_bytes,
-                prev_sel + acc.selection_count,
-                prev_req + len(acc.receipt_ids),
+                prev_s_bytes + acc.rendered_bytes,
+                prev_s_sel + acc.selection_count,
+                prev_s_req + len(acc.receipt_ids),
             )
 
     sorted_other_scopes = sorted(
@@ -405,20 +430,19 @@ def _assign_aliases(windows: tuple[_ParsedWindow, ...]) -> tuple[dict[str, str],
     )
     for index, source_scope_id in enumerate(sorted_other_scopes, start=2):
         scope_aliases[source_scope_id] = f"scope-{index}"
+        scope_ranks[source_scope_id] = index
 
-    def _memory_alias_sort_key(key: MemoryKey) -> tuple[tuple[tuple[int, int, int], ...], str, str]:
-        window_metrics = tuple(
-            (0, 0, 0)
-            if (acc := window.memories.get(key)) is None
-            else (-acc.rendered_bytes, -acc.selection_count, -len(acc.receipt_ids))
-            for window in windows
-        )
-        return (window_metrics, scope_aliases[key[0]], key[1])
-
-    memory_aliases: dict[MemoryKey, str] = {}
-    for index, key in enumerate(sorted(memory_keys, key=_memory_alias_sort_key), start=1):
-        memory_aliases[key] = f"memory-{index}"
-
+    sorted_memories = sorted(
+        memory_totals,
+        key=lambda key: (
+            -memory_totals[key][0],
+            -memory_totals[key][1],
+            -memory_totals[key][2],
+            scope_ranks[key[0]],
+            key[1],
+        ),
+    )
+    memory_aliases = {key: f"memory-{index}" for index, key in enumerate(sorted_memories, start=1)}
     return scope_aliases, memory_aliases
 
 
@@ -460,20 +484,30 @@ def _build_window_report(
     by_selection = tuple(
         sorted(
             memory_stats_list,
-            key=lambda m: (-m.selection_count, -m.distinct_request_count, -m.rendered_bytes, m.memory_alias),
+            key=lambda m: (
+                -m.selection_count,
+                -m.distinct_request_count,
+                -m.rendered_bytes,
+                _alias_index(m.memory_alias),
+            ),
         )
     )
     by_bytes = (
         tuple(
             sorted(
                 memory_stats_list,
-                key=lambda m: (-m.rendered_bytes, -m.selection_count, -m.distinct_request_count, m.memory_alias),
+                key=lambda m: (
+                    -m.rendered_bytes,
+                    -m.selection_count,
+                    -m.distinct_request_count,
+                    _alias_index(m.memory_alias),
+                ),
             )
         )
         if byte_share_available
         else ()
     )
-    canonical_memories = tuple(sorted(memory_stats_list, key=lambda m: m.memory_alias))
+    canonical_memories = tuple(sorted(memory_stats_list, key=lambda m: _alias_index(m.memory_alias)))
 
     return WindowReport(
         label=window.label,
@@ -599,7 +633,7 @@ def _build_comparison_report(
     ordered = tuple(
         sorted(
             entries,
-            key=lambda e: (-abs(e.rendered_bytes_delta), -abs(e.selection_count_delta), e.memory_alias),
+            key=lambda e: (-abs(e.rendered_bytes_delta), -abs(e.selection_count_delta), _alias_index(e.memory_alias)),
         )
     )
     window_1_only = tuple(e for e in ordered if e.presence == "window_1_only")

@@ -591,3 +591,194 @@ def test_cli_stdout_formats_and_sanitized_error_exit(tmp_path: Path, capsys: pyt
 
     assert main(["--window", str(w1), "--compare", str(w1), "--window-label", "same", "--compare-label", "same"]) == 1
     assert "distinct" in capsys.readouterr().err
+
+
+def test_window_swap_preserves_aliases_and_negates_deltas(tmp_path: Path) -> None:
+    """Swapping Window 1 and Window 2 assigns identical memory/scope aliases with negated deltas."""
+    w1 = _write_jsonl(
+        tmp_path / "w1.jsonl",
+        [
+            _row(
+                "R1",
+                [
+                    _atomic_item("alpha", source_scope="S1", rendered_bytes=100),
+                    _atomic_item("beta", source_scope="S2", rendered_bytes=300),
+                ],
+                scope_id="S1",
+            )
+        ],
+    )
+    w2 = _write_jsonl(
+        tmp_path / "w2.jsonl",
+        [
+            _row(
+                "R2",
+                [
+                    _atomic_item("alpha", source_scope="S1", rendered_bytes=500),
+                    _atomic_item("gamma", source_scope="S3", rendered_bytes=100),
+                ],
+                scope_id="S1",
+            )
+        ],
+    )
+
+    fwd = analyze_windows(w1, w2)
+    rev = analyze_windows(w2, w1)
+
+    assert fwd.comparison is not None
+    assert rev.comparison is not None
+    fwd_map = {e.memory_alias: e for e in fwd.comparison.entries}
+    rev_map = {e.memory_alias: e for e in rev.comparison.entries}
+    assert set(fwd_map) == set(rev_map) == {"memory-1", "memory-2", "memory-3"}
+    for alias, fwd_entry in fwd_map.items():
+        rev_entry = rev_map[alias]
+        assert fwd_entry.source_scope_alias == rev_entry.source_scope_alias
+        assert fwd_entry.window_1 == rev_entry.window_2
+        assert fwd_entry.window_2 == rev_entry.window_1
+        assert fwd_entry.rendered_bytes_delta == -rev_entry.rendered_bytes_delta
+        assert fwd_entry.byte_share_pp_delta is not None
+        assert rev_entry.byte_share_pp_delta is not None
+        assert fwd_entry.byte_share_pp_delta == -rev_entry.byte_share_pp_delta
+
+
+def test_natural_numeric_alias_ordering_for_twelve_tied_memories(tmp_path: Path) -> None:
+    """When >=10 memories tie, Top 10 keeps memory-1..memory-10 in natural numeric order."""
+    rows = [_row(f"R{i}", [_atomic_item(f"item-{i:02d}", rendered_bytes=100)]) for i in range(1, 13)]
+    w1 = _write_jsonl(tmp_path / "tied.jsonl", rows)
+
+    report = analyze_window(w1)
+    win = report.windows[0]
+    expected_top_10 = [f"memory-{i}" for i in range(1, 11)]
+    expected_all_12 = [f"memory-{i}" for i in range(1, 13)]
+
+    assert [m.memory_alias for m in win.top_by_selection_count] == expected_top_10
+    assert [m.memory_alias for m in win.top_by_byte_share] == expected_top_10
+    assert [m.memory_alias for m in win.memories] == expected_all_12
+
+
+@pytest.mark.parametrize("constant", ["NaN", "Infinity", "-Infinity"])
+def test_non_rfc8259_json_constants_rejected_as_invalid_json(tmp_path: Path, constant: str) -> None:
+    """Reject NaN, Infinity, and -Infinity in JSONL inputs as invalid JSON without echoing values."""
+    bad = _write_jsonl(
+        tmp_path / f"const_{constant}.jsonl",
+        [f'{{"scope_id":"S1","extra":{constant},"receipt":{{"receipt_id":"R1","selected":[]}}}}'],
+    )
+    with pytest.raises(ReceiptAnalysisError) as exc_info:
+        analyze_window(bad, label="const-win")
+    message = str(exc_info.value)
+    assert message == "const-win line 1: invalid JSON"
+    assert constant not in message
+
+
+def test_tiny_negative_share_delta_normalizes_negative_zero(tmp_path: Path) -> None:
+    """Tiny negative share changes never render as -0.0 in JSON or -0.00 pp in Markdown."""
+    w1 = _write_jsonl(
+        tmp_path / "w1.jsonl",
+        [
+            _row(
+                "R1",
+                [
+                    _atomic_item("A", rendered_bytes=1),
+                    _atomic_item("C", rendered_bytes=10),
+                    _atomic_item("B", rendered_bytes=999_989),
+                ],
+            )
+        ],
+    )
+    w2 = _write_jsonl(
+        tmp_path / "w2.jsonl",
+        [
+            _row(
+                "R2",
+                [
+                    _atomic_item("A", rendered_bytes=1),
+                    _atomic_item("C", rendered_bytes=10),
+                    _atomic_item("B", rendered_bytes=1_999_989),
+                ],
+            )
+        ],
+    )
+
+    report = analyze_windows(w1, w2)
+    assert report.comparison is not None
+    entry_a = next(e for e in report.comparison.entries if e.window_1.rendered_bytes == 1)
+    entry_c = next(e for e in report.comparison.entries if e.window_1.rendered_bytes == 10)
+    assert entry_a.byte_share_pp_delta == 0.0
+    assert str(entry_a.byte_share_pp_delta) == "0.0"
+    assert entry_c.byte_share_pp_delta == -0.0005
+
+    md = render_markdown(report)
+    assert "-0.00 pp" not in md
+    assert "-0.00%" not in md
+
+
+def test_embedded_unicode_line_separators_inside_json_string_stay_single_row(tmp_path: Path) -> None:
+    """Unescaped U+2028/U+2029 inside a JSON string field must not split a valid JSONL row."""
+    raw = (
+        '{"scope_id":"S1","query_text":"line1\u2028line2\u2029line3","receipt":{"receipt_id":"R1",'
+        '"selected":[{"kind":"atomic-memory","artifact_address":{"scope_id":"S1",'
+        '"artifact":{"family":"atomic-memory","artifact_id":"A","revision":1}},'
+        '"rendered_bytes":128,"truncated":false}]}}\n'
+    )
+    path = tmp_path / "unicode_sep.jsonl"
+    path.write_text(raw, encoding="utf-8")
+
+    report = analyze_window(path)
+    win = report.windows[0]
+    assert win.total_rows == 1
+    assert win.measured_request_count == 1
+    assert win.total_rendered_bytes == 128
+
+
+def test_strict_type_checks_and_directory_input_rejected(tmp_path: Path) -> None:
+    """Reject bool rendered_bytes, int truncated flag, and directory paths cleanly."""
+    bad = _write_jsonl(
+        tmp_path / "types.jsonl",
+        [
+            {
+                "scope_id": "S1",
+                "receipt": {
+                    "receipt_id": "R1",
+                    "selected": [
+                        {
+                            "kind": "atomic-memory",
+                            "artifact_address": {
+                                "scope_id": "S1",
+                                "artifact": {"family": "atomic-memory", "artifact_id": "A", "revision": 1},
+                            },
+                            "rendered_bytes": False,
+                            "truncated": False,
+                        }
+                    ],
+                },
+            },
+            {
+                "scope_id": "S1",
+                "receipt": {
+                    "receipt_id": "R2",
+                    "selected": [
+                        {
+                            "kind": "atomic-memory",
+                            "artifact_address": {
+                                "scope_id": "S1",
+                                "artifact": {"family": "atomic-memory", "artifact_id": "A", "revision": 1},
+                            },
+                            "rendered_bytes": 100,
+                            "truncated": 1,
+                        }
+                    ],
+                },
+            },
+        ],
+    )
+    with pytest.raises(ReceiptAnalysisError) as exc_info:
+        analyze_window(bad, label="types-win")
+    err = str(exc_info.value)
+    assert "types-win line 1:" in err
+    assert "rendered_bytes" in err
+    assert "types-win line 2:" in err
+    assert "truncated" in err
+
+    with pytest.raises(ReceiptAnalysisError) as dir_exc:
+        analyze_window(tmp_path, label="dir-win")
+    assert str(dir_exc.value) == "dir-win: input file could not be read"
