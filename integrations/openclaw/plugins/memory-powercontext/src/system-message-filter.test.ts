@@ -184,7 +184,30 @@ describe("filterOpenClawSystemContent", () => {
       "structured JSON diagnostic",
       '{"component":"powercontext.openclaw","event":"context_prepare","outcome":"server_unavailable"}',
     ],
-    ["runtime warning line", "Runtime warning: retrying background worker"],
+    ["OpenClaw warning line", "OpenClaw warning: retrying background worker"],
+    ["runtime diagnostic line", "Runtime diagnostic: retrying background worker"],
+    [
+      "injected PowerContext memory block containing a markdown code fence",
+      [
+        "<powercontext_memory>",
+        "User config:",
+        "```json",
+        "{\"theme\": \"dark\"}",
+        "```",
+        "</powercontext_memory>",
+      ].join("\n"),
+    ],
+    [
+      "external untrusted content envelope containing a markdown code fence",
+      [
+        "<<<EXTERNAL_UNTRUSTED_CONTENT id=\"deadbeef\">>>",
+        "Source: Webhook",
+        "```yaml",
+        "status: ok",
+        "```",
+        "<<<END_EXTERNAL_UNTRUSTED_CONTENT id=\"deadbeef\">>>",
+      ].join("\n"),
+    ],
   ])("skips purely operational message: %s", (_label, input) => {
     expect(filterOpenClawSystemContent(input)).toBeUndefined();
   });
@@ -252,8 +275,124 @@ describe("filterOpenClawSystemContent", () => {
         "Should we handle all of these?",
       ].join("\n"),
     ],
+    [
+      "inline quoted powercontext_memory tag in genuine question",
+      'Why did OpenClaw inject "<powercontext_memory>old</powercontext_memory>" into my prompt?',
+    ],
+    [
+      "inline backticked tool_result tag in genuine question",
+      "What does `<tool_result>ok</tool_result>` mean in the transcript?",
+    ],
+    [
+      "mismatched XML tool tags do not swallow user content",
+      "<tool_call>\nKeep this user text.\n</tool_result>",
+    ],
+    [
+      "developer Runtime error question",
+      "Runtime error: TypeError cannot read property 'id' of undefined — how do I fix this?",
+    ],
+    [
+      "gateway-prefixed user reminder",
+      "[gateway] Remember to rotate the TLS cert next week.",
+    ],
+    [
+      "plugin-prefixed user question",
+      "[plugin] How do I add a custom hook?",
+    ],
+    [
+      "bare Cron schedule note",
+      "Cron: 0 9 * * 1 (weekly report)",
+    ],
+    [
+      "Cron job user fact",
+      "Cron job: invoice export runs at 03:00 UTC",
+    ],
+    [
+      "bare Heartbeat config note",
+      "Heartbeat: 30s health check interval",
+    ],
   ])("preserves meaningful content unchanged: %s", (_label, input) => {
     expect(filterOpenClawSystemContent(input)).toBe(input);
+  });
+
+  it("strips operational blocks containing code fences while preserving user code fences outside them", () => {
+    const input = [
+      "<powercontext_memory>",
+      "Recalled snippet:",
+      "```json",
+      "{\"theme\": \"dark\"}",
+      "```",
+      "</powercontext_memory>",
+      "",
+      "<<<EXTERNAL_UNTRUSTED_CONTENT id=\"abc123\">>>",
+      "Webhook payload:",
+      "```text",
+      "ok",
+      "```",
+      "<<<END_EXTERNAL_UNTRUSTED_CONTENT id=\"abc123\">>>",
+      "",
+      "Please remember my retry config:",
+      "```json",
+      "{\"retries\": 3}",
+      "```",
+    ].join("\n");
+
+    expect(filterOpenClawSystemContent(input)).toBe(
+      [
+        "Please remember my retry config:",
+        "```json",
+        "{\"retries\": 3}",
+        "```",
+      ].join("\n"),
+    );
+  });
+
+  it("does not misparse inline triple-backtick spans as unclosed code fences", () => {
+    const input = [
+      "```HEARTBEAT_OK``` is an OpenClaw marker.",
+      "HEARTBEAT_OK",
+      "Current time: 2026-05-01 09:00 UTC",
+      "```text",
+      "HEARTBEAT_OK",
+      "```",
+    ].join("\n");
+
+    expect(filterOpenClawSystemContent(input)).toBe(
+      [
+        "```HEARTBEAT_OK``` is an OpenClaw marker.",
+        "```text",
+        "HEARTBEAT_OK",
+        "```",
+      ].join("\n"),
+    );
+  });
+
+  it("preserves multiple consecutive blank lines inside user code fences when stripping operational lines", () => {
+    const input = [
+      "HEARTBEAT_OK",
+      "",
+      "Here is my template:",
+      "```python",
+      "a = 1",
+      "",
+      "",
+      "",
+      "b = 2",
+      "```",
+    ].join("\n");
+
+    expect(filterOpenClawSystemContent(input)).toBe(
+      [
+        "Here is my template:",
+        "```python",
+        "a = 1",
+        "",
+        "",
+        "",
+        "b = 2",
+        "```",
+      ].join("\n"),
+    );
   });
 });
 
@@ -285,6 +424,24 @@ describe("captureTranscript with OpenClaw system-message filtering", () => {
     ];
 
     expect(captureTranscript(messages, 4096)).toBe("User: The user likes coffee.");
+  });
+
+  it("applies maxChars truncation after stripping operational prefixes", () => {
+    const operationalPrefix = [
+      "Conversation info (untrusted metadata):",
+      "```json",
+      "{\"chat_id\": \"1234567890\", \"sender\": \"alice\"}",
+      "```",
+      "Current time: Friday, May 1st, 2026 — 9:00 AM (UTC)",
+    ].join("\n");
+    const messages = [
+      {
+        role: "user",
+        content: `${operationalPrefix}\nRemember I prefer pour-over coffee.`,
+      },
+    ];
+
+    expect(captureTranscript(messages, 60)).toBe("User: Remember I prefer pour-over coffee.");
   });
 });
 
