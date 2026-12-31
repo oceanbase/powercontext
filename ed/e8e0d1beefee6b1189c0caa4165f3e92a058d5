@@ -1,0 +1,36 @@
+docs/en/development/releasing.md
+  s_0775e71aa8f89c::t_3ae14c36c477c7 247-261
+docs/zh/docs/operate/database-migrations.md
+  s_0775e71aa8f89c::t_314d0163b443d4 417-421
+docs/zh/development/releasing.md
+  s_0775e71aa8f89c::t_3ae14c36c477c7 221-232
+tests/release_upgrades/README.md
+  s_0775e71aa8f89c::t_5f6deab913de0e 100-101
+  s_0775e71aa8f89c::t_a2629758af6570 27-30,32-33,87,103,131,141-142
+  s_0775e71aa8f89c::t_1359d521907c46 31,57-69,74,82,86,89-90,143-145,222
+docs/en/docs/operate/database-migrations.md
+  s_0775e71aa8f89c::t_314d0163b443d4 734-738
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.8.3",
+  "base_commit_sha": "ede8e0d1beefee6b1189c0caa4165f3e92a058d5",
+  "prompts": {},
+  "sessions": {
+    "s_0775e71aa8f89c": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26b80-94c1-7f13-9eb9-d9bee8841fb6",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Frey <110882560+Zxf-xufeng@users.noreply.github.com>"
+    }
+  },
+  "trace_turns": {
+    "t_1359d521907c46": 1,
+    "t_314d0163b443d4": 1,
+    "t_3ae14c36c477c7": 1,
+    "t_5f6deab913de0e": 1,
+    "t_a2629758af6570": 1
+  }
+}
