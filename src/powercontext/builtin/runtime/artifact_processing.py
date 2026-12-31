@@ -136,6 +136,9 @@ _CLAIM_GRACE_SECONDS = 60.0
 _CONTROL_CONFLICT_RETRY_SECONDS = 0.1
 _DISCOVERY_PAGE_SIZE = 100
 _PENDING_OBSERVATION_LIMIT = 1000
+# The admitted Scopes whose clean generation the leader remembers, so it can recognize a Scope
+# that comes back without progress. Bounded like the observations it belongs to.
+_ADMITTED_WORK_LIMIT = 1000
 _DISCOVERY_PAGE_DELAY_SECONDS = 0.01
 _DISCOVERY_TIMEOUT_SECONDS = 2.0
 _DISCOVERY_DEGRADE_THRESHOLD = 3
@@ -897,6 +900,11 @@ class _FamilyState:
     notification_at_start: int = 0
     discovery_pending: bool = True
     catchup_active: bool = False
+    # The clean generation each admitted Scope was admitted with, so a Scope that comes back with
+    # the same one is recognized as work a peer handled without finishing it.
+    admitted_clean: dict[str, int] = field(default_factory=dict)
+    # Scopes whose work was handled without being finished. The catch-up does not re-schedule them.
+    unfinished_scopes: set[str] = field(default_factory=set)
     next_schedule_at: float | None = None
     next_discovery_at: float = 0.0
     degraded: bool = False
@@ -1590,10 +1598,12 @@ class ArtifactProcessingSupervisor:
         # Only the leader scans. A peer's acknowledgement removes its request from
         # the next complete round, even when no local worker has finished. Use that
         # progress as a scheduling hint; the dirty scan still decides admission.
+        dropped = [scope for scope in state.pending_round if scope not in retained]
         if (
             self._queue.shared
             and state.binding.catchup_interval is not None
-            and not retained.issuperset(state.pending_round)
+            and dropped
+            and any(scope not in state.unfinished_scopes for scope in dropped)
         ):
             state.catchup_active = True
             state.automatic_pending = True
@@ -1691,6 +1701,7 @@ class ArtifactProcessingSupervisor:
                         dirty_only=True,
                         upper_sequence=persisted.scan_upper_pending_sequence,
                     )
+                    clean_generations = {row.scope_id: row.clean_generation for row in rows}
                     candidates = tuple(
                         row.scope_id
                         for row in rows
@@ -1704,6 +1715,7 @@ class ArtifactProcessingSupervisor:
                     if candidates:
                         await self._intents.admit_many(connection, candidates, binding.binding_name, scan_generation)
                         scan_admitted = True
+                        self._observe_admitted_work(state, clean_generations, candidates)
                     # Advance past the whole page even when no Scope qualified.
                     if rows:
                         scan_after = rows[-1].pending_sequence
@@ -1733,6 +1745,32 @@ class ArtifactProcessingSupervisor:
         state.automatic_pending = False
         if scan_in_progress and not self._queue.shared:
             self._wake.set()
+
+    @staticmethod
+    def _observe_admitted_work(
+        state: _FamilyState, clean_generations: dict[str, int], candidates: Sequence[str]
+    ) -> None:
+        """Recognize a Scope that a peer handled without finishing its work.
+
+        The Scope was admitted before and comes back with the same clean generation, so the run
+        that handled it consumed nothing. Admitting it again would only schedule that same run
+        again, so the catch-up ends and the Scope waits for the normal interval.
+        """
+        for scope in candidates:
+            generation = clean_generations[scope]
+            previous = state.admitted_clean.get(scope)
+            if previous is not None and previous == generation:
+                state.unfinished_scopes.add(scope)
+            else:
+                state.unfinished_scopes.discard(scope)
+            if scope not in state.admitted_clean and len(state.admitted_clean) >= _ADMITTED_WORK_LIMIT:
+                state.admitted_clean.pop(next(iter(state.admitted_clean)), None)
+            # The most recently admitted Scope is kept last, so the bound drops the oldest one.
+            state.admitted_clean.pop(scope, None)
+            state.admitted_clean[scope] = generation
+        if not state.unfinished_scopes.isdisjoint(candidates):
+            # The catch-up would only re-schedule a Scope that made no progress.
+            state.catchup_active = False
 
     @staticmethod
     def _observe_pending(state: _FamilyState, scope: str, generation: int) -> None:

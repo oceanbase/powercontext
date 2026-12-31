@@ -266,6 +266,77 @@ def test_leader_catches_up_when_only_a_peer_finishes_a_window(tmp_path, monkeypa
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("kind", ["database", "redis"])
+def test_leader_stops_the_catch_up_when_a_peer_returns_without_progress(tmp_path, monkeypatch, kind):
+    """A peer that finds nothing to do must not be re-scheduled at the catch-up rate.
+
+    The leader reads a Scope that leaves the pending round as work a peer handled, and it
+    re-admits the Scope so the peer can finish it. A peer whose run found nothing to do leaves
+    the Scope dirty, so the leader keeps re-admitting it and the peer runs again. Without an end
+    to that catch-up, the peer is re-scheduled at the discovery rate instead of the normal
+    interval, and every run starts a Worker that has nothing to do.
+    """
+    server = fakeredis.FakeServer()
+    monkeypatch.setattr(
+        Redis, "from_url", lambda *_, **__: fakeredis.FakeAsyncRedis(server=server, decode_responses=True)
+    )
+
+    async def scenario():
+        async with _profile(tmp_path, f"peer-no-progress-{kind}") as profile:
+            hold = asyncio.Event()
+            leader = _Launcher(profile.database, gates={"busy": hold})
+
+            async def without_progress(work):
+                # The run found nothing to do: the request is acknowledged, the Scope stays dirty.
+                async with profile.database.transaction() as connection:
+                    await ArtifactProcessingIntentRepository().acknowledge(
+                        connection,
+                        work.scope_id,
+                        BINDING,
+                        work.claimed_request_generation,
+                        claim_token=work.worker_id,
+                    )
+                return ArtifactProcessingWorkerCompletion(noop=True)
+
+            peer = _Launcher(profile.database, on_work=without_progress)
+
+            def node(launcher):
+                return _supervisor(
+                    profile,
+                    launcher,
+                    lease_mode="oceanbase",
+                    queue=DatabaseArtifactProcessingQueue(profile.database)
+                    if kind == "database"
+                    else RedisArtifactProcessingQueue("redis://queue.test"),
+                    binding=ArtifactProcessingBinding(
+                        BINDING,
+                        "memory",
+                        launcher,
+                        automatic_processing_interval=timedelta(milliseconds=500),
+                        catchup_interval=timedelta(milliseconds=20),
+                    ),
+                )
+
+            await _request(profile.database, BINDING, "busy")
+            await _request(profile.database, BINDING, "stuck")
+            async with node(leader):
+                # The leader's only Worker slot is taken, so the peer runs the Scope.
+                await _wait(lambda: bool(leader.assignments))
+                async with node(peer):
+                    await _wait(lambda: len(peer.assignments) >= 1)
+                    before = len(peer.assignments)
+                    await asyncio.sleep(1.5)
+                    after = len(peer.assignments)
+                    # The normal interval admits the Scope about twice in that window. The catch-up
+                    # would admit it on every discovery pass, tens of times.
+                    assert after - before <= 15
+                    # The Scope is still re-admitted, so its work is not abandoned.
+                    assert after - before >= 1
+                    hold.set()
+
+    asyncio.run(scenario())
+
+
 class _ClosableQueue(InMemoryArtifactProcessingQueue):
     def __init__(self) -> None:
         super().__init__()
