@@ -15,6 +15,7 @@
     "context-protection",
     "atomic-memory-migration",
     "observability",
+    "selection-frequency",
     "gateway-evidence",
     "reference-observability-stack",
     "trace-with-phoenix",
