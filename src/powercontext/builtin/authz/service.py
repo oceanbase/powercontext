@@ -164,6 +164,12 @@ class AccessRequest:
 
 
 @dataclass(slots=True)
+class _DeferredDecisionAudit:
+    events: list[AccessAuditEvent]
+    preserve_ingress: bool
+
+
+@dataclass(slots=True)
 class _PointDecisionBatch:
     principal: PrincipalRef
     groups: tuple[GroupRef, ...]
@@ -171,9 +177,17 @@ class _PointDecisionBatch:
     task: asyncio.Task[Any] | None
     revision: str | None
     evaluations: dict[str, _PreparedPointDecisions]
+    scope_ids: frozenset[str] = frozenset()
     connection: AsyncConnection | None = None
     resource_keys: frozenset[str] = frozenset()
     has_expiring_bindings: bool = False
+
+    def observe(self, scope_ids: frozenset[str], revision: str) -> None:
+        if self.scope_ids != scope_ids or self.revision != revision:
+            self.scope_ids = scope_ids
+            self.revision = revision
+            self.evaluations.clear()
+            self.has_expiring_bindings = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -447,7 +461,12 @@ async def read_decision_state(
     from powercontext.builtin.authz.repository import RelationalAccessRepository
 
     native = type(repository) is RelationalAccessRepository
-    options = {"binding_resources": binding_resources} if native else {}
+    options = {}
+    if native:
+        options = {
+            "binding_resources": binding_resources,
+            "discovery": binding_resources is None and not artifact_resources,
+        }
     snapshot_reader = repository._decision_snapshot if native else getattr(repository, "decision_snapshot", None)
     if callable(snapshot_reader):
         # A snapshot read reports an unstable revision rather than a mixture of
@@ -537,14 +556,34 @@ class BuiltinAuthorizationProvider:
         self._repository = repository
         self._deployment_id = deployment_id
         self._clock = clock or (lambda: datetime.now(UTC))
+        self.scope_contribution_hint: str | None = None
 
     def with_repository(self, repository: AccessRepository) -> BuiltinAuthorizationProvider:
         """Use transaction-local relationships without changing policy semantics."""
         return BuiltinAuthorizationProvider(repository, deployment_id=self._deployment_id, clock=self._clock)
 
     async def check(self, request: AccessRequest, /) -> AccessDecision:
+        if self.scope_contribution_hint is not None and request.action is AccessAction.SCOPE_CONTRIBUTE:
+            decision = await self._recheck_contributor(request, self.scope_contribution_hint)
+            if decision is not None and decision.allowed:
+                return decision
         decisions = await self.check_batch((request,))
         return decisions[0]
+
+    async def _recheck_contributor(self, request: AccessRequest, binding_id: str) -> AccessDecision | None:
+        from powercontext.builtin.authz.repository import RelationalAccessRepository
+
+        # Builtin RBAC grants are additive. One currently valid direct grant
+        # suffices. On a miss, another binding may still authorize the request.
+        if type(self._repository) is not RelationalAccessRepository or request.context.subject_groups:
+            return None
+        current = await self._repository.binding_with_revision(binding_id, request.resource)
+        if current is None:
+            return None
+        binding, revision = current
+        if binding.subject != request.subject or not binding.active_at(self._clock()):
+            return None
+        return _binding_decision((binding,), request.action, request.resource, policy_revision=revision)
 
     async def prepare_point_decisions(
         self,
@@ -669,7 +708,7 @@ class AccessControlService:
         self._clock = clock or (lambda: datetime.now(UTC))
         self._cursor_secret = cursor_secret or secrets.token_bytes(32)
         self._static_scope_principal = static_scope_principal
-        self._deferred_decisions: ContextVar[list[AccessAuditEvent] | None] = ContextVar(
+        self._deferred_decisions: ContextVar[_DeferredDecisionAudit | None] = ContextVar(
             "powercontext_deferred_access_decisions",
             default=None,
         )
@@ -733,6 +772,8 @@ class AccessControlService:
                 return
         actor = _required_principal(principal)
         selected = tuple({resource.key: resource for resource in resources}.values())
+        # The same numeric revision can describe different sets of Scope heads.
+        scope_ids = frozenset(r.scope_id for r in selected if r.scope_id is not None)
         batch = self._point_batch.get()
         if batch is not None and (
             batch.principal != actor
@@ -744,21 +785,24 @@ class AccessControlService:
         if observed_revision is not None:
             if (
                 batch is None
+                or batch.scope_ids != scope_ids
                 or batch.revision != observed_revision
                 or any(resource.key not in batch.evaluations for resource in selected)
             ):
                 yield False
                 return
-        elif batch is None:
-            batch = _PointDecisionBatch(actor, context.subject_groups, type(provider), asyncio.current_task(), None, {})
+        elif batch is None or batch.connection is not None:
+            # Nested lookups must leave the outer snapshot and its keys intact.
+            batch = _PointDecisionBatch(
+                actor, context.subject_groups, type(provider), asyncio.current_task(), None, {}, scope_ids
+            )
         else:
-            revision = await repository.policy_revision()
-            if batch.revision != revision:
-                batch.revision = revision
-                batch.evaluations.clear()
-                batch.has_expiring_bindings = False
+            batch.observe(scope_ids, await repository.revision_for_scopes(scope_ids))
         missing = tuple(resource for resource in selected if resource.key not in batch.evaluations)
         if missing:
+            # Keep a single statement snapshot for decisions spanning several heads.
+            if len(scope_ids) > 1:
+                missing = selected
             evaluate = await cast(
                 "BuiltinAuthorizationProvider | CasbinAuthorizationProvider", provider
             ).prepare_point_decisions(actor, context.subject_groups, missing)
@@ -1199,10 +1243,7 @@ class AccessControlService:
         actor = _required_principal(principal)
         checks = _binding_list_checks(request.management_resource, deployment_id=self.deployment_id)
         decisions = await self.require_any(actor, checks, context=context)
-        policy_revision = next(
-            (decision.policy_revision for decision in decisions if decision.allowed),
-            None,
-        )
+        policy_revision = next(decision.policy_revision for decision in decisions if decision.allowed)
         delegate_only = (
             request.management_resource.type is AccessResourceType.SCOPE
             and decisions[0].allowed
@@ -1264,10 +1305,7 @@ class AccessControlService:
         else:
             raise AccessInvalidRequestError("action-resource")
         decisions = await self.require_any(actor, checks, context=context)
-        policy_revision = next(
-            (decision.policy_revision for decision in decisions if decision.allowed),
-            None,
-        )
+        policy_revision = next(decision.policy_revision for decision in decisions if decision.allowed)
         query = _audit_query_identity(request)
         decoded_after = self._decode_scoped_cursor(
             request.cursor,
@@ -1575,7 +1613,7 @@ class AccessControlService:
         return self.relationships
 
     @asynccontextmanager
-    async def defer_decision_audit(self) -> AsyncIterator[None]:
+    async def defer_decision_audit(self, *, preserve_ingress: bool = False) -> AsyncIterator[None]:
         """Check current authority inside a business transaction; flush audit after it closes.
 
         The Access store may use a separate connection to the same SQLite file.
@@ -1585,20 +1623,45 @@ class AccessControlService:
         if self._deferred_decisions.get() is not None:
             yield
             return
-        events: list[AccessAuditEvent] = []
-        token = self._deferred_decisions.set(events)
+        pending = _DeferredDecisionAudit(events=[], preserve_ingress=preserve_ingress)
+        token = self._deferred_decisions.set(pending)
         try:
             yield
         finally:
             self._deferred_decisions.reset(token)
-            if events:
-                await _drain_uninterruptible(_access_call(self._flush_decision_audits(events)))
+            if pending.events:
+                batch = tuple(pending.events)
+                pending.events.clear()
+                await _drain_uninterruptible(
+                    _access_call(self._flush_decision_audits(batch, preserve_ingress=preserve_ingress))
+                )
 
-    async def _flush_decision_audits(self, events: Iterable[AccessAuditEvent]) -> None:
+    async def flush_deferred_decision_audit(self) -> None:
+        """Flush buffered decision audit events for the active deferred scope without closing it."""
+
+        pending = self._deferred_decisions.get()
+        if pending is None or not pending.events:
+            return
+        batch = tuple(pending.events)
+        pending.events.clear()
+        await _drain_uninterruptible(
+            _access_call(self._flush_decision_audits(batch, preserve_ingress=pending.preserve_ingress))
+        )
+
+    async def _flush_decision_audits(
+        self, events: Iterable[AccessAuditEvent], *, preserve_ingress: bool = False
+    ) -> None:
         from powercontext.builtin.authz.repository import RelationalAccessRepository
 
         if type(self.audit) is RelationalAccessRepository:
-            await self.audit.append_audits(tuple(events))
+            batch = tuple(events)
+            try:
+                await self.audit.append_audits(batch)
+            except Exception:
+                # Keep the ingress decision durable even if a downstream event aborts the HTTP read batch.
+                if preserve_ingress and len(batch) > 1:
+                    await self.audit.append_audit_once(batch[0])
+                raise
         else:
             for event in events:
                 await self.audit.append_audit(event)
@@ -1608,7 +1671,7 @@ class AccessControlService:
         if pending is None:
             await self._flush_decision_audits(events)
         else:
-            pending.extend(tuple(events))
+            pending.events.extend(tuple(events))
 
     async def _record_decision(
         self,
@@ -1624,7 +1687,7 @@ class AccessControlService:
         if pending is None:
             await self.audit.append_audit(event)
         else:
-            pending.append(event)
+            pending.events.append(event)
 
     def _decision_audit_event(
         self,

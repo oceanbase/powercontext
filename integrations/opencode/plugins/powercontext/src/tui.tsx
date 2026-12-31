@@ -46,6 +46,11 @@ type StatuslineState = {
   monthReduction?: number
 }
 
+// Returns the connection to use now. OpenCode 1 loads both parts of the plugin once, so they share the connection they
+// started with. In OpenCode 2, the background service can load the plugin again while a terminal client stays open.
+// The terminal client reads the connection for each use, so that it reaches the same Server as the tools.
+type Connect = () => PcCommandRuntime
+
 // What the command and the status view need from the OpenCode version that loaded the plugin.
 interface TuiHost {
   readonly signal: AbortSignal
@@ -281,7 +286,7 @@ export async function loadStatuslineStatus(
   }
 }
 
-function tokenSavingsView(host: TuiHost, runtime: PcCommandRuntime, sessionID: string): any {
+function tokenSavingsView(host: TuiHost, connect: Connect, sessionID: string): any {
   const [state, setState] = createSignal<StatuslineState>({ connected: false, label: 'PC offline' })
   const controller = new AbortController()
   let disposed = false
@@ -290,9 +295,9 @@ function tokenSavingsView(host: TuiHost, runtime: PcCommandRuntime, sessionID: s
   setProp(root, 'gap', 1)
   setProp(root, 'alignItems', 'center')
 
-  const loadStatus = (): Promise<StatuslineState> =>
+  const loadStatus = async (): Promise<StatuslineState> =>
     loadStatuslineStatus(
-      runtime,
+      connect(),
       sessionID,
       host.directory(sessionID),
       combineSignals([host.signal, controller.signal]),
@@ -339,7 +344,14 @@ function tokenSavingsView(host: TuiHost, runtime: PcCommandRuntime, sessionID: s
   return root
 }
 
-async function runCommand(host: TuiHost, runtime: PcCommandRuntime, rawInput: string): Promise<void> {
+async function runCommand(host: TuiHost, connect: Connect, rawInput: string): Promise<void> {
+  let runtime: PcCommandRuntime
+  try {
+    runtime = connect()
+  } catch (error) {
+    host.show({ kind: 'error', text: `PowerContext configuration rejected: ${String(error)}` })
+    return
+  }
   try {
     const sessionID = host.sessionID()
     const cwd = host.directory(sessionID)
@@ -358,7 +370,7 @@ async function runCommand(host: TuiHost, runtime: PcCommandRuntime, rawInput: st
   }
 }
 
-function showCommandPrompt(api: TuiPluginApi, host: TuiHost, runtime: PcCommandRuntime): void {
+function showCommandPrompt(api: TuiPluginApi, host: TuiHost, connect: Connect): void {
   const DialogPrompt = api.ui.DialogPrompt
   api.ui.dialog.setSize('large')
   api.ui.dialog.replace(() => DialogPrompt({
@@ -366,7 +378,7 @@ function showCommandPrompt(api: TuiPluginApi, host: TuiHost, runtime: PcCommandR
     placeholder: PC_COMMAND_USAGE,
     onConfirm: (value) => {
       api.ui.dialog.clear()
-      void runCommand(host, runtime, value)
+      void runCommand(host, connect, value)
     },
     onCancel: () => api.ui.dialog.clear(),
   }))
@@ -398,6 +410,7 @@ export const PowerContextTuiPlugin: TuiPlugin = async (api) => {
     return
   }
   const host = v1Host(api)
+  const connect = () => runtime
   api.keymap.registerLayer({
     commands: [{
       name: COMMAND_NAME,
@@ -406,23 +419,22 @@ export const PowerContextTuiPlugin: TuiPlugin = async (api) => {
       namespace: 'palette',
       slashName: 'pc',
       slashAliases: ['powercontext'],
-      run: () => showCommandPrompt(api, host, runtime),
+      run: () => showCommandPrompt(api, host, connect),
     }],
   })
   api.slots.register({
     order: 50,
     slots: {
       session_prompt_right(_context, props) {
-        return tokenSavingsView(host, runtime, props.session_id)
+        return tokenSavingsView(host, connect, props.session_id)
       },
     },
   })
 }
 
 export async function PowerContextTuiSetup(context: TuiContext): Promise<(() => void) | void> {
-  let runtime: PcCommandRuntime
   try {
-    runtime = createRuntime()
+    createRuntime()
   } catch (error) {
     context.ui.toast.show({
       variant: 'error',
@@ -444,14 +456,14 @@ export async function PowerContextTuiSetup(context: TuiContext): Promise<(() => 
       slash: { name: 'pc', aliases: ['powercontext'] },
       run: () => {
         context.ui.dialog.prompt({ title: 'PowerContext /pc', placeholder: PC_COMMAND_USAGE }).then((value) => {
-          if (value !== undefined) void runCommand(host, runtime, value)
+          if (value !== undefined) void runCommand(host, createRuntime, value)
         }, () => undefined)
       },
     }],
   }))
   const release = context.ui.slot({
     append: 'prompt.footer.status',
-    render: (input) => input.sessionID ? tokenSavingsView(host, runtime, input.sessionID) : null,
+    render: (input) => input.sessionID ? tokenSavingsView(host, createRuntime, input.sessionID) : null,
   })
   return () => {
     release()
