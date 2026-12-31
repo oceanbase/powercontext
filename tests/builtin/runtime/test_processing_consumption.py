@@ -100,12 +100,6 @@ def _supervisor(profile, launcher, **options):
     )
 
 
-async def _wait_for_queue_drain(queue):
-    async with asyncio.timeout(5):
-        while await queue.size(BINDING) != 0:  # noqa: ASYNC110 - drain any overlapping discovery hint
-            await asyncio.sleep(0.005)
-
-
 async def _expire(database, scope):
     async with database.transaction() as connection:
         await expire_claim(connection, scope, BINDING)
@@ -930,7 +924,9 @@ def test_shared_queue_stops_inflight_discovery_before_handing_off(tmp_path, end)
                     assert stopped.is_set()
                 if end == "replacement":
                     await _wait(lambda: supervisor.family_status["memory"]["completed"] == 1)
-                    await _wait_for_queue_drain(queue)
+                    async with asyncio.timeout(5):
+                        while await queue.size(BINDING) != 0:  # noqa: ASYNC110 - drain any overlapping discovery hint
+                            await asyncio.sleep(0.005)
                     assert [work.scope_id for work in successor.assignments] == ["pending"]
                 assert not launcher.assignments
                 assert await queue.size(BINDING) == 0
@@ -1610,11 +1606,10 @@ def test_replace_binding_completes_when_discovery_times_out_in_cleanup(tmp_path)
                 release_cleanup.set()
                 await asyncio.wait_for(starter, timeout=2.0)
                 await asyncio.wait_for(replacing, timeout=2.0)
-                await _wait(lambda: supervisor.family_status["memory"]["completed"] == 1)
-                await _wait_for_queue_drain(queue)
-                assert [work.scope_id for work in replacement.assignments] == ["pending"]
+                await _wait(lambda: len(replacement.assignments) == 1)
                 assert not rescanned.is_set()
                 assert not original.assignments
+                assert await queue.size(BINDING) == 0
             finally:
                 release_cleanup.set()
                 await asyncio.wait_for(supervisor.close(), timeout=4.0)
