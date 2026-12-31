@@ -18,6 +18,7 @@ import { Alert, Button, Card, Empty, Flex, Input, Select, Typography } from "@oc
 import { SearchOutlined } from "@oceanbase/icons";
 import { useDocumentChanges, useRetrieve } from "../hooks";
 import type { KB, Location } from "../types";
+import { Comparison, useComparison } from "../components/Comparison";
 import { SearchHit } from "../components/SearchHit";
 import { Failure } from "../components/Feedback";
 export function Retrieval({
@@ -37,12 +38,23 @@ export function Retrieval({
   const [submitted, setSubmitted] = useState("");
   const [generation, setGeneration] = useState(0);
   const mutation = useRetrieve();
+  const comparison = useComparison();
+  const valid = !!query.trim() && scopes.length > 0 && scopes.length <= 20 &&
+    scopes.every((scope) => libraries.some((library) => library.scope_id === scope));
   const changes = useDocumentChanges(scopes);
   const signature = JSON.stringify({ space, scopes, query, mode, generation, changes });
-  const hits = submitted === signature ? mutation.data?.hits : undefined;
+  const current = valid && submitted === signature;
+  const hits = current && !comparison.run ? mutation.data?.hits : undefined;
+  const search = () => {
+    if (!valid || mutation.isPending) return;
+    comparison.reset();
+    setSubmitted(signature);
+    mutation.mutate({ space, scopes, query, mode });
+  };
   const invalidate = () => {
     setGeneration((value) => value + 1);
     mutation.reset();
+    comparison.reset();
   };
   return (
     <Flex vertical gap="middle">
@@ -62,7 +74,7 @@ export function Retrieval({
             placeholder="选择知识库"
             options={libraries.map((k) => ({ value: k.scope_id, label: k.value.title }))}
           />
-          <Flex gap="small">
+          <Flex gap="small" className="retrieval-controls">
             <Input
               aria-label="检索问题"
               placeholder="例如：重启数据库前需要检查什么？"
@@ -72,12 +84,7 @@ export function Retrieval({
                 setQuery(e.target.value);
                 invalidate();
               }}
-              onPressEnter={() => {
-                if (query.trim() && scopes.length && scopes.length <= 20 && !mutation.isPending) {
-                  setSubmitted(signature);
-                  mutation.mutate({ space, scopes, query, mode });
-                }
-              }}
+              onPressEnter={search}
             />
             <Select
               aria-label="检索方式"
@@ -97,20 +104,30 @@ export function Retrieval({
               type="primary"
               icon={<SearchOutlined aria-hidden />}
               loading={mutation.isPending}
-              disabled={!query.trim() || !scopes.length || scopes.length > 20}
-              onClick={() => {
-                setSubmitted(signature);
-                mutation.mutate({ space, scopes, query, mode });
-              }}
+              disabled={!valid}
+              onClick={search}
             >
               检索
+            </Button>
+            <Button
+              disabled={!valid}
+              onClick={() => {
+                mutation.reset();
+                setSubmitted(signature);
+                comparison.start({ space, scopes, query });
+              }}
+            >
+              对比检索
             </Button>
           </Flex>
           <Typography.Text type="secondary">最多选择 20 个知识库；未选择时不会搜索其他知识库。</Typography.Text>
         </Flex>
       </Card>
-      <Failure error={submitted === signature ? mutation.error : null} />
-      {submitted && submitted !== signature && (
+      <Failure error={current && !comparison.run ? mutation.error : null} />
+      {current && comparison.run && (
+        <Comparison columns={comparison.run.columns} libraries={libraries} retry={comparison.retry} onOpen={onOpen} />
+      )}
+      {submitted && !current && (
         <Alert type="info" showIcon message="内容或检索条件已变化，请重新检索。" />
       )}
       {hits && <Typography.Text type="secondary">找到 {hits.length} 个相关分块</Typography.Text>}

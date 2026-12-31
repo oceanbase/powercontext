@@ -130,8 +130,8 @@ export const service = {
     api("POST", `/scopes/${scope}/imports/${request}/retry`, {
       json: { idempotency_key: key, manual_edits_policy: replace ? "replace" : "reject" },
     }),
-  retrieve: (space: string, scopes: string[], query: string, mode: string) =>
+  retrieve: (space: string, scopes: string[], query: string, mode: string, limit = 10) =>
     api<{ hits: Hit[] }>("POST", "/retrieve", {
-      json: { space_scope_id: space, scope_ids: scopes, query, mode, limit: 10 },
+      json: { space_scope_id: space, scope_ids: scopes, query, mode, limit },
     }),
 };

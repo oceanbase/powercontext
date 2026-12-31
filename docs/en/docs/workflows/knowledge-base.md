@@ -360,6 +360,23 @@ New results/indexes are durable before the manifest is committed. Failed publica
 without adding a document revision or edit Source. Ordinary retrieval immediately excludes it; authorized exact history remains
 available. Original Sources and snapshots are retained. Source deletion, cascade deletion and restoration are not implemented.
 
+## Compare retrieval modes
+
+In the Dashboard's **Retrieval test**, select 1 to 20 knowledge bases in the current space, enter a question, and click
+**Compare** (**对比检索**). Full-text, vector and hybrid search each return up to five chunks in their own rank order.
+Pressing Enter or clicking **Search** (**检索**) still runs only the selected mode, with up to ten hits.
+
+Try a runbook that says “Create a full backup before upgrading” and a recovery guide that says “Use the latest snapshot.”
+Search for `backup` to see which modes also find the snapshot passage. Results depend on the documents and embedding
+model. Hover over a hit or focus it with Tab to highlight the same chunk in other columns. Matches require the same
+knowledge base, document ID, revision and chunk ID. Badges describe overlap within the displayed results. Raw scores
+are never compared across modes.
+
+Click a hit to open that revision and chunk. If the revision is unavailable, the reader prompts you to go back and
+search again. An empty column means the search succeeded with no hits. If a search times out, the other columns
+remain readable. Click **Retry** (**重试**) in the failed column to rerun only that search. Badges appear once all three
+searches succeed. Changing scope or losing access clears the old results.
+
 ## Search and storage
 
 ```json
