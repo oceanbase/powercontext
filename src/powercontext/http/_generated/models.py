@@ -6600,7 +6600,7 @@ class PrepareContextRequest(BaseModel):
     include_reuse: Annotated[
         StrictBool,
         Field(
-            description="Return a versioned context and reuse envelope. Supported for single-Scope Atomic Memory with complete bounded dependencies; unsupported selected families, code, or references are rejected explicitly."
+            description="Return a versioned context and reuse envelope. Supported for a single Scope with complete bounded dependencies, including selected Atomic Memory and code evidence. For code evidence, the proof records each cited file's repository path and digest, along with the index fingerprint. Reuse checks the cited files against the current worktree (`context-reuse-source-changed`, `context-reuse-code-unavailable`). Unsupported selected families and context references are rejected explicitly."
         ),
     ] = False
     include_receipt: Annotated[
