@@ -22,6 +22,10 @@ limitations under the License.
   me .note-detail-grid > * { min-width: 0; }
   me .note-body { font-size: 1rem; line-height: 1.9; margin: 0; }
   me .note-document + .note-document { border-top: 1px solid var(--tblr-border-color); padding-top: 1rem; margin-top: 1rem; }
+  me .memory-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr)); gap: .5rem; }
+  me [data-memory-diff] del { background: var(--tblr-red-lt); text-decoration: line-through; }
+  me [data-memory-diff] ins { background: var(--tblr-green-lt); text-decoration: underline double; }
+  me [data-memory-diff] :is(del, ins) { color: inherit; font-weight: 600; }
   me .note-reference { overflow-wrap: anywhere; }
 
   [data-bs-theme="dark"] me .accordion-button-toggle img { filter: invert(1); }

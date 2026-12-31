@@ -144,6 +144,20 @@ After opening a record, the user should be able to return to its collection. A n
 
 Memory search follows the deployment's capabilities by default and allows users to choose a retrieval mode. Show the actual mode, each result's matching channels and retrieval score so users can inspect why it was recalled; the score is not a similarity percentage.
 
+### Compare two memories
+
+In **Memories**, open an active memory in a Scope you can read. Choose **Find similar memories**. Each search or retry sends one text query to `POST /v1/atomic-memory/search` through the Dashboard session. It uses the selected revision’s text in the current Scope and requires no embedding provider. If the text exceeds 8,192 characters, a notice explains that only the first 8,192 were used to search.
+
+The Dashboard requests six hits, skips the starting memory and inactive entries, and keeps the first occurrence of each remaining ID. Up to five suggestions appear in search order. Select an ID to open that revision or choose **Compare text** to see the two full texts. Removed text has a strike through it and added text has a double underline. For very long texts, the changed span between the matching beginning and end is marked as a whole. An identical pair shows **Identical text**.
+
+The comparison stays on the two selected revisions even if a new one is saved. An unavailable revision produces a message. Switching Scopes or losing access clears the comparison. **Back to suggestions** lets you choose another entry. These are suggestions for review. The Dashboard leaves text, tags and lifecycle state unchanged.
+
+To check the browser flow on a local test server, enable the Dashboard, sign-in and access control. In a fresh Scope, create three active memories at revision 1. Use `Release environment requires Python 3.11.` on the first line and `部署区域：杭州。` on the second. Change `3.11` to `3.12` in the second memory and keep the third identical to the first. Add one copy of the first in a second fresh Scope. Make Playwright and Chromium available, set `POWERCONTEXT_TOKEN` for the login form, then run the following command with the six IDs in that order.
+
+```sh
+node scripts/dashboard_memory_compare_browser.cjs SERVER_URL SCOPE_ID SOURCE_ID CANDIDATE_ID IDENTICAL_ID OTHER_SCOPE_ID OUTSIDE_ID
+```
+
 ## Source processing
 
 The processing page reads Content Sources from the existing Source journal and checks the existing Artifact lineage relation. A Source cited by exact Artifact revisions shows one tag per type, such as Memory, Topic Memory, Experience or Skill. Each tag opens the matching type group in the Source detail. Groups show the type first, followed by each result title and body, with links to exact revision details. Results use pages of at most 20 exact revisions, with previous and next links; selecting a type starts its own result page. The original Source section preserves the complete content, including every field of a structured JSON value. A Source without a lineage row shows None. A runtime without a lineage projection shows Unknown. Neither establishes that processing failed. The page shows the first server save time in UTC from the stored Source envelope. Historical envelopes without this metadata show Unknown and are not backfilled. Readers predating this envelope field cannot read newly written envelopes; do not roll back to such a reader after new writes. This view adds no table, no public JSON interface and no execution or feedback record.

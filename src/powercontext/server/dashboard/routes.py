@@ -31,6 +31,7 @@ from pydantic import ValidationError
 from powercontext.server.dashboard.api import DashboardAPI, ReadError, segment
 from powercontext.server.dashboard.content import RECORDS, load_content, load_profile, load_record, select_note
 from powercontext.server.dashboard.markdown import handoff_markdown, profile_html
+from powercontext.server.dashboard.memory_comparison import active_revision, suggestions, text_changes
 from powercontext.server.dashboard.navigation import (
     collection_return,
     directory_context,
@@ -612,6 +613,38 @@ async def download_handoff(request: Request) -> Response:
     finally:
         await api.client.aclose()
     return render(request, ctx)
+
+
+@router.get("/memory-comparison")
+async def memory_comparison(request: Request) -> Response:
+    api = DashboardAPI(request)
+    headers = {"Cache-Control": "no-store"}
+    query = request.query_params
+    scope, artifact = query.get("scope", ""), query.get("artifact", "")
+    try:
+        validate_download(request, scope, artifact)
+        revision = positive_revision(query.get("revision"))
+        await api.authorize_scope(scope, "dashboard_memory_comparison")
+        source = await active_revision(api, scope, artifact, revision)
+        if "other" in query or "other_revision" in query:
+            other = query.get("other", "")
+            validate_download(request, scope, other)
+            if artifact == other:
+                return Response(status_code=422, headers=headers)
+            selected = await active_revision(api, scope, other, positive_revision(query.get("other_revision")))
+            context = {
+                "source": source,
+                "selected": selected,
+                "changes": text_changes(source["text"], selected["text"]),
+            }
+        else:
+            context = await suggestions(api, scope, source)
+        fragment = ENV.get_template("components/memory-comparison.html")
+        return HTMLResponse(fragment.render(scope=scope, **presentation(request), **context), headers=headers)
+    except ReadError as error:
+        return Response(status_code=error.status, headers=headers)
+    finally:
+        await api.client.aclose()
 
 
 @router.post("/rollback")

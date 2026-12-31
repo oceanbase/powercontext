@@ -1,0 +1,146 @@
+/*
+Copyright (c) 2026 OceanBase.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+// 使用独立测试范围和登录表单建立的会话。测试数据及启动步骤见 Dashboard 开发文档。
+const assert = require('node:assert/strict');
+const {join} = require('node:path');
+const {chromium} = require('playwright');
+
+async function main() {
+  const [base, scope, artifact, candidate, identical, other, outside] = process.argv.slice(2);
+  assert(base && scope && artifact && candidate && identical && other && outside && process.env.POWERCONTEXT_TOKEN);
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage({viewport: {width: 1440, height: 1000}});
+    page.setDefaultTimeout(10000);
+    const errors = [];
+    const calls = [];
+    const endpoint = '**/dashboard/memory-comparison?*';
+    page.on('pageerror', error => errors.push(error.message));
+    page.on('request', request => {
+      const url = new URL(request.url());
+      if (url.pathname === '/dashboard/memory-comparison') calls.push(url.searchParams);
+    });
+    const detail = lang => base + '/dashboard/notes?' + new URLSearchParams({scope, artifact, revision: 1, lang});
+    const root = page.locator('[data-memory-comparison]:visible');
+    const find = root.locator('[data-find]');
+    const matches = root.locator('[data-memory-suggestions]');
+    const compare = id => root.locator('[data-compare="' + id + '"]');
+    const diff = root.locator('[data-memory-diff]');
+    const close = diff.locator('[data-close-diff]');
+    const feedback = root.locator('[data-feedback]');
+    const snapshot = async name => {
+      if (!process.env.DASHBOARD_EVIDENCE) return;
+      await page.locator('.note-detail-grid:visible').evaluate(el => el.scrollIntoView({block: 'start', behavior: 'instant'}));
+      await page.screenshot({path: join(process.env.DASHBOARD_EVIDENCE, '1942-' + name + '.png'), animations: 'disabled'});
+    };
+    await page.goto(detail('en'));
+    await page.locator('[name="token"]').fill(process.env.POWERCONTEXT_TOKEN);
+    await page.locator('button[type="submit"]').click();
+    await page.goto(detail('en'));
+    await find.waitFor();
+    assert.equal(calls.length, 0);
+    assert(!(await page.content()).includes(process.env.POWERCONTEXT_TOKEN));
+    await page.route(endpoint, route => route.fulfill({status: 503}), {times: 1});
+    await find.click();
+    await root.locator('[data-retry-search]').click();
+    await matches.waitFor();
+    assert.equal(calls.length, 2);
+    assert.equal(await matches.locator('a').count(), 2);
+    for (const link of await matches.locator('a').all()) {
+      const url = new URL(await link.getAttribute('href'), base);
+      assert.equal(url.pathname, '/dashboard/notes');
+      assert.equal(url.searchParams.get('scope'), scope);
+      assert.equal(url.searchParams.get('revision'), '1');
+      assert([candidate, identical].includes(url.searchParams.get('artifact')));
+    }
+    assert(!(await matches.innerText()).includes(outside));
+    await snapshot('suggestions');
+    await compare(candidate).click();
+    await diff.waitFor();
+    assert.equal(await diff.locator('del').textContent(), '11');
+    assert.equal(await diff.locator('ins').textContent(), '12');
+    assert.equal(calls.at(-1).get('other_revision'), '1');
+    assert.deepEqual(await diff.locator('.note-text').allTextContents(), ['11', '12'].map(version =>
+      'Release environment requires Python 3.' + version + '.\n部署区域：杭州。'));
+    await snapshot('compare');
+    await close.click();
+    assert(await compare(candidate).evaluate(button => button === document.activeElement));
+    await compare(identical).click();
+    await diff.waitFor();
+    assert.match(await diff.innerText(), /Identical text/);
+    assert.equal(await diff.locator('del, ins').count(), 0);
+    await snapshot('identical');
+    await close.click();
+    const identity = page.locator('#note-reading details.supporting-details').last();
+    await identity.locator('summary').click();
+    assert(await identity.evaluate(element => element.open));
+    await identity.locator('summary').click();
+    await page.route(endpoint, route => route.fulfill({status: 404}), {times: 1});
+    await compare(candidate).click();
+    await feedback.getByText(/unavailable/).waitFor();
+    assert.equal(await diff.count(), 0);
+
+    // 保留旧范围的实际响应, 直到切换成功再交付。
+    let release;
+    const held = new Promise(resolve => { release = resolve; });
+    let received;
+    const ready = new Promise(resolve => { received = resolve; });
+    await page.route(endpoint, async route => {
+      const response = await route.fetch();
+      received();
+      await held;
+      await route.fulfill({response}).catch(() => {});
+    }, {times: 1});
+    await compare(candidate).click();
+    await ready;
+    await page.locator('.scope-picker .ts-control').click();
+    await page.locator('.scope-picker [data-value="' + other + '"]').first().click();
+    await page.waitForURL(url => url.searchParams.get('scope') === other);
+    release();
+    await page.locator('[data-memory-comparison][data-scope="' + other + '"]:visible').waitFor();
+    await find.click();
+    await matches.waitFor();
+    assert.match(await matches.innerText(), /No similar memories/);
+    assert.equal(await diff.count(), 0);
+    assert(!(await root.innerText()).includes(candidate));
+
+    await page.goto(detail('zh'));
+    await find.click();
+    await compare(candidate).click();
+    await diff.waitFor();
+    await snapshot('zh');
+    await close.click();
+    await page.setViewportSize({width: 390, height: 844});
+    await page.goto(detail('zh'));
+    await find.click();
+    await compare(candidate).click();
+    await diff.waitFor();
+    assert(await diff.evaluate(node => node.scrollWidth <= node.clientWidth));
+    await snapshot('mobile');
+    await close.click();
+    await page.context().clearCookies();
+    await compare(candidate).click();
+    await feedback.getByText(/访问权限/).waitFor();
+    assert.equal(await matches.count(), 0);
+    assert.equal(await diff.count(), 0);
+    assert.deepEqual(errors, []);
+    console.log('Passed: search, retry, exact links, changes, identical text, missing revision, Scope switch and sign-out');
+  } finally {
+    await browser.close();
+  }
+}
+main().catch(error => { console.error(error); process.exitCode = 1; });
