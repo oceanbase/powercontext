@@ -1,0 +1,37 @@
+src/powercontext/builtin/runtime/vector_backfill.py
+  s_0775e71aa8f89c::t_b1008f1526a4f7 203
+tests/test_service_startup_progress.py
+  s_0775e71aa8f89c::t_ca3337a6e905d2 488,490-492,513
+  s_0775e71aa8f89c::t_ca0ff4560b09c0 39,476-477,524
+  s_0775e71aa8f89c::t_9cdc9863c63830 450-475,478-487,489,493-512,514-523,525-533
+src/powercontext/service/controller.py
+  s_0775e71aa8f89c::t_f407ef4119eb8f 472,482,490-491
+src/powercontext/service/startup_progress.py
+  s_0775e71aa8f89c::t_f407ef4119eb8f 177-180,220-222,272-279
+tests/builtin/runtime/test_vector_backfill_verification.py
+  s_0775e71aa8f89c::t_193fc62999f12e 20,35,113-124
+  s_0775e71aa8f89c::t_fd9f308ff96d09 125-126
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.8.3",
+  "base_commit_sha": "9c71b03fbefd83b5f72a754a32847db0a0533b5d",
+  "prompts": {},
+  "sessions": {
+    "s_0775e71aa8f89c": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26b80-94c1-7f13-9eb9-d9bee8841fb6",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Frey <110882560+Zxf-xufeng@users.noreply.github.com>"
+    }
+  },
+  "trace_turns": {
+    "t_9cdc9863c63830": 31,
+    "t_b1008f1526a4f7": 1,
+    "t_ca0ff4560b09c0": 31,
+    "t_ca3337a6e905d2": 31,
+    "t_f407ef4119eb8f": 31
+  }
+}
