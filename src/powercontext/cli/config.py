@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import re
 import shlex
@@ -451,6 +452,39 @@ def validate_command(
     except (ConfigError, EnvironmentFileError, OSError, UnicodeError, ValidationError) as error:
         _fail(str(error))
     typer.echo(f"Configuration is valid: {env_file.resolve()}")
+
+
+@app.command("check-gateway-capture")
+def check_gateway_capture_command(
+    env_file: Annotated[
+        Path | None, typer.Option(help="Core environment file, loaded as server run does; defaults to .env.")
+    ] = None,
+    gateway_url: Annotated[
+        str | None, typer.Option(help="Gateway base URL or full Chat Completions or Responses URL.")
+    ] = None,
+    gateway_capture: Annotated[
+        str | None, typer.Option(help="The Gateway's PC_GATEWAY_SEDIMENT setting, on or off.")
+    ] = None,
+    direct_route: Annotated[
+        bool,
+        typer.Option(
+            "--direct-route",
+            help="You verified that Core's generation requests reach the model provider without this Gateway.",
+        ),
+    ] = False,
+    json_output: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Check offline whether a Gateway can capture Core's background generation requests."""
+    from powercontext.cli.gateway_capture import check_gateway_capture
+
+    finding = check_gateway_capture(
+        env_file,
+        gateway_url=gateway_url,
+        capture=gateway_capture,
+        direct_route=direct_route,
+    )
+    typer.echo(json.dumps(finding.as_dict()) if json_output else finding.as_text())
+    raise typer.Exit(code=finding.exit_code)
 
 
 def _print_summary(configuration: GeneratedConfiguration) -> None:

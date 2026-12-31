@@ -34,7 +34,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import Table, event
 from sqlalchemy.engine import URL, AdaptedConnection, ExceptionContext, make_url
 from sqlalchemy.engine.interfaces import DBAPIConnection
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import ArgumentError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_engine
 from sqlalchemy.pool import ConnectionPoolEntry, StaticPool
 
@@ -65,7 +65,10 @@ class SQLiteConfig(BaseModel):
     def require_async_sqlite(cls, value: str) -> str:
         """Reject sync or non-SQLite dialects at the configuration boundary."""
 
-        url = make_url(value)
+        try:
+            url = make_url(value)
+        except ArgumentError:
+            raise ValueError("SQLite profile URL is invalid") from None  # noqa: TRY003
         if url.drivername != "sqlite+aiosqlite":
             raise ValueError("SQLite profile URL must use sqlite+aiosqlite")  # noqa: TRY003
         return value
