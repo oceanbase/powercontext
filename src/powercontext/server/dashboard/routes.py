@@ -55,6 +55,7 @@ from powercontext.server.dashboard.prompts_editor import (
 )
 from powercontext.server.dashboard.review import load_review, load_review_inspection, submit_review
 from powercontext.server.dashboard.session import login_response, same_origin
+from powercontext.server.dashboard.startup_selection import load_selection, update_selection
 
 ROOT = Path(__file__).parent
 LABELS = CATALOGS["zh"]
@@ -614,6 +615,26 @@ async def download_handoff(request: Request) -> Response:
     return render(request, ctx)
 
 
+@router.post("/notes/startup")
+async def note_startup(request: Request) -> JSONResponse:
+    if not same_origin(request):
+        return JSONResponse({}, status_code=403)
+    api = DashboardAPI(request)
+    try:
+        await update_selection(api, request)
+    except ReadError as error:
+        labels = presentation(request)["t"]
+        message = (
+            labels.get(error.code, labels["startup_rejected"])
+            if error.code.startswith("startup_")
+            else labels["startup_rejected"]
+        )
+        return JSONResponse({"message": message}, status_code=error.status, headers={"Cache-Control": "no-store"})
+    finally:
+        await api.client.aclose()
+    return JSONResponse({"verified": True}, headers={"Cache-Control": "no-store"})
+
+
 @router.post("/rollback")
 async def rollback_revision(request: Request) -> Response:
     if not same_origin(request):
@@ -1023,6 +1044,8 @@ async def screen(request: Request, page: str) -> HTMLResponse:  # noqa: C901 -- 
                 await load_history(api, request, ctx)
             else:
                 await load_detail(api, request, ctx)
+        if page == "notes" and ctx.get("selected_note"):
+            await load_selection(api, ctx)
         if page in {"notes", "profile", "methods", "experience"}:
             from powercontext.server.dashboard.processing import load_source_consumption
 

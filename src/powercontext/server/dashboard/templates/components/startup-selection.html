@@ -1,0 +1,53 @@
+<!--
+Copyright (c) 2026 OceanBase.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+-->
+
+<section class="card card-sm mb-3" aria-label="{{ t.startup_title }}" data-startup-selection>
+  <div class="card-body">
+    <h3 class="card-title mb-2">{{ t.startup_title }}
+      {% if startup is defined and startup %}
+        <span class="badge {{ 'bg-green-lt' if startup.selected else 'bg-secondary-lt' }} ms-2">
+          {{ t.startup_selected if startup.selected else t.startup_unselected }}
+        </span>
+      {% endif %}
+    </h3>
+    {% if startup is not defined %}
+      <p class="text-secondary mb-0">{{ t.startup_inactive }}</p>
+    {% elif not startup %}
+      <p role="alert">{{ t.startup_error }}</p><a href="{{ link() }}">{{ t.source_retry }}</a>
+    {% else %}
+      {% if startup.ordinary %}<div class="mb-2">{% for tag in startup.ordinary %}<span class="badge bg-blue-lt text-wrap text-break">{{ tag }}</span> {% endfor %}</div>{% endif %}
+      <p class="text-secondary mb-2">{{ t.startup_effect }}</p>
+      {% if startup.writable %}
+        <details>
+          <summary class="btn btn-sm {{ 'btn-outline-secondary' if startup.selected else 'btn-primary' }}" role="button">{{ t.startup_remove if startup.selected else t.startup_add }}</summary>
+          <form action="/dashboard/notes/startup?lang={{ language }}" method="post" hx-boost="false"
+                data-startup-form data-etag="{{ startup.etag }}" data-unknown="{{ t.startup_unknown }}">
+            <p class="my-2">{{ t.startup_scope }}</p>
+            <input type="hidden" name="scope" value="{{ scope }}">
+            <input type="hidden" name="artifact" value="{{ item.artifact_id }}">
+            <input type="hidden" name="revision" value="{{ item.revision }}">
+            <input type="hidden" name="action" value="{{ 'remove' if startup.selected else 'add' }}">
+            <button type="submit" class="btn btn-sm btn-primary">{{ t.startup_confirm_remove if startup.selected else t.startup_confirm_add }}</button>
+            <button type="button" class="btn btn-sm btn-link" onclick="this.closest('details').open = false">{{ t.prompt_cancel }}</button>
+          </form>
+        </details>
+        <p class="alert alert-warning mt-2 mb-0" hidden role="alert"><span></span> <a href="{{ link() }}">{{ t.source_retry }}</a></p>
+      {% else %}
+        <p class="mb-0">{{ t.startup_read_only }}</p>
+      {% endif %}
+    {% endif %}
+  </div>
+</section>

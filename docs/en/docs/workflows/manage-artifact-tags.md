@@ -19,7 +19,18 @@ editing requires current `scope.admin` permission, even if an Artifact owner bin
 Profile, Experience, Skill, Handoff, and individual Memory entries use their target's `artifact.read` / `artifact.write`
 permissions. Insufficient permission returns **403**, and revoking a share also revokes tag access.
 
-Manage tags through the Python Client below or the public API. The Dashboard reads saved content and does not provide tag editing or query pages.
+Use the Python Client or public API for general tag management. The Dashboard also offers one focused action for Atomic Memory.
+
+## Select a memory for session startup
+
+In **Memories**, open the current active revision in the intended Scope. Under **Session startup**, choose **Select for startup**,
+review the effect and confirm. **Cancel** sends no update. **Remove from startup** reverses the selection. Both operations
+preserve ordinary tags and leave the content revision unchanged. Only users with write access can edit this setting.
+
+The `bootstrap-context` tag follows future revisions of this memory. Select only reviewed content that can be shared at startup.
+The host must opt in separately. Access checks, item limits and byte budgets can still exclude a candidate.
+If another window changes the tags or content, reload the current revision and review it again. If verification fails after
+an update, reload to see whether the selection was saved before retrying.
 
 ## Use the Python Client
 
