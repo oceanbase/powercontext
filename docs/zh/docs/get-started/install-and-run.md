@@ -297,6 +297,7 @@ export POWERCONTEXT_SERVER_DATABASE_URL='mysql+aoceanbase://user%40tenant:encode
 
 - **URL 格式**：使用 `mysql+aoceanbase` 驱动、显式端口与 `charset=utf8mb4`，用户名和密码中的保留字符需百分号编码（如 `user@tenant` 写为 `user%40tenant`）。
 - **库名规则**：省略路径时默认使用 `powercontext`；自定义库名放在 URL 路径中（如 `/team_context?charset=utf8mb4`，不支持 `db`/`database` 查询参数）。库名支持 1～64 个 BMP 字符，禁止控制字符、斜杠、反斜杠、点、反引号、首尾空白及系统库名。
+- **事务隔离级别**：PowerContext 会将托管的 OceanBase 连接会话自动设为 OceanBase 默认的 `READ COMMITTED`（即使租户全局默认值被改为了 `REPEATABLE READ`）；通过自定义 SQLAlchemy Engine 接入的调用方也必须将会话隔离级别保持为 `READ COMMITTED`。`READ COMMITTED` 使并发写入按行锁排队而非触发 OceanBase 快照隔离序列化冲突（`6235`）；需要跨语句一致性视图的读取会由框架按单事务自动开启一致性快照，不会损失读一致性。
 
 ### 建库与表结构初始化
 
@@ -341,7 +342,7 @@ powercontext capabilities
 - **完成全量数据库迁移**：单纯替换程序包不会迁移数据库。升级已有数据库需按[数据库迁移](../operate/database-migrations.md)执行全量迁移，并确认 `state=ready` 与 `server_ready=true`（[Artifact 处理迁移](../operate/artifact-processing-migration.md)和 [Atomic Memory 迁移](../operate/atomic-memory-migration.md)仅覆盖各自局部数据，升级矩阵详见[准备发布](../../development/releasing.md)）。
 - **检查 Dream 与 Candidate 路由**：升级前请先查看 [Dream 协调升级要求](../workflows/review-dream-revisions.md#协调升级)。新版将 `/v1/artifact-candidates/*` 统一替换为 `/v1/candidates/*`，Dream 客户端需升级到契约 2，并在排空未完成任务后执行显式迁移。
 - **同步升级客户端与 CLI**：包含[上下文复用与最终准入](../operate/context-protection.md)的 Server 会在 `/v1/capabilities` 中返回 `context_protection` 字段（关闭保护开关时同样返回），旧版 Python SDK 的 `get_capabilities()` 与 CLI 会因未知字段而失败。升级 Server 时，请同步将连接的 Python SDK 和 CLI 升级到匹配的发布版本或 Git ref。
-- **原子记忆检索的 SDK 兼容性**：升级到会在 `POST /v1/atomic-memory/search` 返回通道评分的 Server 时，请同步升级 Python SDK。1.6.4 SDK 调用 `search_atomic_memory()` 时会因响应包含新字段而抛出 `InvalidResponseError`。新版 SDK 在省略 `min_similarity` 时可读取 1.6.4 Server 的响应，旧 Server 收到该请求字段时返回 HTTP 422。
+- **原子记忆检索的 SDK 兼容性**：`POST /v1/atomic-memory/search` 默认保留 1.6.4 Python SDK 可读取的响应格式。若需要 `fusion`、`reranked` 和 `hits[].scores`，请使用支持 `include_scores` 的 Server 和 SDK，并将其设为 `true`。连接 1.6.4 Server 时，请省略 `include_scores` 和 `min_similarity`。新版 SDK 默认省略这两个字段。显式传入任一字段（包括 `include_scores: false`）都会使 1.6.4 Server 返回 HTTP 422。
 
 安装 1.6.4 到独立环境以试用新建部署：
 
