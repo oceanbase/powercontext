@@ -16,6 +16,8 @@
 
 from __future__ import annotations
 
+import asyncio
+from time import perf_counter
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
@@ -433,3 +435,79 @@ def test_similar_and_compare_distinguish_empty_from_auth_and_service_errors(
     )
     assert failed.status_code == 503
     assert failed.headers["cache-control"] == "no-store"
+
+
+def test_large_repetitive_diff_is_bounded_and_preserves_full_text() -> None:
+    # 1. Single-line 8 KB+ repetitive text differing in the middle (affix trimming).
+    prefix = "alpha beta " * 400
+    suffix = " gamma delta" * 400
+    left_single = f"{prefix}Python 3.11{suffix}"
+    right_single = f"{prefix}Python 3.12{suffix}"
+    start = perf_counter()
+    rows_single = memory_compare.build_side_by_side_diff(left_single, right_single)
+    assert perf_counter() - start < 0.2
+    assert len(rows_single) == 1
+    assert {"kind": "remove", "text": "3.11"} in rows_single[0]["left"]["segments"]
+    assert {"kind": "add", "text": "3.12"} in rows_single[0]["right"]["segments"]
+    assert "".join(seg["text"] for seg in rows_single[0]["left"]["segments"]) == left_single
+    assert "".join(seg["text"] for seg in rows_single[0]["right"]["segments"]) == right_single
+
+    # 2. Single-line 8 KB+ completely differing repetitive tokens exceeding cell budget.
+    left_budget = "a b " * 2100
+    right_budget = "c d " * 2100
+    start = perf_counter()
+    rows_budget = memory_compare.build_side_by_side_diff(left_budget, right_budget)
+    assert perf_counter() - start < 0.2
+    assert "".join(seg["text"] for seg in rows_budget[0]["left"]["segments"]) == left_budget
+    assert "".join(seg["text"] for seg in rows_budget[0]["right"]["segments"]) == right_budget
+
+    # 3. Multi-line repetitive text exceeding line cell budget while preserving affixes and full text.
+    shared_head = ["header line"] * 20
+    shared_tail = ["footer line"] * 20
+    left_multi = "\n".join([*shared_head, *(["left a", "left b"] * 150), *shared_tail])
+    right_multi = "\n".join([*shared_head, *(["right c", "right d"] * 150), *shared_tail])
+    start = perf_counter()
+    rows_multi = memory_compare.build_side_by_side_diff(left_multi, right_multi)
+    assert perf_counter() - start < 0.2
+    assert rows_multi[0]["left"]["kind"] == "equal"
+    assert rows_multi[-1]["left"]["kind"] == "equal"
+    reconstructed_left = "\n".join(
+        "".join(seg["text"] for seg in row["left"]["segments"]) for row in rows_multi if row["left"] is not None
+    )
+    reconstructed_right = "\n".join(
+        "".join(seg["text"] for seg in row["right"]["segments"]) for row in rows_multi if row["right"] is not None
+    )
+    assert reconstructed_left == left_multi
+    assert reconstructed_right == right_multi
+
+
+def test_duplicate_query_params_rejected_with_422(dashboard: TestClient) -> None:
+    scope = create_scope(dashboard, "Dup params")["scope_id"]
+    mem_a = _remember(dashboard, scope, "Memory A Python 3.11.")
+    mem_b = _remember(dashboard, scope, "Memory B Python 3.12.")
+    id_a = mem_a["artifact"]["artifact_id"]
+    id_b = mem_b["artifact"]["artifact_id"]
+
+    dup_similar = dashboard.get(
+        f"/dashboard/notes/similar?scope={scope}&scope={scope}&artifact={id_a}&revision=1",
+    )
+    assert dup_similar.status_code == 422
+    assert dup_similar.headers["cache-control"] == "no-store"
+    assert dup_similar.json()["error"]["code"] == "invalid_request"
+
+    dup_compare = dashboard.get(
+        f"/dashboard/notes/compare?scope={scope}&left_artifact={id_a}&left_revision=1"
+        f"&right_artifact={id_b}&right_revision=1&right_revision=2",
+    )
+    assert dup_compare.status_code == 422
+    assert dup_compare.headers["cache-control"] == "no-store"
+    assert dup_compare.json()["error"]["code"] == "invalid_request"
+
+
+def test_resolve_compare_reads_propagates_cancelled_error_and_preserves_exception_type() -> None:
+    with pytest.raises(asyncio.CancelledError):
+        memory_compare._resolve_compare_reads(asyncio.CancelledError(), {"artifact_id": "a", "revision": 1})
+
+    timeout_resp = memory_compare._resolve_compare_reads(TimeoutError("deadline"), {"artifact_id": "a", "revision": 1})
+    assert not isinstance(timeout_resp, tuple)
+    assert timeout_resp.status_code == 503

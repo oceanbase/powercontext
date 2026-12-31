@@ -38,7 +38,6 @@ limitations under the License.
 
   function resetInstance(root, state, { keepFeedback = false } = {}) {
     abortControllers(state);
-    state.lastCompare = null;
     clearRegion(root.querySelector('[data-similar-notice]'));
     clearRegion(root.querySelector('[data-similar-results]'));
     clearRegion(root.querySelector('[data-similar-compare]'));
@@ -181,7 +180,6 @@ limitations under the License.
     closeBtn.addEventListener('click', () => {
       state.compareController?.abort();
       state.compareController = null;
-      state.lastCompare = null;
       clearRegion(panel);
       if (triggerButton?.isConnected) {
         triggerButton.focus();
@@ -251,7 +249,6 @@ limitations under the License.
     state.compareController?.abort();
     const controller = new AbortController();
     state.compareController = controller;
-    state.lastCompare = candidate;
     const panel = root.querySelector('[data-similar-compare]');
     if (panel) {
       panel.replaceChildren(el('p', 'small text-secondary mb-0', root.dataset.compareLoading));
@@ -354,7 +351,6 @@ limitations under the License.
     state.searchController?.abort();
     state.compareController?.abort();
     state.compareController = null;
-    state.lastCompare = null;
     clearRegion(root.querySelector('[data-similar-compare]'));
     clearRegion(root.querySelector('[data-similar-notice]'));
     const controller = new AbortController();
@@ -441,7 +437,6 @@ limitations under the License.
         revision: root.dataset.revision || '',
         searchController: null,
         compareController: null,
-        lastCompare: null,
       };
       instances.set(root, state);
       root.querySelector('[data-similar-search]')?.addEventListener('click', () => {
@@ -488,7 +483,7 @@ limitations under the License.
   document.addEventListener('htmx:sendError', event => {
     for (const [root, state] of instances) {
       if (!event.detail.target?.contains(root)) continue;
-      abortControllers(state);
+      resetInstance(root, state);
     }
   });
 

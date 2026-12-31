@@ -442,3 +442,82 @@ def test_browser_access_loss_clears_both_layouts_external_refresh_and_history_ba
                 ctx3.close()
             finally:
                 browser.close()
+
+
+def test_browser_scope_options_403_keeps_comparison_and_htmx_send_error_resets_state(tmp_path: Path) -> None:
+    playwright = pytest.importorskip("playwright.sync_api")
+
+    with _live_dashboard_server(tmp_path) as (base_url, token, client):
+        scope = _create_scope(client, "Scope Options Guard")
+        mem_1 = _remember(client, scope, "Runtime needs Python 3.11.")
+        mem_2 = _remember(client, scope, "Runtime needs Python 3.12.")
+        id_1 = mem_1["artifact"]["artifact_id"]
+        id_2 = mem_2["artifact"]["artifact_id"]
+
+        with playwright.sync_playwright() as runtime:
+            browser = _launch_playwright_browser(playwright, runtime)
+            try:
+                context = browser.new_context(viewport={"width": 1280, "height": 900})
+                page = context.new_page()
+                errors: list[Any] = []
+                page.on("pageerror", lambda err: errors.append(err))
+                dest = f"/dashboard/notes?scope={scope}&artifact={id_1}&revision=1&lang=en"
+                _login_browser(page, base_url, token, dest)
+
+                wide = page.locator("#note-reading [data-memory-similar]")
+                wide.locator("[data-similar-search]").click()
+                playwright.expect(wide.locator("[data-similar-results]")).to_be_visible()
+                wide.locator(f'[data-similar-candidate="{id_2}@1"] [data-compare-candidate]').click()
+                playwright.expect(wide.locator(".memory-compare-table")).to_be_visible()
+
+                # 1. A 403 from /dashboard/scope-options (missing server.observe) must NOT wipe valid Scope comparison.
+                page.route(
+                    "**/dashboard/scope-options**",
+                    lambda route: route.fulfill(
+                        status=403, content_type="application/json", body='{"error":{"code":"forbidden"}}'
+                    ),
+                )
+                with page.expect_response(lambda r: "/dashboard/scope-options" in r.url and r.status == 403):
+                    page.locator(".ts-control").click()
+                    page.keyboard.type("z")
+                playwright.expect(wide.locator("[data-similar-results]")).to_be_visible()
+                playwright.expect(wide.locator(".memory-compare-table")).to_be_visible()
+                page.unroute("**/dashboard/scope-options**")
+
+                # 2. A 401 from /dashboard/scope-options (session expired) MUST clear comparison and suggestions.
+                page.route(
+                    "**/dashboard/scope-options**",
+                    lambda route: route.fulfill(
+                        status=401, content_type="application/json", body='{"error":{"code":"unauthorized"}}'
+                    ),
+                )
+                with page.expect_response(lambda r: "/dashboard/scope-options" in r.url and r.status == 401):
+                    page.keyboard.type("x")
+                playwright.expect(wide.locator("[data-similar-results]")).to_be_hidden()
+                playwright.expect(wide.locator("[data-similar-compare]")).to_be_hidden()
+                page.unroute("**/dashboard/scope-options**")
+
+                # 3. htmx:sendError during an active search must reset button disabled, aria-busy, and loading feedback.
+                held_routes: list[Any] = []
+                page.route("**/dashboard/notes/similar**", lambda route: held_routes.append(route))
+                wide.locator("[data-similar-search]").click()
+                playwright.expect(wide.locator("[data-similar-search]")).to_be_disabled()
+                playwright.expect(wide).to_have_attribute("aria-busy", "true")
+
+                page.evaluate(
+                    """() => {
+                        const target = document.querySelector('#workspace');
+                        document.dispatchEvent(new CustomEvent('htmx:sendError', { detail: { target } }));
+                    }"""
+                )
+                playwright.expect(wide.locator("[data-similar-search]")).to_be_enabled()
+                playwright.expect(wide).not_to_have_attribute("aria-busy", "true")
+                playwright.expect(wide.locator("[data-similar-feedback]")).to_be_hidden()
+                for route in held_routes:
+                    route.abort()
+                page.unroute("**/dashboard/notes/similar**")
+
+                assert errors == []
+                context.close()
+            finally:
+                browser.close()

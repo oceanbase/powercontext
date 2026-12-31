@@ -34,6 +34,7 @@ SIMILAR_QUERY_MAX_LENGTH = 8192
 SIMILAR_SEARCH_LIMIT = 6
 SIMILAR_DISPLAY_LIMIT = 5
 CANDIDATE_PREVIEW_MAX_CHARS = 240
+_DIFF_CELL_BUDGET = 65_536
 
 _TOKEN_RE = re.compile(r"\d+(?:\.\d+)+|[A-Za-z0-9_]+|\s+|.", re.DOTALL)
 _NO_STORE = {"Cache-Control": "no-store"}
@@ -155,25 +156,70 @@ def _merge_segments(segments: list[dict[str, str]]) -> list[dict[str, str]]:
     return merged or [{"kind": "equal", "text": ""}]
 
 
+def _trim_common_affixes(left: list[str], right: list[str]) -> tuple[int, int]:
+    """Return identical leading and trailing element counts in O(N)."""
+
+    limit = min(len(left), len(right))
+    prefix = 0
+    while prefix < limit and left[prefix] == right[prefix]:
+        prefix += 1
+    remaining = limit - prefix
+    suffix = 0
+    while suffix < remaining and left[len(left) - 1 - suffix] == right[len(right) - 1 - suffix]:
+        suffix += 1
+    return prefix, suffix
+
+
 def _diff_inline(left_line: str, right_line: str) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
     left_tokens = _TOKEN_RE.findall(left_line)
     right_tokens = _TOKEN_RE.findall(right_line)
-    matcher = difflib.SequenceMatcher(None, left_tokens, right_tokens, autojunk=False)
+    prefix, suffix = _trim_common_affixes(left_tokens, right_tokens)
+    left_end = len(left_tokens) - suffix
+    right_end = len(right_tokens) - suffix
+    left_mid = left_tokens[prefix:left_end]
+    right_mid = right_tokens[prefix:right_end]
+
     left_segments: list[dict[str, str]] = []
     right_segments: list[dict[str, str]] = []
+    if prefix:
+        shared_prefix = "".join(left_tokens[:prefix])
+        left_segments.append({"kind": "equal", "text": shared_prefix})
+        right_segments.append({"kind": "equal", "text": shared_prefix})
+
+    if len(left_mid) * len(right_mid) > _DIFF_CELL_BUDGET:
+        if left_mid:
+            left_segments.append({"kind": "remove", "text": "".join(left_mid)})
+        if right_mid:
+            right_segments.append({"kind": "add", "text": "".join(right_mid)})
+    elif left_mid or right_mid:
+        _append_inline_opcodes(left_mid, right_mid, left_segments, right_segments)
+
+    if suffix:
+        shared_suffix = "".join(left_tokens[left_end:])
+        left_segments.append({"kind": "equal", "text": shared_suffix})
+        right_segments.append({"kind": "equal", "text": shared_suffix})
+    return _merge_segments(left_segments), _merge_segments(right_segments)
+
+
+def _append_inline_opcodes(
+    left_mid: list[str],
+    right_mid: list[str],
+    left_segments: list[dict[str, str]],
+    right_segments: list[dict[str, str]],
+) -> None:
+    matcher = difflib.SequenceMatcher(None, left_mid, right_mid, autojunk=False)
     for tag, i1, i2, j1, j2 in matcher.get_opcodes():
         if tag == "equal":
-            shared = "".join(left_tokens[i1:i2])
+            shared = "".join(left_mid[i1:i2])
             left_segments.append({"kind": "equal", "text": shared})
             right_segments.append({"kind": "equal", "text": shared})
         elif tag == "delete":
-            left_segments.append({"kind": "remove", "text": "".join(left_tokens[i1:i2])})
+            left_segments.append({"kind": "remove", "text": "".join(left_mid[i1:i2])})
         elif tag == "insert":
-            right_segments.append({"kind": "add", "text": "".join(right_tokens[j1:j2])})
+            right_segments.append({"kind": "add", "text": "".join(right_mid[j1:j2])})
         elif tag == "replace":
-            left_segments.append({"kind": "remove", "text": "".join(left_tokens[i1:i2])})
-            right_segments.append({"kind": "add", "text": "".join(right_tokens[j1:j2])})
-    return _merge_segments(left_segments), _merge_segments(right_segments)
+            left_segments.append({"kind": "remove", "text": "".join(left_mid[i1:i2])})
+            right_segments.append({"kind": "add", "text": "".join(right_mid[j1:j2])})
 
 
 def _line_cell(line_number: int, marker: str, kind: str, text: str) -> dict[str, Any]:
@@ -183,6 +229,18 @@ def _line_cell(line_number: int, marker: str, kind: str, text: str) -> dict[str,
         "kind": kind,
         "segments": [{"kind": kind, "text": text}],
     }
+
+
+def _equal_rows(
+    left_lines: list[str], right_lines: list[str], left_start: int, right_start: int, count: int
+) -> list[dict[str, Any]]:
+    return [
+        {
+            "left": _line_cell(left_start + offset + 1, " ", "equal", left_lines[left_start + offset]),
+            "right": _line_cell(right_start + offset + 1, " ", "equal", right_lines[right_start + offset]),
+        }
+        for offset in range(count)
+    ]
 
 
 def _replace_rows(
@@ -209,32 +267,50 @@ def _replace_rows(
     return rows
 
 
+def _append_middle_line_rows(
+    rows: list[dict[str, Any]],
+    left_lines: list[str],
+    right_lines: list[str],
+    prefix: int,
+    left_end: int,
+    right_end: int,
+) -> None:
+    left_mid = left_lines[prefix:left_end]
+    right_mid = right_lines[prefix:right_end]
+    if not left_mid and not right_mid:
+        return
+    if len(left_mid) * len(right_mid) > _DIFF_CELL_BUDGET:
+        rows.extend(_replace_rows(left_lines, right_lines, prefix, left_end, prefix, right_end))
+        return
+    matcher = difflib.SequenceMatcher(None, left_mid, right_mid, autojunk=False)
+    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+        li1, li2, rj1, rj2 = prefix + i1, prefix + i2, prefix + j1, prefix + j2
+        if tag == "equal":
+            rows.extend(_equal_rows(left_lines, right_lines, li1, rj1, i2 - i1))
+        elif tag == "delete":
+            rows.extend(
+                {"left": _line_cell(li + 1, "-", "remove", left_lines[li]), "right": None} for li in range(li1, li2)
+            )
+        elif tag == "insert":
+            rows.extend(
+                {"left": None, "right": _line_cell(rj + 1, "+", "add", right_lines[rj])} for rj in range(rj1, rj2)
+            )
+        elif tag == "replace":
+            rows.extend(_replace_rows(left_lines, right_lines, li1, li2, rj1, rj2))
+
+
 def build_side_by_side_diff(left_text: str, right_text: str) -> list[dict[str, Any]]:
     """Produce aligned side-by-side rows preserving line breaks, version numbers, punctuation, and Unicode."""
 
     left_lines = left_text.split("\n")
     right_lines = right_text.split("\n")
-    matcher = difflib.SequenceMatcher(None, left_lines, right_lines, autojunk=False)
-    rows: list[dict[str, Any]] = []
-    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
-        if tag == "equal":
-            rows.extend(
-                {
-                    "left": _line_cell(i1 + offset + 1, " ", "equal", left_lines[i1 + offset]),
-                    "right": _line_cell(j1 + offset + 1, " ", "equal", right_lines[j1 + offset]),
-                }
-                for offset in range(i2 - i1)
-            )
-        elif tag == "delete":
-            rows.extend(
-                {"left": _line_cell(li + 1, "-", "remove", left_lines[li]), "right": None} for li in range(i1, i2)
-            )
-        elif tag == "insert":
-            rows.extend(
-                {"left": None, "right": _line_cell(rj + 1, "+", "add", right_lines[rj])} for rj in range(j1, j2)
-            )
-        elif tag == "replace":
-            rows.extend(_replace_rows(left_lines, right_lines, i1, i2, j1, j2))
+    prefix, suffix = _trim_common_affixes(left_lines, right_lines)
+    left_end = len(left_lines) - suffix
+    right_end = len(right_lines) - suffix
+    rows = _equal_rows(left_lines, right_lines, 0, 0, prefix)
+    _append_middle_line_rows(rows, left_lines, right_lines, prefix, left_end, right_end)
+    if suffix:
+        rows.extend(_equal_rows(left_lines, right_lines, left_end, right_end, suffix))
     return rows
 
 
@@ -242,6 +318,8 @@ async def search_similar_memories(request: Request) -> JSONResponse:
     """Run one bounded text-mode search in the current Scope for an active Atomic Memory."""
 
     query_params = request.query_params
+    if len(query_params) != len(query_params.multi_items()):
+        return _error_json(422, "invalid_request")
     try:
         scope = _validate_scope(query_params.get("scope"))
         artifact = _validate_artifact(query_params.get("artifact"))
@@ -310,7 +388,9 @@ def _resolve_compare_reads(
     errors: list[tuple[str, ReadError]] = []
     for side, value in (("left", left_res), ("right", right_res)):
         if isinstance(value, BaseException):
-            errors.append((side, value if isinstance(value, ReadError) else ReadError.from_exception(Exception(value))))
+            if not isinstance(value, Exception):
+                raise value
+            errors.append((side, value if isinstance(value, ReadError) else ReadError.from_exception(value)))
     if not errors and isinstance(left_res, dict) and isinstance(right_res, dict):
         return left_res, right_res
     for status in (401, 403):
@@ -336,6 +416,8 @@ async def compare_memories(request: Request) -> JSONResponse:
     """Compare the exact selected revisions of two distinct Atomic Memories in the current Scope."""
 
     query_params = request.query_params
+    if len(query_params) != len(query_params.multi_items()):
+        return _error_json(422, "invalid_request")
     try:
         scope = _validate_scope(query_params.get("scope"))
         left_artifact = _validate_artifact(query_params.get("left_artifact"))

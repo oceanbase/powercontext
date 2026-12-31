@@ -59,9 +59,9 @@ limitations under the License.
         if (!url) { callback(); return; }
         fetch(url, {credentials: 'same-origin', signal: controller.signal})
           .then(response => {
-            if (response.status === 401 || response.status === 403) {
+            if (response.status === 401) {
               document.dispatchEvent(new CustomEvent('powercontext:access-denied', {
-                detail: { scope: response.status === 401 ? '' : ({{ scope|tojson }} || ''), status: response.status },
+                detail: {scope: '', status: 401},
               }));
             }
             if (!response.ok) throw new Error('scope discovery failed');
