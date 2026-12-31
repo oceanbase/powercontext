@@ -23,9 +23,15 @@ The Gateway serves OpenAI-compatible Chat Completions and Responses at `/gateway
 `/gateway/v1/responses`. It does not serve Anthropic Messages. Start with [Install the Gateway](../operate/install-gateway.md),
 then follow the host-specific settings and limits for [Codex](codex.md#leave-prompt-time-context-to-the-gateway),
 [DeepSeek Harness](dsh.md#leave-prompt-time-context-to-the-gateway), [Hermes](hermes.md#leave-prompt-time-context-to-the-gateway),
-[OpenClaw](openclaw.md#leave-prompt-time-context-to-the-gateway), [OpenCode](opencode.md#leave-prompt-time-context-to-the-gateway),
-or [Pi](pi.md#leave-prompt-time-context-to-the-gateway). The native installer list below does not imply Gateway
+[Kimi Code](kimi-code.md#leave-prompt-time-context-to-the-gateway), [OpenClaw](openclaw.md#leave-prompt-time-context-to-the-gateway),
+[OpenCode](opencode.md#leave-prompt-time-context-to-the-gateway), [Pi](pi.md#leave-prompt-time-context-to-the-gateway),
+or [ZCode](zcode.md#leave-prompt-time-context-to-the-gateway). The native installer list below does not imply Gateway
 compatibility for every host.
+
+The guides for [Dify](dify.md#leave-prompt-time-context-to-the-gateway) and the Python frameworks
+[Deep Agents](deepagents.md#leave-prompt-time-context-to-the-gateway), [LangChain](langchain.md#leave-prompt-time-context-to-the-gateway),
+[LangGraph](langgraph.md#leave-prompt-time-context-to-the-gateway), and [Pydantic AI](pydantic-ai.md#leave-prompt-time-context-to-the-gateway)
+describe their own Gateway settings and limits.
 
 Use a conversation identifier that stays stable within one session and differs between sessions. The Gateway recognizes
 `X-PowerContext-Conversation-ID` and specific native session headers; the limited full-history fallback only supplies

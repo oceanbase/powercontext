@@ -18,9 +18,14 @@ description: 选择插件、MCP、Skills、Gateway、Agent Host 或 Python 框�
 Gateway 在 `/gateway/v1/chat/completions` 和 `/gateway/v1/responses` 提供 OpenAI 兼容的 Chat Completions 和
 Responses 接口，不提供 Anthropic Messages 接口。先阅读[安装 Gateway](../operate/install-gateway.md)，
 再按 [Codex](codex.md#把提示词时上下文交给-gateway)、[DeepSeek Harness](dsh.md#把提示词时上下文交给-gateway)、
-[Hermes](hermes.md#把提示词时上下文交给-gateway)、[OpenClaw](openclaw.md#把提示词时上下文交给-gateway)、
-[OpenCode](opencode.md#把提示词时上下文交给-gateway) 或 [Pi](pi.md#把提示词时上下文交给-gateway) 指南配置并确认限制。
+[Hermes](hermes.md#把提示词时上下文交给-gateway)、[Kimi Code](kimi-code.md#把提示词时上下文交给-gateway)、
+[OpenClaw](openclaw.md#把提示词时上下文交给-gateway)、[OpenCode](opencode.md#把提示词时上下文交给-gateway)、
+[Pi](pi.md#把提示词时上下文交给-gateway) 或 [ZCode](zcode.md#把提示词时上下文交给-gateway) 指南配置并确认限制。
 下方的原生安装器清单不代表其中每个宿主都兼容 Gateway。
+
+[Dify](dify.md#把提示词时上下文交给-gateway) 以及 Python 框架 [Deep Agents](deepagents.md#把提示词时上下文交给-gateway)、
+[LangChain](langchain.md#把提示词时上下文交给-gateway)、[LangGraph](langgraph.md#把提示词时上下文交给-gateway)
+和 [Pydantic AI](pydantic-ai.md#把提示词时上下文交给-gateway) 的指南分别说明了各自的 Gateway 配置和限制。
 
 会话标识应在同一会话内保持稳定，并区分不同会话。Gateway 识别 `X-PowerContext-Conversation-ID` 和特定宿主的
 原生会话请求头；有限的完整历史回退仅用于进程内上下文重放。详见[会话标识与注入设置](../operate/deploy-server.md#网关上下文注入)。
