@@ -280,6 +280,40 @@ describe.each(["agent_end", "before_compaction"])("%s capture", (name) => {
     }
   });
 
+  async function expectTextAndBlocks(prompt: string, expected: string) {
+    const blocks = prompt.split("\n").map((text) => ({ type: "text", text }));
+    expect(await capture(prompt)).toEqual(["User: " + expected]);
+    expect(await capture(blocks)).toEqual(["User: " + expected]);
+  }
+
+  it("keeps inline code without shielding later host notifications or injected context", async () => {
+    const example = "```HEARTBEAT_OK``` is a token.";
+    for (const text of [
+      example,
+      "````a ``` run````",
+      "```not a fence with `backticks` in the info string",
+      'Use `"` to quote text.',
+      'Copy this:\n"Type `"` here.\nNO_REPLY\nEnd of quote."',
+      "Here is `a sample\nHEARTBEAT_OK\nend`.",
+    ]) {
+      await expectTextAndBlocks(text + "\nNO_REPLY", text);
+    }
+    const injected = "<powercontext_memory>\n```text\nold\n</powercontext_memory>";
+    await expectTextAndBlocks([example, injected, "NO_REPLY"].join("\n"), example);
+  });
+
+  it("respects the opening delimiter, fence length and unclosed code blocks", async () => {
+    for (const block of [
+      "````md\n```\nNO_REPLY\n~~~\nHEARTBEAT_OK\n`````",
+      "~~~language `example`\nNO_REPLY\n~~~",
+      "```text\nNO_REPLY\n```\u00a0\nHEARTBEAT_OK\n```",
+    ]) {
+      await expectTextAndBlocks("[Thu 2026-12-31 09:40 UTC] " + block + "\nNO_REPLY", block);
+    }
+    const unclosed = "```text\nNO_REPLY\nHEARTBEAT_OK";
+    await expectTextAndBlocks(unclosed, unclosed);
+  });
+
   it("keeps notifications inside multiline quotations and resumes filtering after the quote", async () => {
     for (const quote of [
       'Please translate this message:\n"Status:\nHEARTBEAT_OK\nEnd of message."',

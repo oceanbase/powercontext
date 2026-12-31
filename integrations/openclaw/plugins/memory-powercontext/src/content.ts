@@ -17,6 +17,7 @@
 
 import { createHash, type Hash } from "node:crypto";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { findCodeRegions } from "openclaw/plugin-sdk/text-chunking";
 import { containsSecret } from "./prompt-privacy.js";
 
 // An empty user turn must still stop capture from reaching a previous turn.
@@ -136,6 +137,22 @@ function wrapperEnd(line: string, lines: string[], index: number): string | unde
   return undefined;
 }
 
+// Use OpenClaw's CommonMark boundaries for both inline spans and fenced blocks. A single
+// backtick per code fragment keeps the line nonempty without exposing quotes or host markers.
+// Only the matching pass sees this copy. Capture always keeps the original user text.
+function maskCode(lines: string[], index: number, body: string): string[] {
+  const remaining = lines.slice(index);
+  remaining[0] = body;
+  const markdown = remaining.join("\n");
+  let masked = "";
+  let cursor = 0;
+  for (const { start, end } of findCodeRegions(markdown)) {
+    masked += markdown.slice(cursor, start) + markdown.slice(start, end).replace(/[^\n]+/gu, "`");
+    cursor = end;
+  }
+  return lines.slice(0, index).concat((masked + markdown.slice(cursor)).split("\n"));
+}
+
 function captureText(text: string): string {
   // A real heartbeat replaces the entire transcript prompt with this placeholder.
   if (text.trim() === "[OpenClaw heartbeat poll]") return "";
@@ -143,27 +160,21 @@ function captureText(text: string): string {
   const media = mediaEnvelope(rawLines);
   const lines = media?.caption ?? rawLines;
   const kept: string[] = [];
-  let fence: string | undefined;
+  let masked: string[] | undefined;
   let quote: string | undefined;
   for (let index = 0; index < lines.length; index++) {
     const raw = lines[index];
-    if (fence) {
-      kept.push(raw);
-      const closing = /^ {0,3}(`+|~+)\s*$/u.exec(raw)?.[1];
-      if (closing?.startsWith(fence)) fence = undefined;
-      continue;
-    }
-
     // OpenClaw prefixes the message. Identically formatted dates within a pasted log are user text.
     const body = kept.length === 0 ? raw.replace(TIMESTAMP, "") : raw;
-    // A quote may span a fenced example. Delimiters inside it must not close the outer quote.
-    fence = /^ {0,3}(`{3,}|~{3,})/u.exec(body)?.[1];
-    if (fence || quote) {
+    // A timestamp can precede the opening fence. Parse only after removing the prefix.
+    if (!masked && (body.includes("`") || body.includes("~~~"))) masked = maskCode(lines, index, body);
+    const prose = masked?.[index] ?? body;
+    if (quote) {
       kept.push(body);
-      if (!fence) quote = quoteAfter(body, quote);
+      quote = quoteAfter(prose, quote);
       continue;
     }
-    const line = body.trimEnd();
+    const line = prose.trimEnd();
     if (kept.length === 0 && !line) continue;
     if (/^ {0,3}(?:HEARTBEAT_OK|NO_REPLY)$/u.test(line)) continue;
     if (
@@ -182,10 +193,13 @@ function captureText(text: string): string {
         kept.push(lines.slice(index).join("\n"));
         break;
       }
+      // An unclosed example in injected text can span its closing tag. Resume with fresh
+      // Markdown boundaries after that tag. A JSON metadata fence is itself a code boundary.
+      if (masked && end !== "```" && masked[closing] !== lines[closing]) masked = undefined;
       index = closing;
       continue;
     }
-    quote = quoteAfter(body);
+    quote = quoteAfter(prose);
     kept.push(body);
   }
   if (media?.files) kept.push("", media.files);

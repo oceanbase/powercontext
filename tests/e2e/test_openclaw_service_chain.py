@@ -436,13 +436,17 @@ def test_openclaw_prompt_is_recalled_in_a_later_session(openclaw_stack: OpenClaw
 def test_openclaw_capture_filters_notifications_without_changing_recall(openclaw_stack: OpenClawStack) -> None:
     preference = "I only drink unsweetened coffee."
     mixed = f"HEARTBEAT_OK\n[Thu 2026-12-31 09:40 UTC] {preference}"
+    inline = "```HEARTBEAT_OK``` is a token."
+    inline_prompt = f"{inline}\nNO_REPLY"
     literal = 'Why does it return "HEARTBEAT_OK"?'
     with openclaw_stack.open() as gateway:
         gateway.turn("standalone", "NO_REPLY")
         gateway.turn("mixed", mixed)
         openclaw_stack.wait_for_sources([preference])
+        gateway.turn("inline", inline_prompt)
+        openclaw_stack.wait_for_sources([preference, inline])
         gateway.turn("main", literal)
-        openclaw_stack.wait_for_sources([preference, literal])
+        openclaw_stack.wait_for_sources([preference, inline, literal])
         gateway.turn("main", "HEARTBEAT_OK")
         # A system wake produces its own transcript placeholder, unlike a user typing the acknowledgement.
         openclaw_stack.model.default_answer = "HEARTBEAT_OK"
@@ -450,9 +454,14 @@ def test_openclaw_capture_filters_notifications_without_changing_recall(openclaw
         assert heartbeat["reason"] == "wake" and heartbeat["status"] == "ok-empty" and heartbeat["silent"] is True
 
     assert mixed in openclaw_stack.queries()
+    assert inline_prompt in openclaw_stack.queries()
     assert literal in openclaw_stack.queries()
     writes = openclaw_stack.records("/v1/sources/content")
-    assert [record["request"]["content"] for record in writes] == [f"User: {preference}", f"User: {literal}"]
+    assert [record["request"]["content"] for record in writes] == [
+        f"User: {preference}",
+        f"User: {inline}",
+        f"User: {literal}",
+    ]
 
 
 def test_openclaw_capture_preserves_a_multiline_quote_in_an_image_caption(openclaw_stack: OpenClawStack) -> None:
