@@ -17,6 +17,7 @@
 
 import { createHash, type Hash } from "node:crypto";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { withoutHostText } from "./host-text.js";
 
 function textBlocks(message: unknown): { role: string; text: string } | undefined {
   const record = asOptionalRecord(message);
@@ -55,16 +56,51 @@ export function latestUserText(messages: unknown[], fallback?: string): string |
   return value || undefined;
 }
 
-export function captureTranscript(messages: unknown[], maxChars: number): string | undefined {
+function blockTypes(message: Record<string, unknown> | undefined): unknown[] {
+  return Array.isArray(message?.content) ? message.content.map((block) => asOptionalRecord(block)?.type) : [];
+}
+
+const TOOL_CALL_TYPES: unknown[] = ["toolCall", "tool_call", "toolUse", "tool_use"];
+const TOOL_RESULT_TYPES: unknown[] = ["toolResult", "tool_result", "tool_result_error", "function_call_output"];
+
+function isToolResult(message: Record<string, unknown> | undefined): boolean {
+  const types = blockTypes(message);
+  return message?.role === "toolResult"
+    || message?.role === "tool"
+    || (message?.role === "user" && types.length > 0 && types.every((type) => TOOL_RESULT_TYPES.includes(type)));
+}
+
+/**
+ * Return the whole text of the latest user message for capture. It is empty when that message carries none, so that an
+ * older message, which an earlier turn already captured, never takes its place.
+ */
+export function latestUserMessageText(messages: unknown[]): string {
   for (let index = messages.length - 1; index >= 0; index--) {
-    const part = textBlocks(messages[index]);
-    if (!part || part.role !== "user") {
+    const message = asOptionalRecord(messages[index]);
+    if (message?.role !== "user") {
       continue;
     }
-    const value = `User: ${part.text}`;
-    return value.length > maxChars ? value.slice(0, maxChars) : value;
+    if (isToolResult(message)) {
+      // Some transcripts carry tool results in user messages. A result that answers an assistant's tool call continues
+      // the turn that an earlier user message started.
+      let caller = index - 1;
+      while (caller >= 0 && isToolResult(asOptionalRecord(messages[caller]))) {
+        caller -= 1;
+      }
+      const types = blockTypes(asOptionalRecord(messages[caller]));
+      if (types.some((type) => TOOL_CALL_TYPES.includes(type))) {
+        index = caller;
+        continue;
+      }
+    }
+    return textBlocks(message)?.text ?? "";
   }
-  return undefined;
+  return "";
+}
+
+export function captureContent(userText: string, maxChars: number): string | undefined {
+  const text = withoutHostText(userText);
+  return text ? `User: ${text}`.slice(0, maxChars) : undefined;
 }
 
 function updateCanonicalHash(digest: Hash, value: unknown, ancestors = new Set<object>()): void {

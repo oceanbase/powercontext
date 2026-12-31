@@ -55,7 +55,7 @@ both default to `true` and operate independently; restart the gateway after conf
 | Event/entry | Data sent | Direct recipient | Default/trigger | Disable | Effect when disabled |
 | --- | --- | --- | --- | --- | --- |
 | `before_prompt_build` | Latest user text (or prompt fallback) with recognized credentials replaced by `[REDACTED]`, then trimmed; when longer than 8192 characters or 8192 UTF-8 bytes, cut to its most recent text within both bounds; plus Scope and prepare budget | Configured PowerContext Server; returned context enters the host model request | `autoRecall=true`, eligible private session | `autoRecall=false` | Automatic preparation/injection stops; capture and explicit tools remain independent |
-| Successful `agent_end` | Latest user text prefixed with `User:`, deterministic Source ID and origin metadata; nothing when the text contains a recognized credential | Configured PowerContext Server | `autoCapture=true`, eligible private session | `autoCapture=false` | New automatic Sources stop; recall and explicit writes remain available |
+| Successful `agent_end` | Latest user message without [the text OpenClaw added](#what-capture-leaves-out), prefixed with `User:`, deterministic Source ID and origin metadata; nothing when no user text remains or the message contains a recognized credential | Configured PowerContext Server | `autoCapture=true`, eligible private session | `autoCapture=false` | New automatic Sources stop; recall and explicit writes remain available |
 | `before_compaction` | Same bounded latest-user Source when capture is enabled; Scope for bounded flush | Configured PowerContext Server | Best-effort boundary event | `autoCapture=false` disables new capture, not pending flush | Previously accepted positions can still be flushed; compaction is not blocked |
 | `session_end` / `gateway_stop` | Scope for flushing already accepted pending positions; no new transcript | Configured PowerContext Server | Pending positions and available extraction | No separate flush-off setting | Turning off capture prevents new Sources, but does not cancel existing pending work |
 | Explicit search/get/store/revise/retire | Requested query, reference, or mutation payload | Configured PowerContext Server | Explicit tool execution subject to host controls and access checks | Do not invoke, or restrict the tools in OpenClaw | Automatic recall/capture switches do not disable explicit tools |
@@ -67,11 +67,42 @@ Automatic recall and capture follow the [automatic prompt privacy](index.md#auto
 Recognized credentials are credential assignments such as `api_key=…` or `password: …`, `Authorization` and
 `Cookie` headers, bearer and provider tokens, private keys, and the token in the configured `tokenEnv` variable.
 The recall query replaces them with `[REDACTED]` before it is bounded, and a latest user text that contains any of
-them is not captured; the check reads the whole text before `captureMaxChars` truncation. Ordinary words that only
+them is not captured; the check reads the whole message before host text is removed and before `captureMaxChars`
+truncation. Ordinary words that only
 contain a marker, such as `token budgets`, are not credentials. The rule recognizes common shapes, not every secret.
 Session eligibility and truncation are not secret filtering. To stop these automatic paths from sending prompt text
 to the Server, set both `autoCapture=false` and `autoRecall=false`, or exclude the session. Explicit tools remain
 independent and can still send their arguments.
+
+### What capture leaves out
+
+OpenClaw can add its own text to a user message. At a successful `agent_end` and at `before_compaction`, automatic
+capture removes that text and keeps the user's wording as it is. A message sent as text blocks is treated like the same
+message sent as one string.
+
+| OpenClaw text | Removed |
+| --- | --- |
+| A line that holds only `HEARTBEAT_OK` or `NO_REPLY`, a turn placeholder such as `[OpenClaw heartbeat poll]`, or a `[media attached: …]` note | Before or after the user's text |
+| A timestamp such as `[Thu 2026-12-31 09:40 UTC]` | At the start of the message |
+| A `Current time: …` line followed by its `Reference UTC: …` line | Before or after the user's text |
+| Metadata under a `⟦openclaw:ctx⟧` header, or under its older `(untrusted metadata)` form, with its JSON block | Outside code blocks |
+| Chat history and channel context under a `⟦openclaw:ctx⟧` header | History before the user's text; channel context after it |
+| Context injected earlier, such as a complete `<powercontext_memory>` block | Outside code blocks |
+
+For example, this message is captured as `User: I only drink unsweetened coffee.`:
+
+```text
+HEARTBEAT_OK
+[Thu 2026-12-31 09:40 UTC] I only drink unsweetened coffee.
+```
+
+When nothing remains, the turn creates no Source, and capture never goes back to an earlier question. The same applies
+to a latest message without text, such as an image alone, and to a turn that OpenClaw starts as a heartbeat. Tool
+results and assistant replies are not captured.
+
+Text that only resembles these forms stays: `Why does it return HEARTBEAT_OK?`, a marker in quotes or in a code block, a
+marker between the user's own lines, a trailing marker below a line that ends in a colon or question mark, and an
+incomplete block. Recall queries still contain the complete message.
 
 There are three separate data directions: OpenClaw sends queries, Sources and explicit operations to the configured
 Server; enabled Server embedding/reranking/generation may send queries, candidates or evidence to its configured

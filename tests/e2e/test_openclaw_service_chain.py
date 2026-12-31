@@ -400,6 +400,36 @@ def test_openclaw_prompt_is_recalled_in_a_later_session(openclaw_stack: OpenClaw
     assert openclaw_stack.queries() == [FACT, QUESTION]
 
 
+def test_openclaw_captures_only_the_words_the_user_wrote(openclaw_stack: OpenClawStack) -> None:
+    preference = "I only drink unsweetened coffee."
+    mixed = f"HEARTBEAT_OK\n[Thu 2026-12-31 09:40 UTC] {preference}"
+    quotation = 'Why does it return "HEARTBEAT_OK"?'
+    question = "Which roast suits a pour-over?"
+    # Every session but the last holds one turn. The last asks a question and then receives a heartbeat-only turn.
+    replay = [
+        ("standalone", "HEARTBEAT_OK", []),
+        ("mixed", mixed, [preference]),
+        ("quotation", quotation, [quotation]),
+        ("follow-up", question, [question]),
+        ("follow-up", "NO_REPLY", []),
+    ]
+    captured: list[str] = []
+    with openclaw_stack.open() as gateway:
+        for session, prompt, expected in replay:
+            gateway.turn(session, prompt)
+            captured += expected
+            openclaw_stack.wait_for_sources(captured)
+        # A capture follows its turn, so this one bounds the wait for any write the heartbeat-only turn could cause.
+        gateway.turn("last", preference)
+        captured.append(preference)
+        openclaw_stack.wait_for_sources(captured)
+
+    writes = [record["request"]["content"] for record in openclaw_stack.records("/v1/sources/content")]
+    assert writes == [f"User: {text}" for text in captured]
+    # Recall still received the prompt that opened each session, with everything capture left out of it.
+    assert openclaw_stack.queries()[:4] == ["HEARTBEAT_OK", mixed, quotation, question]
+
+
 def test_openclaw_scope_follows_explicit_selection_then_durable_bindings(openclaw_stack: OpenClawStack) -> None:
     agent_scope = _create_scope(openclaw_stack.server, "OpenClaw agent")
     project_scope = _create_scope(openclaw_stack.server, "OpenClaw project")
@@ -541,6 +571,23 @@ def test_openclaw_checkpoints_the_prompt_before_in_session_compaction(openclaw_s
     flushed = {record["request"]["scope_id"] for record in openclaw_stack.records("/v1/memory/flush")}
     assert flushed == {project_scope}
     assert openclaw_stack.sources(agent_scope) == []
+
+
+def test_openclaw_captures_only_the_words_the_user_wrote_before_compaction(openclaw_stack: OpenClawStack) -> None:
+    # The settings start an in-session compaction the way the checkpoint case above does. OpenClaw then resumes the turn
+    # with a prompt of its own, which the hooks also report as the latest user message.
+    openclaw_stack.config["agents"]["defaults"]["compaction"] = {"mode": "default"}
+    openclaw_stack.config["models"]["providers"]["fixture"]["models"][0]["contextWindow"] = 32000
+    openclaw_stack.model.streamed_prompt_tokens = 31000
+    with openclaw_stack.open() as gateway:
+        gateway.turn("compact", f"HEARTBEAT_OK\n[Thu 2026-12-31 09:40 UTC] {FACT}")
+        # The checkpoint and the turn's `agent_end` each capture the prompt under their own event identity.
+        openclaw_stack.wait_for_sources([FACT, FACT])
+        gateway.turn("next", QUESTION)
+        openclaw_stack.wait_for_sources([FACT, FACT, QUESTION, QUESTION])
+
+    # Stopping the Gateway wrote nothing more, so OpenClaw's own prompts never became a Source.
+    assert len(openclaw_stack.records("/v1/sources/content")) == 4
 
 
 def test_openclaw_flushes_captured_prompts_when_a_session_ends_and_the_gateway_stops(
