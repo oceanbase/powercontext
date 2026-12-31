@@ -56,7 +56,7 @@ openclaw
 
 ### 捕获边界与隐私策略
 
-- **会话与长度上限**：自动捕获排除 group、channel 和 incognito 会话。在 `agent_end` 与 `before_compaction` 写入 Source 前，插件仅检查最新一条用户消息（不回退到更早轮次），先对完整原始文本执行凭据检查，再保守过滤 OpenClaw 运维噪声（如 `heartbeat`/`cron`/`memory` 触发轮次、独立的 `HEARTBEAT_OK`/`NO_REPLY`、心跳与定时通知、`Current time:`/`Session status:` 行、工具调用与输出、不可信元数据块、注入的记忆上下文以及运行时/插件诊断信息）；用户自然语言中的引用标记、用户代码块及真实提问原样保留，`before_prompt_build` 召回查询不受影响。`captureMaxChars` 默认 `4000`（范围 `128`–`20000`）；过滤并加上 `User: ` 前缀后的最新用户文本超限时按 JS 字符串长度截断，不上传完整 transcript。
+- **会话与长度上限**：自动捕获排除 group、channel 和 incognito 会话。在 `agent_end` 与 `before_compaction` 写入 Source 前，插件仅检查最新一条用户消息（不回退到更早轮次），先对完整原始文本执行凭据检查，再保守过滤可识别的 OpenClaw 运维噪声（如 `heartbeat`/`cron`/`memory` 触发轮次、独立的 `HEARTBEAT_OK`/`NO_REPLY`、内置心跳/定时/异步执行提示与系统事件、宿主 `Current time:`/`Reference UTC:` 及机器格式的 `Session status:` 行、纯工具块与状态行、带来源标记或传统格式的不可信元数据块、`<powercontext_memory>`/`<active_memory_plugin>`/`<relevant-memories>` 注入记忆块，以及结构化 JSON 或捕获流运行时诊断）；自然语言中的引用标记、用户代码块、用户粘贴的日志及真实提问均原样保留，`before_prompt_build` 召回查询不受影响。`captureMaxChars` 默认 `4000`（范围 `128`–`20000`）；过滤并加上 `User: ` 前缀后的最新用户文本超限时按 JS 字符串长度截断，不上传完整 transcript。
 - **凭据脱敏与跳过**：遵循[自动 prompt 隐私策略](index.md#自动-prompt-隐私策略)，覆盖常见凭据赋值、`Authorization`/`Cookie` 请求头、Bearer 与服务商 token、私钥及 `tokenEnv` 凭据。召回查询截断前替换为 `[REDACTED]`；自动捕获截断前检查全文，命中即整条跳过。
 - **完全静默**：如需阻止自动路径发送任何 prompt 文本，请同时关闭 `autoCapture=false` 与 `autoRecall=false`（显式工具仍独立可用）。
 

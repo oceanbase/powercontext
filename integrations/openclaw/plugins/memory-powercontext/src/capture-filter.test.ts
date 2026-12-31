@@ -111,6 +111,17 @@ describe("filterOpenClawCaptureText — purely operational messages skipped", ()
       "Read HEARTBEAT.md if it exists (workspace context). Follow it strictly. Do not infer or repeat old tasks from prior chats. If nothing needs attention, reply HEARTBEAT_OK.",
     ],
     [
+      "inbound metadata followed by timestamped heartbeat prompt",
+      [
+        "Conversation info: ⟦openclaw:ctx⟧",
+        "```json",
+        '{"message_id":"m-hb"}',
+        "```",
+        "",
+        "[Thu 2026-12-31 10:00 UTC] Read HEARTBEAT.md if it exists (workspace context). Follow it strictly. If nothing needs attention, reply HEARTBEAT_OK.",
+      ].join("\n"),
+    ],
+    [
       "periodic tasks heartbeat prompt",
       "Run the following periodic tasks (only those due based on their intervals):\n- check inbox\nAfter completing all due tasks, reply HEARTBEAT_OK.",
     ],
@@ -131,7 +142,7 @@ describe("filterOpenClawCaptureText — purely operational messages skipped", ()
       "An async command you ran earlier has completed. The command completion details are:\n\nexit code 0\n\nPlease relay the command output to the user in a helpful way.",
     ],
     [
-      "exec finished line",
+      "exec finished line with parenthesized metadata",
       "Exec finished (id=run-42, code=0): build succeeded",
     ],
     [
@@ -139,19 +150,11 @@ describe("filterOpenClawCaptureText — purely operational messages skipped", ()
       "System: [2026-12-31 10:00:00 UTC] Gateway reconnected",
     ],
     [
-      "heartbeat notification line",
-      "Heartbeat notification: all checks healthy",
-    ],
-    [
-      "cron notification line",
-      "[Cron] job backup-nightly completed",
-    ],
-    [
       "current time + reference UTC",
       "Current time: Thu 2026-12-31 14:30 (Asia/Shanghai)\nReference UTC: 2026-12-31 06:30 UTC",
     ],
     [
-      "session status line",
+      "machine-shaped session status line",
       "Session status: active (model=gpt-5, tokens=4200/128000)",
     ],
     [
@@ -159,16 +162,12 @@ describe("filterOpenClawCaptureText — purely operational messages skipped", ()
       "[Session status: idle]",
     ],
     [
-      "tool result line",
+      "machine-shaped tool result status line",
       "Tool result: completed",
     ],
     [
-      "tool output with fenced block",
-      "Tool output:\n```json\n{\"exitCode\":0}\n```",
-    ],
-    [
-      "XML tool call and tool result blocks",
-      "<tool_call>\n{\"name\":\"search\"}\n</tool_call>\n<tool_result>\n{\"ok\":true}\n</tool_result>",
+      "single-line JSON tool output status line",
+      'Tool output: {"exitCode":0}',
     ],
     [
       "provenance-marked inbound metadata only",
@@ -207,12 +206,8 @@ describe("filterOpenClawCaptureText — purely operational messages skipped", ()
       '{"component":"powercontext.openclaw","event":"context_prepare","outcome":"server_unavailable","recovery":"powercontext doctor"}',
     ],
     [
-      "plugin diagnostic log line",
-      "memory-powercontext: configured (server-resolved scope)",
-    ],
-    [
-      "runtime diagnostic prefix lines",
-      "[openclaw:gateway] session lease renewed\n[plugin:memory-powercontext] ready",
+      "OpenClaw captured-stream runtime marker",
+      "[openclaw: captured stdout truncated to last 4000 chars]",
     ],
     [
       "message id and media attachment hints only",
@@ -279,11 +274,12 @@ describe("filterOpenClawCaptureText — mixed operational + user content", () =>
     expect(filterOpenClawCaptureText(input)).toBe("Please remember I prefer Rust over C++.");
   });
 
-  it("unwraps OpenClaw chat-history + current-message wrapper", () => {
+  it("unwraps anchored OpenClaw chat-history wrapper at the LAST current-message marker", () => {
     const input = [
       "[Chat messages since your last reply - for context]",
-      "Alice: Did you deploy?",
-      "Bob: Not yet.",
+      "Alice: Earlier I pasted this marker:",
+      "[Current message - respond to this]",
+      "Bob: Got it, that was from the old history.",
       "[Current message - respond to this]",
       "[Thu 2026-12-31 11:00 UTC] Remind me to deploy after the tests pass.",
     ].join("\n");
@@ -330,7 +326,17 @@ describe("filterOpenClawCaptureText — zero false positives on genuine user con
     ["NO_REPLY at end of sentence", "Please explain NO_REPLY"],
     ["quoted standalone HEARTBEAT_OK", '"HEARTBEAT_OK"'],
     ["backticked standalone NO_REPLY", "`NO_REPLY`"],
+    ["prose starting with Current time:", "Current time: I have 30 minutes before my flight."],
     ["question mentioning Current time", 'Why does the log include "Current time: ..."?'],
+    ["prose starting with Exec failed:", "Exec failed: how do I fix permission denied?"],
+    ["prose starting with Tool output:", "Tool output: why is pytest printing nothing?"],
+    ["prose starting with Tool result:", "Tool result: the API returned 403 instead of 200"],
+    ["prose starting with Function call:", "Function call: how do I type variadic callbacks in TS?"],
+    ["prose starting with Session status:", "Session status: we should restart after the deploy finishes."],
+    ["prose starting with [openclaw]", "[openclaw] How do I enable autoCapture?"],
+    ["prose starting with memory-powercontext:", "memory-powercontext: why isn't recall working?"],
+    ["user-pasted timestamped API error log", "[2026-12-31 10:00:00 ERROR api] Connection refused"],
+    ["user-pasted ISO-Z worker log", "[2026-12-31T10:00:00Z INFO worker] Job 42 failed"],
     ["question about session status", "How do I check my session status in OpenClaw?"],
     ["question quoting Tool result", 'Does OpenClaw print "Tool result: completed" in transcripts?'],
     ["inline XML tag mention", "What does <powercontext_memory> contain during recall?"],
@@ -339,11 +345,34 @@ describe("filterOpenClawCaptureText — zero false positives on genuine user con
     ["question about cron and heartbeat", "How are cron jobs different from heartbeat polls?"],
     ["ordinary bracketed prefixes", "[TODO] Update the release checklist before Friday."],
     ["numbered bracketed list", "[1] First item\n[2] Second item"],
-    ["mentioning memory-powercontext in prose", "How do I configure memory-powercontext on macOS?"],
     ["user JSON object without diagnostic fields", '{"component":"button","label":"Save"}'],
     ["preserving CRLF in untouched user input", "Copy this .env template:\nOPENAI_API_KEY=\r\nThen fill in your values."],
   ])("preserves %s verbatim", (_label, input) => {
     expect(filterOpenClawCaptureText(input)).toBe(input.trim());
+  });
+
+  it("preserves user-authored fenced code block preceded by Tool output:", () => {
+    const input = [
+      "Tool output:",
+      "```json",
+      '{"error":"timeout","endpoint":"/v1/search"}',
+      "```",
+      "Why did this request time out?",
+    ].join("\n");
+
+    expect(filterOpenClawCaptureText(input)).toBe(input);
+  });
+
+  it("does not unwrap unanchored chat-history markers quoted in user prose", () => {
+    const input = [
+      "Here is how OpenClaw formats history wrappers in the docs:",
+      "[Chat messages since your last reply - for context]",
+      "Alice: hi",
+      "[Current message - respond to this]",
+      "Bob: hello",
+    ].join("\n");
+
+    expect(filterOpenClawCaptureText(input)).toBe(input);
   });
 
   it("preserves operational markers inside user-authored Markdown fenced code blocks", () => {
@@ -353,7 +382,7 @@ describe("filterOpenClawCaptureText — zero false positives on genuine user con
       "HEARTBEAT_OK",
       "NO_REPLY",
       "Current time: Thu 2026-12-31 14:30 (UTC)",
-      "Session status: active",
+      "Session status: active (model=gpt-5)",
       "Tool result: completed",
       "<powercontext_memory>",
       "example memory",
