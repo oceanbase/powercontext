@@ -406,7 +406,7 @@ powercontext server db-migrate verify --env-file oceanbase.env \
 
 停止所有写入后，在**执行 `apply` 前**复制受管数据库的维护证据目录，将副本与数据库备份一起保存。SQLite 默认使用数据库文件旁的 `<数据库文件名>.pc-migration-state`。若指定了 `--evidence-dir`，请复制该目录。SQLite 的 `--backup auto` 不包含该目录。升级会将新迁移的校验和写入原证据目录，旧版 Server 读取这些记录时可能报 `checksum_conflict`。
 
-回滚时，停止所有写入，将数据库及配套的升级前维护证据一起恢复到各自的原路径。使用旧版 Server 和同一证据目录执行 `powercontext server db-migrate verify`，验证通过后再恢复写入。回滚不会恢复备份之后的写入。
+回滚时，先停止所有写入。使用 SQLite 时，将当前数据库文件连同旁边的 `-wal` 和 `-shm` 文件一起移走。异常退出可能留下这两个文件，SQLite 会把其中的内容写入恢复后的数据库。然后将数据库及配套的升级前维护证据一起恢复到各自的原路径。使用旧版 Server 和同一证据目录执行 `powercontext server db-migrate verify`，验证通过后再恢复写入。回滚不会恢复备份之后的写入。
 
 | 策略 | 行为与报告状态 | 参数 |
 | --- | --- | --- |
