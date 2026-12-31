@@ -468,6 +468,20 @@ async def artifact_processing_status(
     return await inspect(request, scope, family)
 
 
+@router.get("/notes/similar")
+async def notes_similar(request: Request) -> JSONResponse:
+    from powercontext.server.dashboard.memory_compare import search_similar_memories
+
+    return await search_similar_memories(request)
+
+
+@router.get("/notes/compare")
+async def notes_compare(request: Request) -> JSONResponse:
+    from powercontext.server.dashboard.memory_compare import compare_memories
+
+    return await compare_memories(request)
+
+
 @router.get("/scope-options")
 async def scope_options(
     request: Request,

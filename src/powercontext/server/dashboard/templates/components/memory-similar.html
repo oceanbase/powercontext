@@ -1,0 +1,57 @@
+<!--
+Copyright (c) 2026 OceanBase.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+-->
+<section
+  class="memory-similar supporting-details mb-3"
+  aria-label="{{ t.memory_similar_heading }}"
+  data-memory-similar
+  data-scope="{{ scope }}"
+  data-artifact="{{ item.artifact_id }}"
+  data-revision="{{ item.revision }}"
+  data-search-url="/dashboard/notes/similar?{{ {'scope': scope, 'artifact': item.artifact_id, 'revision': item.revision, 'lang': language, 'period': period}|urlencode }}"
+  data-compare-url="/dashboard/notes/compare?{{ {'scope': scope, 'left_artifact': item.artifact_id, 'left_revision': item.revision, 'lang': language}|urlencode }}"
+  data-loading="{{ t.memory_similar_loading }}"
+  data-empty="{{ t.memory_similar_empty }}"
+  data-truncated="{{ t.memory_similar_truncated }}"
+  data-error="{{ t.memory_similar_error }}"
+  data-denied="{{ t.memory_similar_denied }}"
+  data-unavailable="{{ t.memory_similar_unavailable }}"
+  data-retry-label="{{ t.retry }}"
+  data-revision-label="{{ t.revision }}"
+  data-open-label="{{ t.memory_similar_open }}"
+  data-compare-label="{{ t.memory_similar_compare }}"
+  data-compare-heading="{{ t.memory_compare_heading }}"
+  data-compare-loading="{{ t.memory_compare_loading }}"
+  data-compare-close="{{ t.memory_compare_close }}"
+  data-compare-current="{{ t.memory_compare_current }}"
+  data-compare-candidate="{{ t.memory_compare_candidate }}"
+  data-compare-identical="{{ t.memory_compare_identical }}"
+  data-compare-different="{{ t.memory_compare_different }}"
+  data-compare-unavailable="{{ t.memory_compare_unavailable }}"
+  data-compare-error="{{ t.memory_compare_error }}"
+  data-compare-removed="{{ t.memory_compare_removed }}"
+  data-compare-added="{{ t.memory_compare_added }}"
+  data-compare-unchanged="{{ t.memory_compare_unchanged }}"
+>
+  <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-2">
+    <h2 class="h4 mb-0">{{ t.memory_similar_heading }}</h2>
+    <button type="button" class="btn btn-sm" data-similar-search>{{ t.memory_similar_action }}</button>
+  </div>
+  <p class="small text-secondary mb-2">{{ t.memory_similar_hint }}</p>
+  <div class="memory-similar-notice small text-secondary mb-2" data-similar-notice role="status" hidden></div>
+  <div class="memory-similar-feedback mb-2" data-similar-feedback aria-live="polite" hidden></div>
+  <div class="memory-similar-results" data-similar-results hidden></div>
+  <div class="memory-compare-panel mt-3" data-similar-compare aria-live="polite" hidden></div>
+</section>
