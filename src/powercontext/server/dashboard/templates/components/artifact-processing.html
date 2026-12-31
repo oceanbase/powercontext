@@ -18,8 +18,29 @@ limitations under the License.
          data-url="/dashboard/artifact-processing-status?{{ {'scope':scope,'family':processing_family,'lang':language}|urlencode }}"
          data-error="{{ t.ps_error }}" data-denied="{{ t.ps_denied }}" data-stale="{{ t.ps_stale }}" data-previous="{{ t.ps_previous }}">
   <div class="d-flex justify-content-between align-items-center gap-3 flex-wrap mb-2"><h2 class="h3 m-0">{{ t.ps_title }}</h2>
-    <button type="button" class="btn btn-sm" data-processing-refresh>{{ t.ps_refresh }}</button></div>
+    <div class="d-flex flex-wrap gap-2">
+      {% if processing_family == 'atomic-memory' %}
+      <button type="button" class="btn btn-sm btn-outline-primary" data-track-batch
+              data-start="{{ t.ps_track_batch }}" data-reset="{{ t.ps_reset_batch }}" disabled>{{ t.ps_track_batch }}</button>
+      <button type="button" class="btn btn-sm" data-cancel-batch hidden>{{ t.ps_cancel_batch }}</button>
+      {% endif %}
+      <button type="button" class="btn btn-sm" data-processing-refresh>{{ t.ps_refresh }}</button>
+    </div>
+  </div>
   <p class="small text-secondary mb-2">{{ scope }} · {{ processing_family|artifact_family_label(t) }}<br>{{ t.ps_scope }}</p>
+  {% if processing_family == 'atomic-memory' %}
+  <div class="bg-primary-lt text-body rounded p-3 mb-3" data-processing-batch role="status" aria-atomic="true" hidden>
+    <div class="d-flex flex-wrap gap-3 mb-1 text-body">
+      <span>{{ t.ps_batch_cursor }} <strong data-batch-cursor></strong></span>
+      <span>{{ t.ps_batch_target }} <strong data-batch-target></strong></span>
+      <span>{{ t.ps_batch_head }} <strong data-batch-head></strong></span>
+    </div>
+    <span data-batch-state data-pending="{{ t.ps_batch_pending }}" data-complete="{{ t.ps_batch_complete }}"
+          data-stale="{{ t.ps_batch_stale }}"></span>
+    <span data-batch-newer hidden>{{ t.ps_batch_newer }}</span>
+    <div class="small mt-1 text-body">{{ t.ps_batch_hint }}</div>
+  </div>
+  {% endif %}
   <p class="text-secondary mb-0" data-processing-feedback role="status">{{ t.ps_loading }}</p>
   <div data-processing-result></div>
   <noscript>{{ t.ps_no_script }}</noscript>

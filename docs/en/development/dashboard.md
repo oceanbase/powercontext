@@ -339,7 +339,11 @@ The details drawer shows safe diagnostic reasons and each dimension's source and
 
 Status reads have a separate three-second deadline and do not replace the saved-content workspace on failure. Manual refresh preserves search and selection. Scope or family changes cancel outstanding reads and close the drawer; late responses cannot replace another Scope's evidence. Links open the existing Scope-wide processing records, exact Dream run, candidate review or whole-service runtime page with their normal authorization.
 
-With Playwright available to Node, run `node scripts/dashboard_processing_browser.cjs SERVER_URL SCOPE_ID OTHER_SCOPE_ID` against two existing readable Scopes. Use `POWERCONTEXT_TOKEN` for an authenticated server. The script reads existing data and intercepts responses to exercise failures, expiration and navigation races; it does not write server data. A Scope containing a memory also exercises record selection.
+On the Atomic Memory page, choose **Track up to here** to fix the target at the latest input position (`source_head`) shown for this Scope. Use **Refresh status** to compare the consumption cursor (`source_cursor`) with that target. If you start at 40/60, a reading of 50/70 keeps the target at 60. At 60/70 the original batch is complete and newer inputs have arrived. Positions do not count newly created memories. **Reset** sets the target to the latest valid head (70 in this example). **Cancel** returns to the ordinary panel.
+
+A failed refresh or inconsistent reading marks the last known positions and disables tracking changes until a valid reading arrives. You can still cancel. Only a valid reading can show completion, including when the cursor is already at the target. Each tab keeps its own target in page memory. Changing Scope, leaving the page or losing access clears it. Tracking never starts a job or polls the server.
+
+With Playwright available to Node, run `node scripts/dashboard_processing_browser.cjs SERVER_URL SCOPE_ID OTHER_SCOPE_ID` against two existing readable Scopes. Use `POWERCONTEXT_TOKEN` for an authenticated server. The script reads existing data and intercepts responses to exercise batch tracking, failures, expiration and navigation races. It does not write server data. A Scope containing a memory also exercises record selection.
 
 ## Enablement and access
 

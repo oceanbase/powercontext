@@ -52,6 +52,65 @@ limitations under the License.
     });
   }
 
+  function sourcePositions(snapshot) {
+    const {sourceCursor, sourceHead} = snapshot?.dataset || {};
+    const position = /^(0|[1-9]\d*)$/;
+    if (!position.test(sourceCursor) || !position.test(sourceHead)) return null;
+    // 日志位置可能超过 JavaScript 的安全整数范围。
+    const cursor = BigInt(sourceCursor);
+    const head = BigInt(sourceHead);
+    return cursor <= head ? {cursor, head} : null;
+  }
+
+  function batchTracker(root) {
+    const panel = root.querySelector('[data-processing-batch]');
+    if (!panel) return null;
+    const track = root.querySelector('[data-track-batch]');
+    const cancel = root.querySelector('[data-cancel-batch]');
+    const message = panel.querySelector('[data-batch-state]');
+    let target = null;
+    let last = null;
+    let fresh = false;
+
+    function render() {
+      const active = target !== null;
+      track.textContent = active ? track.dataset.reset : track.dataset.start;
+      track.disabled = !fresh;
+      cancel.hidden = panel.hidden = !active;
+      panel.querySelector('[data-batch-cursor]').textContent = active ? last.cursor : '';
+      panel.querySelector('[data-batch-target]').textContent = active ? target : '';
+      panel.querySelector('[data-batch-head]').textContent = active ? last.head : '';
+      panel.querySelector('[data-batch-newer]').hidden = !active || !fresh || last.head <= target;
+      if (!active) message.textContent = '';
+      else if (!fresh) message.textContent = message.dataset.stale;
+      else message.textContent = last.cursor >= target ? message.dataset.complete : message.dataset.pending;
+    }
+
+    // 只有用户操作能固定目标。刷新完成后始终使用当前目标，避免恢复已取消的追踪。
+    track.addEventListener('click', () => {
+      target = last.head;
+      render();
+    });
+    cancel.addEventListener('click', () => {
+      target = null;
+      render();
+      (track.disabled ? root.querySelector('[data-processing-refresh]') : track).focus();
+    });
+    return {
+      observe(snapshot) {
+        const reading = sourcePositions(snapshot);
+        fresh = reading !== null && (target === null || (reading.head >= last.head && reading.cursor >= last.cursor));
+        if (fresh) last = reading;
+        render();
+      },
+      clear() {
+        target = last = null;
+        fresh = false;
+        render();
+      },
+    };
+  }
+
   async function load(root, state) {
     state.controller?.abort();
     const controller = new AbortController();
@@ -70,6 +129,7 @@ limitations under the License.
       if ([401, 403, 404].includes(response.status)) {
         await closeDrawer(root);
         if (!root.isConnected || state.controller !== controller || state.suspended) return;
+        state.batch?.clear();
         result.replaceChildren();
         feedback.textContent = root.dataset.denied;
         return;
@@ -99,8 +159,10 @@ limitations under the License.
       // Using request start conservatively includes time spent fetching and rendering the snapshot.
       const lifetime = Date.parse(snapshot.dataset.expires) - Date.parse(snapshot.dataset.queried);
       expire(root, state, requestedAt + lifetime);
+      state.batch?.observe(snapshot);
     } catch {
       if (!root.isConnected || state.controller !== controller || state.suspended) return;
+      state.batch?.observe(null);
       feedback.textContent = root.dataset.error + (result.childElementCount ? ' ' + root.dataset.previous : '');
     } finally {
       clearTimeout(deadline);
@@ -122,7 +184,7 @@ limitations under the License.
     }
     document.querySelectorAll('[data-artifact-processing]').forEach(root => {
       if (instances.has(root)) return;
-      const state = {controller: null, timer: null, suspended: false};
+      const state = {controller: null, timer: null, suspended: false, batch: batchTracker(root)};
       instances.set(root, state);
       root.querySelector('[data-processing-refresh]').addEventListener('click', () => load(root, state));
       expire(root, state);
@@ -141,6 +203,7 @@ limitations under the License.
       const scopeChanged = url.searchParams.has('scope') && scope !== root.dataset.scope;
       if (url.pathname !== location.pathname || scopeChanged || (family && family !== root.dataset.family)) {
         state.suspended = true;
+        state.batch?.clear();
         root.querySelector('[data-processing-refresh]').disabled = true;
         const navigation = event.detail.xhr;
         state.navigation = navigation;
@@ -173,14 +236,26 @@ limitations under the License.
       instances.delete(root);
     }
   });
-  document.addEventListener('htmx:beforeHistorySave', () => {
+  function suspendForHistory(event) {
     // Cached pages must not restore an open drawer or a process-local execution claim.
     for (const [root, state] of instances) {
+      if (event.type === 'pagehide' && !state.batch) continue;
       state.suspended = true;
+      state.batch?.clear();
       state.controller?.abort();
       clearTimeout(state.timer);
       void closeDrawer(root);
       root.querySelector('[data-processing-result]')?.replaceChildren();
+    }
+  }
+  document.addEventListener('htmx:beforeHistorySave', suspendForHistory);
+  window.addEventListener('pagehide', suspendForHistory);
+  window.addEventListener('pageshow', event => {
+    if (!event.persisted) return;
+    for (const [root, state] of instances) {
+      if (!root.isConnected || !state.batch) continue;
+      state.suspended = false;
+      void load(root, state);
     }
   });
   document.addEventListener('htmx:load', mount);
