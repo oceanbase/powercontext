@@ -34,7 +34,7 @@ from powercontext.builtin.artifacts.atomic_memory.extraction import (
     AtomicMemoryEvidence,
     AtomicMemoryExtractionInput,
     AtomicMemoryExtractionOutput,
-    atomic_memory_extraction_instructions,
+    atomic_memory_extraction_instructions_version,
     validate_extraction_output,
 )
 from powercontext.builtin.artifacts.atomic_memory.models import AtomicMemoryContent
@@ -162,6 +162,7 @@ def one_pass_instructions(
     extraction_rules: str,
     reconciliation_guidance: str | None = None,
     *,
+    extraction_version: str | None = None,
     reconciliation_system_prompt: str | None = None,
     evidence_in_prefix: bool = False,
 ) -> str:
@@ -171,13 +172,15 @@ def one_pass_instructions(
     which is the evidence; otherwise the evidence is the first message.
     """
 
-    # Custom, deployment and conversation prompts keep their own selection and recall behavior.
-    coding_default = extraction_rules == atomic_memory_extraction_instructions(MemoryExtractionProfile.CODING)
+    # Scope overrides select an Artifact revision, deployment overrides select a named version,
+    # and injected pipelines have no built-in selection.
+    coding_default = extraction_version == atomic_memory_extraction_instructions_version(MemoryExtractionProfile.CODING)
     instructions = _INSTRUCTIONS.format(
         entry_selection=_CODING_ENTRY_SELECTION if coding_default else _ENTRY_SELECTION,
         noop_rule=(
-            "an existing memory already states the fact (target_ids is that label), or the entry is excluded "
-            "by the selection rules (target_ids empty)."
+            """an existing memory already states the fact (target_ids is that label), or the entry is excluded
+  by the selection rules (target_ids empty). Remove any ineligible details before writing. In particular, a
+  locally installed version is neither a project requirement nor a separate fact to save."""
             if coding_default
             else "an existing memory already states everything the evidence says about the fact; target_ids is that label."
         ),
