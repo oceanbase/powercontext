@@ -16,6 +16,130 @@ limitations under the License.
 (() => {
   const instances = new Map();
   const closing = new WeakMap();
+  let batchTracker = null;
+
+  function parsePosition(value) {
+    if (typeof value !== 'string' || !/^\d+$/.test(value)) return null;
+    const parsed = Number(value);
+    return Number.isSafeInteger(parsed) ? parsed : null;
+  }
+
+  function readProgress(snapshot) {
+    const {progressAvailability, sourceCursor, sourceHead} = snapshot.dataset;
+    if (sourceCursor === undefined && sourceHead === undefined) return {kind: 'missing'};
+    const cursor = parsePosition(sourceCursor);
+    const head = parsePosition(sourceHead);
+    if (progressAvailability !== 'available' || cursor === null || head === null || cursor > head) {
+      return {kind: 'inconsistent'};
+    }
+    return {kind: 'valid', cursor, head};
+  }
+
+  function formatMessage(template, values) {
+    return template.replace(/\{(cursor|target|head)\}/g, (_, key) => String(values[key]));
+  }
+
+  function isActiveTracker(root) {
+    return Boolean(
+      batchTracker
+      && root.hasAttribute('data-batch-tracking')
+      && batchTracker.scope === root.dataset.scope
+      && batchTracker.family === root.dataset.family
+    );
+  }
+
+  function renderTracker(root, state) {
+    if (!root.hasAttribute('data-batch-tracking')) return;
+    const startButton = root.querySelector('[data-batch-start]');
+    const panel = root.querySelector('[data-batch-tracker]');
+    if (!startButton || !panel) return;
+    const cursorNode = panel.querySelector('[data-batch-cursor]');
+    const targetNode = panel.querySelector('[data-batch-target]');
+    const headNode = panel.querySelector('[data-batch-head]');
+    const statusNode = panel.querySelector('[data-batch-status]');
+    const retainedBadge = panel.querySelector('[data-batch-retained-badge]');
+    if (!isActiveTracker(root)) {
+      panel.hidden = true;
+      delete panel.dataset.batchState;
+      delete panel.dataset.batchRetained;
+      cursorNode.textContent = '';
+      targetNode.textContent = '';
+      headNode.textContent = '';
+      statusNode.textContent = '';
+      retainedBadge.hidden = true;
+      startButton.hidden = false;
+      startButton.disabled = state.suspended || !state.currentValid;
+      return;
+    }
+    const {target, lastValid, retained, retainedReason, completed} = batchTracker;
+    startButton.hidden = true;
+    panel.hidden = false;
+    cursorNode.textContent = String(lastValid.cursor);
+    targetNode.textContent = String(target);
+    headNode.textContent = String(lastValid.head);
+    retainedBadge.hidden = !retained;
+    panel.querySelector('[data-batch-reset]').disabled = state.suspended;
+    panel.querySelector('[data-batch-cancel]').disabled = state.suspended;
+    if (retained) {
+      panel.dataset.batchState = 'retained';
+      panel.dataset.batchRetained = 'true';
+      const key = retainedReason === 'missing'
+        ? 'retainedMissing'
+        : retainedReason === 'inconsistent'
+          ? 'retainedInconsistent'
+          : 'retainedRefresh';
+      statusNode.textContent = panel.dataset[key];
+      return;
+    }
+    delete panel.dataset.batchRetained;
+    panel.dataset.batchState = completed ? 'complete' : 'in-progress';
+    const newer = lastValid.head > target;
+    const key = completed
+      ? (newer ? 'completeNewer' : 'complete')
+      : (newer ? 'inProgressNewer' : 'inProgress');
+    statusNode.textContent = formatMessage(panel.dataset[key], {
+      cursor: lastValid.cursor,
+      target,
+      head: lastValid.head,
+    });
+  }
+
+  function applyProgress(root, state, reading) {
+    if (!root.hasAttribute('data-batch-tracking')) return;
+    if (reading.kind === 'valid') {
+      state.currentValid = {cursor: reading.cursor, head: reading.head};
+      if (isActiveTracker(root)) {
+        batchTracker.lastValid = {cursor: reading.cursor, head: reading.head};
+        batchTracker.retained = false;
+        batchTracker.retainedReason = null;
+        batchTracker.completed = reading.cursor >= batchTracker.target;
+      }
+    } else {
+      state.currentValid = null;
+      if (isActiveTracker(root)) {
+        batchTracker.retained = true;
+        batchTracker.retainedReason = reading.kind;
+      }
+    }
+    renderTracker(root, state);
+  }
+
+  function markRefreshFailed(root, state) {
+    if (!root.hasAttribute('data-batch-tracking')) return;
+    state.currentValid = null;
+    if (isActiveTracker(root)) {
+      batchTracker.retained = true;
+      batchTracker.retainedReason = 'refresh';
+    }
+    renderTracker(root, state);
+  }
+
+  function clearAccessLost(root, state) {
+    if (!root.hasAttribute('data-batch-tracking')) return;
+    state.currentValid = null;
+    if (isActiveTracker(root)) batchTracker = null;
+    renderTracker(root, state);
+  }
 
   function closeDrawer(root) {
     const drawer = root.querySelector('[data-processing-drawer]');
@@ -72,6 +196,7 @@ limitations under the License.
         if (!root.isConnected || state.controller !== controller || state.suspended) return;
         result.replaceChildren();
         feedback.textContent = root.dataset.denied;
+        clearAccessLost(root, state);
         return;
       }
       if (!response.ok) throw new Error('unavailable');
@@ -84,8 +209,10 @@ limitations under the License.
       if (!root.isConnected || state.controller !== controller || state.suspended) return;
       await closeDrawer(root);
       if (!root.isConnected || state.controller !== controller || state.suspended) return;
+      const reading = readProgress(snapshot);
       result.replaceChildren(content.content);
       feedback.textContent = '';
+      applyProgress(root, state, reading);
       const button = root.querySelector('[data-processing-details]');
       const drawer = root.querySelector('[data-processing-drawer]');
       button.addEventListener('click', () => {
@@ -102,6 +229,7 @@ limitations under the License.
     } catch {
       if (!root.isConnected || state.controller !== controller || state.suspended) return;
       feedback.textContent = root.dataset.error + (result.childElementCount ? ' ' + root.dataset.previous : '');
+      markRefreshFailed(root, state);
     } finally {
       clearTimeout(deadline);
       if (root.isConnected && state.controller === controller && !state.suspended) {
@@ -109,6 +237,37 @@ limitations under the License.
         root.removeAttribute('aria-busy');
       }
     }
+  }
+
+  function bindBatchControls(root, state) {
+    if (!root.hasAttribute('data-batch-tracking')) return;
+    root.querySelector('[data-batch-start]')?.addEventListener('click', () => {
+      if (state.suspended || !state.currentValid) return;
+      const {cursor, head} = state.currentValid;
+      batchTracker = {
+        scope: root.dataset.scope,
+        family: root.dataset.family,
+        target: head,
+        lastValid: {cursor, head},
+        retained: false,
+        retainedReason: null,
+        completed: cursor >= head,
+      };
+      renderTracker(root, state);
+    });
+    root.querySelector('[data-batch-reset]')?.addEventListener('click', () => {
+      if (state.suspended || !isActiveTracker(root)) return;
+      batchTracker.target = batchTracker.lastValid.head;
+      batchTracker.completed = batchTracker.retained
+        ? (batchTracker.completed && batchTracker.lastValid.cursor >= batchTracker.target)
+        : (batchTracker.lastValid.cursor >= batchTracker.target);
+      renderTracker(root, state);
+    });
+    root.querySelector('[data-batch-cancel]')?.addEventListener('click', () => {
+      if (!isActiveTracker(root)) return;
+      batchTracker = null;
+      renderTracker(root, state);
+    });
   }
 
   function mount() {
@@ -120,11 +279,22 @@ limitations under the License.
         instances.delete(root);
       }
     }
+    const activeBatchRoot = document.querySelector('[data-artifact-processing][data-batch-tracking]');
+    if (
+      batchTracker
+      && (!activeBatchRoot
+        || activeBatchRoot.dataset.scope !== batchTracker.scope
+        || activeBatchRoot.dataset.family !== batchTracker.family)
+    ) {
+      batchTracker = null;
+    }
     document.querySelectorAll('[data-artifact-processing]').forEach(root => {
       if (instances.has(root)) return;
-      const state = {controller: null, timer: null, suspended: false};
+      const state = {controller: null, timer: null, suspended: false, currentValid: null};
       instances.set(root, state);
       root.querySelector('[data-processing-refresh]').addEventListener('click', () => load(root, state));
+      bindBatchControls(root, state);
+      renderTracker(root, state);
       expire(root, state);
       void load(root, state);
     });
@@ -142,6 +312,7 @@ limitations under the License.
       if (url.pathname !== location.pathname || scopeChanged || (family && family !== root.dataset.family)) {
         state.suspended = true;
         root.querySelector('[data-processing-refresh]').disabled = true;
+        renderTracker(root, state);
         const navigation = event.detail.xhr;
         state.navigation = navigation;
         state.controller?.abort();
@@ -160,6 +331,7 @@ limitations under the License.
       if (!root.isConnected || !state.suspended || state.navigation !== xhr) continue;
       state.navigation = null;
       state.suspended = false;
+      renderTracker(root, state);
       void load(root, state);
     }
   });
