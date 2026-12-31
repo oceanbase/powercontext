@@ -1,0 +1,78 @@
+<!--
+Copyright (c) 2026 OceanBase.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+-->
+
+{% macro identity(item) %}
+  <div class="small text-secondary d-flex align-items-baseline flex-wrap gap-2">
+    <span>{{ t.get(item.kind, item.kind) }}</span>
+    <a class="text-break" href="/dashboard/notes?{{ {'scope':scope, 'artifact':item.artifact_id, 'revision':item.revision, 'lang':language}|urlencode }}#note-reading">{{ item.artifact_id }} · {{ t.revision }} {{ item.revision }}</a>
+  </div>
+{% endmacro %}
+
+{% if suggestions is defined %}
+  <section data-memory-suggestions>
+    <h3 class="h4" tabindex="-1">{{ t.note_selected }}</h3>
+    {{ identity(source) }}
+    <p class="mt-2 mb-0 memory-copy" dir="auto">{{ source.text|truncate(240, true, '…') }}</p>
+    {% if shortened %}<p class="mt-2 text-secondary" data-query-shortened>{{ t.memory_query_shortened }}</p>{% endif %}
+    {% if suggestions %}
+      <p class="my-3">{{ t.memory_suggestions }}</p>
+      <ul class="list-group">
+      {% for item in suggestions %}
+        <li class="list-group-item d-flex flex-wrap align-items-center gap-3">
+          <div class="memory-preview">
+            {{ identity(item) }}
+            <p class="mt-2 mb-0 memory-copy" dir="auto">{{ item.text|truncate(240, true, '…') }}</p>
+          </div>
+          <button type="button" class="btn btn-primary btn-sm" data-memory-compare='{{ item.artifact|tojson }}'
+                  aria-label="{{ t.revision_compare }} · {{ item.artifact_id }} · {{ t.revision }} {{ item.revision }}">{{ t.revision_compare }}</button>
+        </li>
+      {% endfor %}
+      </ul>
+    {% else %}
+      <p class="mt-3 mb-0 text-secondary" data-memory-empty>{{ t.memory_no_suggestions }}</p>
+    {% endif %}
+  </section>
+{% else %}
+  <section data-memory-diff>
+    <button type="button" class="btn btn-sm mb-3" data-memory-back>← {{ t.memory_back_to_matches }}</button>
+    <h3 class="h4" tabindex="-1">{{ t.memory_compare_title }}</h3>
+    {% if identical %}<p role="status" data-memory-identical>{{ t.memory_identical }}</p>{% endif %}
+    <div class="memory-columns">
+      {% for item, parts in sides %}
+        <section class="card">
+          <div class="card-body">
+            <div class="d-flex align-items-baseline flex-wrap gap-2 mb-2">
+              <h4 class="mb-0">{{ t.note_selected if loop.first else t.memory_other }}</h4>
+              {% if not identical %}
+                <span class="small text-secondary">{{ '− ' ~ t.memory_removed if loop.first else '+ ' ~ t.memory_added }}</span>
+              {% endif %}
+            </div>
+            {{ identity(item) }}
+            {% set left = loop.first %}
+            <p class="memory-copy mt-3 mb-0" dir="auto">
+              {%- for changed, text in parts -%}
+                {%- if not changed -%}{{ text }}
+                {%- elif left -%}<del>{{ text }}</del>
+                {%- else -%}<ins>{{ text }}</ins>
+                {%- endif -%}
+              {%- endfor -%}
+            </p>
+          </div>
+        </section>
+      {% endfor %}
+    </div>
+  </section>
+{% endif %}

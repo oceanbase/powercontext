@@ -31,6 +31,7 @@ from pydantic import ValidationError
 from powercontext.server.dashboard.api import DashboardAPI, ReadError, segment
 from powercontext.server.dashboard.content import RECORDS, load_content, load_profile, load_record, select_note
 from powercontext.server.dashboard.markdown import handoff_markdown, profile_html
+from powercontext.server.dashboard.memory_comparison import MemorySelection, load_comparison
 from powercontext.server.dashboard.navigation import (
     collection_return,
     directory_context,
@@ -455,6 +456,27 @@ async def scope_context(api: DashboardAPI, ctx: dict[str, Any], descriptor: dict
             return
         raise
     set_scope(ctx, descriptor)
+
+
+@router.post("/notes/comparison")
+async def memory_comparison(request: Request, selection: MemorySelection) -> HTMLResponse:
+    """Find suggestions on demand or compare a pair without repeating the search."""
+    headers = {"Cache-Control": "no-store"}
+    if not same_origin(request):
+        return HTMLResponse(status_code=403, headers=headers)
+    api = DashboardAPI(request)
+    try:
+        result = await load_comparison(api, selection)
+        return HTMLResponse(
+            ENV.get_template("components/memory-comparison-result.html").render(
+                **presentation(request), scope=selection.scope, **result
+            ),
+            headers=headers,
+        )
+    except ReadError as error:
+        return HTMLResponse(status_code=error.status, headers=headers)
+    finally:
+        await api.client.aclose()
 
 
 @router.get("/artifact-processing-status")
