@@ -26,6 +26,7 @@ from pathlib import Path
 from secrets import token_urlsafe
 from typing import Any, cast
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
@@ -78,7 +79,7 @@ def build_skill_zip(
 
 
 def publish_skill_package(
-    client: TestClient,
+    client: httpx.Client | TestClient,
     scope_id: str,
     archive: bytes,
     *,

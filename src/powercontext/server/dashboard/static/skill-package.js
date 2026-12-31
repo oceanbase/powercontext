@@ -490,6 +490,7 @@ limitations under the License.
             errorCode = '';
           }
         }
+        if (!root.isConnected || state.downloadToken !== token || state.suspended || state.historyFailed) return;
         if (errorCode === 'package_integrity_failed') {
           renderStatus(root, state.labels.integrity_failed, { kind: 'danger', code: 'integrity' });
         } else if ([401, 403, 404].includes(response.status)) {
@@ -626,12 +627,10 @@ limitations under the License.
     }
   });
 
-  for (const name of ['htmx:historyCacheMissLoadError', 'htmx:historyCacheMissError']) {
-    document.addEventListener(name, event => {
-      const xhr = event.detail?.xhr || null;
-      failSuspendedInstances(xhr?.status || 0, xhr, currentPageUrl());
-    });
-  }
+  document.addEventListener('htmx:historyCacheMissLoadError', event => {
+    const xhr = event.detail?.xhr || null;
+    failSuspendedInstances(xhr?.status || 0, xhr, currentPageUrl());
+  });
 
   document.addEventListener('htmx:beforeHistorySave', () => {
     for (const [root, state] of instances) {

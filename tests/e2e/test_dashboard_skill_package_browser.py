@@ -31,6 +31,7 @@ from pathlib import Path
 from secrets import token_urlsafe
 from typing import Any, cast
 
+import httpx
 import pytest
 import uvicorn
 from fastapi.testclient import TestClient
@@ -53,7 +54,7 @@ from tests.test_dashboard_skill_package import build_skill_zip, publish_skill_pa
 
 
 @contextmanager
-def _live_enforced_dashboard(tmp_path: Path, token: str) -> Iterator[tuple[str, TestClient]]:
+def _live_enforced_dashboard(tmp_path: Path, token: str) -> Iterator[tuple[str, httpx.Client]]:
     """Run an enforced Dashboard server on localhost so real HttpOnly cookies and history back/forward work."""
 
     app = create_server_app(
@@ -79,7 +80,7 @@ def _live_enforced_dashboard(tmp_path: Path, token: str) -> Iterator[tuple[str, 
         time.sleep(0.05)
     base_url = f"http://127.0.0.1:{port}"
     try:
-        with TestClient(app, headers={"Authorization": f"Bearer {token}"}) as api_client:
+        with httpx.Client(base_url=base_url, headers={"Authorization": f"Bearer {token}"}) as api_client:
             yield base_url, api_client
     finally:
         server.should_exit = True
