@@ -406,6 +406,7 @@ Request:
   "action": "agent_verify",
   "host_id": "codex",
   "instance_ref": "f76c7b5fe70fd4ab9dae528b1f506f72fbd9c6262875b88bd9347c92600cfd81",
+  "endpoint_digest": "63767aa5615dabadd32b93fdf0db0c7190c850062ba568114ea4f28b6cdc9e71",
   "options": {
     "probe_native_mcp": true,
     "probe_server": true
@@ -430,9 +431,10 @@ Response:
     { "id": "plugin", "status": "ok", "code": "plugin_installed" },
     { "id": "plugin_enabled", "status": "ok", "code": "plugin_enabled" },
     { "id": "mcp_configuration", "status": "ok", "code": "mcp_configured" },
-    { "id": "authorization", "status": "ok", "code": "credential_valid" },
+    { "id": "authorization", "status": "ok", "code": "credential_configured" },
     { "id": "mcp_tools", "status": "ok", "code": "tools_discovered", "count": 63 },
-    { "id": "server_liveness", "status": "ok", "code": "server_live" }
+    { "id": "server_liveness", "status": "ok", "code": "server_live" },
+    { "id": "mcp_access", "status": "ok", "code": "mcp_authorized" }
   ],
   "repairable": false,
   "repair_codes": [],
@@ -519,7 +521,7 @@ All commands enforce `authorize_window(window.label())`, run on `tauri::async_ru
 ## 6. Security, privacy, and credential handoff
 
 1. **Zero secret exposure to renderer**:
-   - `agent_discover` and `agent_verify` read `credentials.json` strictly to validate permissions, schema, and URL match; token bytes never leave `authorization.py`.
+   - `agent_discover` checks local permissions, schema and URL binding without contacting the service. After a successful liveness check, `agent_verify` revalidates the instance and probes MCP initialization at the same endpoint using the credential selected by the host. The direct request follows no redirects. Only `authorization.py` reads and uses a Codex helper token from `credentials.json`. Credentials and response bodies never enter Desktop IPC.
    - In Phase 2, when `credential_mode` is `write_from_profile`, the renderer supplies only `profile_id`. After validating the user-approved `plan_id` matches that profile's exact normalized endpoint, Rust retrieves the bearer token from OS secure storage (`desktop/src-tauri/src/credentials.rs`) and writes it to a private, single-use `0600` temporary secret file descriptor (or passes it in a private temp file unlinked immediately after Ops reads it, referenced via an inherited fd / single-use private path inside `PowerContext/Ops`), NEVER via `argv`, environment variables visible in process lists, `plan` JSON, `bridge-operations.json`, or logs.
 2. **Integrity of bundled plugin artifacts and managed runtimes**:
    - Bundled plugin payloads and any managed runtime binaries are pinned in the release manifest's SHA-256 chain; symlinks, path traversal, and hash drift are rejected before writes.
