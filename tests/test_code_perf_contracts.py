@@ -232,3 +232,110 @@ def test_python_resolver_memoization_handles_cycles_and_repeated_lookups() -> No
     calls = [(e["source_id"], e["target_id"], e["line"]) for e in edges if e["kind"] == "calls"]
     assert len(calls) >= 4
     assert "pkg/a.py" in diags and "pkg/b.py" in diags
+
+
+def test_publish_omits_capture_stats_when_manifest_exceeds_reader_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import json
+
+    import powercontext.builtin.code.cache as code_cache
+
+    repo = tmp_path / "repo"
+    _init_repo(
+        repo,
+        {f"pkg/long_module_name_{i:03d}.py": f"def sym_{i:03d}():\n    return {i}\n" for i in range(25)},
+    )
+    probe_config = CodeConfig(
+        enabled=True,
+        cache_dir=tmp_path / "probe-cache",
+        repositories={"scope-1": CodeRepositoryConfig(root=repo)},
+    )
+    CodeService(probe_config).index("scope-1")
+    probe_manifests = list((tmp_path / "probe-cache").glob("*/generation-*/manifest.json"))
+    assert len(probe_manifests) == 1
+    full_bytes = probe_manifests[0].read_bytes()
+    parsed = json.loads(full_bytes)
+    assert "capture_stats" in parsed
+    without_stats = {key: value for key, value in parsed.items() if key != "capture_stats"}
+    stripped_len = len(code_cache.json_bytes(without_stats))
+    assert stripped_len < len(full_bytes)
+
+    # Set the reader limit strictly between the stripped manifest size and the full size.
+    tight_limit = stripped_len + (len(full_bytes) - stripped_len) // 2
+    monkeypatch.setattr(code_cache, "MAX_MANIFEST_BYTES", tight_limit)
+
+    config = CodeConfig(
+        enabled=True,
+        cache_dir=tmp_path / "tight-cache",
+        repositories={"scope-1": CodeRepositoryConfig(root=repo)},
+    )
+    service = CodeService(config)
+    built = service.index("scope-1")
+    assert built["status"] == "ready"
+
+    published_manifests = list((tmp_path / "tight-cache").glob("*/generation-*/manifest.json"))
+    assert len(published_manifests) == 1
+    published_bytes = published_manifests[0].read_bytes()
+    assert len(published_bytes) <= tight_limit
+    assert "capture_stats" not in json.loads(published_bytes)
+
+    # Status, query, and no-op sync must all succeed via the full-verification fallback.
+    status = service.status("scope-1")
+    assert status.status == "ready"
+    assert status.freshness == "fresh"
+    result = service.query("scope-1", CodeQueryRequest(operation=SearchOperation(kind="symbols", query="sym_010")))
+    assert isinstance(result, CodeQueryResult)
+    assert any(item["name"] == "sym_010" for item in result.items)
+    synced = service.sync("scope-1")
+    assert synced["status"] == "ready"
+    assert synced["extracted_files"] == 0
+
+
+def test_publish_fails_before_switching_current_when_manifest_still_exceeds_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import json
+
+    import powercontext.builtin.code.cache as code_cache
+
+    repo = tmp_path / "repo"
+    _init_repo(repo, {"pkg/a.py": "def alpha():\n    return 1\n"})
+    cache_dir = tmp_path / "cache"
+    config = CodeConfig(
+        enabled=True,
+        cache_dir=cache_dir,
+        repositories={"scope-1": CodeRepositoryConfig(root=repo)},
+    )
+    service = CodeService(config)
+    first = service.index("scope-1")
+    assert first["status"] == "ready"
+    pointer_files = list(cache_dir.glob("*/current.json"))
+    assert len(pointer_files) == 1
+    original_pointer = json.loads(pointer_files[0].read_text(encoding="utf-8"))
+
+    # Modify a tracked file and force a limit smaller than the manifest even without capture_stats.
+    (repo / "pkg/a.py").write_text("def alpha():\n    return 2\n", encoding="utf-8")
+    monkeypatch.setattr(code_cache, "MAX_MANIFEST_BYTES", 256)
+    with pytest.raises(CodeError) as exc_info:
+        service.sync("scope-1")
+    assert exc_info.value.code == "code_cache_limit_exceeded"
+    # Existing current pointer must remain untouched and no staging directories leaked.
+    assert json.loads(pointer_files[0].read_text(encoding="utf-8")) == original_pointer
+    assert not list(cache_dir.glob("*/staging-*"))
+
+    # On a fresh cache, failing manifest size must never publish an unreadable current.json.
+    fresh_cache = tmp_path / "fresh-cache"
+    fresh_service = CodeService(
+        CodeConfig(
+            enabled=True,
+            cache_dir=fresh_cache,
+            repositories={"scope-1": CodeRepositoryConfig(root=repo)},
+        )
+    )
+    with pytest.raises(CodeError) as exc_info:
+        fresh_service.index("scope-1")
+    assert exc_info.value.code == "code_cache_limit_exceeded"
+    assert not list(fresh_cache.glob("*/current.json"))
+    assert not list(fresh_cache.glob("*/staging-*"))
+    assert fresh_service.status("scope-1").status == "missing"

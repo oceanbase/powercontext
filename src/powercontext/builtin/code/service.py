@@ -498,7 +498,7 @@ class CodeService:
             "index_matches_commit": capture.index_matches_commit,
             "capture_stats": {
                 "captured_at_ns": capture.captured_at_ns,
-                "files": {path: list(entry[:6]) for path, entry in capture.file_stats.items()},
+                "files": {path: list(entry[:6]) for path, entry in capture.file_stats.items() if path in entries},
             },
             "commit": capture.commit,
             "git_object_format": capture.object_format,
