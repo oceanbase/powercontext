@@ -1060,66 +1060,6 @@ def test_reuse_rejects_nonpositive_max_jobs() -> None:
         SpawnArtifactProcessingWorkerLauncher(_report_assignment, reuse=True, max_jobs=0)
 
 
-@pytest.mark.skipif(sys.platform != "linux", reason="Linux worker reuse")
-def test_topic_worker_prefers_its_previous_scope_only_while_warm(monkeypatch):
-    clock = Mock(wraps=time)
-    clock.monotonic.return_value = 0.0
-    monkeypatch.setattr(artifact_processing_module, "time", clock)
-
-    async def scenario():
-        launcher = SpawnArtifactProcessingWorkerLauncher(_report_assignment, reuse=True)
-        a = _reuse_assignment()
-        b = replace(a, scope_id="scope-b")
-        try:
-            first = await launcher.start(a)
-            second = await launcher.start(b)
-            pid_a = (await first.wait()).held_count
-            pid_b = (await second.wait()).held_count
-            assert pid_a != pid_b
-
-            async def run(assignment):
-                handle = await launcher.start(assignment)
-                return (await handle.wait()).held_count
-
-            # B was returned last. Affinity should find A below B without retiring B.
-            assert await run(a) == pid_a
-            assert await run(b) == pid_b
-            clock.monotonic.return_value = 2.0
-            assert await run(a) == pid_b
-        finally:
-            await launcher.drain_idle()
-
-    asyncio.run(scenario())
-
-
-def test_scope_reuse_shares_only_schema_inputs_until_the_original_deadline(monkeypatch):
-    from powercontext.builtin.persistence.migrations.server_readiness import worker_sqlite_checks
-
-    clock = Mock(wraps=time)
-    monkeypatch.setattr(artifact_processing_module, "time", clock)
-    assignment = _reuse_assignment()
-    clock.monotonic.return_value = 0.0
-    scope = artifact_processing_module._scope_reuse(assignment, None)
-    assert scope is not None
-    first = scope.job_context()
-    first.run(_child_context.set, "first assignment")
-    checks = first.get(worker_sqlite_checks)
-    assert checks is not None
-    scope.idle(58.5)
-    clock.monotonic.return_value = 59.0
-    continued = artifact_processing_module._scope_reuse(assignment, scope)
-    assert continued is not None
-    second = continued.job_context()
-    assert second.get(worker_sqlite_checks) is checks
-    assert second.get(_child_context) is None
-    continued.idle(59.5)
-    for now, name in ((59.9, "scope-b"), (60.0, "scope-a")):
-        clock.monotonic.return_value = now
-        fresh = artifact_processing_module._scope_reuse(replace(assignment, scope_id=name), continued)
-        assert fresh is not None
-        assert fresh.job_context().get(worker_sqlite_checks) is not checks
-
-
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux reuse experiment")
 def test_reuse_preserves_assignment_identity_and_reaps_idle_children() -> None:
     async def scenario() -> None:

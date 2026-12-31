@@ -23,6 +23,7 @@ import sys
 import threading
 from concurrent.futures import ProcessPoolExecutor
 from contextlib import closing, contextmanager, nullcontext
+from contextvars import ContextVar
 from functools import partial
 from multiprocessing import get_context
 from pathlib import Path
@@ -368,13 +369,20 @@ def test_worker_rechecks_installed_resources_between_opens(tmp_path, monkeypatch
         worker_sqlite_checks.reset(token)
 
 
+_last_assignment: ContextVar[str | None] = ContextVar("last_assignment", default=None)
+
+
 def _observe_topic_assignment(spec, trace, assignment):
+    # Deliberately leave a value behind to detect leaking a job's context into its successor.
+    assert _last_assignment.get() is None
+    _last_assignment.set(assignment.worker_id)
     checks = worker_sqlite_checks.get()
     assert checks is not None
     previous = checks.base
     result = run_topic_memory_worker(spec, assignment)
     observation = {
         "pid": os.getpid(),
+        "scope": assignment.scope_id,
         "worker_id": assignment.worker_id,
         "generation": assignment.claimed_request_generation,
         "reused": previous is not None and checks.base is previous,
@@ -386,13 +394,53 @@ def _observe_topic_assignment(spec, trace, assignment):
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux worker reuse")
-def test_reused_topic_worker_reads_late_source_and_committed_revision_in_next_target(tmp_path):
+@pytest.mark.parametrize(("next_scope", "idle_seconds"), [("b", 0), ("a", 2.5)], ids=["different-scope", "after-idle"])
+def test_topic_worker_reuses_layout_across_scopes_and_idle_periods(tmp_path, next_scope, idle_seconds):
+    config = BuiltinConfig(
+        database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'worker.db'}"),
+        inference=InferenceConfig(generation_model="test"),
+    )
+    prepare_server_database(
+        ServerSettings(database=config.database, runtime=config.runtime, inference=config.inference)
+    )
+    binding = TOPIC_MEMORY_SOURCE_WINDOW_BINDING
+    trace = tmp_path / "assignments.jsonl"
+
+    async def run():
+        launcher = SpawnArtifactProcessingWorkerLauncher(
+            partial(_observe_topic_assignment, TopicMemoryWorkerSpec(config=config), trace), reuse=True
+        )
+        intents = ArtifactProcessingIntentRepository()
+        async with open_builtin_contexts(config) as contexts:
+            try:
+                for worker_id, scope in (("first", "a"), ("second", next_scope)):
+                    async with contexts.database.transaction() as connection:
+                        request = await intents.request(connection, scope, binding)
+                        await claim_intent(connection, scope, binding, worker_id)
+                    generation = request.requested_generation
+                    assignment = ArtifactProcessingWorkAssignment(binding, scope, "topic-memory", generation, worker_id)
+                    handle = await launcher.start(assignment)
+                    assert (await asyncio.wait_for(handle.wait(), timeout=60)).outcome == "succeeded"
+                    async with contexts.database.transaction() as connection:
+                        intent = await intents.load(connection, scope, binding)
+                        assert intent is not None and intent.handled_generation == generation
+                    if worker_id == "first" and idle_seconds:
+                        await asyncio.sleep(idle_seconds)
+            finally:
+                await launcher.drain_idle()
+
+    asyncio.run(run())
+    first, second = map(json.loads, trace.read_text().splitlines())
+    assert first["pid"] == second["pid"]
+    assert not first["reused"] and second["reused"]
+
+
+@pytest.fixture
+def topic_generation():
     app = FastAPI()
     generating = threading.Event()
     resume = threading.Event()
     history = []
-    trace = tmp_path / "assignments.jsonl"
-    binding = TOPIC_MEMORY_SOURCE_WINDOW_BINDING
 
     @app.post("/v1/chat/completions")
     async def generate(request: Request):
@@ -404,11 +452,11 @@ def test_reused_topic_worker_reads_late_source_and_committed_revision_in_next_ta
             output = {"probes": [{"query": "zircon", "evidence_ids": evidence_ids}]}
         else:
             candidates = window["historical"]
-            history.append([item["detail"] for item in candidates])
+            detail = json.loads(evidence["content"])["content"]
+            history.append((detail, [item["detail"] for item in candidates]))
             if len(history) == 1:
                 generating.set()
                 assert await asyncio.to_thread(resume.wait, 60)
-            detail = json.loads(evidence["content"])["content"]
             content = {"title": "Zircon release", "summary": detail, "detail": detail}
             proposal = {"content": content, "evidence_ids": evidence_ids}
             if candidates:
@@ -425,12 +473,41 @@ def test_reused_topic_worker_reads_late_source_and_committed_revision_in_next_ta
             "usage": {"prompt_tokens": 10, "completion_tokens": 10, "total_tokens": 20},
         }
 
+    provider = start_loopback_server(app)
+    try:
+        yield provider.base_url, history, generating, resume
+    finally:
+        resume.set()
+        provider.stop()
+
+
+async def _assert_topic_revisions(contexts, scope_id, sources):
+    binding = TOPIC_MEMORY_SOURCE_WINDOW_BINDING
+    (head,) = await contexts.browse_topic_memories(scope_id, limit=2)
+    async with contexts.database.transaction() as connection:
+        revisions = await contexts.repositories.artifacts.revisions(
+            connection, scope_id, "topic-memory", head.artifact_ref.artifact_id
+        )
+        cursor = await contexts.repositories.cursors.load(connection, scope_id, binding)
+        intent = await ArtifactProcessingIntentRepository().load(connection, scope_id, binding)
+    assert cursor is not None and cursor.cursor.sequence == len(sources)
+    assert intent is not None and intent.requested_generation == intent.handled_generation == len(sources)
+    assert [(rev.content.detail, [ref.source_id for ref in rev.lineage.sources]) for rev in revisions] == sources
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux worker reuse")
+@pytest.mark.parametrize("interleave", [False, True], ids=["same-scope", "queued-scope"])
+def test_reused_topic_worker_reads_late_source_and_isolates_committed_history(tmp_path, interleave, topic_generation):
+    base_url, history, generating, resume = topic_generation
+    trace = tmp_path / "assignments.jsonl"
+    binding = TOPIC_MEMORY_SOURCE_WINDOW_BINDING
+
     async def run():
         config = BuiltinConfig(
             database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'worker.db'}"),
             inference=InferenceConfig(
                 generation_model="openai-chat:topic-reuse",
-                generation_base_url=AnyHttpUrl(f"{provider.base_url}/v1"),
+                generation_base_url=AnyHttpUrl(f"{base_url}/v1"),
                 generation_headers={"Authorization": SecretStr("Bearer local-fixture")},
             ),
         )
@@ -441,78 +518,7 @@ def test_reused_topic_worker_reads_late_source_and_committed_revision_in_next_ta
             partial(_observe_topic_assignment, TopicMemoryWorkerSpec(config=config), trace), reuse=True
         )
         completed = asyncio.Queue()
-        async with open_builtin_contexts(config) as contexts:
-            scope = await contexts.get("scope")
-            await scope.sources.capture(ContentCapture(source_id="first", content="Zircon release is pending."))
-            assert await contexts.request_topic_memory_flush("scope")
-            async with (
-                ArtifactProcessingSupervisor(
-                    database=contexts.database,
-                    bindings=(ArtifactProcessingBinding(binding, "topic-memory", launcher),),
-                    lease_mode="single-process",
-                    processing_observer=lambda _family, outcome, _duration: completed.put_nowait(outcome),
-                ) as supervisor,
-                asyncio.timeout(90),
-            ):
-                # The first Target is frozen. Make the successor eligible before allowing publication.
-                assert await asyncio.to_thread(generating.wait, 60)
-                try:
-                    await scope.sources.capture(ContentCapture(source_id="second", content="Zircon release shipped."))
-                    assert await contexts.request_topic_memory_flush("scope")
-                    supervisor.wake(binding)
-                finally:
-                    resume.set()
-                for _ in range(2):
-                    assert await completed.get() == "success"
-
-            first, second = map(json.loads, trace.read_text().splitlines())
-            assert first["pid"] == second["pid"]
-            assert first["worker_id"] != second["worker_id"]
-            assert (first["generation"], second["generation"]) == (1, 2)
-            assert not first["noop"] and not second["noop"]
-            assert not first["reused"] and second["reused"]
-            assert history == [[], ["Zircon release is pending."]]
-            (head,) = await contexts.browse_topic_memories("scope", limit=2)
-            async with contexts.database.transaction() as connection:
-                revisions = await contexts.repositories.artifacts.revisions(
-                    connection, "scope", "topic-memory", head.artifact_ref.artifact_id
-                )
-                cursor = await contexts.repositories.cursors.load(connection, "scope", binding)
-                intent = await ArtifactProcessingIntentRepository().load(connection, "scope", binding)
-            assert cursor is not None and cursor.cursor.sequence == 2
-            assert intent is not None and intent.requested_generation == intent.handled_generation == 2
-            assert [rev.content.detail for rev in revisions] == [
-                "Zircon release is pending.",
-                "Zircon release shipped.",
-            ]
-            assert [[ref.source_id for ref in rev.lineage.sources] for rev in revisions] == [["first"], ["second"]]
-
-    provider = start_loopback_server(app)
-    try:
-        asyncio.run(run())
-    finally:
-        resume.set()
-        provider.stop()
-
-
-@pytest.mark.skipif(sys.platform != "linux", reason="Linux worker reuse")
-def test_topic_worker_yields_its_only_slot_to_an_already_queued_scope(tmp_path):
-    config = BuiltinConfig(
-        database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'worker.db'}"),
-        inference=InferenceConfig(generation_model="test"),
-    )
-    prepare_server_database(
-        ServerSettings(database=config.database, runtime=config.runtime, inference=config.inference)
-    )
-    binding = TOPIC_MEMORY_SOURCE_WINDOW_BINDING
-
-    async def run():
-        started = asyncio.Event()
         queued = asyncio.Event()
-        release = asyncio.Event()
-        completed = asyncio.Queue()
-        assignments = []
-        intents = ArtifactProcessingIntentRepository()
 
         class Queue(InMemoryArtifactProcessingQueue):
             async def put(self, binding_name, items, put_at):
@@ -520,22 +526,17 @@ def test_topic_worker_yields_its_only_slot_to_an_already_queued_scope(tmp_path):
                 if any(item.scope_id == "b" for item in items):
                     queued.set()
 
-        class Launcher(SpawnArtifactProcessingWorkerLauncher):
-            async def start(self, assignment):
-                assignments.append(assignment)
-                if len(assignments) == 1:
-                    started.set()
-                    await release.wait()
-                return await super().start(assignment)
-
-        launcher = Launcher(partial(run_topic_memory_worker, TopicMemoryWorkerSpec(config=config)), reuse=True)
         async with open_builtin_contexts(config) as contexts:
 
-            async def request(scope):
-                async with contexts.database.transaction() as connection:
-                    await intents.request(connection, scope, binding)
+            async def capture(scope_id, source_id, detail):
+                scope = await contexts.get(scope_id)
+                await scope.sources.capture(ContentCapture(source_id=source_id, content=detail))
+                assert await contexts.request_topic_memory_flush(scope_id)
 
-            await request("a")
+            pending = "Zircon release is pending."
+            delayed = "Zircon release is delayed."
+            shipped = "Zircon release shipped."
+            await capture("a", "first", pending)
             async with (
                 ArtifactProcessingSupervisor(
                     database=contexts.database,
@@ -544,21 +545,37 @@ def test_topic_worker_yields_its_only_slot_to_an_already_queued_scope(tmp_path):
                     queue=Queue(),
                     processing_observer=lambda _family, outcome, _duration: completed.put_nowait(outcome),
                 ) as supervisor,
-                asyncio.timeout(60),
+                asyncio.timeout(90),
             ):
-                await started.wait()
-                await request("b")
-                supervisor.wake(binding)
-                await queued.wait()
-                await request("a")
-                release.set()
-                for _ in range(3):
+                # Freeze A's first Target. If B is waiting, it must get the only slot before A's successor.
+                assert await asyncio.to_thread(generating.wait, 60)
+                try:
+                    if interleave:
+                        await capture("b", "other", delayed)
+                        supervisor.wake(binding)
+                        await queued.wait()
+                    await capture("a", "second", shipped)
+                    supervisor.wake(binding)
+                finally:
+                    resume.set()
+                for _ in range(3 if interleave else 2):
                     assert await completed.get() == "success"
-                assert [(a.scope_id, a.claimed_request_generation) for a in assignments] == [
-                    ("a", 1),
-                    ("b", 1),
-                    ("a", 2),
-                ]
-                assert len({a.worker_id for a in assignments}) == 3
+
+            jobs = list(map(json.loads, trace.read_text().splitlines()))
+            expected = [("a", 1), ("b", 1), ("a", 2)] if interleave else [("a", 1), ("a", 2)]
+            assert [(job["scope"], job["generation"]) for job in jobs] == expected
+            assert len({job["pid"] for job in jobs}) == 1
+            assert len({job["worker_id"] for job in jobs}) == len(jobs)
+            assert not any(job["noop"] for job in jobs)
+            assert not jobs[0]["reused"] and all(job["reused"] for job in jobs[1:])
+            # Both Scopes probe for the same term. Only A's second proposal may see A's first revision.
+            expected_history = [(pending, [])]
+            if interleave:
+                expected_history.append((delayed, []))
+            assert history == [*expected_history, (shipped, [pending])]
+
+            await _assert_topic_revisions(contexts, "a", [(pending, ["first"]), (shipped, ["second"])])
+            if interleave:
+                await _assert_topic_revisions(contexts, "b", [(delayed, ["other"])])
 
     asyncio.run(run())

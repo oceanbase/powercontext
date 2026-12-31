@@ -33,22 +33,17 @@ from .models import MigrationError, digest
 class WorkerSQLiteChecks:
     """One worker's non-vector layout inputs. Never retain a connection or a validation result."""
 
-    target: tuple[object, ...] | None = None
     base: SQLiteBundleChecks | None = None
     bridge: SQLiteBundleChecks | None = None
 
-    def match(self, connection, profile, gateway_state: bool) -> SQLiteBundleChecks | None:
-        target = _connection_target(connection)
+    def match(self, profile, gateway_state: bool) -> SQLiteBundleChecks | None:
         if (
-            target is not None
-            and target == self.target
-            and profile is None
+            profile is None
             and self.base is not None
             and self.base.gateway_state == gateway_state
             and self.base.installation_unchanged(self.bridge)
         ):
             return self.base
-        self.target = target
         self.base = self.bridge = None
         return None
 
@@ -190,7 +185,7 @@ def check_server_layout(connection, *, _checks: WorkerSQLiteChecks | None = None
     profile = read_embedding_profile(connection)
     gateway_state = inspect(connection).has_table("pc_gateway_conversations")
     if connection.dialect.name == "sqlite":
-        cached = _checks.match(connection, profile, gateway_state) if _checks is not None else None
+        cached = _checks.match(profile, gateway_state) if _checks is not None else None
         layout = cached or server_bundle(embedding_profile=profile, gateway_state=gateway_state)
         if layout.vector_profile is not None:
             load_sqlite_vector_extension(connection)
@@ -235,7 +230,7 @@ def _check_sqlite_layout(connection, bundle, checks):
             return check_server_layout(connection)
         verify(connection, bundle, bundle.head)
     else:
-        if checks is not None and checks.target is not None and bundle.vector_profile is None and checks.base is None:
+        if checks is not None and bundle.vector_profile is None and checks.base is None:
             checks.base = bundle.sqlite_checks()
     if connection.exec_driver_sql("PRAGMA foreign_key_check").first():
         raise MigrationError("verification_failed", "A live foreign key is invalid.")
