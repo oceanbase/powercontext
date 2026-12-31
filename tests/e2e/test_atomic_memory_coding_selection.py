@@ -74,7 +74,10 @@ async def _check_mixed_sources(
         assert {source.source_id for source in record.lineage.sources} == {"policy"}, "unexpected Source citation"
         text = record.content.text
         assert all(term in text for term in ("Atlas", "Python >=3.11", "Linux")), "release constraint lost qualifiers"
-        assert all(term not in text for term in ("3.9", "3.12", "checkout-")), "machine observation retained"
+        saved = (text, record.content.description or "")
+        assert not any(term in field for field in saved for term in ("3.9", "3.12", "checkout-")), (
+            "machine observation retained"
+        )
         return text
 
 
