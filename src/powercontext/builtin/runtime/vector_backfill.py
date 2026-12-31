@@ -121,12 +121,14 @@ class VectorBackfillManager:
         embedding_batch_size: int,
         embedding_budget: EmbeddingBudget,
         usage_reporter=None,
+        config_source: Callable[[], VectorBackfillConfig] | None = None,
     ):
         self.database = database
         self.projections = projections
         self._model_factory = model_factory
         self.readiness = readiness
         self.config = config
+        self._config_source = config_source
         self.usage_reporter = usage_reporter
         self.embedding_batch_size = embedding_batch_size
         self.embedding_budget = embedding_budget
@@ -314,10 +316,13 @@ class VectorBackfillManager:
             },
         )
 
+    def _limits(self) -> VectorBackfillConfig:
+        return self.config if self._config_source is None else self._config_source()
+
     async def _read_batch(self, state) -> BackfillPage:
         async with self.database.transaction(consistent_snapshot=True) as connection:
             return await self.projections.read_page(
-                connection, state.family, state.cursor, self.config.batch_size, phase="scan"
+                connection, state.family, state.cursor, self._limits().batch_size, phase="scan"
             )
 
     async def _scan(self, initial: BackfillState) -> AsyncIterator[_Batch]:
@@ -421,10 +426,11 @@ class VectorBackfillManager:
         values = {item.cursor: (item, vectors) for item, vectors in computed}
         pending: list[BackfillCursor] = []
         vector_count = 0
+        commit_limit = self._limits().commit_max_vectors
         for identity in batch.identities:
             result = values.get(identity)
             count = 0 if result is None else len(result[1])
-            if pending and vector_count + count > self.config.commit_max_vectors:
+            if pending and vector_count + count > commit_limit:
                 state = await self._commit_slice(state, pending, values, batch.ineligible)
                 pending, vector_count = [], 0
             pending.append(identity)
@@ -474,8 +480,8 @@ class VectorBackfillManager:
                 ineligible = ineligible | {key}
         self._publish(committed)
         # Both transaction and shared SQLite writer lock have been released.
-        if self.config.write_pause_ms:
-            await asyncio.sleep(self.config.write_pause_ms / 1000)
+        if pause := self._limits().write_pause_ms:
+            await asyncio.sleep(pause / 1000)
         return committed
 
     async def _write_locked_slice(self, connection, state, identities, values, ineligible):
@@ -530,7 +536,7 @@ class VectorBackfillManager:
                         delay = self._next_request - loop.time()
                         if delay > 0:
                             await asyncio.sleep(delay)
-                        self._next_request = loop.time() + 1.0 / self.config.requests_per_second
+                        self._next_request = loop.time() + 1.0 / self._limits().requests_per_second
                     with (
                         nullcontext()
                         if self.usage_reporter is None

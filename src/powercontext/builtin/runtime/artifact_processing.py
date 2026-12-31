@@ -52,6 +52,7 @@ else:
 
 from powercontext._blas import set_default_openblas_threads
 from powercontext._logging import error_category, is_inference_failure_code, log_context, log_safely
+from powercontext.builtin.dynamic import DynamicSource, Values
 from powercontext.builtin.inference.observability import (
     ProviderObservationCollector,
     ProviderObservationReport,
@@ -101,6 +102,7 @@ from powercontext.builtin.runtime.processing_contracts import (
     ReusableWorkerWrapper,
     WorkerEntrypoint,
     WorkerInitializerPreparation,
+    WorkerParameters,
     processing_error_code,
 )
 from powercontext.builtin.runtime.processing_queue import (
@@ -188,6 +190,8 @@ class ArtifactProcessingBinding:
     work_failure: Callable[[AsyncConnection, str, str, str], Awaitable[None]] | None = None
     worker_provider_observer: Callable[[ProviderObservationReport | None], None] | None = None
 
+    managed_schedule: bool = False
+
     def __post_init__(self) -> None:
         if not self.binding_name or self.binding_name != self.binding_name.strip():
             raise ValueError("binding_name must be nonempty and trimmed")  # noqa: TRY003
@@ -208,6 +212,25 @@ class ArtifactProcessingBinding:
                 raise ValueError("interval and cron cannot both be enabled")  # noqa: TRY003
         if self.cron is not None:
             CronTrigger.from_crontab(self.cron, timezone=ZoneInfo(self.timezone))
+
+
+def _updated_binding(binding: ArtifactProcessingBinding, values: Values) -> ArtifactProcessingBinding:
+    prefix = binding.artifact_family.replace("-", "_")
+    if not binding.managed_schedule:
+        return binding
+    interval = binding.automatic_processing_interval
+    if f"{prefix}_schedule_seconds" in values:
+        seconds = values[f"{prefix}_schedule_seconds"]
+        interval = timedelta(seconds=seconds) if seconds is not None else None
+    profile = binding.artifact_family == "profile" and binding.cron is not None
+    return replace(
+        binding,
+        max_workers=values[f"{prefix}_max_workers"],
+        worker_timeout_seconds=values[f"{prefix}_worker_timeout_seconds"],
+        automatic_processing_interval=interval,
+        cron=values["profile_cron"] if profile else binding.cron,
+        timezone=values["profile_timezone"] if profile else binding.timezone,
+    )
 
 
 _RESULT_LENGTH = struct.Struct("!Q")
@@ -366,9 +389,11 @@ class SpawnArtifactProcessingWorkerLauncher:
         collect_provider_observations: bool = False,
         reuse: bool = False,
         max_jobs: int = _DEFAULT_REUSE_MAX_JOBS,
+        dispatch_parameters: Callable[[], WorkerParameters] | None = None,
     ) -> None:
         if max_jobs < 1:
             raise ValueError("max_jobs must be positive")  # noqa: TRY003
+        self._dispatch_parameters = dispatch_parameters
         self._idle: list[_ReusableHandle] = []
         self._reuse = reuse
         self._max_jobs = max_jobs if reuse else 1
@@ -379,6 +404,8 @@ class SpawnArtifactProcessingWorkerLauncher:
         self._collect_provider_observations = collect_provider_observations
 
     async def start(self, assignment: ArtifactProcessingWorkAssignment) -> ArtifactProcessingWorkerHandle:
+        if self._dispatch_parameters is not None:
+            assignment = replace(assignment, parameters=self._dispatch_parameters())
         entrypoint = self._entrypoint
         if self._entrypoint_wrapper is not None:
             with suppress(Exception):
@@ -942,6 +969,7 @@ class ArtifactProcessingSupervisor:
         blocked_check_seconds: float = BLOCKED_CHECK_SECONDS,
         queue: ArtifactProcessingQueue | None = None,
         queue_limit: int = _QUEUE_LIMIT,
+        configuration: DynamicSource | None = None,
         scan_interval_seconds: float = _SCAN_INTERVAL_SECONDS,
         pop_interval_seconds: float = _POP_INTERVAL_SECONDS,
         pending_observation_interval_seconds: float = 30.0,
@@ -978,6 +1006,8 @@ class ArtifactProcessingSupervisor:
         if queue_limit < 1 or scan_interval_seconds <= 0 or pop_interval_seconds <= 0:
             raise ValueError("queue limit, scan interval and pop interval must be positive")  # noqa: TRY003
         self._queue = queue or InMemoryArtifactProcessingQueue()
+        self._configuration = configuration
+        self._applied_values: Values | None = None
         self._queue_limit = queue_limit
         self._scan_interval = scan_interval_seconds
         self._pop_interval = pop_interval_seconds
@@ -1146,6 +1176,8 @@ class ArtifactProcessingSupervisor:
 
     async def start(self) -> None:
         if self._task is None:
+            # A bad initial policy must fail startup before acquiring a lease.
+            self._refresh_rules()
             # Control tasks inherit this context too, including lease renewal and reaping.
             with log_context({"request_id": None, "scope": None}):
                 self._task = asyncio.create_task(self._run(), name=f"artifact-supervisor-{self._supervisor_group}")
@@ -1191,6 +1223,7 @@ class ArtifactProcessingSupervisor:
                     if any(item.binding.artifact_family == binding.artifact_family for item in self._families.values()):
                         raise ValueError("an Artifact family already has a binding")  # noqa: TRY003, TRY301
                     self._families[name] = _FamilyState(binding)
+                    self._applied_values = None
                 done.set_result(None)
             except BaseException as error:
                 done.set_exception(error)
@@ -1399,7 +1432,47 @@ class ArtifactProcessingSupervisor:
             return
         await self._observe_pending_requests(state)
 
+    def _refresh_rules(self) -> None:
+        if self._configuration is None:
+            return
+        values = self._configuration()
+        if self._applied_values is values:
+            return
+        # Prepare all changes before touching any live Family. Existing work retains
+        # its binding (including its deadline), claims, retry state and queue.
+        bindings = [(state, _updated_binding(state.binding, values)) for state in self._families.values()]
+        limits = (
+            values["artifact_processing_queue_limit"],
+            values["artifact_processing_scan_interval_seconds"],
+            values["artifact_processing_pop_interval_seconds"],
+        )
+        for state, binding in bindings:
+            if (binding.automatic_processing_interval, binding.cron, binding.timezone) != (
+                state.binding.automatic_processing_interval,
+                state.binding.cron,
+                state.binding.timezone,
+            ):
+                state.automatic_pending = True
+                state.discovery_pending = True
+            state.binding = binding
+            if limits[1] < self._scan_interval:
+                state.next_discovery_at = 0
+            if limits[2] < self._pop_interval:
+                state.next_pop_at = 0
+        self._queue_limit, self._scan_interval, self._pop_interval = limits
+        self._applied_values = values
+        self._discovery_wake.set()
+
+    def _apply_rules(self) -> None:
+        try:
+            self._refresh_rules()
+        except Exception:
+            if self._applied_values is None:
+                raise
+            log_safely(logger, logging.WARNING, "Processing policy refresh failed, retaining previous rules")
+
     async def _cycle(self) -> None:
+        self._apply_rules()
         await self._reap_orphans()
         states = tuple(self._families.values())
         if not states:
@@ -1699,7 +1772,9 @@ class ArtifactProcessingSupervisor:
         state.next_schedule_at = next_schedule_at
         # Reaping a conflicting Worker may have brought the next scan forward during the transaction.
         state.next_discovery_at = min(state.next_discovery_at, next_discovery_at)
-        state.automatic_pending = False
+        # A schedule change during this page must remain pending for the next pass.
+        if state.binding is binding:
+            state.automatic_pending = False
         if scan_in_progress and not self._queue.shared:
             self._wake.set()
 

@@ -49,6 +49,7 @@ from powercontext.builtin.artifacts.memory import (
 from powercontext.builtin.artifacts.memory.reranking import MemoryRerankText
 from powercontext.builtin.artifacts.prompt import PromptRegistry, SystemPromptEntry
 from powercontext.builtin.artifacts.skill import AgentSkillProvider, ExternalSkillProvider, SkillGenerator
+from powercontext.builtin.dynamic import DynamicSource, request_values
 from powercontext.builtin.evidence.models import content_digest
 from powercontext.builtin.evidence.resolver import AuthorizationContext
 from powercontext.builtin.inference import EmbeddingModel, TokenEstimator, character_token_estimator
@@ -140,6 +141,7 @@ from powercontext.builtin.runtime.processing_contracts import (
     ArtifactProcessingModelUsageDelta,
     WorkerEntrypoint,
     WorkerInitializerPreparation,
+    WorkerParameters,
 )
 from powercontext.builtin.runtime.processing_database_queue import DatabaseArtifactProcessingQueue
 from powercontext.builtin.runtime.processing_discovery import SourceProcessingPendingProvider, enabled_profile_scopes
@@ -544,6 +546,7 @@ async def open_builtin_runtime(  # noqa: C901
     handoff_verification_keys: tuple[bytes, ...] = (),
     recall_effort_sink: RecallEffortSink | None = None,
     dispatch_processing: bool = True,
+    configuration: DynamicSource | None = None,
     _run_vector_backfill: bool = False,
     _archive_recovery: bool = False,
 ) -> AsyncIterator[BuiltinRuntime]:
@@ -751,6 +754,11 @@ async def open_builtin_runtime(  # noqa: C901
                 lambda: _backfill_embedding_model(configured_embedding),
                 contexts.vector_readiness,
                 config=backfill_config,
+                config_source=(
+                    lambda: resolve_vector_backfill_config(config.database.kind, config.runtime, configuration())
+                )
+                if configuration
+                else None,
                 usage_reporter=contexts.model_usage_reporter,
                 embedding_batch_size=config.inference.embedding_batch_size,
                 embedding_budget=config.inference.embedding_budget,
@@ -801,6 +809,7 @@ async def open_builtin_runtime(  # noqa: C901
                 "skill": dream_generator,
             },
             injected_memory_write_gate=memory_write_gate,
+            configuration=configuration,
             worker_security=worker_security,
             worker_initializer=worker_initializer,
             worker_entrypoint_wrapper=worker_entrypoint_wrapper,
@@ -895,6 +904,18 @@ async def open_builtin_runtime(  # noqa: C901
                     ),
                 ),
                 context_assembly_max_entries=config.runtime.context_assembly_max_entries,
+                recall_policy_source=(
+                    lambda: RecallSufficiencyPolicy.from_runtime_config(
+                        config.runtime.model_copy(
+                            update={
+                                **{k: v for k, v in request_values().items() if k.startswith("recall_gate_")},
+                                "memory_rerank_enabled": configured_reranker is not None,
+                            }
+                        )
+                    )
+                )
+                if configuration
+                else None,
                 recall_sufficiency_policy=RecallSufficiencyPolicy.from_runtime_config(
                     config.runtime.model_copy(update={"memory_rerank_enabled": configured_reranker is not None})
                 ),
@@ -971,6 +992,7 @@ async def open_builtin_runtime(  # noqa: C901
                 processing_bindings,
                 tracing=tracing,
                 dispatch_processing=dispatch_processing,
+                configuration=configuration,
                 recovery=_archive_recovery,
                 processing_observer=processing_observer,
             )
@@ -1040,6 +1062,7 @@ def _artifact_processing_bindings(  # noqa: C901 - validate and assemble one reg
     injected_token_estimator: TokenEstimator | None = None,
     injected_pipelines: Mapping[str, object | None] | None = None,
     injected_memory_write_gate: MemoryWriteGate | None = None,
+    configuration: DynamicSource | None = None,
     worker_security: dict[str, Any] | None = None,
     worker_initializer: Callable[[], None] | WorkerInitializerPreparation | None = None,
     worker_entrypoint_wrapper: Callable[[WorkerEntrypoint], WorkerEntrypoint] | None = None,
@@ -1138,10 +1161,14 @@ def _artifact_processing_bindings(  # noqa: C901 - validate and assemble one reg
                     entrypoint,
                     initializer=worker_initializer,
                     reuse=config.runtime.worker_reuse,
+                    dispatch_parameters=(lambda: WorkerParameters.from_values(configuration()))
+                    if configuration
+                    else None,
                     entrypoint_wrapper=worker_entrypoint_wrapper,
                     collect_model_usage=worker_model_usage_observer is not None,
                     collect_provider_observations=worker_provider_observer is not None,
                 ),
+                managed_schedule=True,
                 max_workers=getattr(config.runtime, f"{prefix}_max_workers"),
                 worker_timeout_seconds=getattr(config.runtime, f"{prefix}_worker_timeout_seconds"),
                 automatic_processing_interval=None if interval is None else timedelta(seconds=float(interval)),
@@ -1242,6 +1269,7 @@ async def _open_artifact_processing_supervisor(
     *,
     tracing: RuntimeTracing | None = None,
     dispatch_processing: bool = True,
+    configuration: DynamicSource | None = None,
     recovery: bool = False,
     processing_observer: Callable[[str, str, float], None] | None = None,
 ) -> AsyncIterator[ArtifactProcessingSupervisors | None]:
@@ -1267,6 +1295,7 @@ async def _open_artifact_processing_supervisor(
                     leases=contexts.repositories.processing_leases,
                     binding_states=contexts.repositories.processing_binding_states,
                     **artifact_processing_queue_options(config.runtime, contexts.database),
+                    configuration=configuration,
                     tracing=tracing,
                     processing_observer=processing_observer,
                 )

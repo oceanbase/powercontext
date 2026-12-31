@@ -1968,6 +1968,8 @@ def run_topic_memory_worker(
 ) -> ArtifactProcessingWorkerCompletion:
     """Module-level spawn entrypoint that owns one narrow child lifecycle."""
 
+    if assignment.parameters is not None:
+        spec = spec.model_copy(update={"config": assignment.parameters.apply(spec.config)})
     return asyncio.run(_run_topic_memory_worker(spec, assignment))
 
 

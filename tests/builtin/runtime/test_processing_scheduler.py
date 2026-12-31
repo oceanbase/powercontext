@@ -1524,3 +1524,77 @@ def test_supervisor_accepts_zero_discovery_page_delay(tmp_path):
                 assert {a.scope_id for a in launcher.assignments} == {"scope-a", "scope-b"}
 
     asyncio.run(scenario())
+
+
+def test_rule_refresh_keeps_running_workers_and_queued_requests(tmp_path):
+    from powercontext.server.config_manager import ConfigSnapshot
+    from powercontext.server.configuration_values import resolve_settings
+
+    async def scenario():
+        async with _profile(tmp_path, "refresh-rules") as profile:
+            blocked = asyncio.Event()
+            memory = _Launcher(profile.database, gates={"a": blocked, "b": blocked})
+            for scope in ("a", "b", "c"):
+                await _request(profile.database, "memory-binding", scope)
+            snapshot = ConfigSnapshot.fixed(resolve_settings({}, {"memory_max_workers": 2}))
+            async with ArtifactProcessingSupervisor(
+                database=profile.database,
+                bindings=(ArtifactProcessingBinding("memory-binding", "memory", memory, managed_schedule=True),),
+                lease_mode="single-process",
+                configuration=lambda: snapshot.values,
+            ) as supervisor:
+                await _wait(lambda: len(memory.assignments) == 2)
+                original = supervisor.fence
+                snapshot = ConfigSnapshot.fixed(
+                    resolve_settings({}, {"memory_max_workers": 1, "memory_schedule_seconds": 60})
+                )
+                supervisor.wake()
+                await _wait(lambda: supervisor.family_status["memory"]["automatic_processing_enabled"])
+                assert supervisor.family_status["memory"]["max_workers"] == 1
+                assert supervisor.family_status["memory"]["used_workers"] == 2
+                assert not memory.terminated
+                snapshot = ConfigSnapshot.fixed(resolve_settings({}, {"memory_schedule_seconds": None}))
+                supervisor.wake()
+                await _wait(lambda: not supervisor.family_status["memory"]["automatic_processing_enabled"])
+                blocked.set()
+                await _wait(lambda: supervisor.family_status["memory"]["completed"] == 3)
+                assert supervisor.fence == original
+                assert (await _intent(profile.database, "memory-binding", "c")).handled_generation == 1
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("family", ["memory", "topic-memory", "experience", "profile", "handoff", "prompt", "skill"])
+def test_each_family_updates_dispatch_quota_and_deadline(tmp_path, family):
+    from powercontext.server.config_manager import ConfigSnapshot
+    from powercontext.server.configuration_values import resolve_settings
+
+    async def scenario():
+        async with _profile(tmp_path, "dispatch") as profile:
+            first = asyncio.Event()
+            launcher = _Launcher(profile.database, gates={"a": first, "b": asyncio.Event()})
+            binding = f"{family}-binding"
+            prefix = family.replace("-", "_")
+            snapshot = ConfigSnapshot.fixed(resolve_settings({}, {f"{prefix}_max_workers": 1}))
+            await _request(profile.database, binding, "a")
+            async with ArtifactProcessingSupervisor(
+                database=profile.database,
+                bindings=(ArtifactProcessingBinding(binding, family, launcher, managed_schedule=True),),
+                configuration=lambda: snapshot.values,
+                lease_mode="single-process",
+                retry_base_seconds=10,
+            ) as supervisor:
+                await _wait(lambda: len(launcher.assignments) == 1)
+                await _request(profile.database, binding, "b")
+                snapshot = ConfigSnapshot.fixed(
+                    resolve_settings({}, {f"{prefix}_max_workers": 2, f"{prefix}_worker_timeout_seconds": 0.1})
+                )
+                supervisor.wake()
+                await _wait(lambda: supervisor.family_status[family]["timeouts"] == 1)
+                assert launcher.terminated == ["b"]
+                assert supervisor.family_status[family]["used_workers"] == 1
+                first.set()
+                await _wait(lambda: supervisor.family_status[family]["completed"] == 1)
+                assert (await _intent(profile.database, binding, "b")).handled_generation == 0
+
+    asyncio.run(scenario())

@@ -80,6 +80,7 @@ from powercontext.builtin.artifacts.prompt.models import ResolvedPrompt
 from powercontext.builtin.artifacts.prompt.service import PromptService, current_prompt
 from powercontext.builtin.artifacts.search import analyze_text, fts_query_requirements
 from powercontext.builtin.decision_observations import DecisionObservation
+from powercontext.builtin.dynamic import option
 from powercontext.builtin.inference import (
     InferencePrivacyError,
     InferenceTimeoutError,
@@ -647,7 +648,7 @@ class AtomicMemorySourceWindowProcessor:
                     pending = pending_comparisons(pending, key)
                     if not pending and (reconciled or not required):
                         return reconciled
-                    batch = pending[: self.config.comparison_batch_size]
+                    batch = pending[: option("atomic_memory_comparison_batch_size", self.config.comparison_batch_size)]
                     related = workset.related(key, batch)
                     selected_count = len(batch)
                     value = workset.request(key, related)
@@ -1193,8 +1194,8 @@ class AtomicMemorySourceWindowProcessor:
                 mode=mode,
                 query_vector=vector,
                 embedding_profile=profile,
-                max_distance=self.config.related_max_distance,
-                page_size=self.config.related_page_size,
+                max_distance=option("atomic_memory_related_max_distance", self.config.related_max_distance),
+                page_size=option("atomic_memory_related_page_size", self.config.related_page_size),
             )
             for query, vector in zip(queries, vectors, strict=True)
         )

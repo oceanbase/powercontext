@@ -22,6 +22,8 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 
+from powercontext.builtin.dynamic import option
+
 DEFAULT_SCOPE_CACHE_SIZE = 128
 
 ScopeEvictor = Callable[[str], None]
@@ -109,14 +111,14 @@ class ScopeCache:
         self._observe()
 
     def _make_room(self) -> None:
-        while len(self._entries) >= self.capacity:
+        while len(self._entries) >= option("scope_cache_size", self.capacity):
             scope_id = self._oldest_inactive_scope()
             if scope_id is None:
                 return
             self._evict(scope_id)
 
     def _trim(self) -> None:
-        while len(self._entries) > self.capacity:
+        while len(self._entries) > option("scope_cache_size", self.capacity):
             scope_id = self._oldest_inactive_scope()
             if scope_id is None:
                 return

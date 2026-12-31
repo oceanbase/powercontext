@@ -19,12 +19,67 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from collections.abc import Callable
 from contextlib import AbstractContextManager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
-from typing import Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
+from powercontext.builtin.dynamic import Values
 from powercontext.builtin.inference.observability import ProviderObservationReport
 from powercontext.builtin.processing_diagnostics import ProcessingDiagnostics, processing_error_code
+
+if TYPE_CHECKING:
+    from powercontext.builtin.runtime.config import BuiltinConfig
+
+
+@dataclass(frozen=True, slots=True)
+class WorkerParameters:
+    """Business values pinned at dispatch, including when reusing a child."""
+
+    recall_fts_weight: float
+    recall_vector_weight: float
+    topic_memory_generation_concurrency: int
+    options: tuple[tuple[str, float | int], ...] = ()
+    cached_input_ratio: float | None = None
+
+    @classmethod
+    def from_values(cls, values: Values) -> WorkerParameters:
+        # Never forward arbitrary Server settings, headers or credentials to a task.
+        keys = (
+            "memory_rerank_candidate_limit",
+            "source_window_limit",
+            "profile_max_sources_per_window",
+            "topic_memory_source_window_limit",
+            "topic_memory_history_max_candidates",
+            "topic_memory_history_min_candidates",
+            "topic_memory_history_rrf_threshold",
+            "atomic_memory_related_max_distance",
+            "atomic_memory_related_page_size",
+            "atomic_memory_comparison_batch_size",
+            "atomic_memory_restore_retry_budget",
+            "atomic_memory_preview_ttl_seconds",
+        )
+        return cls(
+            values["recall_fts_weight"],
+            values["recall_vector_weight"],
+            values["topic_memory_generation_concurrency"],
+            tuple((name, values[name]) for name in keys),
+            values["prefix_extraction_cached_input_ratio"],
+        )
+
+    def apply(self, config: BuiltinConfig) -> BuiltinConfig:
+        # Keep resources, credentials and the loaded static settings of the parent.
+        runtime = config.runtime.model_copy(
+            update={
+                **dict(self.options),
+                "recall_fts_weight": self.recall_fts_weight,
+                "recall_vector_weight": self.recall_vector_weight,
+                "topic_memory_generation_concurrency": self.topic_memory_generation_concurrency,
+            }
+        )
+        inference = config.inference
+        if self.cached_input_ratio is not None:
+            inference = inference.model_copy(update={"prefix_extraction_cached_input_ratio": self.cached_input_ratio})
+        return config.model_copy(update={"runtime": runtime, "inference": inference})
 
 
 class ArtifactProcessingWorkerOutcome(StrEnum):
@@ -65,6 +120,7 @@ class ArtifactProcessingWorkAssignment:
     worker_id: str
     # The group of the Supervisor that started the Worker, for log correlation only.
     supervisor_group: str = "global"
+    parameters: WorkerParameters | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True, slots=True)

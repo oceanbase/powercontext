@@ -211,6 +211,7 @@ from powercontext.builtin.dream.models import CreateDreamRunRequest as RuntimeCr
 from powercontext.builtin.dream.models import DreamError
 from powercontext.builtin.dream.models import GetDreamRunRequest as RuntimeGetDreamRunRequest
 from powercontext.builtin.dream.models import ListDreamRunsRequest as RuntimeListDreamRunsRequest
+from powercontext.builtin.dynamic import option
 from powercontext.builtin.evidence.models import EvidenceResolutionError
 from powercontext.builtin.handoff_report import (
     HandoffReportApplication,
@@ -3947,7 +3948,7 @@ async def call_plugin_api(name: str, path: str, http_request: Request) -> Respon
 
     manager = _require_plugin_manager(http_request)
     target = "/" + path
-    ceiling = http_request.app.state.plugin_api_max_body_bytes
+    ceiling = option("plugin_api_max_body_bytes", http_request.app.state.plugin_api_max_body_bytes)
     runner_version = http_request.headers.get("x-powercontext-plugin-version")
     while True:
         # One plugin version serves the whole request: its route decides how the body is read, and

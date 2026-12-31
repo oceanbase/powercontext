@@ -36,6 +36,7 @@ from powercontext.builtin.artifacts.merge_models import (
     ArtifactMergeRestoreOperation,
     ArtifactMergeWrite,
 )
+from powercontext.builtin.dynamic import option
 from powercontext.builtin.persistence.artifact_governance import ArtifactLifecycleState
 
 
@@ -241,7 +242,9 @@ class ArtifactMergePreviewSigner:
     def encode(self, plan: Any) -> tuple[str, datetime]:
         if plan.endpoint is None or plan.operation not in {"restore", "undo_merge"}:
             raise self._errors.invalid_preview("only restoration plans can be previewed")  # noqa: TRY003
-        expires_at = self._now() + self._ttl
+        expires_at = self._now() + timedelta(
+            seconds=option("atomic_memory_preview_ttl_seconds", self._ttl.total_seconds())
+        )
         claims = _PreviewClaims(
             format=self._format,
             key_id=self._active_key_id,

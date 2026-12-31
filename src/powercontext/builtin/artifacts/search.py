@@ -31,6 +31,7 @@ from typing import TYPE_CHECKING
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator
 
 from powercontext.artifacts.search import ChannelScore
+from powercontext.builtin.dynamic import request_values
 
 if TYPE_CHECKING:
     import jieba
@@ -238,6 +239,12 @@ class RecallChannelWeights:
 
     fts: float = 1.0
     vector: float = 1.0
+
+    def for_operation(self) -> RecallChannelWeights:
+        values = request_values()
+        if not values:
+            return self
+        return RecallChannelWeights(fts=values["recall_fts_weight"], vector=values["recall_vector_weight"])
 
     def __post_init__(self) -> None:
         if isinstance(self.fts, bool) or isinstance(self.vector, bool):
