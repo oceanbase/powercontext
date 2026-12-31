@@ -74,7 +74,7 @@ description: 导入 Markdown、HTML 和图片，维护文档版本，并跨知�
    mkdir -p "$POWERCONTEXT_KB_DATA_DIR"
    ```
 
-   在 Server 与 Worker 的环境文件或服务定义中，将 `POWERCONTEXT_KB_DATA_DIR` 设为同一个绝对路径，并将 `POWERCONTEXT_SERVER_PLUGINS_DIR` 设为第 3 步的插件目录。所有进程都要能写入该数据目录，且目录在重启后仍须保留，其中保存上传快照和向量模型缓存。若插件已有数据，请沿用原有数据目录。使用容器时，将同一个持久化本地目录挂载到两端的同一路径。重启原有 Server 和所有 Worker，让环境变量生效。在终端执行 `export` 或等待插件重新扫描，都不会更新正在运行的进程环境。
+   在 Server 与 Worker 的环境文件或服务定义中，将 `POWERCONTEXT_KB_DATA_DIR` 设为同一个绝对路径，并将 `POWERCONTEXT_SERVER_PLUGINS_DIR` 设为第 3 步的插件目录。所有进程都要能写入该数据目录，且目录在重启后仍须保留，其中保存上传快照和向量模型缓存。若插件已有索引，请沿用原有[本地向量模型](#选择本地向量模型)和数据目录。使用容器时，将同一个持久化本地目录挂载到两端的同一路径。重启原有 Server 和所有 Worker，让环境变量生效。在终端执行 `export` 或等待插件重新扫描，都不会更新正在运行的进程环境。
 
 5. 在原 Server 地址检查插件是否被发现，并验证插件接口实际可用。使用部署的管理员 token；若未启用鉴权，可省略认证请求头。
 
@@ -91,7 +91,7 @@ description: 导入 Markdown、HTML 和图片，维护文档版本，并跨知�
 
 仅安装插件不会升级 Server：目标 Server 须已包含框架契约 [RFC #2659](https://github.com/oceanbase/powercontext/pull/2659) 与实现 [#2660](https://github.com/oceanbase/powercontext/pull/2660)，本插件不携带 core／框架补丁。
 
-以下命令在仓库检出目录中创建独立本地实例、安装可选模型/OCR 依赖并仅监听本机（首次向量调用会下载固定版本的公开模型，离线部署前请先准备模型缓存）。Server 与 Worker 必须共享相同的 Python 环境、插件代码和本地数据目录。
+请在仓库检出目录中运行以下命令，并确保 `.powercontext/kb-demo` 尚未使用。命令会为插件数据库设置独立的 `POWERCONTEXT_HOME`，安装可选模型和 OCR 依赖，并仅监听本机。若已有索引，请沿用原来的 `POWERCONTEXT_HOME` 和插件数据目录。Server 与 Worker 必须共享相同的 Python 环境、插件代码和本地数据目录。
 
 插件通过 `.pluginignore` 将 `frontend/` 排除在发现、指纹与运行时快照之外：开发时可将 `POWERCONTEXT_SERVER_PLUGINS_DIR` 指向检出目录的 `plugins/`，部署时请从干净检出复制（或排除 `node_modules`）。
 
@@ -99,6 +99,7 @@ description: 导入 Markdown、HTML 和图片，维护文档版本，并跨知�
 uv sync --locked --extra knowledge-base --extra server --extra cli
 mkdir -p "$PWD/.powercontext/kb-demo/plugins/knowledge-base"
 cp -R plugins/knowledge-base/. "$PWD/.powercontext/kb-demo/plugins/knowledge-base/"
+export POWERCONTEXT_HOME="$PWD/.powercontext/kb-demo/home"
 export POWERCONTEXT_KB_DATA_DIR="$PWD/.powercontext/kb-demo/data"
 export POWERCONTEXT_KB_IMPORT_ROOTS="$PWD/docs"
 export POWERCONTEXT_SERVER_PLUGINS_DIR="$PWD/.powercontext/kb-demo/plugins"
@@ -242,7 +243,28 @@ OCR 的 `parser_profile` 包含 Pillow 版本。变更版本前，暂停提交�
 
 - **查看与更新设置**：`GET P/scopes/{s}/settings`（要求 Scope `read`）返回归属、配置和版本号；`PATCH P/scopes/{s}/settings` 提交 `{version, chunking: {max_chars, overlap, table_row_mode, max_chunks_per_doc}}`（局部更新会保留未传入的分块字段，`table_row_mode` 支持 `packed` 或 `per_row`，`max_chunks_per_doc` 范围 100–20,000），已有文档在重解析后生效。
 - **分块过小报错**：若引用链接无法容纳在 `max_chars` 内，解析会失败且已发布文档不受影响；调大 `max_chars` 后重试失败请求即可。
-- **固定向量模型与格式扩展**：插件独立使用固定版本的 `BAAI/bge-small-zh-v1.5`（512 维），不继承核心模型，暂不支持在线切换模型（指纹不一致会拒绝处理）。如需支持新文件格式，可实现内部解析协议并在 `pc_knowledge_base/content.py` 注册扩展名。
+- **格式扩展**：如需支持新文件格式，可实现内部解析协议并在 `pc_knowledge_base/content.py` 注册扩展名，无需新增 Artifact 插件。
+
+### 选择本地向量模型
+
+启动 Server 和所有 Worker 前，将它们的 `POWERCONTEXT_KB_MODEL` 设为相同的值。插件在本地运行 FastEmbed，独立于 Server 的模型配置。使用不支持的模型名会导致插件初始化失败。若 API 返回 `plugin_unavailable`，请在 Server 日志中查看 `POWERCONTEXT_KB_MODEL` 的信息，并使用下表中的完整模型名。
+
+| `POWERCONTEXT_KB_MODEL` | 固定的 Hugging Face 快照 | 维度 |
+| --- | --- | --- |
+| 不设置或设为 `BAAI/bge-small-zh-v1.5` | [Qdrant/bge-small-zh-v1.5](https://huggingface.co/Qdrant/bge-small-zh-v1.5/tree/46fbe35fd4374a00fee7de77dfddaeb6dd6a2c59) | 512 |
+| `BAAI/bge-small-en-v1.5` | [Qdrant/bge-small-en-v1.5-onnx-Q](https://huggingface.co/Qdrant/bge-small-en-v1.5-onnx-Q/tree/aa8f8b060edb00e03bfdd08813a2949946c8ba55) | 384 |
+
+为英文手册建库时，请新建部署并隔离插件存储。在新实例上按[本地演示安装与启动](#本地演示安装与启动)操作前，先设置以下变量。
+
+```bash
+export POWERCONTEXT_KB_MODEL=BAAI/bge-small-en-v1.5
+```
+
+首次注册知识库时，整个插件数据库会固定使用同一个向量配置。新建空间或知识库仍会共享索引。使用 SQLite 时，索引保存在 PowerContext 数据目录下的 `plugins/knowledge-base.sqlite3`。只修改核心数据库或 `POWERCONTEXT_KB_DATA_DIR` 仍会使用原有索引。若要使用其他模型，请创建新部署，使用独立的 SQLite 数据目录（`POWERCONTEXT_HOME`）、独立的 SeekDB 实例或隔离的 OceanBase 租户。
+
+升级已有索引时，请保留原模型和 FastEmbed 版本，默认模型的配置指纹保持不变。配置不匹配时，即使维度相同，插件也会拒绝注册新知识库、发布文档及执行包括全文检索在内的查询。在 SeekDB 和 OceanBase 上，向量列维度不匹配会导致插件初始化失败。请恢复原配置并重启所有进程。插件不会转换向量、调整原生向量列的维度，也不会自动改用其他模型。
+
+首次向量化时，插件会将固定版本的文件下载到 `$POWERCONTEXT_KB_DATA_DIR/models`。两个模型的输入上限都是 512 个 token，包含特殊 token。插件只会缩短额外添加的路径、标题和章节前缀。正文或查询超出上限时，请减小分块大小或缩短查询。配置匹配时，全文检索无需加载模型。
 
 ## 读取、编辑与遗忘
 
@@ -337,6 +359,16 @@ uv run --locked --extra knowledge-base pytest tests/knowledge_base tests/e2e/tes
 
 | 环境变量 | 用途 |
 | --- | --- |
-| `POWERCONTEXT_TEST_KB_MODELS` | 指向已准备模型的本地数据目录，启用真实向量模型验收 |
+| `POWERCONTEXT_TEST_KB_MODELS` | 指向中文模型的本地数据目录，启用真实中文模型验收 |
+| `POWERCONTEXT_TEST_KB_EN_MODELS` | 指向独立的英文模型本地数据目录，启用真实英文模型验收 |
 | `POWERCONTEXT_TEST_KB_SQL` | 指定隔离的 OceanBase／SeekDB 配置，验证原生索引 |
 | `POWERCONTEXT_TEST_KB_SERVER_DATABASE` | 指定隔离的核心数据库配置，验证完整 Server／Worker 流程 |
+
+以下测试为每个模型分别启动 Server 和 Worker，使用全新的 SQLite 存储为两份文档建立索引，重启后核对全文检索、向量检索和混合检索返回的原文引用。若未提前准备好两个模型的缓存，首次运行需要联网。
+
+```bash
+POWERCONTEXT_TEST_KB_MODELS="$(mktemp -d)" POWERCONTEXT_TEST_KB_EN_MODELS="$(mktemp -d)" \
+  uv run --locked --extra knowledge-base pytest -q tests/e2e/test_knowledge_base_models.py
+```
+
+若还要在全新的嵌入式 SeekDB 实例上运行英文用例，请设置 `POWERCONTEXT_TEST_MIGRATION_SEEKDB=1`，并在上述 `uv run` 选项中加入 `--extra seekdb`。该用例会验证原生向量列拒绝不兼容的模型，以及恢复原配置后仍能查到相同的原文引用。

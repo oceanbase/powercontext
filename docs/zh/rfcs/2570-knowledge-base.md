@@ -169,24 +169,29 @@ SQL 命名空间按插件名隔离，不按 core 数据库名隔离；同一 SQL
 | --- | --- |
 | pc_knowledge_base_spaces | 主键 space_scope_id；title、kind、personal_owner_id、created_by、creation_key、request_digest、version；个人所有者及创建键唯一 |
 | pc_knowledge_base_space_defaults | 主键 principal_id；space_scope_id、version；每个已认证用户一个默认映射 |
-| pc_knowledge_base_resources | 主键 (scope_id, resource_kind, resource_key)；固定 scope／document／request；scope 配置行唯一并带 space_scope_id 索引；有界 payload、request_digest、source_ref、document_id、最近处理观察及时间 |
+| pc_knowledge_base_resources | 主键 (scope_id, resource_kind, resource_key)；固定 deployment／scope／document／request；scope 配置行唯一并带 space_scope_id 索引；有界 payload、request_digest、source_ref、document_id、最近处理观察及时间 |
 | pc_knowledge_base_chunks | 主键 (scope_id, document_id, result_id, chunk_id)；ordinal 同结果唯一；text、text_length、content_digest、heading_path、source_locator、origin、edit_metadata |
 
 共四张插件业务表；空间与默认映射不伪造 core scope_id。空间引用在插件事务内验证；默认更新使用版本前置条件，个人空间／默认映射
 初始化先幂等登记确定身份的个人空间，再登记默认映射；唯一键与重试补齐中断，已有默认映射不被初始化覆盖。显式空间创建键按创建者限定，同键不同参数冲突。
 知识库归属复用 resources 的 scope 行，不再增加关系表；不修改核心表。
 
-Resources 是固定用途登记，不是通用任务框架：scope 行保存配置／版本；document 行保存稳定文件身份；request 行保存不可变接受参数、
-幂等回执及最近尝试结果。它没有租约、执行 token、领取队列或清理 cursor，也不复制 Artifact 的发布指针与生命周期。
+Resources 是固定用途的登记表。deployment 行保存共享的向量配置指纹。scope 行保存配置与版本，document 行保存稳定文件身份，
+request 行保存不可变的已接受参数、幂等回执及最近尝试结果。它没有租约、执行 token、领取队列或清理 cursor，也不复制 Artifact 的发布指针与生命周期。
 请求结果可以引用精确 revision 供对账，成功事实仍以 core 为准。全文／向量辅助结构属于派生索引，不计入业务表数。
 
 Document content 只保存标题、原文 SourceRef、文件身份、result_id、chunk 数量／摘要、配置指纹、人工修改标记和 applied_request_id。
 正文及无界 chunk ID 列表不进入 manifest。结果 ID 来自规范化完整结果，不能用尚未提交的 revision 号作为存储键。
 
 模型由插件独立配置和创建客户端，密钥来自部署配置，不存入 Source／Artifact。不自动跟随 ctx.models 或 Server 模型变化。
-同一插件首期使用一个固定 embedding profile，包含模型身份／版本、维度、完整输入规则与规范化版本；维度相同不等于模型相同。
-已有索引与部署 profile 不一致时拒绝向量查询及新发布，明确要求受控迁移，不自动覆盖配置或混用向量。
-首期不提供在线换模型操作；同 profile 的索引修复从已提交 chunks 重建。解析／切块配置可按 Scope 保存并固定到请求。
+同一部署的插件使用一个固定 embedding profile，包含模型身份／版本、维度、完整输入规则与规范化版本；维度相同不等于模型相同。
+使用其他模型需要全新的插件存储。插件不支持在线切换模型、迁移向量或调整已有向量列的维度。
+
+在创建核心 Scope 前，以 resources 唯一键 `("", "deployment", "embedding")` 固定配置指纹。
+空 scope 键表示插件部署元数据。若没有此记录，登记前须核对所有已有知识库的配置指纹。并发首次登记须与最终保存的指纹一致。
+检索、复用向量和发布前须核对 Scope 的配置指纹。如不匹配，在恢复原配置前拒绝操作。全文检索会核对配置指纹，无需对查询进行向量化。
+
+同 profile 的索引修复从已提交 chunks 重建。解析／切块配置可按 Scope 保存并固定到请求。
 
 ## 5. 框架消费、状态与失败处理
 
