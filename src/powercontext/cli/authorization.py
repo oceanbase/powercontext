@@ -22,7 +22,9 @@ import stat
 import sys
 import tempfile
 from collections.abc import Callable
+from contextlib import closing
 from dataclasses import dataclass
+from http.client import HTTPConnection, HTTPResponse, HTTPSConnection
 from importlib import import_module
 from pathlib import Path
 from typing import Any, Literal
@@ -184,34 +186,112 @@ def inspect_codex_authorization(
 ) -> AuthorizationStatus:
     """Keep URL-bound credential bytes inside the reader and expose only their health."""
 
-    def unique(items: list[tuple[str, object]]) -> dict[str, object]:
-        result = dict(items)
-        if len(result) != len(items):
-            raise ValueError
-        return result
+    return _codex_record(read_private, server_url=server_url, helper_url=helper_url).status
 
+
+def _unique_fields(items: list[tuple[str, object]]) -> dict[str, object]:
+    result = dict(items)
+    if len(result) != len(items):
+        raise ValueError
+    return result
+
+
+def _codex_record(
+    read_private: Callable[[], bytes], *, server_url: str, helper_url: str | None = None
+) -> AuthorizationResolution:
     try:
-        payload = json.loads(read_private().decode("utf-8"), object_pairs_hook=unique)
+        payload = json.loads(read_private().decode("utf-8"), object_pairs_hook=_unique_fields)
     except FileNotFoundError:
-        return "not_configured"
+        return AuthorizationResolution("not_configured", None)
     except PermissionError:
-        return "unsafe_permissions"
+        return AuthorizationResolution("unsafe_permissions", None)
     except (OSError, ValueError, RecursionError):
-        return "invalid"
-    status = _resolve_authorization(payload, server_url).status
-    if status != "configured":
-        return status
+        return AuthorizationResolution("invalid", None)
+    resolved = _resolve_authorization(payload, server_url)
+    if resolved.status != "configured":
+        return resolved
     if helper_url is not None:
         # Codex's helper preserves authority spelling and explicit ports. It
         # strips the MCP endpoint suffix, then accepts a base or MCP URL.
         native = urlsplit(helper_url.rstrip("/"))
         if not native.path.endswith("/mcp"):
-            return "invalid"
+            return AuthorizationResolution("invalid", None)
         base_path = native.path.removesuffix("/mcp").rstrip("/")
         expected = native._replace(path=base_path.removesuffix("/mcp").rstrip("/"))
         if urlsplit(payload["server_url"].rstrip("/")) != expected:
-            return "url_mismatch"
-    return inspect_native_header(payload["authorization"])
+            return AuthorizationResolution("url_mismatch", None)
+    if inspect_native_header(payload["authorization"]) != "configured":
+        return AuthorizationResolution("invalid", None)
+    return resolved
+
+
+def probe_mcp_access(
+    server_url: str,
+    *,
+    authorization: str | None,
+    read_codex_private: Callable[[], bytes] | None,
+    helper_url: str | None,
+) -> str:
+    """Initialize only the selected server. Never export a helper credential or server response."""
+    if read_codex_private is not None:
+        # Resolve the URL-bound helper record again, using the same private descriptor checks
+        # as discovery. A missing or changed binding must never fall back to anonymous access.
+        resolved = _codex_record(read_codex_private, server_url=server_url, helper_url=helper_url)
+        if resolved.status != "configured":
+            return "mcp_unverified"
+        authorization = resolved.authorization
+
+    endpoint = urlsplit(server_url)
+    if endpoint.scheme not in {"https", "http"} or not endpoint.hostname or endpoint.username is not None:
+        return "mcp_unverified"
+    headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
+    if authorization is not None:
+        headers["Authorization"] = authorization
+    message = {
+        "jsonrpc": "2.0",
+        "id": "agent-health",
+        "method": "initialize",
+        "params": {
+            "protocolVersion": "2025-03-26",
+            "capabilities": {},
+            "clientInfo": {"name": "powercontext-desktop", "version": "1"},
+        },
+    }
+    # A single direct connection consults no proxy settings and cannot follow redirects.
+    connection = HTTPSConnection if endpoint.scheme == "https" else HTTPConnection
+    with closing(connection(endpoint.hostname, endpoint.port, timeout=7)) as client:
+        client.request("POST", endpoint.path.rstrip("/") + "/mcp/", json.dumps(message), headers)
+        with client.getresponse() as response:
+            if response.status == 401:
+                return "mcp_unauthorized"
+            if response.status == 403:
+                return "mcp_forbidden"
+            if response.status != 200 or not _initialized(response):
+                return "mcp_unverified"
+    return "mcp_authorized" if authorization else "mcp_anonymous"
+
+
+def _initialized(response: HTTPResponse) -> bool:
+    """Accept a bounded MCP JSON-RPC result, including the streamable HTTP event format."""
+    body = response.read(65537)
+    if len(body) > 65536:
+        return False
+    content_type = response.headers.get_content_type()
+    if content_type == "text/event-stream":
+        body = b"\n".join(line[5:].lstrip() for line in body.splitlines() if line.startswith(b"data:"))
+    elif content_type != "application/json":
+        return False
+    reply = json.loads(body)
+    if not isinstance(reply, dict) or reply.get("jsonrpc") != "2.0" or reply.get("id") != "agent-health":
+        return False
+    result = reply.get("result")
+    return (
+        "error" not in reply
+        and isinstance(result, dict)
+        and isinstance(result.get("protocolVersion"), str)
+        and isinstance(result.get("capabilities"), dict)
+        and isinstance(result.get("serverInfo"), dict)
+    )
 
 
 def _resolve_authorization(payload: Any, server_url: str) -> AuthorizationResolution:

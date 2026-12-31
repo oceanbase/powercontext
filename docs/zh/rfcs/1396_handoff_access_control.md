@@ -634,7 +634,7 @@ Candidate。在外部存储上，或对于结果尚无 owner 的已批准 Candid
 | --- | --- |
 | `pc_access_relationships` | 角色 Binding、历史状态和单例角色的唯一占用键 |
 | `pc_access_owners` | 不可变 Artifact 所有权和 Candidate 拟定归属凭证 |
-| `pc_access_relationship_heads` | 已提交的授权版本号 |
+| `pc_access_relationship_heads` | 已提交的 Server 级与各 Scope 级授权版本号 |
 | `pc_access_idempotency` | Binding 变更的请求指纹和幂等重放结果 |
 | `pc_access_audit` | 权限审计事件和可信 Handoff Receipt 身份凭证 |
 

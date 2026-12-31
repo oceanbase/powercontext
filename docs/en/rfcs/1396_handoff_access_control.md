@@ -685,7 +685,7 @@ The built-in and embedded Casbin providers use five Server-owned Access tables:
 | --- | --- |
 | `pc_access_relationships` | Role Bindings, their history, and unique singleton occupancy |
 | `pc_access_owners` | Immutable Artifact ownership and Candidate proposed-owner attestations |
-| `pc_access_relationship_heads` | The committed authorization revision |
+| `pc_access_relationship_heads` | The committed Server and per-Scope authorization revisions |
 | `pc_access_idempotency` | Binding mutation request fingerprints and replay results |
 | `pc_access_audit` | Access audit events and trusted Handoff Receipt identity attestations |
 
