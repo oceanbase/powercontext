@@ -200,7 +200,7 @@ class VectorBackfillManager:
                 raise VectorBackfillError("backfill_storage_failed") from None
             return self._verify_owner is not None
         if storage.kind == "seekdb" or storage.is_persistent:
-            path = storage.path if storage.kind == "seekdb" else Path(self.database.engine.url.database)
+            path = storage.path.expanduser() if storage.kind == "seekdb" else Path(self.database.engine.url.database)
             lock = FileLock(str(path.resolve()) + ".pc-vector-backfill.lock", timeout=0, mode=0o600)
             try:
                 owner.enter_context(lock)

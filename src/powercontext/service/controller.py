@@ -469,7 +469,7 @@ class ServiceController:
             try:
                 self._wait_until_ready(definition, progress, wait_for_startup=True, on_wait=on_wait)
             except ServiceError as error:
-                if record is not None and self._same_start_job(loaded):
+                if record is not None and self._same_start_job(loaded, progress):
                     self._cleanup_failed_start(definition, progress, error)
                 raise
         else:
@@ -479,7 +479,7 @@ class ServiceController:
             self.maintenance_path.unlink(missing_ok=True)
         return self.status()
 
-    def _same_start_job(self, original: ManagerRegistration) -> bool:
+    def _same_start_job(self, original: ManagerRegistration, progress: StartupProgress | None) -> bool:
         # The native manager can replace the job while the controller waits.
         try:
             current = self._adapter.loaded_registration()
@@ -487,6 +487,8 @@ class ServiceController:
                 current.state is ManagerOwnershipState.OWNED
                 and current.definition == original.definition == self._adapter.inspect().definition
                 and current.pid in (original.pid, 0)  # systemd and launchd report zero after exit.
+                # Task Scheduler has no PID. Matching definitions alone cannot identify the job.
+                and (current.pid is not None or (progress is not None and progress.owns_attempt()))
             )
         except (OSError, ServiceError):
             return False

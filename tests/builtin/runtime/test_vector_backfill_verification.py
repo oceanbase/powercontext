@@ -17,6 +17,7 @@
 import asyncio
 import sqlite3
 from contextlib import asynccontextmanager, closing
+from pathlib import Path
 from shutil import copyfile
 from unittest.mock import AsyncMock, MagicMock
 
@@ -31,6 +32,7 @@ from powercontext.builtin.inference.models import EmbeddingResult
 from powercontext.builtin.persistence.atomic_memory_index import AtomicMemoryIndexError
 from powercontext.builtin.persistence.oceanbase import OceanBaseConfig
 from powercontext.builtin.persistence.oceanbase import profile as oceanbase
+from powercontext.builtin.persistence.seekdb import SeekDBConfig
 from powercontext.builtin.persistence.sqlite import SQLiteConfig, SQLiteProfile, SQLiteTopicMemoryVectorIndex
 from powercontext.builtin.persistence.sqlite.atomic_memory_index import SQLiteAtomicMemoryIndex
 from powercontext.builtin.persistence.vector_backfill import VectorBackfillError
@@ -106,6 +108,20 @@ def baseline(tmp_path_factory):
 @pytest.fixture
 def db(tmp_path, baseline):
     return copyfile(baseline, tmp_path / "verification.db")
+
+
+def test_seekdb_backfill_excludes_a_second_owner_using_a_home_alias(db, tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.chdir(tmp_path)
+
+    async def verify():
+        async with _open(db) as first, _open(db) as second, first.running(SeekDBConfig(path=tmp_path / "pc-store")):
+            with pytest.raises(VectorBackfillError, match="vector_backfill_requires_single_server"):
+                async with second.running(SeekDBConfig(path=Path("~/pc-store"))):
+                    pytest.fail("Both paths refer to the same seekDB store")
+
+    asyncio.run(verify())
 
 
 def test_unqualified_native_backend_only_admits_complete_vectors(db, monkeypatch):

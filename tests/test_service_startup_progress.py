@@ -36,7 +36,7 @@ from powercontext.service.controller import ServiceController
 from powercontext.service.environment import write_protected_file
 from powercontext.service.model import ManagerState, ProbeResult, ProbeState, ServiceDefinition, ServiceError
 from powercontext.service.startup_progress import StartupProgress, managed_startup, ready_notification, report_startup
-from tests.test_service import FakeAdapter, _definition
+from tests.test_service import FakeAdapter, _definition, _manager_probe
 from tests.test_service_maintenance import _installed
 
 
@@ -445,6 +445,90 @@ def test_managed_readiness_matches_the_current_listener(tmp_path, monkeypatch, c
                 controller._wait_until_ready(definition, progress)
             with pytest.raises(ServiceError, match="ready listener"):
                 controller.start()
+
+
+def test_waiter_keeps_listener_deadline_when_verified_progress_expires(tmp_path, monkeypatch):
+    _, adapter = _installed(tmp_path, current=True)
+    definition = adapter.definition
+    assert definition is not None
+    data_dir = Path(definition.data_dir)
+    now = time.time()
+    elapsed = 0.0
+
+    def sleep(delay):
+        nonlocal elapsed
+        elapsed += delay
+        assert elapsed < 90, "stale progress must not cancel the listener timeout"
+
+    waiter = ServiceController(
+        adapter, probe=lambda _: ProbeResult(ProbeState.UNREACHABLE, "starting"), sleep=sleep, monotonic=lambda: elapsed
+    )
+    with (
+        server_settings_context(data_dir=data_dir) as settings,
+        managed_startup(definition.endpoint, data_dir, settings.database, service_identifier=adapter.identifier),
+    ):
+        report_startup("verified", revision="000")
+        # Join a login start 100s after verification. The event goes stale 20s into the wait.
+        monkeypatch.setattr(time, "time", lambda: now + 100 + elapsed)
+        with pytest.raises(ServiceError, match="did not become live"):
+            waiter.start()
+        assert elapsed >= 60
+        status = waiter.status().startup
+        assert status and status["phase"] == "unknown"
+        assert not adapter.events
+
+
+def test_login_start_issues_a_new_instance_when_another_process_has_the_old_pid(tmp_path, monkeypatch):
+    _, adapter = _installed(tmp_path, current=True)
+    definition = adapter.definition
+    assert definition is not None
+    data_dir = Path(definition.data_dir)
+    monkeypatch.setattr("powercontext.service.startup_progress.native_process_exited", lambda _: False)
+    with server_settings_context(data_dir=data_dir) as settings:
+
+        def launch():
+            return managed_startup(
+                definition.endpoint, data_dir, settings.database, service_identifier=adapter.identifier
+            )
+
+        with patch("os.getpid", return_value=os.getpid() + 1), launch():
+            notify = ready_notification()
+            assert notify is not None
+            old_instance = notify()
+        with launch():
+            notify = ready_notification()
+            assert notify is not None
+            assert notify() != old_instance
+
+
+@pytest.mark.parametrize("replaced", [False, True])
+def test_waiter_without_manager_pid_only_stops_the_original_attempt(tmp_path, replaced):
+    owner, adapter = _installed(tmp_path, current=True)
+    owner._write_maintenance_record({"phase": "manual_stopped"})
+    definition = adapter.definition
+    assert definition is not None and adapter.loaded_registration().pid is None
+    data_dir = Path(definition.data_dir)
+
+    with server_settings_context(data_dir=data_dir) as settings:
+
+        def readiness(endpoint):
+            if not replaced:
+                return ProbeResult(ProbeState.CONFLICT, "readiness failed")
+            # The task scheduler restarted the service before the waiter saw the exit.
+            report_startup("failed", error_code="startup_failed")
+            with managed_startup(endpoint, data_dir, settings.database, service_identifier=adapter.identifier):
+                notify = ready_notification()
+                assert notify is not None
+                return ProbeResult(ProbeState.LIVE, "ready", notify())
+
+        waiter = ServiceController(adapter, probe=_manager_probe(adapter), readiness_probe=readiness)
+        with (
+            managed_startup(definition.endpoint, data_dir, settings.database, service_identifier=adapter.identifier),
+            pytest.raises(ServiceError, match="ready listener" if replaced else "failed readiness"),
+        ):
+            waiter.start()
+    assert adapter.events == ([] if replaced else ["suspend", "stop"])
+    assert waiter.maintenance_path.exists()
 
 
 @pytest.mark.parametrize("phase", [None, "database_ready", "start_failed"])

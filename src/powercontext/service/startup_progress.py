@@ -174,6 +174,10 @@ class StartupProgress:
             return None
         return event
 
+    def owns_attempt(self) -> bool:
+        """A failed job can have exited before the controller starts cleanup."""
+        return self._latest(include_exited=True) is not None
+
     def owns_listener(self, instance: str, manager_pid: int | None) -> bool:
         # The HTTP response is fresh even for a service started days ago.
         event = self._latest(ready_pid=manager_pid)
@@ -213,7 +217,9 @@ class StartupProgress:
                 self._show(
                     "unknown", f"Startup progress unknown. Last confirmed at {previous.updated:.0f}. {STARTUP_GUIDANCE}"
                 )
-            return None
+            # A stale display does not undo verification by this same live attempt.
+            # Keep its listener deadline without treating it as a fresh readiness probe.
+            return event.phase if event is not None and event.phase in {"verified", "ready"} else None
         self.event = event
         if event.changes_required and not self._warned:
             self._warned = True
@@ -263,7 +269,14 @@ def managed_startup(
     event = _read(path)
     service = _digest(identifier, endpoint, str(data_dir))
     target = _target(database)
-    if event and event.pid and event.phase != "failed" and not native_process_exited(event.pid):
+    # The launcher already checked that the endpoint is free. A previous
+    # terminal event may name a PID reused since the last login.
+    if (
+        event
+        and event.pid not in (0, os.getpid())
+        and event.phase not in {"failed", "ready"}
+        and not native_process_exited(event.pid)
+    ):
         # A second launcher must not replace an in-flight owner's observation.
         yield
         return
