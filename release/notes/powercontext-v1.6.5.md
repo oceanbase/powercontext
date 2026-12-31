@@ -48,6 +48,10 @@ With PowerContext v1.6.5, you can enable vector search for existing memories and
 
 - Upgrade Server, Gateway, SDK, CLI and integrations together. The managed schema advances from v1_6_4 to v1_6_5 on SQLite, seekDB and OceanBase. The new Dream history and access relationship indexes require an offline migration even if vector search and Gateway state are disabled. The migration adds backfill and Gateway state tables only for the corresponding enabled features. ([#2885](https://github.com/oceanbase/powercontext/pull/2885), [#3435](https://github.com/oceanbase/powercontext/pull/3435), [#3287](https://github.com/oceanbase/powercontext/pull/3287), [#3454](https://github.com/oceanbase/powercontext/pull/3454))
 
+- Stop all older Server and Worker nodes before starting any upgraded node. Access control now tracks policy changes per Scope. Older nodes can miss a revoked grant. After upgrading, request the first page of /v1/access/resources/list again without the old cursor. ([#3440](https://github.com/oceanbase/powercontext/pull/3440))
+
+- PowerContext sets READ COMMITTED on managed OceanBase and seekDB sessions. If you supply a custom SQLAlchemy engine, configure the same isolation level before upgrading. Access policy writes fail at other isolation levels. ([#3440](https://github.com/oceanbase/powercontext/pull/3440))
+
 - Upgrade the Python SDK before the Server if you use search_atomic_memory(). The 1.6.4 SDK rejects the new fusion and reranked fields and raises InvalidResponseError even when the search returns no hits. The new SDK can query a 1.6.4 Server if you omit min_similarity. Sending it to the older Server returns HTTP 422. ([#3433](https://github.com/oceanbase/powercontext/pull/3433))
 
 - Check upgrade support for your source version, backend and configuration. Databases retaining legacy Artifact plugin registrations or data, or Source write plugin registrations, still have no in-place upgrade path. Local SQLite and embedded seekDB migrations require a filesystem that supports native file locks. ([#3475](https://github.com/oceanbase/powercontext/pull/3475))
@@ -119,6 +123,10 @@ PowerContext v1.6.5 支持为已有记忆开启向量检索。Server 在后台�
 ### 升级说明
 
 - 请一并升级 Server、Gateway、SDK、CLI 和集成。SQLite、seekDB 和 OceanBase 的受管数据库结构从 v1_6_4 升至 v1_6_5。所有已有受管数据库都需离线迁移，以添加 Dream 历史和权限关系索引。仅当启用向量检索或 Gateway 状态管理时，迁移才会创建对应的向量补算表或 Gateway 状态表。 ([#2885](https://github.com/oceanbase/powercontext/pull/2885), [#3435](https://github.com/oceanbase/powercontext/pull/3435), [#3287](https://github.com/oceanbase/powercontext/pull/3287), [#3454](https://github.com/oceanbase/powercontext/pull/3454))
+
+- 启动任何新版节点前，先停止所有旧版 Server 和 Worker。权限变更现在按记忆空间（Scope）记录，旧节点可能无法及时识别已撤销的权限。升级后调用 /v1/access/resources/list 时，请丢弃旧游标，从第一页重新查询。 ([#3440](https://github.com/oceanbase/powercontext/pull/3440))
+
+- PowerContext 会将受管 OceanBase 和 seekDB 会话设为 READ COMMITTED。使用自定义 SQLAlchemy 引擎时，请在升级前配置相同的隔离级别，否则权限策略写入会失败。 ([#3440](https://github.com/oceanbase/powercontext/pull/3440))
 
 - 使用 search_atomic_memory() 时，请先升级 Python SDK，再升级 Server。1.6.4 SDK 无法解析新增的 fusion 和 reranked 字段，即使没有命中也会抛出 InvalidResponseError。新版 SDK 可查询 1.6.4 Server，但需省略 min_similarity，否则旧版 Server 会返回 HTTP 422。 ([#3433](https://github.com/oceanbase/powercontext/pull/3433))
 

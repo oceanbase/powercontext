@@ -206,7 +206,9 @@ MySQL-compatible backends also create `pc_gateway_epoch_admission` in this confi
 Disabling Gateway session state leaves existing tables in place.
 
 Existing managed databases require the full offline Server migration even when both vectors and Gateway session state are disabled.
-Stop all writers, [back up the database and its maintenance evidence](#backup-choices), then run
+Stop all older Servers, Workers and other writers before migration. Suspend automatic restarts.
+Do not mix node versions because older nodes can miss Scope-level revocations.
+[Back up the database and its maintenance evidence](#backup-choices), then run
 `powercontext server db-migrate` with `plan`, `apply` and `verify` in order. Restart only after verification succeeds.
 
 Both registered source paths reach `v1_6_5` after `v1_6_4`. CI selects the 1.3.0 baseline for upgrade acceptance.

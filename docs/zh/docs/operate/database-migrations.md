@@ -129,7 +129,7 @@ SQLite、嵌入式 seekDB（自 `0.1.0` 起引入）与 OceanBase 共用同一�
 
 启用向量存储时，迁移还会创建 `pc_vector_backfill_state`，用于记录历史向量的补算进度。启用 Gateway 会话状态时，迁移会创建 `pc_gateway_conversations` 和索引 `ix_pc_gateway_expiry`，MySQL 兼容后端还会创建 `pc_gateway_epoch_admission`。关闭 Gateway 会话状态会保留已有表。
 
-即使未启用向量和 Gateway 会话状态，已有受管数据库也需要离线完成整库迁移。请停止所有写入，[备份数据库及其维护证据](#备份选择)，再依次执行 `powercontext server db-migrate` 的 `plan`、`apply` 和 `verify` 子命令。验证通过后再启动服务。
+即使未启用向量和 Gateway 会话状态，已有受管数据库也需要离线完成整库迁移。迁移前停止所有旧版 Server、Worker 及其他写入者，并暂停自动重启。新旧节点不能混用，旧版节点可能无法及时识别按 Scope 撤销的权限。请[备份数据库及其维护证据](#备份选择)，再依次执行 `powercontext server db-migrate` 的 `plan`、`apply` 和 `verify` 子命令。验证通过后再启动服务。
 
 两条已登记来源路径都在 `v1_6_4` 之后到达 `v1_6_5`。CI 升级验收选择 1.3.0 基线。
 

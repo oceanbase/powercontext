@@ -33,7 +33,7 @@ export const releaseAnchor = (version: string) => version.replaceAll('.', '-');
 export const releases: Release[] = [
   {
     "version": "v1.6.5",
-    "date": "2026-12-30",
+    "date": "2026-12-31",
     "title": {
       "en": "Online vector backfill · Agent connections · Gateway session coordination",
       "zh": "历史向量在线补算 · Agent 接入 · Gateway 会话协调"
@@ -61,6 +61,8 @@ export const releases: Release[] = [
         "When a Task Outcome backlog exceeds the model’s request budget, Experience generation processes the entries that fit and continues on the next run. The Dashboard shows recent Dream runs, candidate decisions and how they relate to a selected Artifact revision.",
         "Concurrent access changes on SQLite avoid spurious HTTP 409 conflicts. Repeated requests to create, replace or revoke the same binding recheck the saved result after acquiring the lock.",
         "Upgrade Server, Gateway, SDK, CLI and integrations together. The managed schema advances from v1_6_4 to v1_6_5 on SQLite, seekDB and OceanBase. The new Dream history and access relationship indexes require an offline migration even if vector search and Gateway state are disabled. The migration adds backfill and Gateway state tables only for the corresponding enabled features.",
+        "Stop all older Server and Worker nodes before starting any upgraded node. Access control now tracks policy changes per Scope. Older nodes can miss a revoked grant. After upgrading, request the first page of /v1/access/resources/list again without the old cursor.",
+        "PowerContext sets READ COMMITTED on managed OceanBase and seekDB sessions. If you supply a custom SQLAlchemy engine, configure the same isolation level before upgrading. Access policy writes fail at other isolation levels.",
         "Upgrade the Python SDK before the Server if you use search_atomic_memory(). The 1.6.4 SDK rejects the new fusion and reranked fields and raises InvalidResponseError even when the search returns no hits. The new SDK can query a 1.6.4 Server if you omit min_similarity. Sending it to the older Server returns HTTP 422.",
         "Check upgrade support for your source version, backend and configuration. Databases retaining legacy Artifact plugin registrations or data, or Source write plugin registrations, still have no in-place upgrade path. Local SQLite and embedded seekDB migrations require a filesystem that supports native file locks.",
         "Check DSH patch settings before restarting the plugin. Use unquoted true or false for switches such as promptRecall. Invalid patch values or boolean environment variables prevent the plugin from starting. The invalid config log identifies the setting.",
@@ -86,6 +88,8 @@ export const releases: Release[] = [
         "积压的任务结果超出单次模型请求预算时，经验生成会先处理能放入请求的部分，下次运行时继续。Dashboard 可查看近期 Dream 运行记录、候选审核结果，以及这些记录与选中制品版本的关系。",
         "修复了 SQLite 上并发修改权限时误报 HTTP 409 的问题。重复创建、替换或撤销同一绑定时，系统会在取得锁后再次检查幂等请求的已保存结果。",
         "请一并升级 Server、Gateway、SDK、CLI 和集成。SQLite、seekDB 和 OceanBase 的受管数据库结构从 v1_6_4 升至 v1_6_5。所有已有受管数据库都需离线迁移，以添加 Dream 历史和权限关系索引。仅当启用向量检索或 Gateway 状态管理时，迁移才会创建对应的向量补算表或 Gateway 状态表。",
+        "启动任何新版节点前，先停止所有旧版 Server 和 Worker。权限变更现在按记忆空间（Scope）记录，旧节点可能无法及时识别已撤销的权限。升级后调用 /v1/access/resources/list 时，请丢弃旧游标，从第一页重新查询。",
+        "PowerContext 会将受管 OceanBase 和 seekDB 会话设为 READ COMMITTED。使用自定义 SQLAlchemy 引擎时，请在升级前配置相同的隔离级别，否则权限策略写入会失败。",
         "使用 search_atomic_memory() 时，请先升级 Python SDK，再升级 Server。1.6.4 SDK 无法解析新增的 fusion 和 reranked 字段，即使没有命中也会抛出 InvalidResponseError。新版 SDK 可查询 1.6.4 Server，但需省略 min_similarity，否则旧版 Server 会返回 HTTP 422。",
         "请先核对源版本、数据库后端和配置是否支持升级。数据库若仍有旧版 Artifact 插件注册记录或数据，或有 Source 写入插件注册记录，仍无法原地升级。本地 SQLite 和嵌入式 seekDB 迁移要求文件系统支持原生文件锁。",
         "重启 DSH 插件前，请检查 patch 配置。promptRecall 等开关应使用不带引号的 true 或 false。若 patch 配置值或布尔环境变量无效，插件将无法启动，可通过 invalid config 日志定位问题。",
