@@ -177,6 +177,26 @@ body {
     max-height: 220px;
   }
 }
+.compare-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--ob-space-400);
+  align-items: start;
+}
+.compare-column {
+  min-width: 0;
+}
+.compare-hit .markdown-body {
+  min-height: 0;
+}
+.compare-hit-meta {
+  width: 100%;
+}
+@media (max-width: 1100px) {
+  .compare-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
 .context-label {
   display: inline-block;
   max-width: min(28vw, 24rem);

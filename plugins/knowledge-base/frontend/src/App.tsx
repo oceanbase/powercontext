@@ -85,7 +85,7 @@ function Workspace({
       <main className="workspace-main">
         {location && (
           <Reader
-            key={`${location.scope}:${location.id}`}
+            key={`${location.scope}:${location.id}:${location.revision ?? ""}:${location.chunk ?? ""}`}
             location={location}
             libraryTitle={displayedLibrary?.value.title}
             onBack={() => setLocation(undefined)}

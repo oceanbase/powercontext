@@ -13,19 +13,39 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 */
-import { Button, Card, Space, Typography } from "@oceanbase/design";
+import { Button, Card, Space, Tag, Typography } from "@oceanbase/design";
 import { useHead } from "../hooks";
 import { Markdown } from "./Markdown";
 import type { Hit, Location } from "../types";
-export function SearchHit({ hit, library, onOpen }: { hit: Hit; library?: string; onOpen(location: Location): void }) {
+export function SearchHit({
+  hit,
+  library,
+  onOpen,
+  rank,
+  matchBadge,
+  rankSummary,
+  compact = false,
+}: {
+  hit: Hit;
+  library?: string;
+  onOpen(location: Location): void;
+  rank?: number;
+  matchBadge?: { label: string; color?: string } | null;
+  rankSummary?: string | null;
+  compact?: boolean;
+}) {
   const document = useHead(hit.scope_id, hit.document.artifact_id);
+  const title = document.data?.content.title || hit.heading_path.at(-1) || "文档";
   return (
     <Card
+      size={compact ? "small" : undefined}
+      className={compact ? "compare-hit" : undefined}
       title={
-        <Space>
-          <Typography.Text>{document.data?.content.title || hit.heading_path.at(-1) || "文档"}</Typography.Text>
+        <Space wrap size="small">
+          {rank !== undefined && <Tag>#{rank}</Tag>}
+          <Typography.Text>{title}</Typography.Text>
           <Typography.Text type="secondary">
-            {library} · v{hit.document.revision}
+            {library ? `${library} · ` : ""}v{hit.document.revision}
           </Typography.Text>
         </Space>
       }
@@ -46,6 +66,12 @@ export function SearchHit({ hit, library, onOpen }: { hit: Hit; library?: string
       }
     >
       <Space direction="vertical" style={{ width: "100%" }}>
+        {(matchBadge || rankSummary) && (
+          <Space wrap size="small" className="compare-hit-meta">
+            {matchBadge && <Tag color={matchBadge.color}>{matchBadge.label}</Tag>}
+            {rankSummary && <Typography.Text type="secondary">{rankSummary}</Typography.Text>}
+          </Space>
+        )}
         <Typography.Text type="secondary">
           {document.data?.content.relative_path} {hit.heading_path.length > 0 && ` / ${hit.heading_path.join(" / ")}`}
           {hit.manually_modified ? " · 人工修改" : ""}

@@ -27,7 +27,7 @@ import {
   trackProcessing,
 } from "../hooks";
 import { useQueryClient } from "@tanstack/react-query";
-import { isForbidden } from "../services";
+import { isAccessDenied, isNotFound } from "../services";
 import type { Location } from "../types";
 import { Failure } from "../components/Feedback";
 import { Markdown } from "../components/Markdown";
@@ -47,7 +47,7 @@ export function Reader({
   const lastRequest = documents.data?.pages[0]?.requests.find((item) => item.document_id === id);
   const pending = useProcessingRequests().data.some((item) => item.scope === scope && item.document === id);
   useEffect(() => {
-    if (isForbidden(documents.error)) return;
+    if (isAccessDenied(documents.error)) return;
     for (const request of documents.data?.pages[0]?.requests || []) {
       if (request.document_id === id && ["pending", "processing"].includes(request.state))
         trackProcessing(client, scope, request);
@@ -70,13 +70,16 @@ export function Reader({
         ? location.chunk
         : chunks[0]?.chunk_id || "";
   const body = useChunk(scope, id, revision, selectedId);
-  if ([documents, head, governance, history, directory, body].some((query) => isForbidden(query.error))) {
+  if ([documents, head, governance, history, directory, body].some((query) => isAccessDenied(query.error))) {
     return (
       <PageContainer className="kb-page reader-page" title="文档详情" onBack={onBack}>
         <Alert type="warning" showIcon message="无权查看此文档" />
       </PageContainer>
     );
   }
+  const revisionUnavailable =
+    revision > 0 && (isNotFound(directory.error) || (isNotFound(head.error) && !directory.data));
+  const chunkUnavailable = !revisionUnavailable && revision > 0 && !!selectedId && isNotFound(body.error);
   const active = governance.data?.lifecycle_state === "active";
   const editable = !!head.data && active && revision === head.data.revision && !pending;
   const checked = selection.revision === revision ? selection.ids : [];
@@ -131,7 +134,13 @@ export function Reader({
               style={{ minWidth: 155 }}
               options={versions.map((v) => ({
                 value: v,
-                label: `v${v}${v === head.data?.revision ? " · 当前版本" : " · 历史版本"}`,
+                label: `v${v}${
+                  v === head.data?.revision
+                    ? " · 当前版本"
+                    : revisionUnavailable && v === revision
+                      ? " · 不可用"
+                      : " · 历史版本"
+                }`,
               }))}
               onChange={(value) => {
                 setSelection({ revision: value, ids: [] });
@@ -147,7 +156,25 @@ export function Reader({
             )}
           </Space>
         </Flex>
-        <Failure error={head.error || governance.error || directory.error || history.error} />
+        {revisionUnavailable && (
+          <Alert
+            type="error"
+            showIcon
+            message={`所选文档版本 v${revision} 不可用`}
+            description={
+              head.data && head.data.revision !== revision
+                ? `未能读取版本 v${revision}，未自动打开最新版本（v${head.data.revision}）。如需查看当前版本，请在上方版本选择器中手动切换。`
+                : `未能读取版本 v${revision}，请返回并重新检索。`
+            }
+          />
+        )}
+        <Failure
+          error={
+            revisionUnavailable
+              ? governance.error || history.error
+              : head.error || governance.error || directory.error || history.error
+          }
+        />
         {pending && (
           <Alert
             type="info"
@@ -159,13 +186,14 @@ export function Reader({
         {!pending && lastRequest?.state === "failed" && (
           <Alert type="error" showIcon message="最近一次解析失败，当前可用版本保留" description={lastRequest.error} />
         )}
-        {head.data && governance.data && (!active || revision !== head.data.revision) && (
+        {!revisionUnavailable && head.data && governance.data && (!active || revision !== head.data.revision) && (
           <Alert
             type="info"
             showIcon
             message={active ? "正在查看历史版本，仅可阅读" : "文档已遗忘，不参与普通检索；历史内容仍可查看"}
           />
         )}
+        {!revisionUnavailable && (
         <div className="reader-grid">
           <Card
             className="chunk-directory"
@@ -243,7 +271,7 @@ export function Reader({
                     </Button>
                   </Flex>
                 ))}
-                {!directory.isPending && !chunks.length && (
+                {!directory.isPending && !directory.error && !chunks.length && (
                   <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="此版本没有分块" />
                 )}
                 {directory.hasNextPage && (
@@ -291,7 +319,16 @@ export function Reader({
               )
             }
           >
-            <Failure error={body.error} />
+            {chunkUnavailable ? (
+              <Alert
+                type="error"
+                showIcon
+                message={`版本 v${revision} 中未找到所选分块`}
+                description="该分块在所选版本中不可用，未自动跳转到最新版本。"
+              />
+            ) : (
+              <Failure error={body.error} />
+            )}
             {body.isFetching && <Spin />}
             {body.data && (
               <Flex vertical gap="middle">
@@ -308,6 +345,7 @@ export function Reader({
             {!body.data && !body.isFetching && !body.error && <Empty description="选择左侧分块开始阅读" />}
           </Card>
         </div>
+        )}
       </Flex>
     </PageContainer>
   );
