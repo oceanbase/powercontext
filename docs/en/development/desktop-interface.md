@@ -222,6 +222,12 @@ Open Desktop at login on Windows and macOS reads and changes the operating syste
 
 After a temporary outage, **Retry read** on Home verifies the original service identity and reopens the same space before loading statistics. On restart, Desktop automatically reopens the last space when the saved endpoint, Server deployment (`server_id`), signed-in identity, and space access still match. If the service is temporarily unreachable, Home offers **Retry**. If only space access has changed, Desktop keeps the verified service active and prompts you to choose another space from the top bar. If the service identity has changed or cannot be verified, Home explains why confirmation is needed and lets you confirm a saved service there (showing a service dropdown only when multiple saved services exist) or open **Manage connections**, then choose a space in the top bar. To activate a saved service manually from **Services & Agents**, choose **Use this connection** from its action menu, then select an authorized space. Quick Connect opens an accessible default space when available. **Check connection status** leaves the current service and space selection unchanged.
 
+Open the space menu in the top bar and type a contiguous part of a title. The Server searches across all pages. Use the full ID to distinguish spaces with the same title. If the current space doesn't match, it appears separately. Clear the search to restore the full list.
+
+Press ↓ or ↑ to move to a match, `Tab` to reach actions, and `Enter` to select. **Load more spaces** moves focus to the first new result. Press `Esc` to close the menu without switching.
+
+If a search fails, choose **Retry**. If listing is denied, Desktop stops requesting spaces for that connection until it is verified again.
+
 If the space list is unavailable and you know an authorized space's full ID, choose **Select space by ID** in the space menu. This requires a connection that supports exact space lookup. The service checks your access before Desktop opens the space.
 
 When changing the address of a Bearer connection, enter the credential for the new address. Desktop clears the credential typed for the previous address and keeps the credential's existing storage mode.

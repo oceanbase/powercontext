@@ -14,7 +14,8 @@
  * limitations under the License.
  */
 
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import type { KeyboardEvent } from "react";
 import {
   Dialog,
   DialogBody,
@@ -26,9 +27,9 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Field, FieldError, FieldLabel } from "@/components/ui/field";
-import { Input } from "@/components/ui/input";
+import { Input, InputIcon } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
-import { Check, ChevronsUpDown, Pencil, Plus } from "lucide-react";
+import { Check, ChevronsUpDown, Pencil, Plus, Search } from "lucide-react";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -38,11 +39,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import type {
-  DesktopState,
-  ScopeDescriptor,
-  ScopePage,
-} from "../generated/ipc";
+import type { DesktopState, ScopeDescriptor } from "../generated/ipc";
 import { desktopApi } from "../shared/ipc";
 import { connectionError, connectionErrorCode } from "./connection-messages";
 import {
@@ -93,18 +90,32 @@ export function TopBar({
 }: Props) {
   const t = messages[language];
   const [open, setOpen] = useState<"connection" | "scope" | null>(null);
+  const [deniedListSession, setDeniedListSession] = useState<string | null>(
+    null,
+  );
   const [exactScopeGeneration, setExactScopeGeneration] = useState<
     number | null
   >(null);
   const wrap = useRef<HTMLDivElement>(null);
   const scopeTrigger = useRef<HTMLButtonElement>(null);
   const openingScopeDialog = useRef(false);
+  const scopeSelectionPending = useRef(false);
   const active = state?.active;
   const activeProfile = state?.profiles.find(
     (profile) => profile.id === active?.connectionId,
   );
   const hasService = !!activeProfile;
-  const canListSpaces = canAttemptOperation(active?.report, "list_scopes");
+  // Discovery and listing both require server.observe.
+  const canListSpaces =
+    active?.report.discovery?.status !== "denied" &&
+    canAttemptOperation(active?.report, "list_scopes");
+  const listSessionKey = active
+    ? `${active.connectionId}:${active.report.revision}:${active.report.checkedAt}`
+    : null;
+  const currentListSession = useRef(listSessionKey);
+  currentListSession.current = listSessionKey;
+  const listForbidden =
+    !preview && listSessionKey !== null && deniedListSession === listSessionKey;
   const canCreateSpace =
     preview || canAttemptOperation(active?.report, "create_scope");
   const canUpdateSpace =
@@ -156,6 +167,14 @@ export function TopBar({
   useEffect(() => {
     if (hideContent || !hasService) setOpen(null);
   }, [hasService, hideContent]);
+
+  // The trigger is disabled while the selection is pending, so the menu
+  // cannot return focus to it on close.
+  useEffect(() => {
+    if (contextPending || !scopeSelectionPending.current) return;
+    scopeSelectionPending.current = false;
+    if (document.activeElement === document.body) scopeTrigger.current?.focus();
+  }, [contextPending]);
 
   useEffect(() => {
     const element = wrap.current;
@@ -254,7 +273,11 @@ export function TopBar({
                 </DropdownMenuTrigger>
                 <DropdownMenuContent
                   align="start"
+                  aria-label={t.spaceListLabel}
                   className="context-menu min-w-[260px] max-w-[360px]"
+                  onEscapeKeyDown={(event) => {
+                    if (event.isComposing) event.preventDefault();
+                  }}
                   onCloseAutoFocus={(event) => {
                     if (openingScopeDialog.current) {
                       event.preventDefault();
@@ -263,17 +286,29 @@ export function TopBar({
                   }}
                 >
                   <ScopeMenu
-                    key={active.generation}
+                    key={`${listSessionKey}:${active.generation}`}
                     active={active.scope}
                     generation={active.generation}
-                    list={canListSpaces && open === "scope"}
+                    canList={canListSpaces}
+                    listForbidden={listForbidden}
                     canCreate={canCreateSpace && !!onCreateScope}
                     canRename={canUpdateSpace && !!onRenameScope}
                     preview={preview}
                     language={language}
                     onState={onState}
+                    onDismiss={() => {
+                      setOpen(null);
+                      scopeTrigger.current?.focus();
+                    }}
+                    onListForbidden={() => {
+                      if (currentListSession.current === listSessionKey) {
+                        setDeniedListSession(listSessionKey);
+                      }
+                    }}
                     onSelect={(scopeId) => {
+                      setOpen(null);
                       if (scopeId === active.scope?.scope_id) return;
+                      scopeSelectionPending.current = true;
                       void onSelectScope?.(active.generation, scopeId).catch(
                         (error) => onScopeError?.(error),
                       );
@@ -409,6 +444,38 @@ function ConnectionMenu({
   );
 }
 
+const SCOPE_SEARCH_DEBOUNCE_MS = 200;
+const MAX_SCOPE_QUERY_LENGTH = 256;
+const SCOPE_MENU_CONTROLS =
+  'input, [role^="menuitem"]:not([aria-disabled="true"]):not(:disabled)';
+
+type ScopeQueryState = {
+  query: string;
+  items: ScopeDescriptor[];
+  nextCursor: string | null;
+  loaded: boolean;
+  loading: boolean;
+  loadingMore: boolean;
+  error: unknown;
+  restartRequired: boolean;
+};
+
+function createScopeQueryState(
+  query: string,
+  loading: boolean,
+): ScopeQueryState {
+  return {
+    query,
+    items: [],
+    nextCursor: null,
+    loaded: false,
+    loading,
+    loadingMore: false,
+    error: null,
+    restartRequired: false,
+  };
+}
+
 function appendScopes(
   previous: ScopeDescriptor[],
   next: ScopeDescriptor[],
@@ -423,15 +490,41 @@ function appendScopes(
   return items;
 }
 
+function ScopeOption({
+  scope,
+  preview,
+}: {
+  scope: ScopeDescriptor;
+  preview: boolean;
+}) {
+  return (
+    <DropdownMenuRadioItem
+      value={scope.scope_id}
+      className="menu-item min-w-0 [overflow-wrap:anywhere]"
+      aria-label={preview ? scope.title : `${scope.title} ${scope.scope_id}`}
+    >
+      {scope.title}
+      {!preview && (
+        <small className="meta break-all [font-family:var(--pc-font-mono)]">
+          {scope.scope_id}
+        </small>
+      )}
+    </DropdownMenuRadioItem>
+  );
+}
+
 function ScopeMenu({
   active,
   generation,
-  list,
+  canList,
+  listForbidden,
   canCreate,
   canRename,
   preview,
   language,
   onState,
+  onDismiss,
+  onListForbidden,
   onSelect,
   onSelectById,
   onCreate,
@@ -439,122 +532,377 @@ function ScopeMenu({
 }: {
   active: ScopeDescriptor | null;
   generation: number;
-  list: boolean;
+  canList: boolean;
+  listForbidden: boolean;
   canCreate: boolean;
   canRename: boolean;
   preview: boolean;
   language: Language;
   onState?: (state: DesktopState) => void;
+  onDismiss: () => void;
+  onListForbidden: () => void;
   onSelect: (scopeId: string) => void;
   onSelectById?: () => void;
   onCreate: () => void;
   onRename: (scope: ScopeDescriptor) => void;
 }) {
-  const [request, setRequest] = useState<{ cursor: string | null }>();
-  const [paginationPending, setPaginationPending] = useState(false);
-  const [page, setPage] = useState<ScopePage>();
-  const [error, setError] = useState<unknown>(null);
-  useEffect(() => {
-    if (!list || preview) return;
-    let current = true;
-    const cursor = request?.cursor ?? null;
-    setError(null);
-    void desktopApi.scopes(generation, "", cursor).then(
+  const t = messages[language];
+  const listing = !preview && canList && !listForbidden;
+  const showSearch = preview || listing;
+  const [queryState, setQueryState] = useState<ScopeQueryState>(() =>
+    createScopeQueryState("", listing),
+  );
+  const isSearching = showSearch && queryState.query.length > 0;
+
+  const menuRef = useRef<HTMLDivElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const resultsRef = useRef<HTMLDivElement>(null);
+  const focusAfterLoad = useRef<number | null>(null);
+  const onStateRef = useRef(onState);
+  onStateRef.current = onState;
+  const requestIdRef = useRef(0);
+  const inFlightRef = useRef(false);
+  const debounceTimerRef = useRef<number | null>(null);
+
+  function clearDebounce() {
+    if (debounceTimerRef.current !== null) {
+      window.clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+  }
+
+  function cancelInFlight() {
+    clearDebounce();
+    requestIdRef.current++;
+    if (inFlightRef.current) {
+      void desktopApi.cancelScopes(generation).catch(() => {});
+    }
+    inFlightRef.current = false;
+  }
+
+  function runFetch(
+    query: string,
+    cursor: string | null,
+    mode: "replace" | "append" | "restart",
+  ) {
+    if (!listing) return;
+    clearDebounce();
+    const token = ++requestIdRef.current;
+    inFlightRef.current = true;
+    void desktopApi.scopes(generation, query, cursor).then(
       (next) => {
-        if (!current) return;
-        setPage((previous) =>
-          cursor && previous
-            ? { ...next, items: appendScopes(previous.items, next.items) }
-            : next,
-        );
-        setPaginationPending(false);
+        if (token !== requestIdRef.current) return;
+        inFlightRef.current = false;
+        setQueryState({
+          query,
+          items: appendScopes(
+            mode === "append" ? primaryScopes : [],
+            next.items,
+          ),
+          nextCursor: next.next_cursor ?? null,
+          loaded: true,
+          loading: false,
+          loadingMore: false,
+          error: null,
+          restartRequired: false,
+        });
       },
       (reason: unknown) => {
-        if (current) {
-          setError(reason);
-          setPaginationPending(false);
+        // A failed read may have retired the connection natively, even when a
+        // newer query has superseded it.
+        if (onStateRef.current) {
+          void refreshConnectionState(onStateRef.current);
         }
-        if (onState) void refreshConnectionState(onState);
+        if (token === requestIdRef.current) inFlightRef.current = false;
+        const code = connectionErrorCode(reason);
+        if (code === "forbidden") {
+          clearDebounce();
+          onListForbidden();
+          return;
+        }
+        if (token !== requestIdRef.current) return;
+        const expired = code === "cursor_expired";
+        setQueryState((previous) => ({
+          ...previous,
+          loading: false,
+          loadingMore: false,
+          error: reason,
+          nextCursor: expired ? null : previous.nextCursor,
+          restartRequired:
+            expired || (mode === "restart" && previous.restartRequired),
+        }));
       },
     );
-    return () => {
-      current = false;
-    };
-  }, [request, generation, list, onState, preview]);
+  }
 
-  const nextCursor = page?.next_cursor;
-  // Keep page-one recovery available if the restart itself also fails.
-  const restart =
-    connectionErrorCode(error) === "cursor_expired" ||
-    (request?.cursor === null && (paginationPending || error != null));
-  const scopes = preview ? previewScopes(language) : (page?.items ?? []);
-  let choices = scopes;
-  if (active) {
-    choices = scopes.some((scope) => scope.scope_id === active.scope_id)
-      ? scopes.map((scope) =>
+  useEffect(() => {
+    if (!listing) return;
+    runFetch(queryState.query, null, "replace");
+    return cancelInFlight;
+  }, [listing, generation]);
+
+  useLayoutEffect(() => {
+    menuRef.current?.querySelector<HTMLElement>(SCOPE_MENU_CONTROLS)?.focus();
+  }, [showSearch]);
+
+  function updateSearchQuery(input: HTMLInputElement) {
+    if (input.value.length > MAX_SCOPE_QUERY_LENGTH) {
+      input.value = Array.from(input.value)
+        .slice(0, MAX_SCOPE_QUERY_LENGTH)
+        .join("");
+    }
+    const nextTrimmed = input.value.trim();
+    if (nextTrimmed === queryState.query) return;
+    focusAfterLoad.current = null;
+    setQueryState(createScopeQueryState(nextTrimmed, listing));
+    if (!listing) return;
+    cancelInFlight();
+    debounceTimerRef.current = window.setTimeout(() => {
+      debounceTimerRef.current = null;
+      runFetch(nextTrimmed, null, "replace");
+    }, SCOPE_SEARCH_DEBOUNCE_MS);
+  }
+
+  const previewList = preview
+    ? appendScopes(previewScopes(language), active ? [active] : [])
+    : [];
+  const rawScopes = preview
+    ? isSearching
+      ? previewList.filter((scope) =>
+          scope.title.toLowerCase().includes(queryState.query.toLowerCase()),
+        )
+      : previewList
+    : queryState.items;
+  // Search matches keep the Server's descriptor so a stale cached title never
+  // appears as a match.
+  const syncedScopes =
+    active && !isSearching
+      ? rawScopes.map((scope) =>
           scope.scope_id === active.scope_id ? active : scope,
         )
-      : [active, ...scopes];
+      : rawScopes;
+  const activeInResults =
+    !!active &&
+    syncedScopes.some((scope) => scope.scope_id === active.scope_id);
+
+  let primaryScopes: ScopeDescriptor[];
+  let separateActive: ScopeDescriptor | null = null;
+  if (isSearching) {
+    primaryScopes = syncedScopes;
+    separateActive = active && !activeInResults ? active : null;
+  } else if (!preview && !listing) {
+    primaryScopes = active ? [active] : [];
+  } else {
+    primaryScopes =
+      active && !activeInResults ? [active, ...syncedScopes] : syncedScopes;
   }
+
+  const hasError = listing && queryState.error != null;
+  const canRestart = listing && queryState.restartRequired;
+  const canLoadMore = listing && !canRestart && queryState.nextCursor !== null;
+  const canRetryInitial =
+    hasError && !canRestart && !canLoadMore && !queryState.loaded;
+  const isLoadingInitial = listing && queryState.loading;
+  const isEmpty =
+    !isLoadingInitial &&
+    !hasError &&
+    (preview || (listing && queryState.loaded)) &&
+    primaryScopes.length === 0;
   const showRename = !!active && canRename;
   const showActions = showRename || canCreate;
 
+  function focusResult(index: number) {
+    const results = resultsRef.current?.querySelectorAll<HTMLElement>(
+      '[role="menuitemradio"]',
+    );
+    (
+      results?.[index < 0 ? results.length - 1 : index] ??
+      searchInputRef.current
+    )?.focus();
+  }
+
+  useLayoutEffect(() => {
+    if (queryState.loading || queryState.loadingMore) return;
+    const index = focusAfterLoad.current;
+    focusAfterLoad.current = null;
+    if (index !== null && !queryState.error) focusResult(index);
+  }, [queryState]);
+
+  function handleKeyDown(event: KeyboardEvent<HTMLDivElement>) {
+    if (event.defaultPrevented) return;
+    const inSearch = event.target === searchInputRef.current;
+    if (event.nativeEvent.isComposing || (inSearch && event.key.length === 1)) {
+      event.stopPropagation();
+      return;
+    }
+    if (event.key === "Escape") {
+      event.preventDefault();
+      onDismiss();
+      return;
+    }
+    if (inSearch && event.key === "Enter") {
+      event.preventDefault();
+      if (debounceTimerRef.current !== null) {
+        runFetch(queryState.query, null, "replace");
+      } else if (isSearching && !isLoadingInitial && !hasError) {
+        if (primaryScopes.length === 1) onSelect(primaryScopes[0].scope_id);
+        else if (primaryScopes.length > 1) focusResult(0);
+      }
+      return;
+    }
+    if (
+      inSearch &&
+      isSearching &&
+      !hasError &&
+      (event.key === "ArrowDown" || event.key === "ArrowUp")
+    ) {
+      event.preventDefault();
+      const index = event.key === "ArrowDown" ? 0 : -1;
+      if (isLoadingInitial) focusAfterLoad.current = index;
+      else focusResult(index);
+      return;
+    }
+    if (!["Tab", "ArrowDown", "ArrowUp"].includes(event.key)) return;
+    const controls = Array.from(
+      event.currentTarget.querySelectorAll<HTMLElement>(SCOPE_MENU_CONTROLS),
+    );
+    const index = controls.indexOf(event.target as HTMLElement);
+    const backwards =
+      event.key === "ArrowUp" || (event.key === "Tab" && event.shiftKey);
+    event.preventDefault();
+    controls.at((index + (backwards ? -1 : 1)) % controls.length)?.focus();
+  }
+
   return (
-    <>
+    <div
+      ref={menuRef}
+      onKeyDown={handleKeyDown}
+      onFocus={() => {
+        focusAfterLoad.current = null;
+      }}
+    >
+      {showSearch && (
+        <label className="scope-switcher-search">
+          <span className="sr-only">{t.searchSpacesPlaceholder}</span>
+          <InputIcon>
+            <Search />
+          </InputIcon>
+          <Input
+            ref={searchInputRef}
+            type="text"
+            adornment="leading"
+            defaultValue={queryState.query}
+            autoComplete="off"
+            spellCheck={false}
+            placeholder={t.searchSpacesPlaceholder}
+            onChange={(event) => updateSearchQuery(event.currentTarget)}
+          />
+        </label>
+      )}
       <DropdownMenuRadioGroup
+        asChild
         value={active?.scope_id ?? ""}
         onValueChange={onSelect}
       >
-        {choices.map((scope) => (
-          <DropdownMenuRadioItem
-            key={scope.scope_id}
-            value={scope.scope_id}
-            className="menu-item"
-          >
-            <span className="min-w-0">
-              <span className="block">{scope.title}</span>
-              {!preview && (
-                <small className="block break-all">{scope.scope_id}</small>
-              )}
-            </span>
-          </DropdownMenuRadioItem>
-        ))}
+        <div
+          ref={resultsRef}
+          role="group"
+          aria-label={isSearching ? t.spaceSearchMatches : t.spaceListLabel}
+        >
+          {primaryScopes.map((scope) => (
+            <ScopeOption key={scope.scope_id} scope={scope} preview={preview} />
+          ))}
+          {isEmpty && (
+            <div className="scope-switcher-note" role="status">
+              {isSearching ? t.noMatchingSpaces : t.noAccessibleSpaces}
+            </div>
+          )}
+        </div>
       </DropdownMenuRadioGroup>
-      {error != null && (
-        <DropdownMenuItem disabled>
-          {connectionError(error, language)}
-        </DropdownMenuItem>
+      {!preview && !canList && (
+        <div className="scope-switcher-note" role="status">
+          {t.spaceListPermissionUnavailable}
+        </div>
       )}
-      {!preview && list && !page && error == null && (
-        <DropdownMenuItem disabled>
-          {messages[language].loadingScopes}
-        </DropdownMenuItem>
+      {!preview && canList && listForbidden && (
+        <div className="scope-switcher-note" role="alert">
+          {connectionError({ code: "forbidden" }, language)}
+        </div>
       )}
-      {(restart || nextCursor) && (
+      {hasError && (
+        <div className="scope-switcher-note" role="alert">
+          {connectionError(queryState.error, language)}
+        </div>
+      )}
+      {isLoadingInitial && (
+        <div className="scope-switcher-note" role="status">
+          {t.loadingScopes}
+        </div>
+      )}
+      {canRetryInitial && (
         <DropdownMenuItem
-          disabled={paginationPending}
-          aria-busy={paginationPending}
+          className="menu-item"
           onSelect={(event) => {
             event.preventDefault();
-            if (paginationPending) return;
-            setPaginationPending(true);
-            setRequest({ cursor: restart ? null : (nextCursor ?? null) });
+            searchInputRef.current?.focus();
+            setQueryState((previous) => ({
+              ...previous,
+              loading: true,
+              error: null,
+            }));
+            runFetch(queryState.query, null, "replace");
           }}
         >
-          {restart
-            ? messages[language].restartScopeSearch
+          {t.retrySpaceSearch}
+        </DropdownMenuItem>
+      )}
+      {(canRestart || canLoadMore) && (
+        <DropdownMenuItem
+          className="menu-item"
+          disabled={queryState.loadingMore}
+          aria-busy={queryState.loadingMore}
+          onSelect={(event) => {
+            event.preventDefault();
+            if (queryState.loadingMore) return;
+            focusAfterLoad.current = canRestart ? 0 : primaryScopes.length;
+            setQueryState((previous) => ({
+              ...previous,
+              loadingMore: true,
+              error: null,
+            }));
+            if (canRestart) runFetch(queryState.query, null, "restart");
+            else runFetch(queryState.query, queryState.nextCursor, "append");
+          }}
+        >
+          {canRestart
+            ? t.restartScopeSearch
             : language === "zh"
               ? "加载更多空间"
               : "Load more spaces"}
         </DropdownMenuItem>
       )}
+      {separateActive && (
+        <>
+          <DropdownMenuSeparator className="menu-separator" />
+          <div className="scope-switcher-note" aria-hidden="true">
+            {t.currentSpaceSection}
+          </div>
+          <DropdownMenuRadioGroup
+            asChild
+            value={separateActive.scope_id}
+            onValueChange={onSelect}
+          >
+            <div role="group" aria-label={t.currentSpaceSection}>
+              <ScopeOption scope={separateActive} preview={preview} />
+            </div>
+          </DropdownMenuRadioGroup>
+        </>
+      )}
       {onSelectById && (
         <>
-          {(choices.length > 0 || list) && (
-            <DropdownMenuSeparator className="menu-separator" />
-          )}
+          <DropdownMenuSeparator className="menu-separator" />
           <DropdownMenuItem className="menu-item" onSelect={onSelectById}>
-            {messages[language].selectScopeById}
+            {t.selectScopeById}
           </DropdownMenuItem>
         </>
       )}
@@ -581,7 +929,7 @@ function ScopeMenu({
           )}
         </>
       )}
-    </>
+    </div>
   );
 }
 

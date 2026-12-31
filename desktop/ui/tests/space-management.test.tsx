@@ -19,8 +19,9 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, expect, test, vi } from "vitest";
 import { App, CreateSpaceDialog, RenameSpaceDialog } from "../src/app/App";
 import { TooltipProvider } from "../src/components/ui/tooltip";
-import type { DesktopState, ScopeDescriptor } from "../src/generated/ipc";
+import type { ScopeDescriptor } from "../src/generated/ipc";
 import { desktopApi } from "../src/shared/ipc";
+import { connectedState } from "./desktop-state";
 
 vi.mock("../src/shared/ipc", () => ({
   getFoundationInfo: vi.fn(async () => null),
@@ -35,6 +36,7 @@ vi.mock("../src/shared/ipc", () => ({
     createScope: vi.fn(),
     updateScope: vi.fn(),
     scopes: vi.fn(async () => ({ items: [], next_cursor: null })),
+    cancelScopes: vi.fn(async () => undefined),
     stats: vi.fn(),
     cancelStats: vi.fn(async () => undefined),
     remember: vi.fn(),
@@ -49,65 +51,6 @@ afterEach(() => {
   globalThis.localStorage?.clear();
   vi.resetAllMocks();
 });
-
-function connectedState(
-  supportedOperations: string[] = [
-    "list_scopes",
-    "get_scope",
-    "get_default_scope",
-    "create_scope",
-    "update_scope",
-    "remember_memory",
-    "search_memory",
-    "get_artifact_revision",
-  ],
-  scope: ScopeDescriptor = {
-    scope_id: "scope-default",
-    title: "Default Space",
-    summary: "Initial space summary",
-    parent_scope_id: "scope-root",
-    context_references: ["ctx-1"],
-    external_references: [{ kind: "repo", value: "oceanbase/powercontext" }],
-    version: 3,
-  },
-  generation = 2,
-): DesktopState {
-  const profile = {
-    id: "conn-1",
-    revision: 1,
-    name: "Team Server",
-    endpoint: "https://memory.example.com",
-    authentication: "bearer" as const,
-    caPem: null,
-    credentialState: "stored" as const,
-  };
-  const noFact = { value: null, error: null };
-  const report = {
-    connectionId: profile.id,
-    revision: profile.revision,
-    checkedAt: 100,
-    liveness: { value: { status: "ok" }, error: null },
-    readiness: { value: { status: "ready" as const, checks: {} }, error: null },
-    identity: noFact,
-    capabilities: noFact,
-    compatibilityVerified: true,
-    anonymousAccess: false,
-    supportedOperations,
-  };
-  return {
-    generation,
-    profiles: [profile],
-    reports: [report],
-    active: {
-      connectionId: profile.id,
-      generation,
-      report,
-      scope,
-    },
-    pendingCredentialCleanup: 0,
-    lastWrite: null,
-  };
-}
 
 function verifiedState(generation = 2, scope?: ScopeDescriptor) {
   const state = connectedState(undefined, scope, generation);

@@ -41,6 +41,7 @@ import { desktopApi } from "../src/shared/ipc";
 import { opsApi } from "../src/shared/ops";
 import * as managedOps from "../src/shared/ops";
 import { answerConfirmation } from "./confirmation";
+import { homeStatistics } from "./desktop-state";
 import { pasteInto } from "./paste";
 vi.mock("../src/shared/ipc", () => ({
   getFoundationInfo: vi.fn(async () => null),
@@ -63,6 +64,7 @@ vi.mock("../src/shared/ipc", () => ({
     createScope: vi.fn(),
     updateScope: vi.fn(),
     scopes: vi.fn(),
+    cancelScopes: vi.fn(async () => undefined),
     stats: vi.fn(),
     cancelStats: vi.fn(async () => undefined),
     remember: vi.fn(),
@@ -1025,20 +1027,30 @@ test.each(["forbidden", "unavailable", "unqualified"] as const)(
     await user.keyboard("{Enter}");
     if (listing === "unqualified") {
       expect(desktopApi.scopes).not.toHaveBeenCalled();
-    } else {
       expect(
-        await screen.findByRole("menuitem", {
-          name:
-            listing === "forbidden"
-              ? "This identity cannot perform this operation."
-              : "Unable to reach the Server.",
-        }),
+        screen.getByText("Space listing is unavailable on this connection."),
       ).toBeTruthy();
+      expect(screen.queryByRole("menuitem", { name: "Retry" })).toBeNull();
+    } else {
+      expect((await screen.findByRole("alert")).textContent).toBe(
+        listing === "forbidden"
+          ? "This identity cannot perform this operation."
+          : "Unable to reach the Server.",
+      );
+      expect(!!screen.queryByRole("menuitem", { name: "Retry" })).toBe(
+        listing === "unavailable",
+      );
     }
     const exactAction = await screen.findByRole("menuitem", {
       name: "Select space by ID",
     });
-    await user.tab();
+    if (listing === "unavailable") {
+      await user.tab();
+      expect(document.activeElement).toBe(
+        screen.getByRole("menuitem", { name: "Retry" }),
+      );
+      await user.tab();
+    }
     expect(document.activeElement).toBe(exactAction);
     await user.keyboard("{Enter}");
     const dialog = await screen.findByRole("dialog", {
@@ -2784,54 +2796,6 @@ test("closing the existing-service dialog restores focus without scrolling the p
   );
   expect(focus).toHaveBeenLastCalledWith({ preventScroll: true });
 });
-
-function homeStatistics(scopeId: string): ExactScopeStatistics {
-  const period = {
-    preset: "30d",
-    start_date: "2026-11-01",
-    end_date: "2026-11-30",
-    timezone: "UTC",
-  } as const;
-  const scopeIds = [scopeId];
-  const modelUsage = { requests: 0, input_tokens: 0, output_tokens: 0 };
-  return {
-    selection: { mode: "exact", scope_ids: scopeIds },
-    scope_ids: scopeIds,
-    as_of: "2026-11-30T00:00:00Z",
-    inventory: {
-      sources: { total: 0, memory_processed: 0, memory_pending: 0 },
-      artifacts: { total: 12, by_family: [] },
-      candidates: {
-        total: 0,
-        pending: 0,
-        approved: 0,
-        rejected: 0,
-        by_family: [],
-      },
-      memory: { entries: { total: 12, active: 12, inactive: 0, by_kind: [] } },
-    },
-    usage: {
-      period,
-      totals: { generation: modelUsage, embedding: modelUsage },
-      by_purpose: [],
-      daily: [],
-    },
-    recall: {
-      period,
-      estimator: null,
-      daily: [],
-      totals: {
-        preparations: 0,
-        ready_preparations: 0,
-        comparable_preparations: 0,
-        baseline_tokens: 0,
-        recalled_tokens: 0,
-        token_reduction: 0,
-      },
-    },
-    by_scope: [],
-  };
-}
 
 async function selectOtherSpace(
   user: ReturnType<typeof userEvent.setup>,
