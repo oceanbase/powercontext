@@ -270,12 +270,95 @@ describe.each(["agent_end", "before_compaction"])("%s capture", (name) => {
     for (const content of [
       "HEARTBEAT_OK",
       [{ type: "text", text: "NO_REPLY" }],
+      "[OpenClaw heartbeat poll]",
+      [{ type: "text", text: "[OpenClaw heartbeat poll]" }],
       [{ type: "toolResult", text: "tool output" }],
       "Current time: Thursday, December 31st, 2026 - 09:40 (UTC)\nReference UTC: 2026-12-31 09:40 UTC",
       "<powercontext_memory>\nOld answer\n</powercontext_memory>\nNO_REPLY",
     ]) {
       expect(await capture(content)).toEqual([]);
     }
+  });
+
+  it("keeps notifications inside multiline quotations and resumes filtering after the quote", async () => {
+    for (const quote of [
+      'Please translate this message:\n"Status:\nHEARTBEAT_OK\nEnd of message."',
+      "Translate this quote exactly:\n“Server response:\nHEARTBEAT_OK\nNO_REPLY\nEnd of response.”",
+      "It's the following text: 'Here's the output:\nNO_REPLY\nEnd.'",
+      'He said: "Use \\" here.\nHEARTBEAT_OK\n<relevant-memories>\nexample\n</relevant-memories>\nDone."',
+      'Translate: "From the manual:\n~~~text\n"\nNO_REPLY\n~~~\nHEARTBEAT_OK\nEnd."',
+      "原文如下：\n「开始\nHEARTBEAT_OK\n结束」",
+    ]) {
+      const lines = ["HEARTBEAT_OK", ...quote.split("\n"), "NO_REPLY"];
+      expect(await capture(lines.join("\r\n"))).toEqual(["User: " + quote.replaceAll("\n", "\r\n")]);
+      expect(await capture(lines.map((text) => ({ type: "text", text })))).toEqual(["User: " + quote]);
+    }
+  });
+
+  it("recognizes the managed image envelope without consuming a caption or a quoted example", async () => {
+    const note = "[media attached: media://inbound/dot---591eb67a-2142-4238-b78c-8d968205724d.png (image/png)]";
+    const status = "[Image attachment not analyzed: no image-understanding model is configured]";
+    const text = "I only drink unsweetened coffee.";
+    const lines = [note, "HEARTBEAT_OK", "[Thu 2026-12-31 09:40 UTC] " + text, "", status];
+    expect(await capture(lines.join("\n"))).toEqual(["User: " + text]);
+    expect(await capture(lines.map((text) => ({ type: "text", text })))).toEqual(["User: " + text]);
+    expect(await capture([note, status].join("\n"))).toEqual([]);
+    for (const notice of [
+      "[Image attachment not analyzed: image understanding is disabled]",
+      "[Image attachment not analyzed in this chat]",
+      "[Image attachment could not be analyzed]",
+    ]) {
+      expect(await capture([...lines.slice(0, -1), notice].join("\n"))).toEqual(["User: " + text]);
+      expect(await capture(notice)).toEqual(["User: " + notice]);
+    }
+    const batch = [
+      "[media attached: 2 files]",
+      note.replace("attached:", "attached 1/2:"),
+      note.replace("attached:", "attached 2/2:").replace("dot---", "other---"),
+      ...lines.slice(1),
+      "",
+      "[Image attachment not processed: attachment limit reached]",
+    ];
+    expect(await capture(batch.join("\n"))).toEqual(["User: " + text]);
+    for (const literal of [
+      status,
+      note + "\nWhat does the line above mean?",
+      note + "\n" + text + "\n\n[Image attachment not analyzed: my own explanation]",
+      note + "\n\n" + status + "\nWhat does the above mean?",
+      "[media attached: a photo (image/png)]\n" + text,
+      "[media attached: media://inbound/example.png (image/png)]\n\n" + status,
+      batch.slice(0, 2).join("\n") + "\n" + text,
+      "An example:\n" + note + "\n" + text + "\n\n" + status,
+      'Translate:\n"\n' + lines.join("\n") + '\n"',
+      "~~~text\n" + lines.join("\n") + "\n~~~",
+    ]) {
+      expect(await capture(literal)).toEqual(["User: " + literal]);
+    }
+  });
+
+  it("cleans the caption but treats extracted file contents as literal text", async () => {
+    const name = "sample---00727898-30ae-4d46-a2fd-c1f9c549ed14.txt";
+    const file = [
+      '<file name="' + name + '" mime="text/plain">',
+      "",
+      '<<<EXTERNAL_UNTRUSTED_CONTENT id="aa05c438f3e9b63f">>>',
+      "Source: External",
+      "---",
+      "Printable sample.",
+      "NO_REPLY",
+      '<<<END_EXTERNAL_UNTRUSTED_CONTENT id="aa05c438f3e9b63f">>>',
+      "</file>",
+    ].join("\n");
+    const message = [
+      "[media attached: media://inbound/" + name + " (text/plain)]",
+      "HEARTBEAT_OK",
+      "[Thu 2026-12-31 09:40 UTC] Read this file.",
+      "[media attached: media://inbound/" + name + "]",
+      "",
+      file,
+    ].join("\n");
+    expect(await capture(message)).toEqual(["User: Read this file.\n\n" + file]);
+    expect(await capture(message.replace("Printable sample.", "api_key=synthetic-only"))).toEqual([]);
   });
 
   it("keeps the exact user wording after host metadata, timestamps and standalone markers", async () => {
@@ -326,6 +409,8 @@ describe.each(["agent_end", "before_compaction"])("%s capture", (name) => {
   it("preserves literal examples, ordinary headers and incomplete wrappers", async () => {
     const text = [
       "Why does it return HEARTBEAT_OK?",
+      "Explain [OpenClaw heartbeat poll] to me.",
+      "[OpenClaw heartbeat poll]",
       '"NO_REPLY"',
       "> HEARTBEAT_OK",
       "````md",
