@@ -2070,8 +2070,9 @@ jobs:
         with:
           path: ${{ steps.dashboard-npm-cache.outputs.cache-path }}
           key: ${{ steps.dashboard-npm-cache.outputs.cache-key }}
-      - name: Build and verify plugin Dashboard assets
+      - name: Test, build and verify plugin Dashboard assets
         run: |
+          npm test --prefix plugins/knowledge-base/frontend
           npm run build --prefix plugins/knowledge-base/frontend
           git diff --exit-code -- plugins/knowledge-base/ui
           rm -rf plugins/knowledge-base/frontend/node_modules

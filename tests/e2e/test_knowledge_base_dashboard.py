@@ -574,3 +574,214 @@ def test_dashboard_retries_only_uncertain_upload_with_original_key_and_bytes(tmp
             assert [r["request_id"] for r in records if r["relative_path"] == "lost.md"] == request_ids[:1]
 
     asyncio.run(scenario())
+
+
+def test_dashboard_compares_search_modes_by_exact_chunk(tmp_path):
+    async def scenario():
+        async with dashboard(tmp_path) as (call, page, frame, origin, expect):
+            space = (await call("GET", "/me/default-space"))["space_scope_id"]
+            kb = await library(call, "Compare", space)
+            scope = kb["scope_id"]
+            restart = await upload(
+                call,
+                tmp_path,
+                kb,
+                "restart.md",
+                "# Scope\n\nDatabase\n\n# Restart\n\nCheck the backup timestamp first.",
+            )
+            reboot = await upload(call, tmp_path, kb, "ops/reboot.md", "# Reboot\n\nVerify the snapshot time first.")
+
+            async def chunk(receipt, revision, relative_path, index):
+                path = f"/scopes/{scope}/documents/{receipt['document_id']}/revisions/{revision}/chunks"
+                item = await call("GET", path + "/" + (await call("GET", path))["items"][index]["chunk_id"])
+                return {
+                    "scope_id": scope,
+                    "document": {"artifact_id": receipt["document_id"], "revision": revision, "scope_id": scope},
+                    "relative_path": relative_path,
+                    "score": 1.0,
+                    **{key: item[key] for key in ("chunk_id", "text", "heading_path", "locator", "manually_modified")},
+                }
+
+            a, b = await chunk(restart, 1, "restart.md", 1), await chunk(reboot, 1, "ops/reboot.md", 0)
+            edited = await page.context.request.put(
+                f"{origin}/v1/scopes/{scope}/artifacts/document/{restart['document_id']}",
+                headers={"Authorization": f"Bearer {ADMIN_AUTHORIZATION_VALUE}", "If-Match": '"revision:1"'},
+                data={"content": {"operation": "edit_chunk", "chunk_id": a["chunk_id"], "text": "Backup timestamp v2"}},
+            )
+            assert edited.status == 200, await edited.text()
+            # The same document title and chunk position in another revision is a different result.
+            c = await chunk(restart, 2, "restart.md", 1)
+            results = {"fts": [a, b], "vector": [b, c], "hybrid": [b, a]}
+            requests, failures, held = [], {"fts": 504}, {}
+
+            async def retrieve(route):
+                body = route.request.post_data_json
+                requests.append(body)
+                hits = results[body["mode"]]
+                status = failures.pop(body["mode"], 200)
+                if body["mode"] in held:
+                    arrived, release = held.pop(body["mode"])
+                    arrived.set()
+                    await release.wait()
+                if status != 200:
+                    message = "Retrieval timed out" if status == 504 else "Access denied"
+                    await route.fulfill(status=status, json={"error": {"message": message}})
+                else:
+                    await route.fulfill(json={"space_scope_id": space, "scope_ids": [scope], "hits": hits})
+
+            await page.route("**/retrieve", retrieve)
+            head = f"**/artifacts/{scope}/{reboot['document_id']}"
+            await page.route(head, lambda route: route.fulfill(status=503, json={}))
+            await page.goto(origin + "/dashboard/plugins/knowledge-base")
+            await select_library(frame, "Compare")
+            await frame.get_by_role("tab", name="检索测试", exact=True).click()
+            compare = frame.get_by_role("button", name="对比三种方式", exact=True)
+            question = frame.get_by_role("textbox", name="检索问题")
+            await expect(compare).to_be_disabled()
+            await question.fill("backup timestamp")
+            libraries = frame.get_by_role("combobox", name="检索知识库")
+            await libraries.press("Backspace")
+            await expect(compare).to_be_disabled()
+            await libraries.press("ArrowDown")
+            await libraries.press("Enter")
+            await libraries.press("Escape")
+            assert not requests
+            async with page.expect_response(head) as metadata:
+                await compare.click()
+            assert (await metadata.value).status == 503
+            column = {
+                mode: frame.get_by_role("region", name=f"{label}结果")
+                for mode, label in [("fts", "全文检索"), ("vector", "向量检索"), ("hybrid", "混合检索")]
+            }
+            await expect(column["fts"]).to_contain_text("Retrieval timed out")
+            assert sorted(r["mode"] for r in requests) == ["fts", "hybrid", "vector"]
+            assert all(
+                (r["query"], r["scope_ids"], r["space_scope_id"], r["limit"]) == ("backup timestamp", [scope], space, 5)
+                for r in requests
+            )
+            cards = {mode: locator.locator(":scope > div > div") for mode, locator in column.items()}
+            await expect(cards["vector"].first.get_by_text("reboot.md", exact=True)).to_be_visible()
+            await expect(cards["vector"].first).to_contain_text("向量 #1 · 混合 #1")
+            await expect(cards["vector"].nth(1)).to_contain_text("Backup timestamp v2")
+            await expect(cards["hybrid"].nth(1)).to_contain_text("Check the backup timestamp first.")
+            grid = frame.locator(".compare-grid")
+            await expect(grid).not_to_contain_text("仅")
+            await page.unroute(head)
+
+            await column["fts"].get_by_role("button", name="重试全文检索").click()
+            await expect(cards["fts"]).to_have_count(2)
+            assert [r["mode"] for r in requests[3:]] == ["fts"]
+            shared = "全文 #2 · 向量 #1 · 混合 #1"
+            for mode, index in [("fts", 1), ("vector", 0), ("hybrid", 0)]:
+                await expect(cards[mode].nth(index).get_by_text(f"#{index + 1}", exact=True)).to_be_visible()
+                await expect(cards[mode].nth(index)).to_contain_text(shared)
+            await expect(cards["fts"].nth(0)).to_contain_text("v1")
+            await expect(cards["fts"].nth(0)).to_contain_text("全文 #1 · 混合 #2")
+            await expect(cards["hybrid"].nth(1)).to_contain_text("全文 #1 · 混合 #2")
+            await expect(cards["vector"].nth(1)).to_contain_text("v2")
+            await expect(cards["vector"].nth(1)).to_contain_text("仅向量检索命中")
+
+            await cards["vector"].nth(1).get_by_role("button", name="定位分块").click()
+            await expect(frame.locator(".reader-content .markdown-body")).to_have_text("Backup timestamp v2")
+            await frame.get_by_role("button", name="back", exact=True).click()
+            await cards["fts"].nth(0).get_by_role("button", name="定位分块").click()
+            await expect(frame.get_by_text("v1 · 历史版本", exact=True)).to_be_visible()
+            await expect(frame.locator(".reader-content .markdown-body")).to_contain_text(
+                "Check the backup timestamp first."
+            )
+            await frame.get_by_role("button", name="back", exact=True).click()
+
+            results["fts"] = []
+            results["hybrid"] = [{**b, "document": {**b["document"], "revision": 9}}]
+            await compare.click()
+            await expect(column["fts"]).to_contain_text("没有匹配结果")
+            await cards["hybrid"].nth(0).get_by_role("button", name="定位分块").click()
+            await expect(frame.get_by_text("检索命中的 v9 版本或分块已不可用")).to_be_visible()
+            await expect(frame.get_by_text("v9 · 历史版本", exact=True)).to_be_visible()
+            await expect(frame.locator(".reader-page")).not_to_contain_text("404")
+            await expect(frame.get_by_text("此版本没有分块")).to_have_count(0)
+            await frame.get_by_role("button", name="back", exact=True).click()
+
+            results["hybrid"] = [a]
+            await compare.click()
+            await expect(cards["hybrid"].first).to_contain_text("restart.md")
+            await page.route("**/revisions/1/chunks/*", lambda route: route.fulfill(status=401, json={}), times=1)
+            await cards["hybrid"].first.get_by_role("button", name="定位分块").click()
+            await expect(frame.get_by_text("无权查看此文档")).to_be_visible()
+            await frame.get_by_role("button", name="back", exact=True).click()
+            await expect(grid).to_have_count(0)
+
+            async def hold_hybrid(button, status):
+                arrived, release = asyncio.Event(), asyncio.Event()
+                held["hybrid"] = arrived, release
+                failures["hybrid"] = status
+                await button.click()
+                await asyncio.wait_for(arrived.wait(), timeout=30)
+                return release
+
+            results["hybrid"] = [b]
+            release = await hold_hybrid(compare, 200)
+            results["hybrid"] = [a]
+            await compare.click()
+            await expect(cards["hybrid"].nth(0)).to_contain_text("restart.md")
+            release.set()
+            await page.wait_for_timeout(300)
+            await expect(cards["hybrid"]).to_have_count(1)
+            await expect(cards["hybrid"].nth(0)).to_contain_text("restart.md")
+            await question.fill("snapshot time")
+            await expect(grid).to_have_count(0)
+
+            # A hidden space answers 404; denial in any search clears every result on the page.
+            search = frame.get_by_role("button", name="检索", exact=True)
+            await search.click()
+            found = frame.get_by_text("找到 1 个相关分块")
+            await expect(found).to_be_visible()
+            failures["vector"] = 404
+            await compare.click()
+            await expect(frame.get_by_text("无权检索所选知识库")).to_be_visible()
+            await expect(grid).to_have_count(0)
+            await expect(found).to_have_count(0)
+
+            stale = frame.get_by_text("内容或检索条件已变化")
+            await question.fill("backup timestamp")
+            await expect(stale).to_be_visible()
+            await compare.click()
+            await expect(cards["hybrid"]).to_have_count(1)
+            await expect(stale).to_have_count(0)
+            failures["hybrid"] = 403
+            await search.click()
+            await expect(grid).to_have_count(0)
+            await expect(frame.get_by_text("Access denied")).to_be_visible()
+
+            refresh = frame.get_by_role("button", name="刷新知识库")
+            hit = column["hybrid"].get_by_role("button", name="定位分块")
+            for previous, current, result in [(search, compare, hit), (compare, search, found)]:
+                release = await hold_hybrid(previous, 403)
+                await refresh.click()
+                await expect(stale).to_be_visible()
+                await current.click()
+                await expect(result).to_be_visible()
+                await expect(stale).to_have_count(0)
+                async with page.expect_response(lambda r: r.url.endswith("/retrieve") and r.status == 403):
+                    release.set()
+                await page.wait_for_timeout(300)
+                await expect(result).to_be_visible()
+
+            names = [f"kb{i:02}" for i in range(20)]
+            extra = [{**kb, "scope_id": name, "value": {**kb["value"], "title": name}} for name in names]
+            await page.route("**/api/knowledge-bases?*", lambda route: route.fulfill(json={"items": [kb, *extra]}))
+            await refresh.click()
+            await libraries.press("ArrowDown")
+            await expect(frame.get_by_text(names[0], exact=True).last).to_be_visible()
+            before = len(requests)
+            for _ in extra:
+                await expect(compare).to_be_enabled()
+                await libraries.press("ArrowDown")
+                await libraries.press("Enter")
+            await libraries.press("Escape")
+            await expect(compare).to_be_disabled()
+            await question.press("Enter")
+            await expect(search).to_be_disabled()
+            assert len(requests) == before
+
+    asyncio.run(scenario())

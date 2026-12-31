@@ -8,6 +8,7 @@ From the repository root, with Node 22:
 ```sh
 npm ci --prefix plugins/knowledge-base/frontend
 npm run build --prefix plugins/knowledge-base/frontend
+npm test --prefix plugins/knowledge-base/frontend
 ```
 
 Commit the source, lockfile and rebuilt assets together. The knowledge-base CI job rebuilds and checks for drift.
