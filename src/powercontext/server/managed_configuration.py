@@ -42,7 +42,7 @@ from powercontext.builtin.runtime.config import PROCESSING_ALIASES, BuiltinConfi
 from powercontext.builtin.runtime.processing_registry import canonical_processing_manifest
 from powercontext.server.config_manager import ConfigManager, ConfigSnapshot, Revisions
 from powercontext.server.configuration import _EnvironmentMappingSource
-from powercontext.server.configuration_changes import writable_inputs
+from powercontext.server.configuration_changes import validate_managed_models, writable_inputs
 from powercontext.server.configuration_seed import Level
 from powercontext.server.configuration_store import (
     DEFAULT_CONFIG_ID,
@@ -98,7 +98,7 @@ async def _admit(
 ) -> tuple[frozenset[str], dict[str, Any]]:
     from powercontext.builtin.persistence.migrations.deployment import configured_embedding_profile
     from powercontext.builtin.persistence.migrations.vector_profile import require_matching_embedding_profile
-    from powercontext.builtin.runtime.composition import validate_configured_models, validate_processing_schedules
+    from powercontext.builtin.runtime.composition import validate_processing_schedules
 
     if initializing or injected is not None:
         require_matching_embedding_profile(profile, injected or configured_embedding_profile(settings))
@@ -106,7 +106,7 @@ async def _admit(
     expected = canonical_processing_manifest(config)
     validate_processing_schedules(config, set(expected["capabilities"]))
     if initializing:
-        validate_configured_models(
+        validate_managed_models(
             config,
             require_generation=bool(expected["capabilities"]) and config.runtime.artifact_processing_role != "api",
         )

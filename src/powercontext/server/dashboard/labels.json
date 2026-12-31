@@ -671,7 +671,7 @@
   "runtime_every_hours_one": "每 {count} 小时",
   "runtime_daily_time": "每天 {time}",
   "runtime_configuration_title": "运行配置",
-  "runtime_configuration_source": "来自当前服务启动时加载的内存配置，适用于全部 Scope。配置开启不代表任务正在执行。",
+  "runtime_configuration_source": "这里显示当前 Server 进程已加载的配置，适用于全部 Scope。配置开启不代表任务正在执行。",
   "runtime_configuration_role": "服务角色",
   "runtime_role_all": "API 与后台处理",
   "runtime_role_api": "仅 API",

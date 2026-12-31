@@ -16,8 +16,10 @@
 
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
+from powercontext.builtin.runtime.composition import BuiltinConfigurationError
 from powercontext.server.configuration import server_settings_context
 from powercontext.server.factory import create_server_app
 
@@ -87,6 +89,52 @@ def test_explicit_processing_families_cannot_lose_generation(tmp_path, monkeypat
         result = client.put("/v1/config", json={"items": [{"name": "generation_model", "value": None}]})
         assert result.status_code in {400, 422}
         assert client.get("/v1/config?name=generation_model").json()["items"][0]["value"] == "openai:gpt-4.1-mini"
+
+
+def _topic_memory_env(root: Path, model: str):
+    return {
+        **_env(root),
+        "POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_FAMILIES": '["topic-memory"]',
+        "POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL": model,
+        "POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL_SETTINGS": (
+            '{"extra_body":{"chat_template_kwargs":{"enable_thinking":false}}}'
+        ),
+    }
+
+
+def test_incompatible_topic_memory_model_does_not_initialize_configuration(tmp_path, monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "local-test")
+    env = _topic_memory_env(tmp_path, "openai-responses:gpt-4.1-mini")
+    with (
+        server_settings_context(environment=env, data_dir=tmp_path, managed=True) as settings,
+        pytest.raises(BuiltinConfigurationError, match="Topic Memory workers"),
+        TestClient(create_server_app(settings=settings)),
+    ):
+        pytest.fail("Incompatible Topic Memory settings were accepted")
+
+    env = _topic_memory_env(tmp_path, "openai-chat:gpt-4.1-mini")
+    with (
+        server_settings_context(environment=env, data_dir=tmp_path, managed=True) as settings,
+        TestClient(create_server_app(settings=settings), headers={"Authorization": "Bearer local-test"}) as client,
+    ):
+        assert client.get("/v1/config?name=generation_model").json()["items"][0]["value"] == "openai-chat:gpt-4.1-mini"
+
+
+def test_explicit_topic_memory_checks_model_changes_against_deployed_settings(tmp_path, monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "local-test")
+    env = _topic_memory_env(tmp_path, "openai-chat:gpt-4.1-mini")
+    with (
+        server_settings_context(environment=env, data_dir=tmp_path, managed=True) as settings,
+        TestClient(create_server_app(settings=settings), headers={"Authorization": "Bearer local-test"}) as client,
+    ):
+        change = {"name": "generation_model", "value": "openai-responses:gpt-4.1-mini"}
+        result = client.put("/v1/config", json={"items": [change]})
+        assert result.status_code == 422
+        assert client.get("/v1/config?name=generation_model").json()["items"][0]["value"] == "openai-chat:gpt-4.1-mini"
+
+        change["value"] = "openai-chat:gpt-4.1"
+        assert client.put("/v1/config", json={"items": [change]}).status_code == 200
+        assert client.get("/v1/config?name=generation_model").json()["items"][0]["value"] == "openai-chat:gpt-4.1"
 
 
 def test_anonymous_management_requires_local_listener_and_local_peer(tmp_path):

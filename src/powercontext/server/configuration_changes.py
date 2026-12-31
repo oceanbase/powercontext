@@ -159,8 +159,21 @@ async def _check_addresses(connection: AsyncConnection, shared: Mapping[str, Any
                 raise ValueError("Clear all independent service addresses before removing the model")  # noqa: TRY003
 
 
+def validate_managed_models(config: BuiltinConfig, *, require_generation: bool) -> None:
+    """Validate the effective model settings before initialization or an edit is committed."""
+    from powercontext.builtin.runtime.composition import validate_configured_models
+
+    validate_configured_models(config, require_generation=require_generation)
+    # Explicit families bypass the provider check in processing_capabilities.
+    declared = config.runtime.artifact_processing_families
+    if declared and "topic-memory" in declared and config.inference.generation_model is not None:
+        from powercontext.builtin.runtime.topic_memory_processing import validate_topic_memory_provider_settings
+
+        validate_topic_memory_provider_settings(config.inference)
+
+
 def _check_processing(settings: ServerSettings, available: set[str], *, had_generation: bool) -> None:
-    from powercontext.builtin.runtime.composition import BuiltinConfigurationError, validate_configured_models
+    from powercontext.builtin.runtime.composition import BuiltinConfigurationError
     from powercontext.builtin.runtime.processing_registry import processing_capabilities
 
     config = BuiltinConfig(database=settings.database, runtime=settings.runtime, inference=settings.inference)
@@ -169,7 +182,7 @@ def _check_processing(settings: ServerSettings, available: set[str], *, had_gene
     # API-only deployments can declare families without a model, but an API edit
     # must not remove the shared model used by existing background workers.
     try:
-        validate_configured_models(config, require_generation=bool(available) and had_generation)
+        validate_managed_models(config, require_generation=bool(available) and had_generation)
     except BuiltinConfigurationError as error:
         raise ValueError(str(error)) from error
     _validate_schedules(config, available)

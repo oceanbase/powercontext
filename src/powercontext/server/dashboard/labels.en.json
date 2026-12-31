@@ -671,7 +671,7 @@
   "runtime_every_hours_one": "Every {count} hour",
   "runtime_daily_time": "Daily at {time}",
   "runtime_configuration_title": "Runtime configuration",
-  "runtime_configuration_source": "From this Server’s loaded startup configuration, shared by all Scopes. An enabled setting does not mean a task is running.",
+  "runtime_configuration_source": "These settings are loaded by the current Server process and apply to all Scopes. An enabled setting does not mean a task is running.",
   "runtime_configuration_role": "Service role",
   "runtime_role_all": "API and background processing",
   "runtime_role_api": "API only",
