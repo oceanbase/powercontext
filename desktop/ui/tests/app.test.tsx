@@ -466,7 +466,7 @@ test.each([
           }),
         );
         await user.click(
-          await screen.findByRole("menuitem", { name: "Select space by ID" }),
+          await screen.findByRole("button", { name: "Select space by ID" }),
         );
         await user.type(
           screen.getByRole("textbox", { name: "Space ID" }),
@@ -924,7 +924,7 @@ test("editing a remote address requires a fresh credential, service check and sp
 
   await user.click(picker);
   await user.click(
-    await screen.findByRole("menuitemradio", { name: /Original space/ }),
+    await screen.findByRole("option", { name: /Original space/ }),
   );
   expect(
     await screen.findByRole("button", { name: "Record memory" }),
@@ -1025,17 +1025,28 @@ test.each(["forbidden", "unavailable", "unqualified"] as const)(
     await user.keyboard("{Enter}");
     if (listing === "unqualified") {
       expect(desktopApi.scopes).not.toHaveBeenCalled();
-    } else {
       expect(
-        await screen.findByRole("menuitem", {
-          name:
-            listing === "forbidden"
-              ? "This identity cannot perform this operation."
-              : "Unable to reach the Server.",
-        }),
+        screen.getByText("This connection cannot list memory spaces."),
       ).toBeTruthy();
+      expect(
+        screen.queryByRole("combobox", { name: "Search by space name" }),
+      ).toBeNull();
+    } else if (listing === "forbidden") {
+      expect(
+        await screen.findByText(
+          "You do not have permission to list memory spaces.",
+        ),
+      ).toBeTruthy();
+    } else {
+      expect((await screen.findByRole("alert")).textContent).toContain(
+        "Unable to reach the Server.",
+      );
+      await user.tab();
+      expect(document.activeElement).toBe(
+        screen.getByRole("button", { name: "Retry" }),
+      );
     }
-    const exactAction = await screen.findByRole("menuitem", {
+    const exactAction = await screen.findByRole("button", {
       name: "Select space by ID",
     });
     await user.tab();
@@ -1055,7 +1066,7 @@ test.each(["forbidden", "unavailable", "unqualified"] as const)(
     await waitFor(() => expect(document.activeElement).toBe(picker));
     await user.keyboard("{Enter}");
     await user.click(
-      await screen.findByRole("menuitem", { name: "Select space by ID" }),
+      await screen.findByRole("button", { name: "Select space by ID" }),
     );
     const reopened = screen.getByRole("dialog", { name: "Select space by ID" });
     const scopeInput = within(reopened).getByRole("textbox", {
@@ -1113,9 +1124,7 @@ test("the exact space dialog stays open until its submitted selection finishes",
   await user.click(
     await screen.findByRole("button", { name: "Select a memory space" }),
   );
-  await user.click(
-    screen.getByRole("menuitem", { name: "Select space by ID" }),
-  );
+  await user.click(screen.getByRole("button", { name: "Select space by ID" }));
   const dialog = screen.getByRole("dialog", { name: "Select space by ID" });
   await user.type(
     within(dialog).getByRole("textbox", { name: "Space ID" }),
@@ -1184,9 +1193,7 @@ test("an exact space selection cannot be retried after native invalidates the co
   await user.click(
     await screen.findByRole("button", { name: "Select a memory space" }),
   );
-  await user.click(
-    screen.getByRole("menuitem", { name: "Select space by ID" }),
-  );
+  await user.click(screen.getByRole("button", { name: "Select space by ID" }));
   const dialog = screen.getByRole("dialog", { name: "Select space by ID" });
   const input = within(dialog).getByRole("textbox", { name: "Space ID" });
   await user.type(input, "old-target-space{Enter}");
@@ -1463,6 +1470,169 @@ test("deleting a saved profile leaves no startup context to restore", async () =
   expect(desktopApi.selectScope).not.toHaveBeenCalled();
 });
 
+test("keyboard title search opens the correct same-name space beyond the first 50", async () => {
+  globalThis.localStorage.setItem("desktop-language", "en");
+  const connected = connectedMemoryState();
+  const active = connected.active!;
+  active.report.supportedOperations.push(
+    "get_stats",
+    "get_scope",
+    "list_scopes",
+  );
+  const original = active.scope!;
+  const first = {
+    ...original,
+    scope_id: "team-east",
+    title: "Release Assistant",
+  };
+  const target = { ...first, scope_id: "team-west" };
+  const spaces = [
+    original,
+    first,
+    ...Array.from({ length: 48 }, (_, i) => ({
+      ...original,
+      title: `Project ${i}`,
+      scope_id: `project-${i}`,
+    })),
+    target,
+  ];
+  vi.mocked(desktopApi.state).mockResolvedValue(connected);
+  vi.mocked(desktopApi.scopes).mockImplementation(async (_, query) => {
+    const matches = spaces.filter((space) => space.title.includes(query));
+    return {
+      items: matches.slice(0, 50),
+      next_cursor: matches.length > 50 ? "next" : null,
+    };
+  });
+  const selection = deferredState();
+  vi.mocked(desktopApi.selectScope).mockReturnValue(selection.promise);
+  const targetStats = homeStatistics(target.scope_id);
+  targetStats.inventory.memory.entries.active = 37;
+  targetStats.inventory.memory.entries.total = 37;
+  vi.mocked(desktopApi.stats).mockImplementation(async (generation) =>
+    generation === 1 ? homeStatistics(original.scope_id) : targetStats,
+  );
+
+  const user = userEvent.setup();
+  render(<App />);
+  expect(await screen.findByText("12")).toBeTruthy();
+  const trigger = screen.getByRole("button", {
+    name: "Current memory space: Original space",
+  });
+  trigger.focus();
+  await user.keyboard("{Enter}");
+  const search = await screen.findByRole("combobox", {
+    name: "Search by space name",
+  });
+  expect(document.activeElement).toBe(search);
+  const options = within(
+    screen.getByRole("listbox", { name: "Choose a memory space" }),
+  );
+  expect(
+    await options.findByRole("option", { name: /team-east/ }),
+  ).toBeTruthy();
+  expect(options.getAllByRole("option")).toHaveLength(50);
+  expect(options.queryByRole("option", { name: /team-west/ })).toBeNull();
+
+  await user.keyboard("ase Ass");
+  const west = await options.findByRole("option", {
+    name: "Release Assistant team-west",
+  });
+  expect(desktopApi.scopes).toHaveBeenLastCalledWith(1, "ase Ass", null);
+  expect(options.getAllByRole("option")).toHaveLength(2);
+  expect(screen.getByText("Showing 2")).toBeTruthy();
+  const east = options.getByRole("option", {
+    name: "Release Assistant team-east",
+  });
+  await user.keyboard("{ArrowDown}{ArrowDown}{ArrowUp}");
+  expect(search.getAttribute("aria-activedescendant")).toBe(east.id);
+  await user.keyboard("{ArrowDown}");
+  expect(search.getAttribute("aria-activedescendant")).toBe(west.id);
+  expect(document.activeElement).toBe(search);
+  await user.keyboard("{Enter}");
+
+  expect(desktopApi.selectScope).toHaveBeenCalledExactlyOnceWith(
+    1,
+    "team-west",
+  );
+  expect(trigger).toHaveProperty("disabled", true);
+  expect(screen.queryByRole("listbox")).toBeNull();
+  await act(async () =>
+    selection.resolve({
+      ...connected,
+      generation: 2,
+      active: { ...active, generation: 2, scope: target },
+    }),
+  );
+  expect(await screen.findByText("37")).toBeTruthy();
+  expect(screen.queryByText("12")).toBeNull();
+  expect(
+    screen.getByRole("button", {
+      name: "Current memory space: Release Assistant",
+    }),
+  ).toBe(trigger);
+  await waitFor(() => expect(document.activeElement).toBe(trigger));
+  await user.keyboard("{Enter}");
+  expect(
+    await screen.findByRole("option", { name: /team-west/, selected: true }),
+  ).toBeTruthy();
+  expect(
+    await screen.findByRole("option", { name: /team-east/, selected: false }),
+  ).toBeTruthy();
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(document.activeElement).toBe(trigger));
+});
+
+test.each(["list request", "state refresh"])(
+  "shows connection recovery after Escape during the space picker's %s",
+  async (pending) => {
+    globalThis.localStorage.setItem("desktop-language", "en");
+    const connected = connectedMemoryState();
+    const active = connected.active!;
+    active.report.supportedOperations.push("get_stats", "list_scopes");
+    vi.mocked(desktopApi.state).mockResolvedValue(connected);
+    vi.mocked(desktopApi.stats).mockResolvedValue(
+      homeStatistics(active.scope!.scope_id),
+    );
+    let failList!: () => void;
+    vi.mocked(desktopApi.scopes).mockImplementationOnce(
+      () =>
+        new Promise<ScopePage>((_, reject) => {
+          failList = () => reject({ code: "network" });
+        }),
+    );
+    const refresh = deferredState();
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findByText("12");
+    await user.click(
+      screen.getByRole("button", { name: /Current memory space/ }),
+    );
+    await screen.findByText("Finding spaces…");
+    vi.mocked(desktopApi.state).mockReturnValueOnce(refresh.promise);
+    if (pending === "state refresh") {
+      await act(async () => failList());
+      await screen.findByText("Unable to reach the Server.");
+    }
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("listbox")).toBeNull();
+    if (pending === "list request") await act(async () => failList());
+    await act(async () =>
+      refresh.resolve({
+        ...connected,
+        generation: active.generation + 1,
+        active: null,
+        reports: [],
+        retryGeneration: active.generation,
+      }),
+    );
+    expect(screen.getByRole("button", { name: "Retry read" })).toBeTruthy();
+    expect(screen.queryByText("12")).toBeNull();
+    expect(screen.queryByText("Unable to reach the Server.")).toBeNull();
+    expect(desktopApi.selectScope).not.toHaveBeenCalled();
+  },
+);
+
 test("keeps a pending space page when Load More is clicked twice", async () => {
   globalThis.localStorage.setItem("desktop-language", "en");
   const connected = connectedMemoryState();
@@ -1488,7 +1658,7 @@ test("keeps a pending space page when Load More is clicked twice", async () => {
       name: "Current memory space: Original space",
     }),
   );
-  const loadMore = await screen.findByRole("menuitem", {
+  const loadMore = await screen.findByRole("button", {
     name: "Load more spaces",
   });
   await user.dblClick(loadMore);
@@ -1499,12 +1669,8 @@ test("keeps a pending space page when Load More is clicked twice", async () => {
   ]);
 
   await act(async () => finishPage({ items: [next] }));
-  expect(
-    screen.getByRole("menuitemradio", { name: /Next space/ }),
-  ).toBeTruthy();
-  expect(
-    screen.getByRole("menuitemradio", { name: /First-page space/ }),
-  ).toBeTruthy();
+  expect(screen.getByRole("option", { name: /Next space/ })).toBeTruthy();
+  expect(screen.getByRole("option", { name: /First-page space/ })).toBeTruthy();
   expect(screen.queryByText("Unable to reach the Server.")).toBeNull();
 });
 
@@ -1531,25 +1697,21 @@ test("retries the failed next page of spaces without closing the picker", async 
     }),
   );
   await user.click(
-    await screen.findByRole("menuitem", { name: "Load more spaces" }),
+    await screen.findByRole("button", { name: "Load more spaces" }),
   );
   expect(await screen.findByText("Unable to reach the Server.")).toBeTruthy();
-  expect(
-    screen.getByRole("menuitemradio", { name: /First-page space/ }),
-  ).toBeTruthy();
+  expect(screen.getByRole("option", { name: /First-page space/ })).toBeTruthy();
 
-  await user.click(screen.getByRole("menuitem", { name: "Load more spaces" }));
+  await user.click(screen.getByRole("button", { name: "Load more spaces" }));
   expect(vi.mocked(desktopApi.scopes).mock.calls).toEqual([
     [active.generation, "", null],
     [active.generation, "", "page-two"],
     [active.generation, "", "page-two"],
   ]);
   expect(
-    await screen.findByRole("menuitemradio", { name: /Next space/ }),
+    await screen.findByRole("option", { name: /Next space/ }),
   ).toBeTruthy();
-  expect(
-    screen.getByRole("menuitemradio", { name: /First-page space/ }),
-  ).toBeTruthy();
+  expect(screen.getByRole("option", { name: /First-page space/ })).toBeTruthy();
   expect(screen.queryByText("Unable to reach the Server.")).toBeNull();
 });
 
@@ -1576,41 +1738,39 @@ test("restarts a space search with an unusable cursor only on request", async ()
     }),
   );
   await user.click(
-    await screen.findByRole("menuitem", { name: "Load more spaces" }),
+    await screen.findByRole("button", { name: "Load more spaces" }),
   );
   expect(
     await screen.findByText(
       "This pagination cursor is no longer valid. Start again from the first page.",
     ),
   ).toBeTruthy();
-  expect(
-    screen.queryByRole("menuitem", { name: "Load more spaces" }),
-  ).toBeNull();
-  expect(screen.getByRole("menuitemradio", { name: /Old space/ })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Load more spaces" })).toBeNull();
+  expect(screen.getByRole("option", { name: /Old space/ })).toBeTruthy();
   expect(vi.mocked(desktopApi.scopes).mock.calls).toEqual([
     [active.generation, "", null],
     [active.generation, "", "expired-cursor"],
   ]);
 
   const restart = "Search again from the first page";
-  await user.click(screen.getByRole("menuitem", { name: restart }));
+  await user.click(screen.getByRole("button", { name: restart }));
   expect(await screen.findByText("Unable to reach the Server.")).toBeTruthy();
   expect(vi.mocked(desktopApi.scopes).mock.lastCall).toEqual([
     active.generation,
     "",
     null,
   ]);
-  await user.click(screen.getByRole("menuitem", { name: restart }));
+  await user.click(screen.getByRole("button", { name: restart }));
   expect(vi.mocked(desktopApi.scopes).mock.lastCall).toEqual([
     active.generation,
     "",
     null,
   ]);
   expect(
-    await screen.findByRole("menuitemradio", { name: /Fresh space/ }),
+    await screen.findByRole("option", { name: /Fresh space/ }),
   ).toBeTruthy();
-  expect(screen.queryByRole("menuitemradio", { name: /Old space/ })).toBeNull();
-  expect(screen.queryByRole("menuitem", { name: restart })).toBeNull();
+  expect(screen.queryByRole("option", { name: /Old space/ })).toBeNull();
+  expect(screen.queryByRole("button", { name: restart })).toBeNull();
 });
 
 test("keeps one entry when a scope reappears on the next page", async () => {
@@ -1635,17 +1795,17 @@ test("keeps one entry when a scope reappears on the next page", async () => {
     }),
   );
   await user.click(
-    await screen.findByRole("menuitem", { name: "Load more spaces" }),
+    await screen.findByRole("button", { name: "Load more spaces" }),
   );
 
   expect(
-    await screen.findByRole("menuitemradio", { name: /Last space/ }),
+    await screen.findByRole("option", { name: /Last space/ }),
   ).toBeTruthy();
+  expect(screen.getAllByRole("option", { name: /Shared space/ })).toHaveLength(
+    1,
+  );
   expect(
-    screen.getAllByRole("menuitemradio", { name: /Shared space/ }),
-  ).toHaveLength(1);
-  expect(
-    screen.getAllByRole("menuitemradio", { name: /First-page space/ }),
+    screen.getAllByRole("option", { name: /First-page space/ }),
   ).toHaveLength(1);
   expect(vi.mocked(desktopApi.scopes).mock.calls).toEqual([
     [active.generation, "", null],
@@ -2108,7 +2268,7 @@ test.each([
       screen.getByRole("button", { name: "Select a memory space" }),
     );
     await user.click(
-      await screen.findByRole("menuitemradio", { name: /Original space/ }),
+      await screen.findByRole("option", { name: /Original space/ }),
     );
 
     expect(desktopApi.selectScope).toHaveBeenLastCalledWith(2, scope.scope_id);
@@ -2852,9 +3012,7 @@ async function selectOtherSpace(
       name: "Current memory space: Original space",
     }),
   );
-  await user.click(
-    await screen.findByRole("menuitemradio", { name: /Other space/ }),
-  );
+  await user.click(await screen.findByRole("option", { name: /Other space/ }));
 }
 
 test.each([
@@ -3157,9 +3315,7 @@ test("lets the user pick another space after retry restores only the verified se
   await user.click(
     screen.getByRole("button", { name: "Select a memory space" }),
   );
-  await user.click(
-    await screen.findByRole("menuitemradio", { name: /Other space/ }),
-  );
+  await user.click(await screen.findByRole("option", { name: /Other space/ }));
 
   expect(
     await screen.findByRole("button", {
@@ -3884,9 +4040,7 @@ test.each(["forbidden", "not_found"] as const)(
       name: "Select a memory space",
     });
     await user.click(picker);
-    await user.click(
-      await screen.findByRole("menuitemradio", { name: /Team space/ }),
-    );
+    await user.click(await screen.findByRole("option", { name: /Team space/ }));
     await screen.findByRole("heading", { name: "Space overview" });
     expect(desktopApi.selectScope).toHaveBeenNthCalledWith(
       1,
@@ -4472,7 +4626,7 @@ test.each(["endpoint", "deployment", "principal"] as const)(
 
     await user.click(picker);
     await user.click(
-      await screen.findByRole("menuitemradio", {
+      await screen.findByRole("option", {
         name: /Space on verified service/,
       }),
     );
@@ -4682,7 +4836,7 @@ test("preserves the saved profile for credential replacement after startup activ
   expect(desktopApi.selectScope).not.toHaveBeenCalled();
   await user.click(picker);
   await user.click(
-    await screen.findByRole("menuitemradio", { name: /Original space/ }),
+    await screen.findByRole("option", { name: /Original space/ }),
   );
   expect(
     await screen.findByRole("button", {

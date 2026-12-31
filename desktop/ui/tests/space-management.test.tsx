@@ -399,8 +399,8 @@ test("App wires TopBar create and rename actions on native connections and hides
     name: /当前记忆空间: Default Space/,
   });
   await user.click(scopeButton);
-  expect(screen.getByRole("menuitem", { name: "创建记忆空间" })).toBeTruthy();
-  await user.click(screen.getByRole("menuitem", { name: "重命名当前空间" }));
+  expect(screen.getByRole("button", { name: "创建记忆空间" })).toBeTruthy();
+  await user.click(screen.getByRole("button", { name: "重命名当前空间" }));
 
   const dialog = screen.getByRole("dialog", { name: "重命名记忆空间" });
   expect(dialog).toBeTruthy();
@@ -427,8 +427,8 @@ test("App wires TopBar create and rename actions on native connections and hides
   await user.click(
     await screen.findByRole("button", { name: /当前记忆空间: Default Space/ }),
   );
-  expect(screen.queryByRole("menuitem", { name: "创建记忆空间" })).toBeNull();
-  expect(screen.queryByRole("menuitem", { name: "重命名当前空间" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "创建记忆空间" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "重命名当前空间" })).toBeNull();
 });
 
 test.each(["timeout", "invalid_response", "response_too_large"])(
@@ -899,7 +899,7 @@ test("a disconnected rename after dispatch warns the user even after closing the
     await screen.findByRole("button", { name: /Default Space/ }),
   );
   await user.click(
-    screen.getByRole("menuitem", { name: /Rename current space/i }),
+    screen.getByRole("button", { name: /Rename current space/i }),
   );
   await user.type(screen.getByLabelText("Space name"), " edited");
   vi.mocked(desktopApi.state).mockResolvedValue({
@@ -940,7 +940,7 @@ test.each(["create", "rename"])(
         await screen.findByRole("button", { name: /Default Space/ }),
       );
       await user.click(
-        screen.getByRole("menuitem", {
+        screen.getByRole("button", {
           name: creating ? "Create memory space" : "Rename current space",
         }),
       );
@@ -1022,7 +1022,7 @@ test.each(["", "again"])(
       await screen.findByRole("button", { name: /Default Space/ }),
     );
     await user.click(
-      screen.getByRole("menuitem", { name: "Rename current space" }),
+      screen.getByRole("button", { name: "Rename current space" }),
     );
     await user.clear(screen.getByLabelText("Space name"));
     await user.type(screen.getByLabelText("Space name"), "Saved ");
@@ -1052,7 +1052,7 @@ test.each(["", "again"])(
       }),
     );
     await user.click(
-      screen.getByRole("menuitem", { name: "Rename current space" }),
+      screen.getByRole("button", { name: "Rename current space" }),
     );
     expect(
       screen.queryByRole("button", { name: "Refresh latest space" }),

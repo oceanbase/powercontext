@@ -491,16 +491,26 @@ main {
   align-items: center;
   gap: var(--pc-space-2);
 }
-.menu-item.context-menu-action {
+.space-picker-body {
   display: flex;
-  align-items: center;
-  gap: var(--pc-space-2);
-  white-space: nowrap;
+  flex-direction: column;
+  min-height: 0;
 }
-.context-menu-action > svg {
-  width: var(--pc-controls-icon-sm);
-  height: var(--pc-controls-icon-sm);
-  stroke-width: var(--pc-controls-icon-stroke);
+.space-picker-results {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+@media (max-height: 600px) {
+  /* Scroll the actions with the results so a wrapped name leaves room for its ID. */
+  .space-picker-body {
+    display: block;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+  .space-picker-results {
+    overflow: visible;
+  }
 }
 .service-menu-separator {
   height: 1px;
