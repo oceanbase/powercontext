@@ -213,6 +213,35 @@ existing domain records or backfilling past calls. Existing managed databases re
 The table adds no Scope deletion cascade or new permission path to deleted-Scope content. Recovery follows the
 verified-backup workflow; capture provides no table-drop or history-cleanup operation.
 
+### Context preview
+
+The Context preview page prepares context for one question in the selected Scope. It reuses `POST /v1/context/prepare`
+with the signed-in session, so retrieval, authorization, audit, usage and diagnostic capture keep their existing
+behavior. The page adds no public API. It does not generate an answer, deliver context to a session or change defaults.
+
+| Rule | Behavior |
+| --- | --- |
+| Requests | Opening the page and editing inputs send nothing. One valid submission makes one preparation request with no automatic retry. Double clicks and repeated Enter keys do not add requests. The question travels in the request body, never in a URL. |
+| Sections | The choices map to `memory`, `experience`, `profile` and `topic-memory` in that order, with limits of 3, 2, 1 and 2. A lower `context_assembly_max_entries` reduces the limits; a value below the number of selected types is rejected by the Server. |
+| Text | The page shows and copies the returned string unchanged and counts its UTF-8 bytes. Text is inserted as text, never as markup. |
+| Receipt | Selected items show their source, exact revision, bytes and whether they were shortened. Omissions show the reported reason and count. A missing or mismatched Receipt leaves selection and omissions unknown, and the text stays readable. |
+| Empty result | A budget reason is stated only when the Receipt reports `no_fitting_truncation` or `below_min_bytes`. No matches is stated only when every selected type completed its search without fallback and reported `not_retrieved`. Any other empty result says that no context was returned. |
+| Failures | Denied access, an expired session, a missing Scope, rejected inputs and service failures have separate messages and never appear as an empty result. A failed request may already have run. |
+| Changing inputs | Editing marks a finished result as stale and discards an unfinished one. Changing Scope clears the inputs and the result. A late response cannot replace the current view. |
+
+Preparation waits up to 120 seconds because it can include model reranking. The Dashboard endpoint accepts same-origin
+submissions only.
+
+Run the server and browser scenarios with:
+
+```bash
+uv run --locked --group knowledge-base-tests pytest -q \
+  tests/test_dashboard_context_preview.py tests/e2e/test_dashboard_context_preview_browser.py
+```
+
+The browser scenarios need Chromium and are skipped when Playwright is unavailable. Both files use a real Runtime with
+SQLite. Service failures, missing Receipts and proxy pages are simulated responses.
+
 ### Artifact operation evidence
 
 Artifact pages expose a compact **Processing status** section and a keyboard-accessible **View details** drawer. It follows the selected Scope and preserves saved-content browsing, search, exact revisions and pagination. The operation selector covers each family's Dream paths and the separate `revise_tags` metadata path. Tag records can concern another family and remain labeled Scope records unless their exact content basis matches.
@@ -371,6 +400,7 @@ The HTTP API specification defines request fields and limits.
 | Skill collection and text | `POST /v1/skill/library`, `POST /v1/skill/get` | Library queries return up to 200 entries; suggest a narrower query at the limit and preserve source identities |
 | Source material | `GET /v1/scopes/{scope_id}/sources/{source_type}/{source_id}` | Verify the source's relationship to the record; `content` is currently the source type with readable text |
 | Usage | `POST /v1/stats` | Read the current scope with `exact` and use Server reporting periods and statistical definitions |
+| Context preview | `POST /v1/context/prepare` | Prepare only on explicit submission with `include_receipt: true`; preserve the returned text and state only causes the Receipt reports |
 
 Home shows the selected Scope's memories, handoffs, experiences, skills, and usage summaries. Collections show readable entries and pagination without inferring an unreported total. Record and source references preserve their complete identities.
 

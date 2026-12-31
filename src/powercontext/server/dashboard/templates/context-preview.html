@@ -1,0 +1,225 @@
+<!--
+Copyright (c) 2026 OceanBase.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+-->
+{% from 'components/page-heading.html' import page_heading %}
+{% from 'components/context-preview-error.html' import preview_error with context %}
+{{ page_heading(t['context-preview'], t.preview_description) }}
+<div data-context-preview data-scope="{{ scope }}" data-url="{{ '/dashboard/context-preview?' ~ {'period': period, 'lang': language}|urlencode }}">
+  <style>
+    me .preview-text { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 32rem; overflow-y: auto; font-size: .875rem; line-height: 1.6; background: transparent; color: inherit; padding: 0; margin: 0; }
+    me .preview-budget { max-width: 12rem; }
+    me [data-preview-selected] td, me [data-preview-omitted] td { vertical-align: top; }
+  </style>
+  {# Without this script the form stays disabled, so a question can never reach a URL. #}
+  <form class="card mb-3" method="post" autocomplete="off" novalidate hx-boost="false">
+    <fieldset class="card-body" disabled>
+      <p class="text-secondary">{{ t.preview_notice }} <a href="{{ link('context-diagnostics') }}">{{ t['context-diagnostics'] }}</a></p>
+      <div class="mb-3">
+        <label class="form-label" for="preview-question">{{ t.preview_question }}</label>
+        <textarea class="form-control" id="preview-question" rows="3" aria-describedby="preview-question-error" data-preview-field="question"></textarea>
+        <p class="invalid-feedback d-block mb-0" id="preview-question-error" data-preview-field-error="question"></p>
+      </div>
+      <div class="mb-3" role="group" aria-labelledby="preview-families-label" aria-describedby="preview-families-error">
+        <div class="form-label" id="preview-families-label">{{ t.preview_families }}</div>
+        {% for family, limit in preview_limits.items() %}
+        <label class="form-check form-check-inline"><input class="form-check-input" type="checkbox" value="{{ family }}" checked data-preview-field="families"><span class="form-check-label">{{ t['preview_family_' ~ family] }} <span class="text-secondary small">{{ t.preview_family_limit.format(count=limit) }}</span></span></label>
+        {% endfor %}
+        <p class="invalid-feedback d-block mb-0" id="preview-families-error" data-preview-field-error="families"></p>
+      </div>
+      <div class="mb-3">
+        <label class="form-label" for="preview-budget">{{ t.context_budget }}</label>
+        <input class="form-control preview-budget" type="number" id="preview-budget" min="512" max="32768" step="1" value="8000" aria-describedby="preview-budget-hint preview-budget-error" data-preview-field="budget">
+        <p class="form-hint small mt-1 mb-0" id="preview-budget-hint">{{ t.preview_budget_hint }}</p>
+        <p class="invalid-feedback d-block mb-0" id="preview-budget-error" data-preview-field-error="budget"></p>
+      </div>
+      <div class="d-flex align-items-center flex-wrap gap-3">
+        <button class="btn btn-primary" type="submit">{{ t.preview_submit }}</button>
+        <span class="text-secondary" role="status" data-preview-status></span>
+      </div>
+    </fieldset>
+    <noscript><div class="card-footer">{{ t.preview_script_required }}</div></noscript>
+  </form>
+  <div class="alert alert-warning" role="status" data-preview-stale hidden>{{ t.preview_stale }}</div>
+  <div data-preview-output></div>
+  <template data-preview-signed-out>{{ preview_error(401) }}</template>
+  <template data-preview-failed>{{ preview_error(503) }}</template>
+  <script>
+    me().run(root => {
+      const labels = {{ {
+        'question_required': t.preview_question_required, 'question_too_long': t.preview_question_too_long,
+        'families_required': t.preview_families_required, 'budget_invalid': t.preview_budget_invalid,
+        'running': t.preview_running, 'ready': t.preview_ready, 'discarded': t.preview_discarded,
+        'copied': t.preview_copied, 'copy_failed': t.preview_copy_failed,
+      }|tojson }};
+      const find = name => root.querySelector(`[data-preview-${name}]`);
+      const fields = name => Array.from(root.querySelectorAll(`[data-preview-field="${name}"]`));
+      const form = root.querySelector('form');
+      const fieldset = form.querySelector('fieldset');
+      const submit = form.querySelector('button[type="submit"]');
+      const [status, stale, output] = ['status', 'stale', 'output'].map(find);
+      const workspace = root.closest('#workspace');
+      // Only the submission held here may write to the page. Editing, navigating or leaving drops it.
+      let pending = null;
+      let navigation = null;
+
+      function settle(message = '') {
+        pending = null;
+        submit.removeAttribute('aria-disabled');
+        submit.classList.remove('disabled');
+        output.removeAttribute('aria-busy');
+        status.textContent = message;
+      }
+
+      function discard(message) {
+        if (!pending) return false;
+        pending.abort();
+        settle(message);
+        return true;
+      }
+
+      function clearResult() {
+        output.replaceChildren();
+        stale.hidden = true;
+      }
+
+      function report(name, message) {
+        root.querySelector(`[data-preview-field-error="${name}"]`).textContent = message;
+        for (const field of fields(name)) {
+          field.classList.toggle('is-invalid', Boolean(message));
+          field.setAttribute('aria-invalid', String(Boolean(message)));
+        }
+        return message ? fields(name)[0] : null;
+      }
+
+      function validated() {
+        const query = fields('question')[0].value;
+        const families = fields('families').filter(field => field.checked).map(field => field.value);
+        const budget = fields('budget')[0].valueAsNumber;
+        const invalid = [
+          // The service uses the same whitespace definition and counts code points.
+          report('question', !/\P{White_Space}/u.test(query) ? labels.question_required
+            : Array.from(query).length > {{ preview_question_limit }} ? labels.question_too_long : ''),
+          report('families', families.length ? '' : labels.families_required),
+          report('budget', Number.isInteger(budget) && budget >= 512 && budget <= 32768 ? '' : labels.budget_invalid),
+        ].find(Boolean);
+        if (invalid) {
+          invalid.focus();
+          return null;
+        }
+        return {scope_id: root.dataset.scope, query, families, max_bytes: budget};
+      }
+
+      async function copy(text, source) {
+        try {
+          await navigator.clipboard.writeText(text);
+          return true;
+        } catch {
+          // Plain HTTP pages have no Clipboard API. A copy event also accepts the exact string.
+          let copied = false;
+          const write = event => {
+            event.clipboardData.setData('text/plain', text);
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            copied = true;
+          };
+          window.addEventListener('copy', write, true);
+          getSelection().selectAllChildren(source);
+          const accepted = document.execCommand('copy');
+          window.removeEventListener('copy', write, true);
+          return copied && accepted;
+        }
+      }
+
+      function show(result) {
+        const content = result.querySelector('[data-preview-content]');
+        if (content) {
+          const text = JSON.parse(content.textContent);
+          const view = result.querySelector('[data-preview-text]');
+          const copyStatus = result.querySelector('[data-preview-copy-status]');
+          view.textContent = text;
+          content.remove();
+          result.querySelector('[data-preview-copy]').addEventListener('click', async () => {
+            copyStatus.textContent = '';
+            copyStatus.textContent = await copy(text, view) ? labels.copied : labels.copy_failed;
+          });
+        }
+        output.replaceChildren(result);
+      }
+
+      async function prepare(payload) {
+        const controller = pending = new AbortController();
+        submit.setAttribute('aria-disabled', 'true');
+        submit.classList.add('disabled');
+        output.setAttribute('aria-busy', 'true');
+        status.textContent = labels.running;
+        clearResult();
+        let result = null;
+        let signedOut = false;
+        try {
+          const response = await fetch(root.dataset.url, {
+            method: 'POST', credentials: 'same-origin', cache: 'no-store', signal: controller.signal,
+            headers: {'Content-Type': 'application/json'}, body: JSON.stringify(payload),
+          });
+          signedOut = response.status === 401;
+          const parsed = document.createElement('template');
+          parsed.innerHTML = await response.text();
+          // A proxy or sign-in page is not a preview and must not enter this page.
+          result = parsed.content.querySelector('[data-preview-result]');
+        } catch {
+          // An unreadable response is a failed preview, never an empty one.
+        }
+        if (pending !== controller) return;
+        settle(result?.querySelector('[data-preview-bytes]') ? labels.ready : '');
+        show(result || find(signedOut ? 'signed-out' : 'failed').content.firstElementChild.cloneNode(true));
+      }
+
+      form.addEventListener('submit', event => {
+        event.preventDefault();
+        if (pending || fieldset.disabled) return;
+        const payload = validated();
+        if (payload) void prepare(payload);
+      });
+      // A fast response can end one submission before a double click or a held key finishes.
+      submit.addEventListener('click', event => { if (event.detail > 1) event.preventDefault(); });
+      form.addEventListener('keydown', event => {
+        if (event.key === 'Enter' && event.repeat && event.target.tagName !== 'TEXTAREA') event.preventDefault();
+      });
+      form.addEventListener('input', event => {
+        report(event.target.dataset.previewField, '');
+        if (!discard(labels.discarded)) {
+          status.textContent = '';
+          stale.hidden = !output.childElementCount;
+        }
+      });
+
+      // Choosing another Scope or page ends this view before its replacement arrives.
+      workspace.addEventListener('htmx:beforeRequest', event => {
+        if (!event.detail.target?.contains(root)) return;
+        navigation = event.detail.xhr;
+        discard();
+        clearResult();
+        fieldset.disabled = true;
+      });
+      workspace.addEventListener('htmx:afterRequest', event => {
+        // The page is still here, so that navigation failed or was replaced.
+        if (event.detail.xhr === navigation && root.isConnected) fieldset.disabled = false;
+      });
+      root.addEventListener('htmx:beforeCleanupElement', event => {
+        if (event.detail.elt === root) discard();
+      });
+      fieldset.disabled = false;
+    });
+  </script>
+</div>

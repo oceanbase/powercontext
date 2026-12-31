@@ -1,0 +1,24 @@
+<!--
+Copyright (c) 2026 OceanBase.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+-->
+{% macro preview_error(status) %}
+{% set kind = {401: 'signed_out', 403: 'denied', 404: 'missing_scope', 413: 'rejected', 422: 'rejected'}.get(status, 'failed') %}
+<div class="alert alert-warning" role="alert" data-preview-error="{{ kind }}"><div>
+  <h2 class="alert-title">{{ t['preview_' ~ kind] }}</h2>
+  <p class="mb-0">{{ t['preview_' ~ kind ~ '_body'] }}</p>
+  {% if kind == 'signed_out' %}<a class="btn mt-3" href="{{ link('context-preview', lang=language) }}" hx-boost="false">{{ t.login }}</a>{% endif %}
+  {% if caller is defined %}{{ caller() }}{% endif %}
+</div></div>
+{% endmacro %}
