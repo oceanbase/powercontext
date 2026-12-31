@@ -307,8 +307,8 @@ PY
 每个 `--exclude` 指定一个精确名称。重复名称只计算一次，未知名称单独列出。
 
 ```bash
-python3 scripts/mcp_catalog_report.py "$catalog"
-python3 scripts/mcp_catalog_report.py "$catalog" --exclude get_handoff_report --exclude query_code --json
+python3 scripts/generate_mcp_catalog_report.py "$catalog"
+python3 scripts/generate_mcp_catalog_report.py "$catalog" --exclude get_handoff_report --exclude query_code --json
 ```
 
 报告列出字节数最大的十个工具定义，计量时包含所有字段，大小相同的按名称排序。完整数组与保留数组分别用 Python 的

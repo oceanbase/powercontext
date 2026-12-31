@@ -382,8 +382,8 @@ leaves the export and live tools unchanged. Repeat `--exclude` for exact names. 
 Unknown exclusions appear separately.
 
 ```bash
-python3 scripts/mcp_catalog_report.py "$catalog"
-python3 scripts/mcp_catalog_report.py "$catalog" --exclude get_handoff_report --exclude query_code --json
+python3 scripts/generate_mcp_catalog_report.py "$catalog"
+python3 scripts/generate_mcp_catalog_report.py "$catalog" --exclude get_handoff_report --exclude query_code --json
 ```
 
 The ten largest definitions include all fields in their byte counts. Ties sort by name. Totals measure the

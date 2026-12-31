@@ -23,7 +23,7 @@ from pathlib import Path
 
 import pytest
 
-SCRIPT = Path(__file__).parents[1] / "scripts" / "mcp_catalog_report.py"
+SCRIPT = Path(__file__).parents[1] / "scripts" / "generate_mcp_catalog_report.py"
 
 
 def _run(path: Path, *args: str) -> subprocess.CompletedProcess[str]:
