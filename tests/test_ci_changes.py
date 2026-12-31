@@ -88,12 +88,14 @@ RULES = tomllib.loads((ROOT / ".github/ci-paths.toml").read_text(encoding="utf-8
         (["evaluation/agent_tool_recovery/run.py"], {"evaluation"}),
         (["evaluation/zcode_guidance/pin.py"], {"evaluation", "zcode"}),
         (["tests/e2e/test_kimi_code_host.py"], {"tests", "kimi"}),
+        (["integrations/alma/src/main.ts"], {"tests", "alma"}),
+        (["tests/e2e/test_alma.py"], {"tests", "alma"}),
         (["integrations/cindy/src/worker.ts"], {"tests", "cindy"}),
         (["tests/e2e/test_cindy_hooks_chain.py"], {"tests", "cindy"}),
         (["tests/e2e/cindy_hook_host.mjs"], {"tests", "cindy"}),
-        (["integrations/dsh/plugins/powercontext/src/client.ts"], {"tests", "dsh", "cindy"}),
-        (["integrations/dsh/plugins/powercontext/pnpm-lock.yaml"], {"tests", "dsh", "cindy"}),
-        (["scripts/generate_js_operations.py"], {"tests", "dsh", "cindy"}),
+        (["integrations/dsh/plugins/powercontext/src/client.ts"], {"tests", "dsh", "cindy", "alma"}),
+        (["integrations/dsh/plugins/powercontext/pnpm-lock.yaml"], {"tests", "dsh", "cindy", "alma"}),
+        (["scripts/generate_js_operations.py"], {"tests", "dsh", "cindy", "alma"}),
         (["tests/builtin/persistence/test_mysql_schema.py"], {"tests", "database", "upgrade", "candidate_replay"}),
         (["tests/native/test_personal_service_lifecycle.py"], {"tests", "native"}),
         (["e2e/bub/compose.yaml"], {"harness", "oceanbase_acceptance"}),
@@ -126,11 +128,11 @@ RULES = tomllib.loads((ROOT / ".github/ci-paths.toml").read_text(encoding="utf-8
         (["scripts/sync_dsh_plugin_tree.py"], {"tests", "dsh"}),
         (
             ["scripts/generate_integration_lifecycle.py"],
-            {"tests", "hermes", "dsh", "cindy", "pi", "opencode", "openclaw", "zcode", "kimi"},
+            {"tests", "hermes", "dsh", "cindy", "alma", "pi", "opencode", "openclaw", "zcode", "kimi"},
         ),
         (
             ["integrations/lifecycle/transport.ts"],
-            {"tests", "dsh", "cindy", "pi", "opencode", "openclaw", "zcode", "kimi"},
+            {"tests", "dsh", "cindy", "alma", "pi", "opencode", "openclaw", "zcode", "kimi"},
         ),
         (["desktop/ui/src/app/App.tsx"], {"desktop"}),
         (["release/upgrade-support.json"], {"upgrade", "isolated_installations"}),
@@ -155,7 +157,7 @@ RULES = tomllib.loads((ROOT / ".github/ci-paths.toml").read_text(encoding="utf-8
         (["tests/test_ops_resources.py"], {"tests", "managed_resources"}),
         (
             [".github/actions/cache-pnpm/action.yml"],
-            {"tests", "desktop", "website", "dsh", "cindy", "pi", "opencode", "openclaw", "zcode"},
+            {"tests", "desktop", "website", "dsh", "cindy", "alma", "pi", "opencode", "openclaw", "zcode"},
         ),
         ([".github/workflows/native-service.yml"], {"native"}),
         ([".github/workflows/kimi-code-acceptance.yml"], {"kimi"}),
@@ -238,7 +240,7 @@ def test_shared_or_unclassified_changes_run_every_suite(path: str) -> None:
     [
         (
             "src/powercontext/builtin/authz/owner_recovery.py",
-            {"tests", "isolated_installations", "pi", "claude_code"},
+            {"tests", "isolated_installations", "alma", "pi", "claude_code"},
             {
                 "desktop",
                 "managed_resources",
@@ -288,6 +290,7 @@ def test_shared_or_unclassified_changes_run_every_suite(path: str) -> None:
             "uv.lock",
             {
                 "tests",
+                "alma",
                 "windows_portability",
                 "isolated_installations",
                 "script_installation",
@@ -305,6 +308,7 @@ def test_shared_or_unclassified_changes_run_every_suite(path: str) -> None:
             "pyproject.toml",
             {
                 "tests",
+                "alma",
                 "windows_portability",
                 "isolated_installations",
                 "script_installation",
@@ -459,10 +463,12 @@ def test_guidance_cli_keeps_only_required_checks(repository, event, extra_paths,
 @pytest.mark.parametrize(
     ("path", "required_jobs"),
     [
+        ("integrations/alma/manifest.json", {"alma-package"}),
+        ("openapi/powercontext.yaml", {"alma-package", "cindy-package"}),
         ("scripts/run_atomic_memory_clean_migration.py", {"upgrade-acceptance"}),
         (
             ".github/actions/cache-pnpm/action.yml",
-            {"tests", "cindy-package", "zcode-acceptance"},
+            {"tests", "cindy-package", "alma-package", "zcode-acceptance"},
         ),
         ("deploy/helm/powercontext/values.yaml", {"helm"}),
         ("plugins/knowledge-base/pc_knowledge_base/content.py", {"knowledge-base"}),
@@ -492,11 +498,11 @@ def test_changed_shared_input_requires_its_consumers_in_result_gate(repository, 
         ("tests/e2e/cross_host_work_continuity/pi.py", {"tests", "zcode", "pi"}),
         (
             "tests/e2e/zcode_acceptance/protocol.py",
-            {"tests", "zcode", "pi", "opencode", "openclaw", "codex", "bub", "claude_code", "kimi"},
+            {"tests", "zcode", "pi", "opencode", "openclaw", "codex", "bub", "claude_code", "kimi", "alma"},
         ),
         (
             "tests/e2e/zcode_acceptance/runner.py",
-            {"tests", "zcode", "pi", "opencode", "openclaw", "codex", "bub", "claude_code", "kimi"},
+            {"tests", "zcode", "pi", "opencode", "openclaw", "codex", "bub", "claude_code", "kimi", "alma"},
         ),
         ("tests/e2e/test_pi_service_chain.py", {"tests", "pi"}),
         ("tests/e2e/test_opencode_service_chain.py", {"tests", "opencode"}),

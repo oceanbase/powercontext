@@ -42,6 +42,7 @@ class Instance:
     status: dict[str, Any]
     node: Path | None = None
     credential_file: Path | None = None
+    helper_url: str | None = None
     authorization: str | None = field(default=None, repr=False)
 
 
@@ -196,7 +197,7 @@ def _status(host: str) -> dict[str, Any]:
 
 def _inspect_default(
     home: Directory, root: Directory, status: dict[str, Any], notices: list[dict[str, Any]]
-) -> tuple[bool, agent_hosts.CodexCredentials | None]:
+) -> tuple[bool, agent_hosts.HostCredentials | None]:
     """Identify a manageable default and the credential source its native MCP uses."""
     host = status["host_id"]
     saved = _connection(home, host, root.path, notices)
@@ -204,8 +205,7 @@ def _inspect_default(
         owned, credentials = agent_hosts.codex(root, status)
     else:
         record = _installation(home, root.path, notices)
-        owned = agent_hosts.minimax(root, status, record)
-        credentials = None
+        owned, credentials = agent_hosts.minimax(root, status, record)
     if not _apply_connection(status, saved):
         return False, None
     if any(n["host_id"] == host and n["source"] == "connection_record" for n in notices):
@@ -265,6 +265,7 @@ def _inspect(host: str, notices: list[dict[str, Any]]) -> Instance:
         status,
         node,
         credential_file=credentials.credential_file if credentials else None,
+        helper_url=credentials.helper_url if credentials else None,
         authorization=credentials.authorization if credentials else None,
     )
 

@@ -270,7 +270,8 @@ def rewrite_python(content: str, names: dict[str, str], revision: str) -> str:
             if isinstance(value, str):
                 updated = revision if token.start in identities else names.get(value, value)
                 if updated != value:
-                    token = token._replace(string=repr(updated))
+                    # Match Ruff's double quotes so formatting does not invalidate the persistence digest.
+                    token = token._replace(string=json.dumps(updated, ensure_ascii=False))
         tokens.append(token)
     return tokenize.untokenize(tokens)
 

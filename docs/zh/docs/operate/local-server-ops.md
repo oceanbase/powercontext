@@ -44,6 +44,18 @@ Ops 为个人 Server 提供非交互式的配置与服务管理入口，复用 `
 `request_id`。验证会重新核对目标、运行隔离的原生探针并检查 Server 存活状态。遇到 `instance_changed`
 时先刷新发现结果再重试。即使调用成功，仍需读取 `verification_status`（`verified` 或 `failed`）及各项 `checks`。
 
+`authorization` 检查报告本地配置状态（`credential_configured` 或 `no_credential`）或本地校验错误。收到 `server_live` 后，Ops 重新核对实例，向同一服务发送一次 MCP `initialize` 请求，保留路径前缀并使用宿主选定的凭据。请求不使用代理，不跟随重定向，也不调用工具。存活检查失败时，省略 `mcp_access` 检查。
+
+| `mcp_access` 代码 | 含义 |
+| --- | --- |
+| `mcp_authorized` | 服务接受了携带已配置凭据的初始化请求。 |
+| `mcp_anonymous` | 服务接受了未携带凭据的初始化请求。 |
+| `mcp_unauthorized` | 身份验证失败（401）。 |
+| `mcp_forbidden` | 拒绝访问（403）。 |
+| `mcp_unverified` | 无法确认初始化成功，例如遇到重定向或无效响应。 |
+
+仅前两种结果通过此项检查。初始化成功无法证明该宿主有权访问特定范围（Scope）或使用某个工具。
+
 在 POSIX 系统上，即使启动进程忽略或屏蔽了 SIGINT，验证进程仍会处理该信号。取消检查会退出探针并清理其进程组。
 Server 生命周期命令沿用各自的取消协议。检查成功无法证明发生了记忆保存或查找。
 
