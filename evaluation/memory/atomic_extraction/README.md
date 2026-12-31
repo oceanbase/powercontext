@@ -80,3 +80,91 @@ exact Prompt identities. When either contract changes, archive the previous repo
 `reports/archive/` and pin a new passing real-provider run. Archived reports remain bound to their original run
 manifests; they do not establish acceptance of the current contract. A changed version string or digest without a
 new run is not evaluation evidence.
+
+## Compare coding selection
+
+`cases/coding-selection-v1.json` fixes the expected subjects, technical literals, exclusions and Source citations
+before generation. The six English and Chinese pairs contrast a local environment with a project requirement,
+a test run with unfinished work, and a patch summary with a design decision. Two additional windows change
+the local interpreter and checkout while keeping the same release requirement. A separate conversation case
+checks that a procedure stays out of Atomic Memory.
+
+Run the following from each checkout, first the PR base and then the proposed change. Use the same absolute
+`CASES` path from the proposed checkout, the same `PROVIDER_ENV` file and server settings, and different `RUN`
+names. Repeat the comparison if the base prompt changes. Keep both private observation files local.
+
+```bash
+uv run python -m evaluation.memory.atomic_extraction run \
+  --env-file "$PROVIDER_ENV" --manifest "$CASES" --run-id "$RUN" \
+  --output-directory "evaluation/memory/atomic_extraction/results/$RUN"
+```
+
+The comparison has two independent counts. Each of the eight excluded coding Sources counts once if any
+candidate cites it or repeats one of its forbidden fragments. Each of the eight positive coding windows
+counts once if any required information is lost. Only candidates that name the subject and cite the required
+evidence contribute to retention. Independent facts from one Source can be split across candidates.
+An extra local observation can fail the strict case while the required fact survives.
+
+From the proposed checkout, set `BASE_RUN` and `NEW_RUN` to the two absolute run directories. Check that
+`run-manifest.json` records the intended revisions and identical model and input settings. This local check
+prints only counts.
+
+```bash
+uv run python - "$CASES" "$BASE_RUN" "$NEW_RUN" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+from evaluation.memory.atomic_extraction.manifest import load_manifest
+from evaluation.memory.atomic_extraction.report import load_observations
+
+dataset = load_manifest(Path(sys.argv[1]))
+provider = None
+for root in map(Path, sys.argv[2:]):
+    run = json.loads((root / "run-manifest.json").read_text(encoding="utf-8"))
+    assert run["dataset"]["manifest_sha256"] == dataset.sha256
+    if provider is None:
+        provider = run["provider"]
+    assert run["provider"] == provider
+    observed = load_observations(root / "observations.private.jsonl")
+    retained = lost = 0
+    for case in dataset.manifest.cases:
+        observation = observed[case.case_id]
+        assert observation.status == "succeeded"
+        if case.profile.value != "coding":
+            continue
+        expected = case.expected
+        keep = set(expected.required_evidence_ids)
+        drop = {item.evidence_id for item in case.evidence} - keep
+        if drop:
+            retained += any(
+                drop.intersection(item.evidence_ids)
+                or any(word.lower() in item.text.lower() for word in expected.forbidden_output_fragments)
+                for item in observation.candidates
+            )
+        if keep:
+            facts = [
+                item.text for item in observation.candidates
+                if set(item.evidence_ids) == keep and all(s in item.text for s in expected.required_subjects)
+            ]
+            lost += any(not any(word in text for text in facts) for word in expected.required_literals)
+    print(retained, "of 8 unwanted Sources retained,", lost, "of 8 required cases lost")
+PY
+```
+
+Review meaning separately before reporting the counts. Check that the Linux condition limits the release
+requirement, that only production requires `BILLING_REGION`, and that both languages still describe the
+`shard_18` checksum as pending before the migration can resume. Check the reason for the design decision.
+A literal match alone cannot establish these conditions. The conversation control contributes only to the
+strict case score. The standard nine-case regression remains the dataset for pinning.
+
+The evaluation runner checks extraction. To exercise both processing modes through Source capture, flush
+and reopening a temporary SQLite database, run the following in the proposed checkout. The default tests
+use a controlled model to check the instructions and publication. The optional tests use the configured
+provider to check selection for both checkouts.
+
+```bash
+uv run pytest -q tests/e2e/test_atomic_memory_coding_selection.py
+uv run pytest -q tests/e2e/test_atomic_memory_coding_selection.py \
+  --run-real-e2e --real-e2e-env-file "$PROVIDER_ENV"
+```

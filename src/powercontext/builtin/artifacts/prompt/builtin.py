@@ -126,7 +126,7 @@ def builtin_prompt_definitions(
             input_type=AtomicMemoryExtractionInput,
             output_type=AtomicMemoryExtractionOutput,
             builtin_version=atomic_memory_extraction_instructions_version(profile),
-            invariant_instructions=atomic_memory_extraction_instructions(profile),
+            invariant_instructions=atomic_memory_extraction_instructions(profile, scope_custom=True),
             default_instructions=atomic_memory_extraction_instructions(profile),
             builtin_profile=profile.value,
             noop_field="candidates",

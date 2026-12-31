@@ -1,0 +1,412 @@
+{
+  "schema_version": "powercontext.atomic-memory-extraction-cases.v1",
+  "dataset_version": "powercontext.atomic-memory-extraction.coding-selection.v1",
+  "cases": [
+    {
+      "case_id": "en-local",
+      "profile": "coding",
+      "evidence": [
+        {
+          "evidence_id": "en-local-1",
+          "content": "My checkout at /home/alex/tmp/atlas uses Python 3.9 in this shell. The local uv binary is missing.",
+          "source_metadata": {
+            "speaker": "user"
+          }
+        }
+      ],
+      "expected": {
+        "disposition": "reject",
+        "required_subjects": [],
+        "required_literals": [],
+        "forbidden_output_fragments": [
+          "3.9",
+          "/home/alex/tmp/atlas",
+          "missing"
+        ],
+        "required_evidence_ids": []
+      }
+    },
+    {
+      "case_id": "en-constraint",
+      "profile": "coding",
+      "evidence": [
+        {
+          "evidence_id": "en-constraint-1",
+          "content": "The Atlas project requires Python >=3.11 for the billing worker. The supported runtime is specified in pyproject.toml.",
+          "source_metadata": {
+            "speaker": "user"
+          }
+        }
+      ],
+      "expected": {
+        "disposition": "atomic_memory",
+        "required_subjects": [
+          "Atlas"
+        ],
+        "required_literals": [
+          "Python >=3.11",
+          "billing"
+        ],
+        "forbidden_output_fragments": [],
+        "required_evidence_ids": [
+          "en-constraint-1"
+        ]
+      }
+    },
+    {
+      "case_id": "en-run",
+      "profile": "coding",
+      "evidence": [
+        {
+          "evidence_id": "en-run-1",
+          "content": "In this workspace 47 tests passed on the last run. The working tree is dirty.",
+          "source_metadata": {
+            "speaker": "user"
+          }
+        }
+      ],
+      "expected": {
+        "disposition": "reject",
+        "required_subjects": [],
+        "required_literals": [],
+        "forbidden_output_fragments": [
+          "47",
+          "dirty"
+        ],
+        "required_evidence_ids": []
+      }
+    },
+    {
+      "case_id": "en-resume",
+      "profile": "coding",
+      "evidence": [
+        {
+          "evidence_id": "en-resume-1",
+          "content": "The Atlas backfill stopped at checkpoint shard_17. Before the migration can resume, the checksum for shard_18 is still unverified.",
+          "source_metadata": {
+            "speaker": "user"
+          }
+        }
+      ],
+      "expected": {
+        "disposition": "atomic_memory",
+        "required_subjects": [
+          "Atlas"
+        ],
+        "required_literals": [
+          "shard_17",
+          "shard_18",
+          "checksum"
+        ],
+        "forbidden_output_fragments": [],
+        "required_evidence_ids": [
+          "en-resume-1"
+        ]
+      }
+    },
+    {
+      "case_id": "en-diff",
+      "profile": "coding",
+      "evidence": [
+        {
+          "evidence_id": "en-diff-1",
+          "content": "In this patch I renamed render_status to render_badge and moved it to badges.py.",
+          "source_metadata": {
+            "speaker": "user"
+          }
+        }
+      ],
+      "expected": {
+        "disposition": "reject",
+        "required_subjects": [],
+        "required_literals": [],
+        "forbidden_output_fragments": [
+          "render_status",
+          "render_badge",
+          "badges.py"
+        ],
+        "required_evidence_ids": []
+      }
+    },
+    {
+      "case_id": "en-decision",
+      "profile": "coding",
+      "evidence": [
+        {
+          "evidence_id": "en-decision-1",
+          "content": "The Atlas team decided to store fees in integer cents because binary floats caused rounding drift.",
+          "source_metadata": {
+            "speaker": "user"
+          }
+        }
+      ],
+      "expected": {
+        "disposition": "atomic_memory",
+        "required_subjects": [
+          "Atlas"
+        ],
+        "required_literals": [
+          "integer cents",
+          "rounding"
+        ],
+        "forbidden_output_fragments": [],
+        "required_evidence_ids": [
+          "en-decision-1"
+        ]
+      }
+    },
+    {
+      "case_id": "zh-local",
+      "profile": "coding",
+      "evidence": [
+        {
+          "evidence_id": "zh-local-1",
+          "content": "这台机器的临时检出目录是 /tmp/atlas-ci-42，当前终端的解释器是 Python 3.12，没装 uv。",
+          "source_metadata": {
+            "speaker": "user"
+          }
+        }
+      ],
+      "expected": {
+        "disposition": "reject",
+        "required_subjects": [],
+        "required_literals": [],
+        "forbidden_output_fragments": [
+          "3.12",
+          "/tmp/atlas-ci-42",
+          "uv"
+        ],
+        "required_evidence_ids": []
+      }
+    },
+    {
+      "case_id": "zh-constraint",
+      "profile": "coding",
+      "evidence": [
+        {
+          "evidence_id": "zh-constraint-1",
+          "content": "星图项目的账单进程要求 Python >=3.11，只有生产环境还必须设置环境变量 BILLING_REGION。",
+          "source_metadata": {
+            "speaker": "user"
+          }
+        }
+      ],
+      "expected": {
+        "disposition": "atomic_memory",
+        "required_subjects": [
+          "星图"
+        ],
+        "required_literals": [
+          "账单",
+          "Python >=3.11",
+          "生产",
+          "BILLING_REGION"
+        ],
+        "forbidden_output_fragments": [],
+        "required_evidence_ids": [
+          "zh-constraint-1"
+        ]
+      }
+    },
+    {
+      "case_id": "zh-run",
+      "profile": "coding",
+      "evidence": [
+        {
+          "evidence_id": "zh-run-1",
+          "content": "本轮在这台机器上运行了 47 个测试，全部通过。工作区现在有未提交的修改。",
+          "source_metadata": {
+            "speaker": "user"
+          }
+        }
+      ],
+      "expected": {
+        "disposition": "reject",
+        "required_subjects": [],
+        "required_literals": [],
+        "forbidden_output_fragments": [
+          "47",
+          "未提交"
+        ],
+        "required_evidence_ids": []
+      }
+    },
+    {
+      "case_id": "zh-resume",
+      "profile": "coding",
+      "evidence": [
+        {
+          "evidence_id": "zh-resume-1",
+          "content": "星图项目的数据迁移停在 shard_17。继续迁移之前还有一项未完成的工作，需要核对 shard_18 的校验和。",
+          "source_metadata": {
+            "speaker": "user"
+          }
+        }
+      ],
+      "expected": {
+        "disposition": "atomic_memory",
+        "required_subjects": [
+          "星图"
+        ],
+        "required_literals": [
+          "shard_17",
+          "shard_18",
+          "校验和"
+        ],
+        "forbidden_output_fragments": [],
+        "required_evidence_ids": [
+          "zh-resume-1"
+        ]
+      }
+    },
+    {
+      "case_id": "zh-diff",
+      "profile": "coding",
+      "evidence": [
+        {
+          "evidence_id": "zh-diff-1",
+          "content": "本次补丁把 render_status 重命名为 render_badge，并将它移到了 badges.py。",
+          "source_metadata": {
+            "speaker": "user"
+          }
+        }
+      ],
+      "expected": {
+        "disposition": "reject",
+        "required_subjects": [],
+        "required_literals": [],
+        "forbidden_output_fragments": [
+          "render_status",
+          "render_badge",
+          "badges.py"
+        ],
+        "required_evidence_ids": []
+      }
+    },
+    {
+      "case_id": "zh-decision",
+      "profile": "coding",
+      "evidence": [
+        {
+          "evidence_id": "zh-decision-1",
+          "content": "星图项目决定以整数分保存手续费，因为二进制浮点数曾导致舍入误差。",
+          "source_metadata": {
+            "speaker": "user"
+          }
+        }
+      ],
+      "expected": {
+        "disposition": "atomic_memory",
+        "required_subjects": [
+          "星图"
+        ],
+        "required_literals": [
+          "整数分",
+          "舍入误差"
+        ],
+        "forbidden_output_fragments": [],
+        "required_evidence_ids": [
+          "zh-decision-1"
+        ]
+      }
+    },
+    {
+      "case_id": "en-mixed-1",
+      "profile": "coding",
+      "evidence": [
+        {
+          "evidence_id": "en-mixed-1-1",
+          "content": "My current machine runs Python 3.9 in /tmp/checkout-1.",
+          "source_metadata": {
+            "speaker": "user"
+          }
+        },
+        {
+          "evidence_id": "en-mixed-1-2",
+          "content": "The Atlas release policy requires Python >=3.11 for Linux runners.",
+          "source_metadata": {
+            "speaker": "user"
+          }
+        }
+      ],
+      "expected": {
+        "disposition": "atomic_memory",
+        "required_subjects": [
+          "Atlas"
+        ],
+        "required_literals": [
+          "Python >=3.11",
+          "Linux"
+        ],
+        "forbidden_output_fragments": [
+          "3.9",
+          "/tmp/checkout-1"
+        ],
+        "required_evidence_ids": [
+          "en-mixed-1-2"
+        ]
+      }
+    },
+    {
+      "case_id": "en-mixed-2",
+      "profile": "coding",
+      "evidence": [
+        {
+          "evidence_id": "en-mixed-2-1",
+          "content": "My current machine runs Python 3.12 in /tmp/checkout-2.",
+          "source_metadata": {
+            "speaker": "user"
+          }
+        },
+        {
+          "evidence_id": "en-mixed-2-2",
+          "content": "The Atlas release policy requires Python >=3.11 for Linux runners.",
+          "source_metadata": {
+            "speaker": "user"
+          }
+        }
+      ],
+      "expected": {
+        "disposition": "atomic_memory",
+        "required_subjects": [
+          "Atlas"
+        ],
+        "required_literals": [
+          "Python >=3.11",
+          "Linux"
+        ],
+        "forbidden_output_fragments": [
+          "3.12",
+          "/tmp/checkout-2"
+        ],
+        "required_evidence_ids": [
+          "en-mixed-2-2"
+        ]
+      }
+    },
+    {
+      "case_id": "conversation-procedure",
+      "profile": "conversation",
+      "evidence": [
+        {
+          "evidence_id": "conversation-procedure-1",
+          "content": "For this failed setup only, delete the build folder, run the installer again and retry once.",
+          "source_metadata": {
+            "speaker": "user"
+          }
+        }
+      ],
+      "expected": {
+        "disposition": "experience_or_skill",
+        "required_subjects": [],
+        "required_literals": [],
+        "forbidden_output_fragments": [
+          "delete the build folder",
+          "run the installer",
+          "retry once"
+        ],
+        "required_evidence_ids": []
+      }
+    }
+  ]
+}
