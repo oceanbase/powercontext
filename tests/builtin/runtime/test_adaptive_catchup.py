@@ -139,3 +139,53 @@ def test_window_scales_with_backlog(maximum: int | None, expected: int) -> None:
             await manager.__aexit__(None, None, None)
 
     asyncio.run(scenario())
+
+
+def test_retry_of_expanded_window_keeps_normal_limit_until_target_finishes() -> None:
+    async def scenario():
+        manager, profile, sources, topics = await _repositories()
+        try:
+            for number in range(1, 61):
+                await _capture(profile, sources, number, flush=number == 60)
+
+            async def reject_large_window(_count):
+                if len(probe.inputs[-1].evidence) > 12:
+                    raise TimeoutError
+
+            probe = _Probe(reject_large_window)
+            estimator = character_token_estimator()
+            stages = TopicMemoryStageSet(
+                probe=probe,
+                global_evolver=probe,
+                planner=probe,
+                evolver=probe,
+                temporary=probe,
+                reconciler=probe,
+                estimator=estimator,
+                input_tokens_limit=100_000,
+            )
+
+            def worker():
+                return TopicMemoryScopeProcessor(
+                    profile.database,
+                    TopicMemoryProcessor(
+                        database=profile.database,
+                        sources=sources,
+                        topics=topics,
+                        stages=stages,
+                        publisher=TopicMemoryAtomicPublisher(profile.database, sources, topics),
+                    ),
+                    TopicMemoryWindowSelector(profile.database, sources, estimator, context_window_tokens=100_000),
+                    source_window_limit=10,
+                    max_window_limit=25,
+                )
+
+            assignment = await _assignment(profile)
+            with pytest.raises(TimeoutError):
+                await worker().process(assignment)
+            await worker().process(assignment)
+            assert [len(item.evidence) for item in probe.inputs] == [25, 10, 10, 10, 10, 10, 10]
+        finally:
+            await manager.__aexit__(None, None, None)
+
+    asyncio.run(scenario())

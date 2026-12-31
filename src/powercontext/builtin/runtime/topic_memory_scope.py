@@ -29,6 +29,7 @@ from powercontext.builtin.persistence.errors import ArtifactProcessingClaimLostE
 from powercontext.builtin.persistence.processing import ArtifactProcessingPendingRepository, lock_source_head
 from powercontext.builtin.persistence.processing_intents import ArtifactProcessingIntentRepository
 from powercontext.builtin.persistence.tables import SOURCE_JOURNAL_HEADS_TABLE, TOPIC_MEMORY_PROCESSING_TARGETS_TABLE
+from powercontext.builtin.persistence.topic_memory_budget import load_topic_memory_work_budget
 from powercontext.builtin.persistence.topic_memory_recovery import observe_topic_memory_block
 from powercontext.builtin.processing_diagnostics import (
     attach_diagnostics,
@@ -253,6 +254,8 @@ class TopicMemoryScopeProcessor:
         self, assignment: ArtifactProcessingWorkAssignment, target: TopicMemoryProcessingTarget
     ) -> ArtifactProcessingWorkerCompletion:
         did_work = False
+        window_limit = self._max_window_limit or self._source_window_limit
+        first_window = True
         while True:
             async with self._database.transaction() as connection:
                 cursor = await self._cursors.load(connection, assignment.scope_id, assignment.binding_name)
@@ -267,11 +270,19 @@ class TopicMemoryScopeProcessor:
                 # Nothing else is locked here. Stop before selecting a window and calling a model for a
                 # Scope that another invocation has taken.
                 await self._require_claim(connection, assignment)
-            backlog = max(0, target.source_through - source_after)
-            effective_limit = self._source_window_limit
-            if self._max_window_limit is not None and backlog > self._source_window_limit:
-                effective_limit = min(self._max_window_limit, backlog)
-            ceiling = min(target.source_through, source_after + effective_limit)
+                # A new worker may resume a failed expanded window. The persisted frontier
+                # survives the handoff. Keep the normal ceiling for the rest of this run.
+                if (
+                    first_window
+                    and window_limit > self._source_window_limit
+                    and await load_topic_memory_work_budget(
+                        connection, assignment.scope_id, assignment.binding_name, source_after
+                    )
+                    is not None
+                ):
+                    window_limit = self._source_window_limit
+                first_window = False
+            ceiling = min(target.source_through, source_after + window_limit)
             through = await self._selector.select(assignment.scope_id, source_after, ceiling)
             if not isinstance(through, int) or isinstance(through, bool) or not source_after < through <= ceiling:
                 raise TopicMemoryGenerationError("invalid_window")
