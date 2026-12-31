@@ -2,7 +2,7 @@
 
 ## English
 
-With PowerContext v1.6.5, you can enable vector search for existing memories and resume work while the Server computes their embeddings in the background. Atomic Memory search reports text relevance and vector similarity separately. You can create memory spaces and check Agent connections in Desktop, and use the OpenCode plugin with both 1.x and 2.x. Existing managed databases require an offline schema migration before startup.
+With PowerContext v1.6.5, you can enable vector search for existing memories and resume work while the Server computes their embeddings in the background. Atomic Memory search can report text relevance and vector similarity separately on request. You can create memory spaces and check Agent connections in Desktop, and use the OpenCode plugin with both 1.x and 2.x. Existing managed databases require an offline schema migration before startup.
 
 ### Vector search for existing memories
 
@@ -10,7 +10,7 @@ With PowerContext v1.6.5, you can enable vector search for existing memories and
 
 - Check each memory type with GET /v1/capabilities?include_vector_backfill=true. Until that type passes verification, automatic recall uses full-text search and explicit vector or hybrid requests return HTTP 503 with vector_not_ready. Vector recall starts automatically once verification passes. ([#3287](https://github.com/oceanbase/powercontext/pull/3287))
 
-- POST /v1/atomic-memory/search returns scores.text.relevance and scores.vector.similarity for the channels that matched. The score field reports the fused ranking score before any reranking. In vector and hybrid modes, min_similarity filters vector matches only. It accepts values from 0 to 1 and defaults to 0.3. Without an embedding profile, these modes return HTTP 422 with artifact_search_not_supported. ([#3433](https://github.com/oceanbase/powercontext/pull/3433), [#3496](https://github.com/oceanbase/powercontext/pull/3496))
+- Set include_scores to true on POST /v1/atomic-memory/search to see scores.text.relevance and scores.vector.similarity for the channels that matched. The score field reports the fused ranking score before any reranking. In vector and hybrid modes, min_similarity filters vector matches only. It accepts values from 0 to 1 and defaults to 0.3. Without an embedding profile, these modes return HTTP 422 with artifact_search_not_supported. ([#3433](https://github.com/oceanbase/powercontext/pull/3433), [#3496](https://github.com/oceanbase/powercontext/pull/3496), [#3619](https://github.com/oceanbase/powercontext/pull/3619))
 
 - When a query exceeds the embedding model’s input limit, context preparation and automatic search can still return text matches if full-text search has a positive weight. Requests that explicitly require vectors still report the error. ([#3517](https://github.com/oceanbase/powercontext/pull/3517))
 
@@ -18,7 +18,9 @@ With PowerContext v1.6.5, you can enable vector search for existing memories and
 
 - Create and rename memory spaces on supported Desktop connections. With the required local resources, you can install and control a managed Server, inspect its runtime status and review diagnostics for the current session. ([#3157](https://github.com/oceanbase/powercontext/pull/3157), [#3045](https://github.com/oceanbase/powercontext/pull/3045), [#3156](https://github.com/oceanbase/powercontext/pull/3156))
 
-- Desktop can detect the default Codex and MiniMax Code configurations even when the Server is offline. Copy setup instructions for the selected Agent and run a health check on demand. To verify recall, save a memory and look it up in a new session. ([#3332](https://github.com/oceanbase/powercontext/pull/3332), [#3333](https://github.com/oceanbase/powercontext/pull/3333))
+- Desktop can detect the default Codex and MiniMax Code configurations even when the Server is offline. Copy setup instructions for the selected Agent. To verify recall, save a memory and look it up in a new session. ([#3332](https://github.com/oceanbase/powercontext/pull/3332), [#3333](https://github.com/oceanbase/powercontext/pull/3333))
+
+- Update Desktop and Ops together. When you run an Agent health check, Desktop first verifies that the Server is reachable, then attempts MCP initialization with the credential configured for that Agent. It distinguishes authentication failures (HTTP 401) from access denials (HTTP 403). No tools are called. ([#3620](https://github.com/oceanbase/powercontext/pull/3620))
 
 - The native plugin supports OpenCode 1.x from 1.18.21 and 2.x from 2.4.1. Run powercontext setup opencode again after moving from 1.x to 2.x. An open OpenCode 2 terminal picks up saved connection changes for /pc immediately. If you change the connection with powercontext config agent opencode, stop the background service so it reloads the change on restart. ([#3027](https://github.com/oceanbase/powercontext/pull/3027), [#3557](https://github.com/oceanbase/powercontext/pull/3557))
 
@@ -52,7 +54,7 @@ With PowerContext v1.6.5, you can enable vector search for existing memories and
 
 - PowerContext sets READ COMMITTED on managed OceanBase and seekDB sessions. If you supply a custom SQLAlchemy engine, configure the same isolation level before upgrading. Access policy writes fail at other isolation levels. ([#3440](https://github.com/oceanbase/powercontext/pull/3440))
 
-- Upgrade the Python SDK before the Server if you use search_atomic_memory(). The 1.6.4 SDK rejects the new fusion and reranked fields and raises InvalidResponseError even when the search returns no hits. The new SDK can query a 1.6.4 Server if you omit min_similarity. Sending it to the older Server returns HTTP 422. ([#3433](https://github.com/oceanbase/powercontext/pull/3433))
+- The default search_atomic_memory() response remains compatible with the 1.6.4 Python SDK. To request fusion, reranked and hits[].scores, upgrade both the Server and SDK and set include_scores to true. When querying a 1.6.4 Server, omit include_scores and min_similarity. Sending either field, even include_scores set to false, returns HTTP 422. ([#3433](https://github.com/oceanbase/powercontext/pull/3433), [#3619](https://github.com/oceanbase/powercontext/pull/3619))
 
 - Check upgrade support for your source version, backend and configuration. Databases retaining legacy Artifact plugin registrations or data, or Source write plugin registrations, still have no in-place upgrade path. Local SQLite and embedded seekDB migrations require a filesystem that supports native file locks. ([#3475](https://github.com/oceanbase/powercontext/pull/3475))
 
@@ -78,7 +80,7 @@ Thank you to the 23 contributors to PowerContext v1.6.5.
 
 ## 中文
 
-PowerContext v1.6.5 支持为已有记忆开启向量检索。Server 在后台为历史记忆补算向量时，用户可以继续读写和检索。检索原子记忆时，可以分别查看文本相关性和语义相似度。桌面端支持创建记忆空间和检查 Agent 连接，OpenCode 插件同时支持 1.x 和 2.x。所有已有受管数据库都需要在启动前离线迁移。
+PowerContext v1.6.5 支持为已有记忆开启向量检索。Server 在后台为历史记忆补算向量时，用户可以继续读写和检索。检索原子记忆时，可按需分别查看文本相关性和语义相似度。桌面端支持创建记忆空间和检查 Agent 连接，OpenCode 插件同时支持 1.x 和 2.x。所有已有受管数据库都需要在启动前离线迁移。
 
 ### 为已有记忆开启向量检索
 
@@ -86,7 +88,7 @@ PowerContext v1.6.5 支持为已有记忆开启向量检索。Server 在后台�
 
 - 通过 GET /v1/capabilities?include_vector_backfill=true 查看各类记忆的补算状态。某类记忆通过校验前，自动召回会对该类记忆使用全文检索，显式指定 vector 或 hybrid 则返回 HTTP 503 和 vector_not_ready。校验通过后自动开启向量召回。 ([#3287](https://github.com/oceanbase/powercontext/pull/3287))
 
-- POST /v1/atomic-memory/search 按命中渠道返回文本相关性 scores.text.relevance 和向量相似度 scores.vector.similarity。总分 score 表示精排前的融合排名分。vector 和 hybrid 模式可通过 min_similarity 设置向量相似度下限，取值范围为 0 到 1，默认值为 0.3，文本匹配不受影响。未配置嵌入模型时，这两种模式返回 HTTP 422 和 artifact_search_not_supported。 ([#3433](https://github.com/oceanbase/powercontext/pull/3433), [#3496](https://github.com/oceanbase/powercontext/pull/3496))
+- 调用 POST /v1/atomic-memory/search 时将 include_scores 设为 true，即可按命中渠道查看文本相关性 scores.text.relevance 和向量相似度 scores.vector.similarity。总分 score 表示精排前的融合排名分。vector 和 hybrid 模式可通过 min_similarity 设置向量相似度下限，取值范围为 0 到 1，默认值为 0.3，文本匹配不受影响。未配置嵌入模型时，这两种模式返回 HTTP 422 和 artifact_search_not_supported。 ([#3433](https://github.com/oceanbase/powercontext/pull/3433), [#3496](https://github.com/oceanbase/powercontext/pull/3496), [#3619](https://github.com/oceanbase/powercontext/pull/3619))
 
 - 查询超出嵌入模型的输入长度限制时，只要全文检索权重大于零，上下文准备和自动检索仍可返回文本匹配结果。显式要求向量的请求仍会报错。 ([#3517](https://github.com/oceanbase/powercontext/pull/3517))
 
@@ -94,7 +96,9 @@ PowerContext v1.6.5 支持为已有记忆开启向量检索。Server 在后台�
 
 - 在支持相应操作的 Desktop 连接中，可以创建记忆空间或为其改名。具备所需本地资源时，还可以安装和管理本机 Server，查看运行状态和当前会话的诊断信息。 ([#3157](https://github.com/oceanbase/powercontext/pull/3157), [#3045](https://github.com/oceanbase/powercontext/pull/3045), [#3156](https://github.com/oceanbase/powercontext/pull/3156))
 
-- 即使 Server 离线，Desktop 也能检测 Codex 和 MiniMax Code 的本机默认配置。可按 Agent 复制接入提示词，并按需发起健康检查。要验证召回效果，请保存一条记忆，再到新会话中检索。 ([#3332](https://github.com/oceanbase/powercontext/pull/3332), [#3333](https://github.com/oceanbase/powercontext/pull/3333))
+- 即使 Server 离线，Desktop 也能检测 Codex 和 MiniMax Code 的本机默认配置。可按 Agent 复制接入提示词。要验证召回效果，请保存一条记忆，再到新会话中检索。 ([#3332](https://github.com/oceanbase/powercontext/pull/3332), [#3333](https://github.com/oceanbase/powercontext/pull/3333))
+
+- 请同时升级 Desktop 和 Ops。手动检查 Agent 健康状态时，Desktop 会先确认 Server 是否可达，再使用该 Agent 配置的凭据尝试初始化 MCP。检查结果会区分认证失败（HTTP 401）和拒绝访问（HTTP 403）。检查过程不会调用任何工具。 ([#3620](https://github.com/oceanbase/powercontext/pull/3620))
 
 - 原生插件支持 OpenCode 1.18.21 及更高的 1.x 版本、2.4.1 及更高的 2.x 版本。从 1.x 升至 2.x 后，请重新运行 powercontext setup opencode。已打开的 OpenCode 2 终端中，/pc 命令会立即使用新保存的连接。若通过 powercontext config agent opencode 修改连接，请停止后台服务，让它在重启时加载新配置。 ([#3027](https://github.com/oceanbase/powercontext/pull/3027), [#3557](https://github.com/oceanbase/powercontext/pull/3557))
 
@@ -128,7 +132,7 @@ PowerContext v1.6.5 支持为已有记忆开启向量检索。Server 在后台�
 
 - PowerContext 会将受管 OceanBase 和 seekDB 会话设为 READ COMMITTED。使用自定义 SQLAlchemy 引擎时，请在升级前配置相同的隔离级别，否则权限策略写入会失败。 ([#3440](https://github.com/oceanbase/powercontext/pull/3440))
 
-- 使用 search_atomic_memory() 时，请先升级 Python SDK，再升级 Server。1.6.4 SDK 无法解析新增的 fusion 和 reranked 字段，即使没有命中也会抛出 InvalidResponseError。新版 SDK 可查询 1.6.4 Server，但需省略 min_similarity，否则旧版 Server 会返回 HTTP 422。 ([#3433](https://github.com/oceanbase/powercontext/pull/3433))
+- search_atomic_memory() 默认返回 1.6.4 Python SDK 可解析的结果。如需 fusion、reranked 和 hits[].scores，请升级 Server 和 SDK，并将 include_scores 设为 true。查询 1.6.4 Server 时，请省略 include_scores 和 min_similarity，显式传入任一字段都会返回 HTTP 422，包括将 include_scores 设为 false。 ([#3433](https://github.com/oceanbase/powercontext/pull/3433), [#3619](https://github.com/oceanbase/powercontext/pull/3619))
 
 - 请先核对源版本、数据库后端和配置是否支持升级。数据库若仍有旧版 Artifact 插件注册记录或数据，或有 Source 写入插件注册记录，仍无法原地升级。本地 SQLite 和嵌入式 seekDB 迁移要求文件系统支持原生文件锁。 ([#3475](https://github.com/oceanbase/powercontext/pull/3475))
 

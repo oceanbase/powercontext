@@ -48,7 +48,12 @@ pub enum AgentCheckCode {
     PluginDisabled,
     McpConfigured,
     InvalidConfiguration,
-    CredentialValid,
+    CredentialConfigured,
+    McpAuthorized,
+    McpAnonymous,
+    McpUnauthorized,
+    McpForbidden,
+    McpUnverified,
     NoCredential,
     UrlMismatch,
     UnsafePermissions,
@@ -223,6 +228,8 @@ fn parse(value: &Value, exit: i32, input: &AgentVerifyInput) -> Result<AgentVeri
     }
 
     let mut checks = Vec::new();
+    let mut configured = false;
+    let mut live = false;
     let mut failed = None;
     let mut rows = result.checks.into_iter().peekable();
     let native = match input.host_id {
@@ -240,7 +247,7 @@ fn parse(value: &Value, exit: i32, input: &AgentVerifyInput) -> Result<AgentVeri
         ),
         (
             "authorization",
-            &[CredentialValid, NoCredential],
+            &[CredentialConfigured, NoCredential],
             &[UrlMismatch, UnsafePermissions, Invalid],
         ),
         (native.0, &[native.1], &[NativeFailed, NativeTimeout]),
@@ -249,6 +256,11 @@ fn parse(value: &Value, exit: i32, input: &AgentVerifyInput) -> Result<AgentVeri
             &[ServerLive],
             &[ServerUnavailable, ServerTimeout],
         ),
+        (
+            "mcp_access",
+            &[McpAuthorized, McpAnonymous],
+            &[McpUnauthorized, McpForbidden, McpUnverified],
+        ),
     ] {
         if id == "plugin_enabled"
             && input.host_id == AgentHostId::Minimax
@@ -256,7 +268,7 @@ fn parse(value: &Value, exit: i32, input: &AgentVerifyInput) -> Result<AgentVeri
         {
             continue;
         }
-        if id == native.0 && failed.is_some() {
+        if (id == native.0 && failed.is_some()) || (id == "mcp_access" && !live) {
             break;
         }
         let row = rows.next().ok_or(invalid)?;
@@ -270,6 +282,13 @@ fn parse(value: &Value, exit: i32, input: &AgentVerifyInput) -> Result<AgentVeri
             }
         {
             return Err(invalid);
+        }
+        match row.code {
+            CredentialConfigured => configured = true,
+            ServerLive => live = true,
+            McpAuthorized if !configured => return Err(invalid),
+            McpAnonymous if configured => return Err(invalid),
+            _ => {}
         }
         if !ok {
             failed = Some(row.code);

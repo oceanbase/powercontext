@@ -355,12 +355,11 @@ release or Git ref before resuming capability reads. This endpoint does not nego
 disabling protection does not restore compatibility. This client requirement is additional to the database upgrade
 gates above.
 
-When upgrading the Server to a build that returns channel scores from
-`POST /v1/atomic-memory/search`, upgrade the Python SDK to a matching release or Git ref
-before resuming calls to `search_atomic_memory()`. The 1.6.4 SDK rejects the new `fusion` and `reranked` fields
-with `InvalidResponseError` even when there are no hits. The updated SDK can read responses from a 1.6.4
-Server when the request omits `min_similarity`. Older Servers reject that request
-field with HTTP 422.
+By default, `POST /v1/atomic-memory/search` keeps the response shape that the 1.6.4 Python SDK
+expects. To request `fusion`, `reranked`, and `hits[].scores`, use a Server and SDK that support
+`include_scores` and set it to `true`. When connecting to a 1.6.4 Server, omit both `include_scores`
+and `min_similarity`. The new SDK omits them when unset. Sending either field, even
+`include_scores: false`, causes the 1.6.4 Server to return HTTP 422.
 
 To install 1.6.5 in a separate environment for a fresh deployment:
 
