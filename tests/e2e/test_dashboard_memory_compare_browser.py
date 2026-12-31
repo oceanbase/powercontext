@@ -479,7 +479,9 @@ def test_browser_scope_options_403_keeps_comparison_and_htmx_send_error_resets_s
                 )
                 with page.expect_response(lambda r: "/dashboard/scope-options" in r.url and r.status == 403):
                     page.locator(".ts-control").click()
-                    page.keyboard.type("z")
+                    dropdown_input = page.locator(".dropdown-input")
+                    dropdown_input.wait_for(state="visible")
+                    dropdown_input.fill("z")
                 playwright.expect(wide.locator("[data-similar-results]")).to_be_visible()
                 playwright.expect(wide.locator(".memory-compare-table")).to_be_visible()
                 page.unroute("**/dashboard/scope-options**")
@@ -492,7 +494,7 @@ def test_browser_scope_options_403_keeps_comparison_and_htmx_send_error_resets_s
                     ),
                 )
                 with page.expect_response(lambda r: "/dashboard/scope-options" in r.url and r.status == 401):
-                    page.keyboard.type("x")
+                    dropdown_input.fill("zx")
                 playwright.expect(wide.locator("[data-similar-results]")).to_be_hidden()
                 playwright.expect(wide.locator("[data-similar-compare]")).to_be_hidden()
                 page.unroute("**/dashboard/scope-options**")

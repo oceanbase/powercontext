@@ -481,6 +481,33 @@ def test_large_repetitive_diff_is_bounded_and_preserves_full_text() -> None:
     assert reconstructed_right == right_multi
 
 
+def test_cumulative_inline_budget_bounds_multiline_8kb_and_16kb_diffs_and_preserves_equal_rows() -> None:
+    # 1. Multi-line 8 KB (32 lines x 125 "a " vs "b ") and 16 KB (64 lines x 125 "a " vs "b ").
+    for line_count in (32, 64):
+        left_text = "\n".join(f"line-{i}: " + ("a " * 125) for i in range(line_count))
+        right_text = "\n".join(f"line-{i}: " + ("b " * 125) for i in range(line_count))
+        start = perf_counter()
+        rows = memory_compare.build_side_by_side_diff(left_text, right_text)
+        assert perf_counter() - start < 0.2
+        assert len(rows) == line_count
+        reconstructed_left = "\n".join("".join(seg["text"] for seg in row["left"]["segments"]) for row in rows)
+        reconstructed_right = "\n".join("".join(seg["text"] for seg in row["right"]["segments"]) for row in rows)
+        assert reconstructed_left == left_text
+        assert reconstructed_right == right_text
+
+    # 2. Identical paired lines inside line-budget fallback emit kind="equal" and marker=" ".
+    left_lines = [f"left-{i}" for i in range(300)]
+    right_lines = [f"right-{i}" for i in range(300)]
+    left_lines[150] = "identical middle line"
+    right_lines[150] = "identical middle line"
+    rows = memory_compare.build_side_by_side_diff("\n".join(left_lines), "\n".join(right_lines))
+    assert rows[150]["left"]["kind"] == "equal"
+    assert rows[150]["left"]["marker"] == " "
+    assert rows[150]["right"]["kind"] == "equal"
+    assert rows[150]["right"]["marker"] == " "
+    assert rows[150]["left"]["segments"] == [{"kind": "equal", "text": "identical middle line"}]
+
+
 def test_duplicate_query_params_rejected_with_422(dashboard: TestClient) -> None:
     scope = create_scope(dashboard, "Dup params")["scope_id"]
     mem_a = _remember(dashboard, scope, "Memory A Python 3.11.")

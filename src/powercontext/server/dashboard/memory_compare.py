@@ -34,7 +34,8 @@ SIMILAR_QUERY_MAX_LENGTH = 8192
 SIMILAR_SEARCH_LIMIT = 6
 SIMILAR_DISPLAY_LIMIT = 5
 CANDIDATE_PREVIEW_MAX_CHARS = 240
-_DIFF_CELL_BUDGET = 65_536
+_LINE_DIFF_CELL_BUDGET = 65_536
+_INLINE_DIFF_TOTAL_BUDGET = 16_384
 
 _TOKEN_RE = re.compile(r"\d+(?:\.\d+)+|[A-Za-z0-9_]+|\s+|.", re.DOTALL)
 _NO_STORE = {"Cache-Control": "no-store"}
@@ -170,7 +171,9 @@ def _trim_common_affixes(left: list[str], right: list[str]) -> tuple[int, int]:
     return prefix, suffix
 
 
-def _diff_inline(left_line: str, right_line: str) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
+def _diff_inline(
+    left_line: str, right_line: str, inline_budget: list[int]
+) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
     left_tokens = _TOKEN_RE.findall(left_line)
     right_tokens = _TOKEN_RE.findall(right_line)
     prefix, suffix = _trim_common_affixes(left_tokens, right_tokens)
@@ -186,12 +189,14 @@ def _diff_inline(left_line: str, right_line: str) -> tuple[list[dict[str, str]],
         left_segments.append({"kind": "equal", "text": shared_prefix})
         right_segments.append({"kind": "equal", "text": shared_prefix})
 
-    if len(left_mid) * len(right_mid) > _DIFF_CELL_BUDGET:
+    cells = len(left_mid) * len(right_mid)
+    if cells > inline_budget[0]:
         if left_mid:
             left_segments.append({"kind": "remove", "text": "".join(left_mid)})
         if right_mid:
             right_segments.append({"kind": "add", "text": "".join(right_mid)})
     elif left_mid or right_mid:
+        inline_budget[0] -= cells
         _append_inline_opcodes(left_mid, right_mid, left_segments, right_segments)
 
     if suffix:
@@ -250,16 +255,23 @@ def _replace_rows(
     i2: int,
     j1: int,
     j2: int,
+    inline_budget: list[int],
 ) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     for offset in range(max(i2 - i1, j2 - j1)):
         li, rj = i1 + offset, j1 + offset
         if li < i2 and rj < j2:
-            left_segs, right_segs = _diff_inline(left_lines[li], right_lines[rj])
-            rows.append({
-                "left": {"line": li + 1, "marker": "-", "kind": "change", "segments": left_segs},
-                "right": {"line": rj + 1, "marker": "+", "kind": "change", "segments": right_segs},
-            })
+            if left_lines[li] == right_lines[rj]:
+                rows.append({
+                    "left": _line_cell(li + 1, " ", "equal", left_lines[li]),
+                    "right": _line_cell(rj + 1, " ", "equal", right_lines[rj]),
+                })
+            else:
+                left_segs, right_segs = _diff_inline(left_lines[li], right_lines[rj], inline_budget)
+                rows.append({
+                    "left": {"line": li + 1, "marker": "-", "kind": "change", "segments": left_segs},
+                    "right": {"line": rj + 1, "marker": "+", "kind": "change", "segments": right_segs},
+                })
         elif li < i2:
             rows.append({"left": _line_cell(li + 1, "-", "remove", left_lines[li]), "right": None})
         else:
@@ -279,9 +291,10 @@ def _append_middle_line_rows(
     right_mid = right_lines[prefix:right_end]
     if not left_mid and not right_mid:
         return
-    if len(left_mid) * len(right_mid) > _DIFF_CELL_BUDGET:
-        rows.extend(_replace_rows(left_lines, right_lines, prefix, left_end, prefix, right_end))
+    if len(left_mid) * len(right_mid) > _LINE_DIFF_CELL_BUDGET:
+        rows.extend(_replace_rows(left_lines, right_lines, prefix, left_end, prefix, right_end, [0]))
         return
+    inline_budget = [_INLINE_DIFF_TOTAL_BUDGET]
     matcher = difflib.SequenceMatcher(None, left_mid, right_mid, autojunk=False)
     for tag, i1, i2, j1, j2 in matcher.get_opcodes():
         li1, li2, rj1, rj2 = prefix + i1, prefix + i2, prefix + j1, prefix + j2
@@ -296,7 +309,7 @@ def _append_middle_line_rows(
                 {"left": None, "right": _line_cell(rj + 1, "+", "add", right_lines[rj])} for rj in range(rj1, rj2)
             )
         elif tag == "replace":
-            rows.extend(_replace_rows(left_lines, right_lines, li1, li2, rj1, rj2))
+            rows.extend(_replace_rows(left_lines, right_lines, li1, li2, rj1, rj2, inline_budget))
 
 
 def build_side_by_side_diff(left_text: str, right_text: str) -> list[dict[str, Any]]:
