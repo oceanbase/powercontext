@@ -10,6 +10,28 @@ approved Experience, committed Profile snapshots, and Topic Memory, arrange thei
 rank and confidence status.
 Use an existing Scope that you can read; reading referenced Scopes also requires permission.
 
+## Preview a question in the Dashboard
+
+[Enable the Dashboard](../get-started/install-and-run.md), sign in if required, and select the Scope you want to inspect.
+Open **Observation → Context preview** (`/dashboard/context-preview`). The preview uses your Dashboard session and the
+usual read permissions for this Scope and any referenced Scopes.
+
+1. Enter a question such as “How do we release this project?” and select one or more of **Atomic Memory**, **Experience**,
+   **Profile** and **Topic Memory**. Each type can contribute up to two items, in the order shown.
+2. Choose a budget of 512–32,768 UTF-8 bytes and select **Prepare preview**. Only submitting runs preparation.
+   Retrieval can incur model usage and create diagnostics containing the question and returned text.
+   A preview does not generate an answer, send context to a session or change defaults.
+3. Compare the **Final context** and byte count at 4,096 and 512 bytes for the same question. **Copy text** preserves
+   the returned text, including whitespace and citations. Editing any input clears the result. Switching Scopes also
+   resets the form.
+
+For a Scope containing short release steps and a longer rollback convention, both memories may fit at 4,096 bytes.
+At 512 bytes the service can shorten a body, omit entire items or return no text. A receipt identifies each selected
+Scope, Artifact and revision, marks truncation, and groups omissions by type, reason and count.
+For example, `no_fitting_truncation` means even a shortened item could not fit. The preview requests Atomic Memory as
+`memory` and displays `atomic-memory` in its citations. If the receipt is missing, you can still read and copy the text.
+An empty response alone does not establish that the search found no matches.
+
 ## Select and order sections
 
 Save this request as `prepare.json`, replacing `scope_id` with your Scope ID:

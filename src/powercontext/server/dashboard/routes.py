@@ -30,6 +30,7 @@ from pydantic import ValidationError
 
 from powercontext.server.dashboard.api import DashboardAPI, ReadError, segment
 from powercontext.server.dashboard.content import RECORDS, load_content, load_profile, load_record, select_note
+from powercontext.server.dashboard.context_preview import PreviewRequest, prepare_preview
 from powercontext.server.dashboard.markdown import handoff_markdown, profile_html
 from powercontext.server.dashboard.navigation import (
     collection_return,
@@ -79,6 +80,7 @@ PAGES = {
     "processing",
     "runtime",
     "observability",
+    "context-preview",
     "context-diagnostics",
     "context-diagnostic-detail",
     "entry",
@@ -466,6 +468,24 @@ async def artifact_processing_status(
     from powercontext.server.dashboard.artifact_processing import artifact_processing_status as inspect
 
     return await inspect(request, scope, family)
+
+
+@router.post("/context-preview")
+async def context_preview(request: Request, preview: PreviewRequest) -> HTMLResponse:
+    headers = {"Cache-Control": "no-store"}
+    if not same_origin(request):
+        return HTMLResponse(status_code=403, headers=headers)
+    api = DashboardAPI(request)
+    try:
+        result = await prepare_preview(api, preview)
+    except ReadError as error:
+        return HTMLResponse(status_code=error.status, headers=headers)
+    finally:
+        await api.client.aclose()
+    return HTMLResponse(
+        ENV.get_template("components/context-preview-result.html").render(**presentation(request), **result),
+        headers=headers,
+    )
 
 
 @router.get("/scope-options")

@@ -1,0 +1,95 @@
+<!--
+Copyright (c) 2026 OceanBase.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+-->
+{% from 'components/page-heading.html' import page_heading %}
+{% call page_heading(t['context-preview'], t.scope_label ~ ' · ' ~ data.title) %}
+  <div class="text-md-end"><a class="btn" href="{{ link('context-diagnostics') }}">{{ t['context-diagnostics'] }}</a></div>
+{% endcall %}
+<div class="row gy-4 gx-0 gx-lg-4" data-context-preview>
+  <style>
+    me .preview-content {
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      max-height: 52vh;
+      font-size: .8125rem;
+      color: inherit;
+      background: var(--tblr-bg-surface-secondary);
+      line-height: 1.55;
+      margin: 0;
+    }
+    me .preview-meter { display: block; width: 100%; height: .5rem; accent-color: var(--tblr-primary); }
+    me .preview-reference { overflow-wrap: anywhere; }
+    me .preview-reference + .preview-reference { border-top: 1px solid var(--tblr-border-color); padding-top: .75rem; margin-top: .75rem; }
+  </style>
+  <div class="col-12 col-lg-5 col-xl-4">
+    <form class="card" action="/dashboard/context-preview?lang={{ language }}" method="post"
+          data-scope="{{ scope }}" hx-boost="false" autocomplete="off" novalidate>
+      <div class="card-body">
+        <div class="mb-4">
+          <label class="form-label" for="preview-question">{{ t.preview_question }}</label>
+          <textarea class="form-control" id="preview-question" name="query" rows="3" required
+                    aria-describedby="preview-question-error" placeholder="{{ t.preview_example }}"></textarea>
+          <div class="invalid-feedback" id="preview-question-error">{{ t.preview_query_error }}</div>
+        </div>
+        <fieldset class="mb-4" aria-describedby="preview-limit preview-family-error">
+          <legend class="form-label">{{ t.preview_families }}</legend>
+          {% for family, label in [('memory', t.preview_memory), ('experience', t.experience), ('profile', t.profile), ('topic-memory', t.topic_memory)] %}
+          <label class="form-check">
+            <input class="form-check-input" name="family" type="checkbox" value="{{ family }}" {% if loop.first %}checked{% endif %}>
+            <span class="form-check-label">{{ label }}</span>
+          </label>
+          {% endfor %}
+          <div class="form-hint" id="preview-limit">{{ t.preview_limits }}</div>
+          <div class="invalid-feedback" id="preview-family-error">{{ t.preview_family_error }}</div>
+        </fieldset>
+        <label class="form-label" for="preview-budget">{{ t.context_budget }}</label>
+        <div class="d-flex gap-2">
+          <input class="form-control" name="max_bytes" id="preview-budget" type="number" inputmode="numeric" min="512" max="32768" step="1"
+                 value="4096" required aria-describedby="preview-range preview-budget-error">
+          {% for amount in [512, 4096] %}
+          <button class="btn" type="button" data-budget="{{ amount }}">{{ '{:,}'.format(amount) }}</button>
+          {% endfor %}
+        </div>
+        <div class="form-hint" id="preview-range">{{ t.preview_budget_range }}</div>
+        <div class="invalid-feedback" id="preview-budget-error">{{ t.preview_budget_error }}</div>
+      </div>
+      <div class="card-footer">
+        <p class="small text-secondary">{{ t.preview_notice }}</p>
+        <button class="btn btn-primary w-100" type="submit" disabled>{{ t.preview_submit }}</button>
+        <noscript>{{ t.preview_no_script }}</noscript>
+      </div>
+    </form>
+  </div>
+  <section class="col-12 col-lg-7 col-xl-8" aria-labelledby="preview-title">
+    <div class="card">
+      <div class="card-header">
+        <h2 id="preview-title" class="card-title">{{ t.context_text_stage_final }}</h2>
+        <span class="ms-auto small text-secondary" role="status" data-preview-status
+              data-loading="{{ t.preview_loading }}" data-ready="{{ t.context_ready }}"></span>
+      </div>
+      <div class="card-body">
+        <p class="mb-0 text-secondary" data-preview-idle>{{ t.preview_idle }}</p>
+        <div role="alert" data-preview-error data-denied="{{ t.error_403 }}" data-failed="{{ t.preview_failed }}"
+             data-invalid="{{ t.error_422 }}" hidden>
+          <span></span>
+          <a href="{{ link() }}" hx-boost="false" hidden>{{ t.error_401 }}</a>
+        </div>
+        <div data-preview-result></div>
+      </div>
+    </div>
+    <p class="text-secondary mt-3">{{ t.preview_boundary }}</p>
+  </section>
+  <script src="/dashboard/static/context-preview.js"></script>
+</div>
