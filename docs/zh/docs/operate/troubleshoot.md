@@ -5,6 +5,8 @@ description: 诊断 PowerContext 安装、Server、数据库和宿主集成问�
 
 # 诊断与恢复
 
+已有部署请先核对[升级流程](upgrade.md)和[分存储备份恢复指南](database-backup-recovery.md)。
+
 排查环境与连接异常时，首先运行诊断命令：
 
 ```bash
@@ -187,7 +189,11 @@ powercontext server run
 
 当前版本使用 `utf8mb4_bin` 逐字节比较不透明 identity 列。若旧库仍使用 `utf8mb4_general_ci` 等不区分大小写的 collation，Server 会在建新表前拦截启动，并列出受影响的 `table.column` 及差异（日志不含数据库 URL 或凭据）。
 
-请勿直接 `ALTER` 修改这些主外键或索引列（旧库可能已因大小写折叠合并过不同 identity）。应通过导出/重建空库/按层导入完成迁移：
+请勿直接 `ALTER` 修改这些主外键或索引列，旧库可能已因大小写折叠合并过不同 identity。
+
+**支持启动时升级的版本**只提供只读的 `db-migrate status` 和 `verify`，无法在离线状态下初始化修复库。直接启动空库可能创建补算状态，影响后续导入。请保持停写，保留原库和[已验证的备份](database-backup-recovery.md)，与 DBA 在隔离库中验证适用于当前版本的修复流程。
+
+**以下步骤仅适用于支持 `db-migrate plan/apply` 的旧版。**
 
 1. 停止 Server 及所有写入该数据库的进程。
 2. 按 OceanBase 标准备份流程创建并验证完整物理备份。

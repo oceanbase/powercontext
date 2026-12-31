@@ -44,7 +44,11 @@ icacls $env:USERPROFILE\powercontext.env /inheritance:r /grant:r "${env:USERNAME
 
 This `icacls` command changes ACLs only; it does not change the file owner. If the owner is not the current user, fix the owner first.
 
-The native definition stores only the absolute file path and non-content file identity metadata. On Windows this includes the current user's owner SID, which is revalidated whenever the launcher starts. It does not copy credentials or the caller's shell environment. Re-run `service install` after upgrading PowerContext or changing the environment file. After an explicit `service stop`, run `service install` from the new environment, passing the same `--env-file` when one is configured. This updates the registration even if the old Python executable has been removed, while keeping the service stopped and automatic activation suppressed. Run `service start` when it is safe to resume. An unverified database migration continues to block registration updates.
+For releases that support [startup migration](upgrade.md), personal services require absolute paths for local storage. Set `POWERCONTEXT_SERVER_DATABASE_URL` to the original SQLite file URL or `POWERCONTEXT_SERVER_DATABASE_PATH` to the original embedded seekDB directory. The service manager and terminal can start in different directories.
+
+The native definition stores only the absolute file path and non-content file identity metadata. On Windows this includes the current user's owner SID, which is revalidated whenever the launcher starts. It does not copy credentials or the caller's shell environment.
+
+For releases that support startup migration, a package-only upgrade in the same environment follows the [stop, upgrade and start procedure](upgrade.md). If the environment file or Python environment changes, stop the service with `service stop` and run `service install` in the target environment with the original `--env-file` if configured. This updates the registration even if the old Python executable has been removed, while keeping the service stopped and automatic activation suppressed. Run `service start` when it is safe to resume. An unverified database migration continues to block registration updates.
 
 Remove the registration without deleting Server data or logs with:
 

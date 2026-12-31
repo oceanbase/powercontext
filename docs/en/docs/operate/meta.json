@@ -8,6 +8,8 @@
     "local-server-ops",
     "managed-local-server",
     "connect-remote-server",
+    "upgrade",
+    "database-backup-recovery",
     "database-migrations",
     "vector-backfill",
     "artifact-processing-migration",

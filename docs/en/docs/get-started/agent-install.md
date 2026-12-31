@@ -5,6 +5,8 @@ description: Execution instructions for a Coding Agent to detect the environment
 
 # Agent installation guide
 
+> **Check the target release first.** The plan, apply and backup options below apply only to releases that provide them. For a release with startup migrations, follow the [upgrade guide](../operate/upgrade.md). Review [backup and recovery](../operate/database-backup-recovery.md) before starting if you need rollback.
+
 Execute this guide when the user asks you to install PowerContext. Detect the target environment, ask for decisions that cannot be inferred, then install, configure, and verify the selected path. Ask the user to handle secrets and interactive steps in their own terminal or editor. Use the platform-specific commands for the target environment.
 
 ## Rules
@@ -461,7 +463,9 @@ Without one-pass, append `POWERCONTEXT_SERVER_RUNTIME_ATOMIC_MEMORY_PROCESSING_M
 
 ### Initialize OceanBase before starting the Server
 
-Skip this section for a new embedded seekdb or SQLite database; normal Server startup initializes it. For OceanBase, configure the model profiles above before planning maintenance. The following sequence is for a newly provisioned, empty application database. If the selected database already contains data, follow [database migrations](../operate/database-migrations.md) to review compatibility, stop all writers, and choose a verified backup policy before applying anything. Do not treat an existing database as empty or silently switch to `--backup skip`.
+For a release supporting [startup migration](../operate/upgrade.md), provision the selected OceanBase database and check [account privileges](install-and-run.md#use-oceanbase). For an empty database, skip the manual commands below and [start the Server](#start-the-server). For an existing database, follow the upgrade guide first.
+
+**Earlier releases only.** Skip this section for a new embedded seekdb or SQLite database; normal Server startup initializes it. For OceanBase, configure the model profiles above before planning maintenance. The following sequence is for a newly provisioned, empty application database. If the selected database already contains data, follow [database migrations](../operate/database-migrations.md) to review compatibility, stop all writers, and choose a verified backup policy before applying anything. Do not treat an existing database as empty or silently switch to `--backup skip`.
 
 Run all maintenance commands on one fixed host with the same durable evidence directory. Keep that directory after initialization and use it for later inspection and maintenance of this database:
 

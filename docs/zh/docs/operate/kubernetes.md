@@ -5,6 +5,8 @@ description: 使用 Helm 和外部 OceanBase 部署 API 与后台进程。
 
 # 在 Kubernetes 上部署
 
+> **先确认目标版本。** 下文的计划、执行和备份参数只适用于提供这些命令的版本。支持启动时升级的版本请使用[升级指南](upgrade.md)，需要回退时请先阅读[备份与恢复](database-backup-recovery.md)。
+
 本文面向平台工程师，说明如何通过 [Helm Chart](https://github.com/oceanbase/powercontext/tree/master/deploy/helm/powercontext) 部署 `api` 与 `background` 角色并连接外部 OceanBase。
 
 - **内置能力**：提供已有 Secret 引用、API 健康探针、ClusterIP Service、可选 Ingress 与资源配置。
@@ -13,8 +15,8 @@ description: 使用 Helm 和外部 OceanBase 部署 API 与后台进程。
 ## 部署前提与限制
 
 - **镜像与后端**：部署前需指定固定版本的应用镜像并准备 Secret。Chart 仅支持连接外部 OceanBase，不支持 SQLite 或内嵌 seekdb（这两类后端请使用单进程部署）。
-- **数据库初始化与迁移**：Chart 不会自动执行数据库迁移。首次安装前（即使 OceanBase 数据库为空），必须先使用目标镜像完成完整 Server [数据库迁移](database-migrations.md)，并确认输出 `server_ready=true` 后再启动 Pod。
-- **OceanBase 维护主机**：执行 OceanBase 维护任务必须使用持久化证据目录和 `--lock-coordination single-host`，且所有迁移命令及重试都必须在同一台固定维护主机上运行，保持 hostname 与目录路径一致。
+- **支持[启动时升级](upgrade.md)的镜像**：Chart 没有迁移钩子。预先创建 OceanBase 数据库并核对[账号权限](../get-started/install-and-run.md#使用-oceanbase)。跳过手工迁移，按下文分阶段拉起副本。
+- **旧版镜像**：首次安装前即使是空库也要使用目标镜像完成完整 Server [数据库迁移](database-migrations.md)，确认输出 `server_ready=true` 后再启动 Pod。使用持久化证据目录和 `--lock-coordination single-host`，所有命令及重试都在同一台维护主机上运行，保持 hostname 与目录路径一致。
 
 ## 架构角色与资源规划
 
@@ -33,8 +35,8 @@ description: 使用 Helm 和外部 OceanBase 部署 API 与后台进程。
 
 具体容器命令参见 Chart 目录下的 README。生产部署与升级按以下顺序执行：
 
-1. **升级已有数据库时**：先停止所有写入流量，完成备份，审阅迁移计划并完成整库迁移（兼容入口与适用范围见 [Atomic Memory 迁移](atomic-memory-migration.md) 和[处理状态迁移](artifact-processing-migration.md)）。
-2. **分阶段拉起副本**：先启动 1 个 `api` Pod，保持 `background` 副本数为 `0`，待静态 Bearer 的 Access 绑定初始化完成且 API 进入 Ready 状态后，再恢复目标副本数。
+1. **升级已有数据库时**：停止全部写入和自动拉起，按需备份。旧版还需审阅迁移计划并完成整库迁移，专项流程见 [Atomic Memory 迁移](atomic-memory-migration.md)和[处理状态迁移](artifact-processing-migration.md)。
+2. **分阶段拉起副本**：先启动一个 `api` Pod，保持 `background` 副本数为 `0`。等静态 Bearer 的 Access 绑定初始化完成且 API 就绪。支持启动时升级且启用了向量的版本，还要确认[两类向量补算](vector-backfill.md)都已就绪，再恢复目标副本数。
 3. **升级镜像验证**：每次更换应用镜像或 schema 时，使用目标镜像单独验收初始化、副本启动与 Pod 替换流程。
 
 ## 集群验收

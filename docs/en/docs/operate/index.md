@@ -5,6 +5,8 @@ description: Run a persistent Server and find deployment, monitoring, and recove
 
 # Deploy and operate
 
+For existing deployments check the [upgrade workflow](upgrade.md) and [backup and recovery by storage backend](database-backup-recovery.md) first.
+
 Start with the operational task you need:
 
 | Task | Guide |

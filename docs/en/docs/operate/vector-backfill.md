@@ -5,55 +5,67 @@ description: Enable historical Atomic Memory and Topic Memory vectors on one man
 
 # Online vector backfill
 
-A single managed Server can compute missing historical Atomic Memory and Topic Memory embeddings while continuing reads, full-text search and normal writes. Normal writes and revisions still compute embeddings synchronously and commit them with their content. This workflow supports SQLite with sqlite-vec, embedded seekDB and OceanBase.
+This procedure applies to releases that support [startup migrations](upgrade.md) and `server prepare-vectors`.
+For older releases, follow the [migration instructions for that release](database-migrations.md).
+
+One Server can backfill historical Atomic Memory and Topic Memory vectors while reads, full-text search and normal writes continue. New writes and revisions compute embeddings synchronously and commit them with their content. This workflow supports SQLite with sqlite-vec, embedded seekDB and OceanBase.
 
 ## First embedding configuration
 
-1. Configure the embedding model, stable profile ID and dimension in `server.env`, following [Configure vector search](../workflows/configure-vector-search.md).
-2. Stop the Server and all other writers. Back up the database, then run the existing maintenance commands with the updated configuration:
+On a new, empty database, configure the embedding profile before the first start. For an **existing managed database without a profile**, follow these steps. The commands show a foreground deployment.
+
+1. If the database needs an upgrade, finish the [standard upgrade](upgrade.md) with the **original configuration** first. Do not enable embeddings while changing the database revision.
+2. Stop all Servers, workers, scheduled writers and automatic restarts. If you need rollback, [create a recovery point](database-backup-recovery.md) before changing storage.
+3. Keep the database target unchanged. In a protected copy of the main Server configuration, set the [embedding model, stable profile ID and dimension](../workflows/configure-vector-search.md). Use that file for both preparation and startup.
 
    ```bash
-   powercontext server db-migrate plan --env-file /path/to/server.env --backup manual
-   powercontext server db-migrate apply \
-     --env-file /path/to/server.env \
-     --plan-id REPLACE_WITH_PLAN_ID \
-     --backup manual --backup-confirmed --maintenance-confirmed --yes
-   powercontext server db-migrate verify --env-file /path/to/server.env
+   powercontext server prepare-vectors --env-file /srv/pc/vectors.env
    ```
 
-   The plan includes `embedding_enablement`, even when the schema is already current. Maintenance prepares vector storage and its profile declaration without computing historical embeddings. OceanBase also requires the evidence directory and coordination arguments described in [Database migrations](database-migrations.md).
-3. Start the Server:
+   Continue only if the command succeeds with `state=prepared`. It prepares vector storage and registers pending work. It does not compute historical embeddings. If interrupted, keep writers stopped, check the reported cause and retry with the same configuration once it is safe.
+4. Start **one** Server with the prepared profile.
 
    ```bash
-   powercontext server run --env-file /path/to/server.env
+   powercontext server run --env-file /srv/pc/vectors.env
    ```
 
-   Runtime creates and runs backfill automatically. Changing `server.env` alone does not authorize an existing managed database to create vector storage at startup. Empty local databases retain automatic initialization.
+   For a personal service, update its registration to use the new file and start the registered service. Do not start a second foreground process.
 
 ## An upgrade adds vectors to an existing family
 
-Keep the existing embedding configuration. Stop writers, upgrade PowerContext, apply and verify the database migration, and restart the Server. Runtime discovers the missing historical vectors and starts backfill without a separate command. Families whose vectors are already complete remain available for vector recall.
+Keep the current embedding profile and follow the [standard upgrade](upgrade.md). The first upgraded Server schedules pending backfill automatically. Skip `prepare-vectors`. Families with complete vectors remain searchable.
 
 ## Observe completion
 
-Request `GET /v1/capabilities?include_vector_backfill=true` using the deployment's normal authentication. The default response omits `vector_backfill`. When requested, it reports each family's status.
+In a second terminal, point the client at the first Server and use the deployment's normal authentication.
+
+```bash
+powercontext --json capabilities
+```
+
+The CLI requests both families. For direct HTTP access, use `GET /v1/capabilities?include_vector_backfill=true`. The default HTTP response omits `vector_backfill`. This excerpt shows a Server that can accept traffic but still needs to finish Topic Memory backfill.
 
 ```json
 {
   "vector_backfill": {
-    "atomic-memory": {"status": "running", "last_error_code": null},
-    "topic-memory": {"status": "ready", "last_error_code": null}
+    "atomic-memory": {"status": "ready", "last_error_code": null},
+    "topic-memory": {"status": "running", "last_error_code": null}
   }
 }
 ```
 
-Read states by family name and allow new keys. If `vector_backfill` is missing or `null`, or omits a family, that family's state is unknown.
+**Before starting another replica on shared storage**, check the first Server's readiness. With embeddings enabled, also require `status=ready` for **both** `atomic-memory` and `topic-memory`. The `ready` command and the list of search modes alone cannot confirm completion. If a second instance reports `vector_backfill_requires_single_server`, keep it stopped until both families are ready.
 
-`absent` means no embedding profile; `running` means backfill is pending or computing; `verifying` means completeness is being checked; `failed` includes a sanitized `last_error_code`; `ready` enables vector recall. Backfill status does not alter `/health/ready`.
+| Family status | Action |
+| --- | --- |
+| `running` or `verifying` | Wait for computation or validation, then query again. |
+| `failed` | Check `last_error_code` and the Server logs. Correct the cause, then restart the single Server. |
+| `absent` | No embedding profile is active. If embeddings were expected, check the configuration. |
+| Missing field, `null` or missing family | Treat the result as unknown. Confirm the endpoint, version and requested fields. |
 
-Until a family is ready, automatic recall uses full-text search and explicit vector/hybrid searches return HTTP 503 with `vector_not_ready`. Atomic Memory extraction continues with full-text search when `atomic_memory_related_mode` is `auto` (the default) or `fts`. Explicit `vector` or `hybrid` modes use full-text search only when `atomic_memory_related_fts_fallback` is enabled. Otherwise extraction waits without consuming Sources. Topic Memory processing uses full-text search for historical candidates and continues generating vectors for new content.
+During backfill for a family, automatic recall uses full-text search and explicit vector/hybrid searches return HTTP 503 with `vector_not_ready`. Atomic Memory extraction continues with full-text search when `atomic_memory_related_mode` is `auto` (the default) or `fts`. Explicit `vector` or `hybrid` modes use full-text search only when `atomic_memory_related_fts_fallback` is enabled. Otherwise extraction waits without consuming Sources. Topic Memory processing uses full-text search for historical candidates and continues generating vectors for new content.
 
-Completion enables vector recall without a restart. After interruption, restarting resumes committed progress. A failed task records an error log and its status; resolve the cause and restart to retry. There are no manual pause/resume commands. Model switching, disabling embeddings and multiple Server replicas are outside this workflow.
+Completion enables vector recall without a restart. After interruption, restarting resumes committed progress. There are no manual pause or resume commands. Changing or disabling the profile and running backfill on multiple replicas are unsupported.
 
 ## Bound background work
 

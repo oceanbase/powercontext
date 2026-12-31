@@ -70,6 +70,8 @@ letter case, including on case-sensitive filesystems.
 
 ## Validate before a restore
 
+Logical restore does not initialize managed Server tables or transfer access bindings. If the target needs initialization or migration, first follow [startup migration](upgrade.md) or the [earlier explicit procedure](database-migrations.md) for that release. Then stop the target Server and all writers. If the archive contains the default Scope, normal startup may already have created one with that name. Stop on any dry-run conflict and preserve existing records. Configure target access before using restored Scopes.
+
 Always validate the archive against the destination first:
 
 ```bash
@@ -112,10 +114,6 @@ fingerprints before restore. Missing definitions and conflicting target definiti
 global definitions are not exported.
 Observation payloads and supplied projections must also satisfy the same manifest schemas checked during normal
 ingestion. Restore does not fetch remote schema references.
-
-For a Server deployment, initialize or migrate the target with the documented `powercontext server db-migrate`
-workflow before the write restore. Logical restoration does not initialize the managed Server schema or transfer
-access bindings; configure target access before using the restored Scopes.
 
 To perform the write, repeat the command with explicit confirmation:
 

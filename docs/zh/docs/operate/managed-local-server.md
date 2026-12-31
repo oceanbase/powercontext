@@ -5,6 +5,8 @@ description: 安装或修复固定版本的个人 Server 运行环境，并保�
 
 # 受管本地 Server 安装
 
+已有部署请先核对[升级流程](upgrade.md)和[分存储备份恢复指南](database-backup-recovery.md)。
+
 独立 Ops 工具负责在本地准备固定版本的 Server 运行环境，并管理当前用户的系统服务。由于 Ops 使用独立自带的解释器和依赖，即使目标 Server 解释器已损坏或缺失，Ops 仍可正常启动并完成环境修复。Desktop 集成即通过该入口完成本地安装与修复，无需预先建立 HTTP 连接。
 
 ## 安装与修复流程
@@ -72,9 +74,11 @@ description: 安装或修复固定版本的个人 Server 运行环境，并保�
 | 未知 schema、空文件、旧布局、未来版本、不支持的 profile 或缺少准入入口 | 阻止启动并原样保留存储。 |
 | 未完成维护或恢复、回滚日志、持有中的维护锁、孤立侧文件、不安全路径或源文件变化 | 阻止启动并保留恢复证据。 |
 
+`database_migration_required` 表示目标版本仍需迁移数据库。Ops 的准入检查只读，更新或修复程序都不会执行迁移。使用明确支持该受管安装和目标版本的工具完成升级，再重新检查准入。若暂无兼容工具，暂缓换包。已进入维护窗口时保持停写，保留原配置、数据及恢复证据，不要用全局安装的 `powercontext` 接管受管服务。
+
 ### 容量预算与写入冲突处理
 
-- **边界错误码**：缺失迁移或未完恢复需按[数据库迁移](database-migrations.md)先处理。常见拒绝码包括：`database_migration_required`、`database_recovery_required`、`database_configuration_mismatch` 与 `database_compatibility_unknown`。
+- **边界错误码**：`database_recovery_required` 表示恢复未完成，`database_configuration_mismatch` 表示配置不匹配，`database_compatibility_unknown` 表示目标版本无法确认兼容性。
 - **资源与时间限制**：主库与 WAL 合计上限为 **8 GiB**，临时目录需预留合计大小加 **32 MiB** 可用空间，复制与校验共用 **120 秒**超时（超限分别返回 `database_snapshot_too_large`、`database_snapshot_space_insufficient`、`database_admission_timeout`），单个恢复日志上限 **4 MiB**。超出上述规模或持续高并发写入的库，需在维护窗口停写后操作；检查结束后自动删除临时副本。
 - **并发写入处理**：预检与 `apply` 期间任何业务写入都会使数据库证据过期并导致 `apply` 拒绝旧计划（正在运行的服务不会被拒绝重启的指令中断）。遇到持续写入时，应先通过 Ops 停止服务，暂停外部写入后重新预检并批准 `start` 计划。
 - **故障容错**：`apply` 会在派发原生服务命令前再次复核数据库、配置、目标资源与恢复证据。即使目标 Python 已损坏，只读检查、停止、移除注册与保持停止的程序修复仍可照常使用；原本停止的服务在修改配置后继续保持停止（即使传入 `restart=true`）。

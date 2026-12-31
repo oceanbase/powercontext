@@ -5,6 +5,8 @@ description: Install the latest stable PowerContext release and run the local Se
 
 # Install and run
 
+> **Check the target release first.** The plan, apply and backup options below apply only to releases that provide them. For a release with startup migrations, follow the [upgrade guide](../operate/upgrade.md). Review [backup and recovery](../operate/database-backup-recovery.md) before starting if you need rollback.
+
 Use this guide to install PowerContext and run a personal Server. For your first Agent session, follow the [Quick Start](quickstart.md). To connect to an existing Server, use the [remote connection guide](../operate/connect-remote-server.md).
 
 ## Platform support
@@ -282,7 +284,7 @@ After switching, keep the old database without writers for a retention period yo
 
 ## Use OceanBase
 
-Connect to an existing OceanBase **MySQL-compatible user tenant**. Prepare the selected database and initialize its full Server schema through explicit maintenance before starting the Server. PowerContext does not provision an OceanBase instance, tenant, or account. Ensure network access and complete the Server installation steps above, then configure the connection:
+Connect to an existing OceanBase **MySQL-compatible user tenant**. Prepare the selected database before starting the Server. PowerContext does not provision an OceanBase instance, tenant, or account. Ensure network access and complete the Server installation steps above, then configure the connection:
 
 ```bash
 export POWERCONTEXT_SERVER_DATABASE_KIND=oceanbase
@@ -302,20 +304,25 @@ For a new full Server deployment, create the selected database first. If SDK ini
 CREATE DATABASE IF NOT EXISTS `powercontext` CHARACTER SET utf8mb4;
 ```
 
-For the full Server, follow [database migrations](../operate/database-migrations.md) to plan, apply, and verify the registered Server bundle with an explicit evidence directory and coordination mode. Start `powercontext server run` only after the database is ready. Server startup checks readiness and does not initialize OceanBase schemas or automatically migrate existing databases. SDK callers can retry initialization using the same URL after provisioning. Creating missing tables requires table-creation privileges; an existing fully initialized database does not acquire a new database-creation privilege requirement. Initialization never drops or recreates an existing database, never switches to another database after a failure, and does not authorize schema upgrades. Concurrent creation uses idempotent database/table DDL and handles duplicate-index creation races. This does not provide coordination for existing-schema migrations or change embedded seekDB's process-ownership restrictions.
+For the full Server, choose the procedure supported by your target release.
+
+- **[Startup migration](../operate/upgrade.md).** The Server initializes an empty application database at startup. For existing data, follow the upgrade guide. On MySQL-compatible connections, grant `TRIGGER` on the target database and allow inspection of `information_schema.USER_PRIVILEGES` and `information_schema.SCHEMA_PRIVILEGES`. These checks also apply to OceanSeek and standalone seekDB. Check the [shared database identity and lock permissions](../operate/upgrade.md) before starting.
+- **Earlier releases.** Follow [database migrations](../operate/database-migrations.md) to plan, apply and verify the registered Server bundle with an explicit evidence directory and coordination mode. Start `powercontext server run` only after the database is ready.
+
+SDK callers can retry initialization using the same URL after provisioning. Creating missing tables requires table-creation privileges; an existing fully initialized database does not acquire a new database-creation privilege requirement. Initialization never drops or recreates an existing database, never switches to another database after a failure, and does not authorize schema upgrades. Concurrent creation uses idempotent database/table DDL and handles duplicate-index creation races. This does not provide coordination for existing-schema migrations or change embedded seekDB's process-ownership restrictions.
 
 ### Standalone seekdb server
 
 A standalone seekdb server uses this same `oceanbase` kind and `mysql+aoceanbase://` URL format; it is not a new
 storage kind. Maintenance recognizes it when `ob_compatibility_mode` is missing or empty and `VERSION()` contains
 `-OceanBase seekdb-`. No `pylibseekdb` installation or local engine path is needed. The selected database must
-already exist: PowerContext does not create it, does not enable embedded seekDB Code storage, and does not start
-`powercontext server run` until the explicit `db-migrate` commands with `--evidence-dir <path>` and
-`--lock-coordination single-host` report the database ready.
+already exist for the full Server. Follow the same version-specific steps above. Only earlier releases require
+`db-migrate` with `--evidence-dir <path>` and `--lock-coordination single-host` before startup.
+This configuration does not enable embedded seekDB Code storage.
 
-For Python callers, `OceanBaseProfile.open()` resolves an omitted URL database and provisions it when necessary. `OceanBaseProfile.open_existing()` connects only to an already provisioned database, and `attach()` requires a caller-owned engine that already selects an existing database; neither replaces that engine or provisions a different connection target. Read-only inspection (`plan`, `verify`, and the `db-migrate` inspection commands) never creates a missing OceanBase or embedded seekDB database; explicit writable seekDB maintenance can provision its configured database before applying its bundle.
+For Python callers, `OceanBaseProfile.open()` resolves an omitted URL database and provisions it when necessary. `OceanBaseProfile.open_existing()` connects only to an already provisioned database, and `attach()` requires a caller-owned engine that already selects an existing database; neither replaces that engine or provisions a different connection target. On releases with startup migration, `powercontext server db-migrate status` and `powercontext server db-migrate verify` do not create missing databases or directories.
 
-Read-only seekDB inspection requires an initialized instance directory. A missing or empty path is rejected before starting the native engine, without creating parent directories or storage files. A file or a nonempty directory without recognized native storage is also rejected without changing its contents. Ordinary startup still initializes new instances.
+Stop the embedded seekDB engine before inspecting its directory. A missing or empty directory can appear as `uninitialized`. Only start the Server on an empty path if you intend to initialize a new instance.
 
 ## Verify the installation
 
@@ -339,7 +346,7 @@ Keep existing deployments on their working version until their source version an
 
 The support declaration is checked against the release matrix and installed-artifact acceptance; see [Preparing a release](../../development/releasing.md). Domain-specific [Processing](../operate/artifact-processing-migration.md) and [Atomic Memory](../operate/atomic-memory-migration.md) maintenance guides do not establish full Server readiness.
 
-Review the [Dream coordinated upgrade requirements](../workflows/review-dream-revisions.md#coordinated-upgrade) before upgrading an existing database. The unified Candidate routes replace `/v1/artifact-candidates/*` with `/v1/candidates/*` without aliases, and Dream Clients require contract 2. Existing Dream storage needs an explicit migration after unfinished runs have drained. [Full Server migration](../operate/database-migrations.md) requires `state=ready` and `server_ready=true`; partial Artifact or Atomic Memory verification cannot replace it. Do not bypass the migration gate.
+Review the [Dream coordinated upgrade requirements](../workflows/review-dream-revisions.md#coordinated-upgrade) before upgrading an existing database. The unified Candidate routes replace `/v1/artifact-candidates/*` with `/v1/candidates/*` without aliases, and Dream Clients require contract 2. For the legacy Candidate schema, let the old runtime drain queued and running Dream tasks before shutdown. Follow the [upgrade guide](../operate/upgrade.md) for releases with startup migration. The main Server migrates the database on startup. For a separate database check, `powercontext server db-migrate verify` must exit successfully with `state=ready` and `readiness_scope=server`. Check the running instance with `powercontext --json ready` before sending traffic. For earlier releases follow the [explicit migration procedure](../operate/database-migrations.md).
 
 Server builds with [context reuse and final admission](../operate/context-protection.md) always include
 `context_protection` in `/v1/capabilities`, even when protection is disabled. Older Python SDKs reject this unknown

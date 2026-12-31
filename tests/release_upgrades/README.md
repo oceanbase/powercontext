@@ -24,43 +24,54 @@ source wheels, invalid artifact metadata, catalog outages, and a target at or be
 Evidence records the catalog digest, exact source artifact, target artifact digest, and expanded matrix. The resolver
 requires universal `py3-none-any` wheels; a distribution format change must extend it explicitly.
 
-The selected source uses all twelve profiles in `test_full_server.py`: Code enabled or disabled, with or without vectors,
-on SQLite, seekDB and OceanBase. Vector cases use exact unit-normalized L2 profiles: dimension three without Code and
-dimension four with Code. The local controlled embedding endpoint serves actual installed source/target processes;
-it does not replace either runtime or its persistence. Each source Server writes nonempty Atomic Memory and Topic
-vectors. Maintenance must preserve the exact historical embedding digests without calling that endpoint. Target
-acceptance checks historical and new vector retrieval, Topic content, configured profile drift without writes,
+The full matrix in `test_full_server.py` covers all combinations of Code and vector search on each backend.
+Vector cases use unit-normalized L2 profiles of dimension three without Code and dimension four with Code.
+Each installed source Server writes nonempty Atomic Memory and Topic vectors. The historical vector digests must
+match after the upgrade and restart. The local embedding endpoint serves both installed versions and records
+every request. The check for re-embedding excludes only requests whose sole input is `PowerContext readiness probe`.
+Any other embedding request during those startups, including a mixed batch, fails the check.
+Target acceptance checks historical and new vector retrieval, Topic content, configured profile drift without writes,
 and fresh-storage equivalence. SQLite additionally rejects a missing vector helper without repairing the clone.
 These assertions establish deterministic execution and space preservation, not embedding model quality.
 Code cases preserve immutable cache files and original fingerprint/symbol identities. Embedded seekDB additionally
 preserves the exact graph-table row digests through maintenance; its frozen extension creates the same schema for fresh storage.
 The CI suite starts the installed 1.3.0 Server, writes data through HTTP,
-stops it, seeds a pending processing intent using the installed SDK, and runs the target wheel's public
-`server db-migrate status/plan/apply/verify` commands. Reviewed adapters select the source Candidate API and table
+stops it, seeds a pending processing intent using the installed SDK, and checks the target wheel with
+`server db-migrate status`, starts the upgraded Server and runs `server db-migrate verify`. Reviewed adapters select the source Candidate API and table
 names. The retained, unselected 1.4.0 adapter creates a pending intent with `consecutive_dream_attempts=1`; target readback must preserve
 every field supplied by the source SDK before idempotent acknowledgment. The 1.3.0 fixture retains its original
-pending-intent contract. Verification must report `state=ready` and `server_ready=true`.
+pending-intent contract. Verification must report `state=ready` and `readiness_scope=server`.
 The target Server must then start, preserve data and permissions, accept new writes, and support retrieval.
 Partial migration success, missing framework/baseline support, and startup rejection all fail. SQLite profiles use
-automatic backup and restore that recovery point into a separate database. The suite compares the complete
+an independent SQLite backup and restore that recovery point into a separate database. The suite compares the complete
 restored source schema and row digests, reads historical Memory, Candidates, grants and cursors with the installed
 source release, upgrades the restored database again, then verifies target reads, FTS and new writes. Code-enabled
 SQLite also preserves its separate immutable cache files. The original backup checksum must remain unchanged.
-seekDB and OceanBase fixtures explicitly accept no backup; these cases do not establish backup restoration.
+seekDB and OceanBase fixtures have no backup step. These cases do not establish backup restoration.
 This is not a production upgrade procedure.
 
 `cases` remains available for additional exact source versions/configurations. Each case needs `source_version`,
 `backend`, `configuration`, and `suite`; overlapping cases fail. Optional features that create persistent objects
 require additional profiles. The fixed CI baseline and advertised upgrade support must stay consistent.
 
-PR/master and publication CI start an isolated OceanBase CE container using the image and MySQL tenant setup from
-the existing E2E workflow. They wait for SQL readiness and adequate datafile capacity before testing, save diagnostics,
-and remove the container even when a check fails. No external database credentials are needed. Embedded seekDB
+## CI selection
+
+The **Upgrade release gate** checks the configurations selected for each run.
+
+| Workflow | Installed-release cases |
+| --- | --- |
+| Main on a PR or push to `master`, when upgrade checks are selected | Four SQLite configurations |
+| Scheduled Main and standard Release | All 12 configurations across SQLite, embedded seekDB and OceanBase |
+| Manual Main | All 12 by default (`full` or `automatic`), or the two embedded seekDB Code cases with `seekdb-code` |
+
+Each selected OceanBase case starts an isolated OceanBase CE container using the image and MySQL tenant setup from
+the existing E2E workflow. It waits for SQL readiness and adequate datafile capacity before testing, saves diagnostics,
+and removes the container even when a check fails. No external database credentials are needed. Embedded seekDB
 runs directly in a temporary runner directory. A backend startup failure fails the job instead of skipping it.
 OceanBase reserves separate upgraded and fresh databases for every source/configuration pair. The default
 connection URLs remain `pc_upgrade_test` and `pc_upgrade_fresh`; the suite selects the corresponding configuration
 and, for 1.4.0, the `pc_upgrade_140` prefix before either Server is started. Every selected database must be empty.
-PR and publication CI use the same reusable workflow, `upgrade-release.yml`:
+Main and Release use the same reusable workflow, `upgrade-release.yml`.
 
 1. **Prepare once:** build the wheel and source archive, rebuild the source archive to verify matching contents,
    validate release metadata, and resolve the source catalog into one frozen twelve-case plan.
@@ -68,17 +79,16 @@ PR and publication CI use the same reusable workflow, `upgrade-release.yml`:
    Every job downloads the same prepared artifacts and verifies their hashes. Each OceanBase job owns a separate
    container; SQLite and embedded seekDB run in their own runners. `fail-fast: false` allows other cases to finish
    after a failure. There is no second serial execution of the matrix.
-3. **Collect once:** require exactly one passing result for every planned case, revalidate JUnit phases, installed
+3. **Collect once:** require exactly one passing result for every selected case, revalidate JUnit phases, installed
    versions and backend evidence, and reject duplicate, missing, skipped, failed or mixed-plan reports. The plan
    binds the workflow run, checkout, reviewed policy and distribution hashes. A new preparation gets a new identity;
    rerunning only failed cases can reuse the unchanged prepared plan and the other cases' results from that run.
-4. **Gate publication:** require all case jobs, including cleanup and artifact upload, to succeed. Only the accepted automatic
-   distribution snapshot can reach PyPI or GitHub Release assets. `upgrade-required` still blocks publication.
+4. **Gate publication:** require the full matrix, including cleanup and artifact upload, to succeed for standard
+   publication. Subsets produce no publication artifacts.
 
-Main and Release automatically require all 12 configurations, including embedded seekDB `full-server-code`
-and `full-server-vector-code`. The project requires exactly `pylibseekdb==1.4.0.post2`, and `uv.lock` pins
+The full matrix includes embedded seekDB `full-server-code` and `full-server-vector-code`.
+The project requires exactly `pylibseekdb==1.4.0.post2`, and `uv.lock` pins
 the same version, which contains the recovered-transaction lock fix from seekdb#1499.
-Both `full` (the default) and `automatic` select the complete matrix.
 
 For focused diagnostics, Actions → Main → Run workflow still accepts `upgrade_selection=seekdb-code`
 to run just the two seekDB Code configurations. Other Main CI suites still run normally:
@@ -87,13 +97,10 @@ to run just the two seekDB Code configurations. Other Main CI suites still run n
 gh workflow run master.yml --repo oceanbase/powercontext --ref YOUR_BRANCH -f upgrade_selection=seekdb-code
 ```
 
-A diagnostic subset produces no publication artifacts and cannot authorize release. Missing, skipped or failed
-cases in the full automatic matrix block publication. Release prose is not an acceptance requirement.
+Missing, skipped or failed selected cases fail the gate. Each case job has 120 minutes for provisioning,
+installation, acceptance and cleanup. Within that budget, the acceptance suite has a 60-minute deadline.
 
-The fixed required check remains **Upgrade release gate**; on Main it covers only the selected configurations. It fails if the shared workflow fails or is cancelled.
-Each case job has a sixty-minute budget including provisioning; existing thirty-minute command deadlines and
-owned-descendant cleanup remain unchanged. Wall time depends on the slowest case and available runner capacity,
-not the sum of twelve cases. This increases concurrent runner use and does not promise a fixed speedup.
+## Case execution and evidence
 
 The runner creates separate source/target environments, installs the exact published source package and the built
 target wheel. Historical source environments apply `compatibility-constraints.txt` for known upstream dependency
@@ -120,9 +127,9 @@ Provide these behavioral tests (additional tests are allowed):
 | Test | Required behavior |
 | --- | --- |
 | `test_source_release_database` | Start the actual source Server to create its complete database. Populate representative Memory history, references, permissions, Candidates, tasks and cursors through that version's public interfaces; verify the data before shutdown. Do not create a minimal schema by hand. |
-| `test_legacy_startup_is_rejected` | Target startup on the old database must fail without changing schema or row digests. |
-| `test_repeated_migration` | A second plan/apply/verify returns unchanged and preserves every table row digest. |
-| `test_public_migration_commands` | Stop writers, run the target artifact's public maintenance commands, and validate full readiness. SQLite additionally restores the actual automatic recovery point, reads it with the source Server, upgrades it and verifies target use. A limited bundle verification does not pass. |
+| `test_legacy_migration_commands_are_rejected` | Retired plan and apply commands must fail without changing schema or row digests. |
+| `test_repeated_migration` | A second Server startup must report no pending migrations and the same verification result. Compare the entire schema, table set and row digests using the lease rule below. |
+| `test_public_migration_commands` | Stop writers, inspect the revision, start the target Server and verify the database. SQLite additionally restores the operator-managed recovery point, reads it with the source Server, upgrades it and verifies target use. A limited bundle verification does not pass. |
 | `test_target_startup` | Start the target Server against the migrated database and verify readiness. |
 | `test_read_write_and_retrieval` | Read the old records, write new ones, and retrieve both through public interfaces. |
 | `test_authorization` | Preserve the old viewer grant; verify allowed reads, denied cross-scope reads, denied writes and unchanged data after rejection using both installed releases. Invalid credentials must still fail. |
@@ -130,6 +137,11 @@ Provide these behavioral tests (additional tests are allowed):
 | `test_background_processing` | Run the installed target's actual Memory Worker against a local controlled inference endpoint; capture a new Source, verify the published Memory's exact Source reference and FTS retrieval, and require the child Worker's usage report. |
 | `test_preserved_history_and_cursors` | Verify exact history/references and unchanged or declared-transformed cursor and receipt semantics. |
 | `test_fresh_upgrade_equivalence` | Initialize a fresh target database; compare schema/backend objects and behavior with the upgraded database. The current suite has no retained/archive object exclusions. |
+
+On repeated startup, every table's row digest must match except for `pc_artifact_processing_leases`.
+On SQLite, both snapshots must contain exactly one lease for the `global` group. Its `holder_id` must change and
+`supervisor_generation` must increase. Acquisition and shutdown can both advance the generation.
+Rejected legacy commands and SQLite backup restoration still require matching digests for every table.
 
 The authorization probe runs each installed release's native Server through real HTTP handlers with a fixed
 ordinary-user authentication provider. The persisted builtin authorization policy is not overridden. Both the
@@ -207,7 +219,7 @@ success and failure also clean up leftover descendants. If the gate is terminate
 the owner receives a Linux parent-death signal and completes the same cleanup.
 Policy and documentation checks remain available on other platforms.
 
-Main first runs the previously failing embedded seekDB concurrent-startup regression in
+Scheduled and manual Main runs first exercise the embedded seekDB concurrent-startup regression in
 `SeekDB managed startup regression (priority)`. Its three isolated Server/SDK scenarios run
 once, before the installed-release workflow and the remaining seekDB clean-migration job.
 Those jobs still run after a failed priority check unless the workflow is cancelled; the
@@ -236,7 +248,7 @@ The Linux matrix does not establish macOS embedded-engine, desktop-daemon or in-
 Source and target dependency resolution does not freeze the dependencies of a historical installation, so recorded
 engine/driver versions must be considered when interpreting compatibility evidence.
 
-The positive path exercises the public `db-migrate` commands, not the historical `atomic-memory-migrate` procedure.
-SQLite tests automatic backup restoration; seekDB and OceanBase explicitly skip backups in this suite and do not
+The positive path exercises startup migration and the public read-only diagnostics.
+SQLite tests an operator-managed recovery point. The seekDB and OceanBase cases do not
 establish backup/rollback acceptance. Both embedded seekDB Code configurations require successful evidence
 as part of the complete automatic matrix.

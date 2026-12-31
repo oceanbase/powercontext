@@ -5,6 +5,8 @@ description: 供 Coding Agent 执行的环境检测、安装路径选择、Power
 
 # Agent 安装指南
 
+> **先确认目标版本。** 下文的计划、执行和备份参数只适用于提供这些命令的版本。支持启动时升级的版本请使用[升级指南](../operate/upgrade.md)，需要回退时请先阅读[备份与恢复](../operate/database-backup-recovery.md)。
+
 收到用户安装 PowerContext 的请求后，按本页执行。先检测目标环境，询问无法推断的选择，再按所选路径安装、配置和验收。需要密钥或交互操作时，请用户在自己的终端或编辑器中完成。命令使用目标环境对应的平台版本。
 
 ## 执行规则
@@ -464,7 +466,9 @@ POWERCONTEXT_SERVER_INFERENCE_PREFIX_EXTRACTION_GATEWAY_URL=http://127.0.0.1:878
 
 ### 启动 Server 前初始化 OceanBase
 
-新建嵌入式 seekdb 或 SQLite 数据库可跳过本节，由正常 Server 启动流程初始化。OceanBase 应在上面的模型配置完成后再生成维护计划。下面的流程用于刚创建的空应用数据库。所选数据库已有数据时，先按[数据库迁移](../operate/database-migrations.md)检查兼容性、停止全部写入并选择已验证的备份方式，再执行维护。不要把已有库当成空库，也不要自动改用 `--backup skip`。
+支持[启动时升级](../operate/upgrade.md)的版本请先创建所选 OceanBase 数据库并核对[账号权限](install-and-run.md#使用-oceanbase)。空库跳过下列手工迁移命令，直接[启动 Server](#启动-server)。已有库请先按升级说明操作。
+
+**下列步骤仅适用于旧版。** 新建嵌入式 seekdb 或 SQLite 数据库可跳过本节，由正常 Server 启动流程初始化。OceanBase 应在上面的模型配置完成后再生成维护计划。下面的流程用于刚创建的空应用数据库。所选数据库已有数据时，先按[数据库迁移](../operate/database-migrations.md)检查兼容性、停止全部写入并选择已验证的备份方式，再执行维护。不要把已有库当成空库，也不要自动改用 `--backup skip`。
 
 全部维护命令使用同一台固定主机和同一个持久证据目录。初始化后保留该目录，后续对这个数据库的检查和维护继续使用它：
 

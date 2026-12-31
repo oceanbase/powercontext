@@ -123,6 +123,8 @@ Agents connect to the Server through hooks, MCP, or SDKs, or send model requests
 
 ## Quick start
 
+For existing deployments check the [upgrade workflow](docs/en/docs/operate/upgrade.md) and [backup and recovery by storage backend](docs/en/docs/operate/database-backup-recovery.md) first.
+
 ### Let your agent install it
 
 Send this to your coding agent, such as Codex, OpenCode or Claude Code. It detects your environment, asks a few questions, then installs PowerContext and checks that memory works. For personal use, Codex and OpenCode connect through the gateway by default; team administrators can use it to deploy as well.

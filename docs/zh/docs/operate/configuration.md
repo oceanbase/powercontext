@@ -322,8 +322,8 @@ powercontext server run
 
 运行多个进程时，所有进程从同一个环境文件启动，以保证下列配置一致：
 
-- **数据库**：`DATABASE_KIND=oceanbase` 和相同的 `DATABASE_URL`。首次启动前先准备数据库，并用这个文件运行 `server db-migrate`，见[使用 OceanBase](../get-started/install-and-run.md#使用-oceanbase)。
-- **处理配置**：`db-migrate` 会记录 Supervisor 模式和处理 Family。每个进程启动时把自己的配置与这份记录比较，不一致时报 `Processing configuration differs from the completed maintenance manifest` 并停止。Family 由模型配置推导，没有配置模型的进程推导结果为空。因此要么给每个进程相同的模型配置，要么在每个进程上设置相同的 `ARTIFACT_PROCESSING_FAMILIES` 列表，后者让 API 进程可以不配置模型。修改模式或 Family 需要执行 [Processing 配置维护](database-migrations.md#processing-配置维护)。
+- **数据库**：`DATABASE_KIND=oceanbase` 和相同的 `DATABASE_URL`。按目标版本执行[使用 OceanBase](../get-started/install-and-run.md#使用-oceanbase)中的步骤。支持[启动时升级](upgrade.md)的版本先只启动一个 Server。
+- **处理配置**：数据库会记录 Supervisor 模式和处理 Family。每个进程启动时把自己的配置与这份记录比较，不一致时报 `Processing configuration differs from the completed maintenance manifest` 并停止。Family 由模型配置推导，没有配置模型的进程推导结果为空。因此要么给每个进程相同的模型配置，要么在每个进程上设置相同的 `ARTIFACT_PROCESSING_FAMILIES` 列表，后者让 API 进程可以不配置模型。修改模式或 Family 需要执行 [Processing 配置维护](database-migrations.md#processing-配置维护)。
 - **Cursor 签名密钥**：设置 `CURSOR_SIGNING_SECRET`。不设置时每台主机各自生成密钥，一台主机上的进程签发的分页 cursor 会被其他主机上的进程拒绝。
 - **队列**：`ARTIFACT_PROCESSING_QUEUE` 及其 Redis 地址只由 `all` 和 `background` 进程读取，这些进程必须使用相同的取值。
 
@@ -484,7 +484,7 @@ export POWERCONTEXT_SERVER_DATABASE_KIND=oceanbase
 export POWERCONTEXT_SERVER_DATABASE_URL="$OCEANBASE_URL"
 ```
 
-- **自动建库边界**：seekDB 启动与 OceanBase Python SDK 会创建缺失目标库；完整 OceanBase Server 须先准备数据库并执行显式迁移后再启动。seekDB 未配库名且旧 `test` 库含 PowerContext 表时会要求显式指定库名。详见[安装与运行](../get-started/install-and-run.md)。
+- **自动建库边界**：嵌入式 seekDB 启动与 OceanBase Python SDK 可创建缺失目标库。完整 OceanBase Server 要求数据库预先存在。支持[启动时升级](upgrade.md)的版本由首个主 Server 初始化或迁移表结构，旧版须在启动前执行[显式迁移](database-migrations.md)。嵌入式 seekDB 未配库名且旧 `test` 库含 PowerContext 表时会要求显式指定库名。详见[安装与运行](../get-started/install-and-run.md)。
 
 <details>
 <summary>展开查看 OceanBase / seekDB 原生全文过滤与 SPACE 分词器兼容规则</summary>

@@ -23,18 +23,17 @@ description: 使用 Dream 契约 2 提议并审核 Prompt、标签和 Atomic Mem
 > [!IMPORTANT]
 > 统一 Candidate 接口与物理表重命名随同一版本发布，仅启用 A0/A1 或关闭 Tag 的部署也须同步升级。旧路由 `/v1/artifact-candidates/*` 已移除且无别名。
 
-### 停服迁移步骤
+### 迁移旧 Candidate 表
 
-1. **暂停新任务并排空**：先停止新增 Dream 请求，由旧版本将 `queued` / `running` 的 Dream Run 跑至终态（存在未完成任务时迁移返回 `dream_tasks_require_drain`）。
-2. **停写并备份**：停止所有写入并备份数据库。
-3. **执行统一迁移**：按[统一迁移框架](../operate/database-migrations.md)完成迁移与验证；迁移保留已完成 Run、pending Candidate 及已冻结配置，并同步更新 Handoff/Prompt 的 Processing 绑定（不支持的 manifest 返回 `unknown_processing_manifest`）。
-4. **同步升级流量入口**：启动新版 Server 前同步升级 Client、SDK、CLI、MCP 与各宿主集成。
+1. 若源库使用 `pc_artifact_candidate_versions`，先暂停新 Dream 请求，由旧版本将 `queued` 和 `running` 的任务跑至终态。未完成的任务会导致 `dream_tasks_require_drain`。
+2. 停止全部写入方，按需备份。同步升级 Client、SDK、CLI、MCP 和各宿主集成。
+3. 支持[启动时升级](../operate/upgrade.md)的版本由首个新版主 Server 执行迁移和校验。旧版按[显式迁移流程](../operate/database-migrations.md)操作。迁移保留已完成的 Run、待审 Candidate 及已冻结配置，同步更新 Handoff/Prompt 的 Processing 绑定。不支持的 manifest 会触发 `unknown_processing_manifest`。
 
 <details>
 <summary>展开查看 1.3.0 基线校验与启动门禁详情</summary>
 
 - **完整 Server 迁移 bundle**：[数据库迁移](../operate/database-migrations.md)为无向量、Code 关闭的配置登记了完整的 1.3.0 基线、revision 链和历史任务检查；局部 Artifact bundle 仍返回 `server_ready=false`。
-- **启动门禁**：Dream 启动时仅校验结构就绪，不自动改名、补列、修补 manifest 或建索引；遇到未完成 revision 直接返回 `migration_required`。请始终通过迁移工具升级，不要手工 stamp 或创建空替代表。升级后启用 Tag 无需再次改名候选表。
+- **启动门禁**：主 Server 完成数据库迁移后，Dream 模块只检查所需的存储结构。不要手工 stamp 或创建空替代表。升级后启用 Tag 无需再次改名候选表。
 
 </details>
 

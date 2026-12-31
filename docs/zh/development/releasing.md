@@ -218,13 +218,18 @@ uv run python scripts/run_upgrade_release_gate.py --release --release-notes /pat
 旧版发行包和目标 wheel。测试缺失、后端跳过、执行失败或证据缺失都会阻断检查。仅通过静态策略检查不表示
 存在升级路径。普通 PR 构建允许使用开发版本；`--release` 必须验证最终 tag 构建的 wheel，不能覆盖版本号。
 
-CI 中的 **Upgrade release gate** 要求真实 1.3.0 数据库在十二个必测自动组合中通过公开命令迁移、
-完整 Server 就绪验证、目标版本启动、历史数据读取和新增写入；两个 seekDB Code 组合也必须通过。
-局部迁移验证返回 `server_ready=false` 也会失败。一个后端失败后，仍继续执行其他后端，
-分别保存结果和日志。seekDB 直接在 runner 临时目录中以嵌入式启动；PR 和发布工作流均启动隔离的 OceanBase CE
-容器，等待 MySQL 租户就绪，归档诊断并在测试失败时也清理容器，不依赖外部数据库凭据。
-任一后端无法启动都使检查失败，不能跳过。历史拒绝行为回归不参与正向升级门禁。
-仓库管理员需要在分支保护中将该检查设为必需。
+PR 或向 `master` 推送变更时，若[CI 检查范围](ci-scope.md)包含升级验收，**Upgrade release gate**
+检查四种 SQLite 配置。定时运行的 Main 和常规发布要求 SQLite、嵌入式 seekDB、OceanBase 的十二种配置
+全部通过，其中包括两种启用 Code 的 seekDB 配置。
+
+每个用例都使用 1.3.0 正式版创建的数据库启动目标版本 Server，确认 `state=ready` 和 `readiness_scope=server`，
+再验证历史记录、检索和新增写入。再次启动时，库表结构保持不变，只有运行时调度器的租约表允许数据摘要变化。
+SQLite 还会检查租约持有者是否更换、代次是否递增。向量用例要求历史向量摘要不变，检查是否发生向量重算时，
+仅排除唯一输入为 `PowerContext readiness probe` 的请求。
+
+各选中用例独立运行，分别保存日志和结果。seekDB 在运行机临时目录中以嵌入式启动。每个 OceanBase 用例
+启动隔离的 OceanBase CE 容器，等待 MySQL 租户就绪，归档诊断并在测试失败时也清理容器，无需外部数据库凭据。
+所选后端无法启动时，该用例失败。历史拒绝测试不能替代成功的升级验收。仓库管理员需要在分支保护中将该检查设为必需。
 默认发布工作流只有验收通过才会上传发行包、发布 PyPI 和上传 Release 附件，并归档验收证据。工作流在
 `release.published` 后运行，无法阻止之前手动发布 GitHub Release 页面，因此必须先运行上述命令再发布页面。
 `make publish` 要求提供 `UPGRADE_RELEASE_NOTES=/path/to/release-notes.md`，并在上传软件包之前执行相同门禁。

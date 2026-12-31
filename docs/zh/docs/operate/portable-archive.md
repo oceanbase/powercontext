@@ -46,6 +46,8 @@ powercontext archive inspect ./backups/payments.pcb
 
 ## 恢复前校验与正式恢复
 
+逻辑恢复不会初始化受管 Server 的表结构或迁移访问绑定。目标库需要初始化或迁移时，先按目标版本的[启动时升级](upgrade.md)或[旧版显式迁移](database-migrations.md)流程完成，再停稳目标 Server 和所有写入方。若归档含默认 Scope，普通启动可能已创建同名 Scope。预检发现冲突时停止恢复，不要覆盖已有记录。使用恢复后的 Scope 前先配置目标端访问权限。
+
 写入前务必先针对目标环境执行只读预检（检查另一个部署时配合 `--env-file ./target.env`）：
 
 ```bash
@@ -61,8 +63,6 @@ powercontext archive restore ./backups/payments.pcb --dry-run
 - **SQLite 路径校验**：对已有 SQLite 库采用只读校验，支持带 `uri=true` 的 `file:` URI（含 Windows 绝对 `file:///C:/...` 及百分号编码文件名）；目标不存在时 `dry-run` 不创建文件或父目录，非法的 URI authority、目录目标或非目录父路径均直接报错。
 
 ### 执行写恢复
-
-对于受管 Server 部署，写恢复前须先按 `powercontext server db-migrate` 完成目标库初始化或迁移（逻辑恢复不初始化受管 schema，也不迁移访问绑定，使用恢复后的 Scope 前须配置目标端访问权限）。
 
 确认预检无冲突后，传入 `--yes` 执行写恢复：
 

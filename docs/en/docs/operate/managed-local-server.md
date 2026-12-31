@@ -5,6 +5,8 @@ description: Install or repair a fixed personal Server runtime while preserving 
 
 # Managed local Server installation
 
+For existing deployments check the [upgrade workflow](upgrade.md) and [backup and recovery by storage backend](database-backup-recovery.md) first.
+
 The independent Ops tool prepares a fixed Server runtime and manages its current-user service. Ops has its own
 interpreter and dependencies, so repairing a missing Server interpreter does not require the damaged environment to
 run. Desktop integration uses this boundary; a running HTTP connection is not required for installation or repair.
@@ -117,11 +119,9 @@ Admission performs no initialization, migration, restoration, model call, HTTP s
 | Unknown schema, empty existing file, older layout, future revision, unsupported profile, or missing target helper | Block startup and preserve storage. |
 | Interrupted maintenance/restore, rollback journal, active maintenance lock, orphan sidecars, unsafe location, or changing source | Block startup and preserve recovery evidence. |
 
-A revision marker or a partial domain check is insufficient. Required migrations and recovery remain explicit
-operator work under [Database migrations](database-migrations.md). `database_migration_required`,
-`database_recovery_required`, and `database_configuration_mismatch` identify those boundaries;
-`database_compatibility_unknown` means the exact target could not establish compatibility. Repair changes programs
-only and does not remove these requirements.
+`database_migration_required` means the target release still needs a database migration. Ops admission is read-only. Updates and program repair cannot perform the migration. Use a tool that explicitly supports this managed installation and target release, then run admission again. If no compatible tool is available, defer the package change. If maintenance has begun, keep writers stopped and preserve the original configuration, data and recovery evidence. Do not use a global `powercontext` installation to take over the managed service.
+
+`database_recovery_required` indicates unfinished recovery and `database_configuration_mismatch` indicates conflicting settings. `database_compatibility_unknown` means the exact target could not establish compatibility. A revision marker or partial domain check is insufficient.
 
 Admission copies and hashes the complete main file and WAL, then scans the snapshot using Server validators. Each
 preflight and apply revalidation repeats this work; it is not an incremental or cached check. The combined main/WAL

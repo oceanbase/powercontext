@@ -244,14 +244,21 @@ in separate environments. Missing tests, skipped backends, failures, and missing
 policy validation alone does not establish an upgrade path. Ordinary PR builds may have a development
 version; the `--release` check must run against the final tagged wheel without overriding its version.
 
-The **Upgrade release gate** CI job requires successful public migration commands, full Server readiness, target
-startup, preserved records and new writes on real 1.3.0 databases in all twelve required automatic cases. The two
-seekDB Code cases are mandatory. Limited bundle verification with
-`server_ready=false` fails. Every backend runs even if another backend fails, with separate logs and results.
-seekDB runs embedded in a temporary runner directory. PR and publication jobs start a disposable OceanBase CE
-container, wait for its MySQL tenant, archive diagnostics, and remove it even on failure. No external database
-credentials are needed. Unavailable backends fail instead of being skipped. Historical rejection regressions are
-not part of the positive acceptance gate. Administrators must make this job required in branch protection.
+When the [CI scope](ci-scope.md) selects upgrade acceptance for a PR or push to `master`, **Upgrade release gate**
+checks the four SQLite configurations. Scheduled Main runs and standard releases require all twelve configurations
+across SQLite, embedded seekDB and OceanBase, including both seekDB Code cases.
+
+Each case starts the target Server with a real 1.3.0 database, verifies `state=ready` and `readiness_scope=server`,
+then checks historical records, retrieval and new writes. A second startup must preserve the schema and all table
+digests except the runtime supervisor lease. SQLite also checks that the lease holder changes and the generation
+increases. Vector cases preserve historical vector digests and exclude only single-input `PowerContext readiness probe`
+requests from the check for re-embedding.
+
+Selected cases run independently and retain separate logs and results. seekDB runs embedded in a temporary runner
+directory. Each OceanBase case starts a disposable OceanBase CE container, waits for its MySQL tenant, archives
+diagnostics and removes the container even on failure. No external database credentials are needed. Unavailable
+backends fail their selected cases. Historical rejection tests cannot replace a successful upgrade.
+Administrators must make the gate required in branch protection.
 By default, the release workflow gates distribution upload, PyPI publication, and release assets on the acceptance result and
 archives its evidence. It runs after `release.published`, so it cannot prevent the earlier manual publication of
 the GitHub Release page: run the command above before that action. `make publish` requires

@@ -254,7 +254,16 @@ Both images must exist under the new prefix and version before the stack restart
 
 ### Upgrade and roll back
 
-Core and Gateway upgrade together through `PC_VERSION`. A new Server refuses to start on a database that needs
+**Select the target release workflow first.** The explicit migration steps below apply to images
+that still expose the general `plan` and `apply` commands. For a release supporting
+[startup migration](../docs/en/docs/operate/upgrade.md), stop all old writers and automatic
+restarts, take any required [recovery copy](../docs/en/docs/operate/database-backup-recovery.md),
+then start one upgraded Server with the existing storage configuration. Skip the manual migration job.
+Wait for readiness before restoring the remaining replicas, workers and traffic. Do not perform a rolling
+upgrade across a schema change. Reverting the image alone will not revert the database.
+
+Core and Gateway upgrade together through `PC_VERSION`. With startup migration, **skip steps 4 and 5** below.
+For earlier releases, a Server refuses to start on a database that needs
 migration, so a skipped migration makes Core exit and restart repeatedly while the Gateway waits; it does not modify
 data. Embedded seekdb admits one process at a time, so the maintenance commands below run only after `docker compose
 stop`. The `migrate` service
@@ -264,11 +273,13 @@ The cold backup is written to `PC_BACKUP_DIR` (default `docker/backups`). On Lin
 container user first, for example `sudo install -d -m 0700 -o 10001 -g 10001 backups`. Keep backups outside a Git
 checkout or out of commits; they contain the full database.
 
-Set `OLD` in the shell to the version being replaced, for example `1.6.3`; every command below that refers to it
-refuses to run without it:
+Set `OLD` to the version being replaced. Choose a fresh container path for each upgrade and record
+both values with the deployment so you can reuse the exact archive on retry or rollback.
 
 ```bash
 OLD=1.6.3
+BACKUP="/backup/pc-data-${OLD:?set OLD}-$(date -u +%Y%m%dT%H%M%SZ)/data.tgz"
+printf 'OLD=%s\nBACKUP=%s\n' "$OLD" "$BACKUP"
 ```
 
 1. Set the new `PC_VERSION` in `.env` and make both images available before downtime. If the registry publishes both
@@ -281,22 +292,22 @@ OLD=1.6.3
    docker compose stop
    ```
 
-3. Make a cold backup of the whole data volume, including `seekdb` and `seekdb.pc-migration-state`:
+3. Before the first migration attempt, make a cold backup of the whole data volume, including
+   `seekdb` and `seekdb.pc-migration-state`. **Once migration has started, skip this step on retries.**
 
    ```bash
    docker compose --profile maintenance run --rm --entrypoint sh migrate -c '
-     tmp=$(mktemp "$1.tmp.XXXXXX") || exit 1
-     tar -czf "$tmp" -C /data . && tar -tzf "$tmp" >/dev/null && mv -fT -- "$tmp" "$1" ||
-       { rm -f -- "$tmp"; exit 1; }
-   ' sh "/backup/pc-data-${OLD:?set OLD to the version being replaced}.tgz"
+     umask 077
+     mkdir "${1%/*}" || exit 1
+     tar -czf "$1.tmp" -C /data . && tar -tzf "$1.tmp" >/dev/null && mv "$1.tmp" "$1"
+   ' sh "${BACKUP:?set BACKUP to a fresh archive path}"
    ```
 
-   The archive is written to a new temporary file beside the backup path and renamed to that path only after it is
-   created and read back successfully. On failure the command deletes the temporary file, leaves any earlier backup for
-   `OLD` untouched and exits non-zero; continue only if it succeeds. An interrupted run can leave a
-   `pc-data-*.tgz.tmp.*` file behind; it was never confirmed as the backup, so delete it.
+   The command refuses an existing directory, even if two attempts choose the same timestamp.
+   It publishes `data.tgz` only after reading back the archive. Stop on error. If the backup failed
+   before migration, choose a fresh path and retry. Never restore a leftover `data.tgz.tmp`.
 
-4. Check the schema with the new image and read `state` from the JSON output:
+4. **Earlier releases only.** Check the schema with the new image and read `state` from the JSON output:
 
    ```bash
    docker compose --profile maintenance run --rm migrate server db-migrate status
@@ -305,13 +316,13 @@ OLD=1.6.3
    `ready` needs no migration; continue with step 6. `migration_required` continues with step 5. For any other state,
    stop and follow [database migrations](../docs/en/docs/operate/database-migrations.md).
 
-5. Review a plan bound to the manual backup, then apply exactly that plan:
+5. **Earlier releases only.** Review a plan bound to the manual backup, then apply exactly that plan:
 
    ```bash
    docker compose --profile maintenance run --rm migrate server db-migrate plan --backup manual
    docker compose --profile maintenance run --rm migrate server db-migrate apply --backup manual \
      --plan-id PLAN_ID --backup-confirmed --maintenance-confirmed --yes \
-     --backup-ref "/backup/pc-data-${OLD:?set OLD to the version being replaced}.tgz"
+     --backup-ref "${BACKUP:?set BACKUP to the recorded archive path}"
    docker compose --profile maintenance run --rm migrate server db-migrate verify
    ```
 
@@ -325,11 +336,12 @@ OLD=1.6.3
    curl --fail http://127.0.0.1:8787/v1/server-info
    ```
 
-To roll back, set `PC_VERSION` in `.env` back to the value of `OLD`, then run the block below. It stops the services,
-restores the backup into the data volume and starts them again:
+To roll back, set `PC_VERSION` in `.env` back to the recorded `OLD` and set `BACKUP` to the exact
+pre-upgrade archive path. Confirm the archive belongs to this deployment. The following block
+stops the services, **clears the data volume**, restores the archive and starts the services again.
 
 ```bash
-backup="/backup/pc-data-${OLD:?set OLD to the version being replaced}.tgz" &&
+backup="${BACKUP:?set BACKUP to the recorded archive path}" &&
   docker compose stop &&
   docker compose --profile maintenance run --rm --entrypoint sh migrate -c '
     tar -tzf "$1" >/dev/null && find /data -mindepth 1 -delete && tar -xzf "$1" -C /data
@@ -343,8 +355,9 @@ fails, nothing is restored; check `docker compose ps` before retrying. If the re
 the services stay stopped and the data volume may be partially restored; fix the cause and run the block again before
 starting them.
 
-A restored backup discards every write made after it. A migration failure does not restore data automatically; retry
-the reviewed plan or restore the backup as above.
+A restored backup discards every write made after it. A migration failure does not restore data automatically.
+For startup migration, check `docker compose logs core`, correct the reported problem and retry step 6
+with the same target image and data volume. Only earlier releases use the reviewed plan in step 5.
 
 ## Build and publish images
 
