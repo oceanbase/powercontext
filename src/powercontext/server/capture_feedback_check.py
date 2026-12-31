@@ -30,13 +30,14 @@ import os
 import re
 import types
 import urllib.request
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
-from ipaddress import ip_address
+from ipaddress import IPv4Address, IPv6Address
 from pathlib import Path
 from typing import Any, NamedTuple, Union, get_args, get_origin
 
+import httpx2
 from pydantic import AnyHttpUrl, BaseModel, SecretStr, TypeAdapter, ValidationError
 from pydantic_settings import SettingsError
 
@@ -190,6 +191,8 @@ _REQUEST_PATHS = {
 # The Gateway captures only these model routes below its /gateway/v1 base.
 _CAPTURED_PATHS = (_CHAT, _RESPONSES)
 _KNOWN_PROVIDERS = frozenset({*_REQUEST_PATHS, "claude-cli", "gemini-cli", "openai-codex"})
+# Providers whose client is the OpenAI SDK, including those with a fixed endpoint.
+_OPENAI_CLIENT_PROVIDERS = frozenset({*_REQUEST_PATHS, "openai-codex"}) - {"anthropic"}
 
 
 def _provider(model: str) -> str | None:
@@ -247,18 +250,41 @@ def _sendable(value: str) -> bool:
     return value.isascii() and _SENDABLE_VALUE.fullmatch(value) is not None
 
 
-def _turn_marker(headers: Mapping[str, SecretStr]) -> TurnMarker:
+_HEADER_NAME = re.compile(r"[-!#$%&'*+.^_`|~0-9A-Za-z]+")
+
+
+def _sdk_headers(model: str) -> tuple[dict[str, str], str]:
+    """Read the headers the provider SDK adds from its own variable, and name that variable.
+
+    The SDKs parse ``Name: value`` lines, ignore lines without a colon and let a later line win.
+    """
+
+    provider = _provider(model)
+    if provider in _OPENAI_CLIENT_PROVIDERS:
+        variable = "OPENAI_CUSTOM_HEADERS"
+    elif provider == "anthropic":
+        variable = "ANTHROPIC_CUSTOM_HEADERS"
+    else:
+        return {}, ""
+    lines = (line.partition(":") for line in os.environ.get(variable, "").split("\n"))
+    return {name.strip().lower(): value.strip() for name, colon, value in lines if colon}, variable
+
+
+def _effective_headers(configured: Mapping[str, SecretStr], sdk: Mapping[str, str]) -> dict[str, str]:
+    """Merge as the SDKs do: names ignore case and a configured generation header wins."""
+
+    return {**sdk, **{name.lower(): value.get_secret_value() for name, value in configured.items()}}
+
+
+def _turn_marker(headers: Mapping[str, str]) -> TurnMarker:
     """Classify the marker as Core's client and then the Gateway's ``internal_turn`` rule treat it."""
 
-    values = [value.get_secret_value() for name, value in headers.items() if name.casefold() == TURN_HEADER]
-    if not values:
+    value = headers.get(TURN_HEADER)
+    if value is None:
         return TurnMarker.ABSENT
-    if not all(_sendable(value) for value in values):
+    if not _sendable(value):
         return TurnMarker.UNSENDABLE
-    # Header names are unique ignoring case, so Core sends exactly one value.
-    if values[0].lower() == "internal":
-        return TurnMarker.INTERNAL
-    return TurnMarker.INVALID
+    return TurnMarker.INTERNAL if value.lower() == "internal" else TurnMarker.INVALID
 
 
 def _refused_provider(model: str, inference: InferenceConfig) -> str | None:
@@ -290,6 +316,13 @@ def _refused_provider(model: str, inference: InferenceConfig) -> str | None:
     return None
 
 
+class _UnusableSettingError(ValueError):
+    """An environment setting outside the Server schema that Core's model client cannot use."""
+
+    def __init__(self, setting: str, problem: str) -> None:
+        super().__init__(f"{setting} {problem}")
+
+
 def _generation_endpoint(model: str, base_url: AnyHttpUrl | None) -> tuple[AnyHttpUrl | None, str]:
     """Resolve the endpoint Core's provider clients use and name its source.
 
@@ -307,41 +340,59 @@ def _generation_endpoint(model: str, base_url: AnyHttpUrl | None) -> tuple[AnyHt
         if provider == "anthropic"
         else None
     )
-    value = None if variable is None else os.environ.get(variable, "").strip()
-    if not value or variable is None:
+    value = None if variable is None else os.environ.get(variable)
+    if value is None or variable is None:
         return None, "provider_default"
+    # The SDKs pass the value to httpx2 unchanged: an empty value is not replaced by the default,
+    # and surrounding whitespace, which Pydantic would drop, makes the URL relative.
     try:
-        return _URL.validate_python(value), variable
-    except ValidationError:
-        return None, f"{variable} (not an HTTP URL)"
+        parsed = httpx2.URL(value)
+        if parsed.scheme in {"http", "https"} and parsed.host:
+            return _URL.validate_python(value), variable
+    except (httpx2.InvalidURL, ValidationError):
+        pass
+    raise _UnusableSettingError(variable, "is set but is not an absolute HTTP(S) URL")
 
 
-def _bypasses_proxy(host: str, no_proxy: str) -> bool:
-    """Apply the ``NO_PROXY`` forms that Core's HTTP clients honor; unknown forms keep the proxy."""
+def _no_proxy_pattern(entry: str) -> httpx2.URL:
+    """Read one ``NO_PROXY`` entry as httpx2 does; a leading ``*`` in the host also matches subdomains."""
 
-    for entry in (item.strip().lower() for item in no_proxy.split(",")):
-        if entry == "*":
-            return True
-        if not entry or "://" in entry:
-            continue
-        entry = entry.strip("[]")
-        if entry.startswith("."):
-            if host.endswith(entry):
-                return True
-        elif host == entry or (not _is_ip(entry) and host.endswith(f".{entry}")):
-            return True
-    return False
+    if "://" in entry:
+        return httpx2.URL(entry)
+    address = entry.split("/")[0]
+    if _is_address(address, IPv6Address):
+        return httpx2.URL(f"all://[{address}]")
+    exact = _is_address(address, IPv4Address) or entry.lower() == "localhost"
+    return httpx2.URL(f"all://{entry}" if exact else f"all://*{entry}")
 
 
-def _is_ip(value: str) -> bool:
+def _is_address(value: str, kind: type[IPv4Address] | type[IPv6Address]) -> bool:
     try:
-        ip_address(value)
+        kind(value)
     except ValueError:
         return False
     return True
 
 
-def _proxy_source(url: AnyHttpUrl, inference: InferenceConfig) -> str | None:
+def _bypasses_proxy(url: httpx2.URL, patterns: Iterable[httpx2.URL]) -> bool:
+    """Match scheme, host and port. Both sides omit the default port of their own scheme."""
+
+    for pattern in patterns:
+        if pattern.scheme not in {"all", url.scheme} or pattern.port not in {None, url.port}:
+            continue
+        host = pattern.host
+        if host.startswith("*."):
+            matched = url.host.endswith(host[1:])
+        elif host.startswith("*"):
+            matched = url.host == host[1:] or url.host.endswith(f".{host[1:]}")
+        else:
+            matched = url.host == host
+        if matched:
+            return True
+    return False
+
+
+def _proxy_source(url: AnyHttpUrl | None, inference: InferenceConfig) -> str | None:
     """Name the proxy source that applies to ``url``, or ``None`` when requests go to it directly."""
 
     if inference.protection.mode != "disabled":
@@ -349,10 +400,17 @@ def _proxy_source(url: AnyHttpUrl, inference: InferenceConfig) -> str | None:
         return None
     # The same lookup the HTTP clients use, including platform proxy settings; it reads local state only.
     proxies = urllib.request.getproxies()
-    if not (proxies.get(url.scheme) or proxies.get("all")):
+    entries = [entry for item in proxies.get("no", "").split(",") if (entry := item.strip())]
+    if "*" in entries:
         return None
-    host = (url.host or "").strip("[]").lower()
-    if _bypasses_proxy(host, proxies.get("no", "")):
+    try:
+        # A client reads every entry when it is created, whether or not a proxy is set.
+        patterns = [_no_proxy_pattern(entry) for entry in entries]
+    except httpx2.InvalidURL:
+        raise _UnusableSettingError("NO_PROXY", "has an entry the HTTP client cannot parse") from None
+    if url is None or not (proxies.get(url.scheme) or proxies.get("all")):
+        return None
+    if _bypasses_proxy(httpx2.URL(str(url)), patterns):
         return None
     names = [
         name
@@ -628,16 +686,23 @@ def check_capture_feedback(  # noqa: C901 - one ordered decision over loaded set
     endpoint: AnyHttpUrl | None = None
     endpoint_source = "none"
     proxy: str | None = None
+    sdk_headers: dict[str, str] = {}
+    sdk_header_source = ""
+    unusable: _UnusableSettingError | None = None
     try:
         with server_settings_context(
             env_file=env_file, process_environment_overrides=process_environment_overrides
         ) as settings:
-            # Resolve provider fallbacks and proxies while the loader's environment is applied.
+            # Resolve provider fallbacks, SDK headers and proxies while the loader's environment is applied.
             inference = settings.inference
             model = inference.generation_model
             if model is not None:
-                endpoint, endpoint_source = _generation_endpoint(model, inference.generation_base_url)
-                proxy = None if endpoint is None else _proxy_source(endpoint, inference)
+                sdk_headers, sdk_header_source = _sdk_headers(model)
+                try:
+                    endpoint, endpoint_source = _generation_endpoint(model, inference.generation_base_url)
+                    proxy = _proxy_source(endpoint, inference)
+                except _UnusableSettingError as error:
+                    unusable = error
     except ServerConfigurationError as error:
         return input_error(
             f"The Core configuration could not be loaded: {_configuration_problem(error, env_file)}.",
@@ -650,7 +715,8 @@ def check_capture_feedback(  # noqa: C901 - one ordered decision over loaded set
         ("inference_protection", "disabled" if inference.protection.mode == "disabled" else "enabled"),
         ("generation_header_count", str(len(inference.generation_headers))),
     ]
-    marker = _turn_marker(inference.generation_headers)
+    headers = _effective_headers(inference.generation_headers, sdk_headers)
+    marker = _turn_marker(headers)
     if model is None:
         route, basis = Route.UNRESOLVED, RouteBasis.GENERATION_NOT_CONFIGURED
     else:
@@ -658,6 +724,7 @@ def check_capture_feedback(  # noqa: C901 - one ordered decision over loaded set
             ("generation_provider", _provider_label(model)),
             ("endpoint_source", endpoint_source),
             ("proxy", proxy or "none"),
+            ("sdk_header_count", str(len(sdk_headers))),
         ]
         refusal = _refused_provider(model, inference)
         if refusal is not None:
@@ -665,6 +732,12 @@ def check_capture_feedback(  # noqa: C901 - one ordered decision over loaded set
                 f"{refusal} Background generation fails before any request is sent.",
                 "Choose a supported provider for this endpoint configuration, or remove the base URL, headers or "
                 "protection setting it cannot use, and re-run this check.",
+                marker,
+            )
+        if unusable is not None:
+            return input_error(
+                f"{unusable}. Background generation fails before any request is sent.",
+                "Correct or unset that variable in the environment Core runs with and re-run this check.",
                 marker,
             )
         if marker is TurnMarker.UNSENDABLE:
@@ -675,12 +748,15 @@ def check_capture_feedback(  # noqa: C901 - one ordered decision over loaded set
                 "Set X-PowerContext-Turn to exactly internal in the background generation headers.",
                 marker,
             )
-        if not all(_sendable(value.get_secret_value()) for value in inference.generation_headers.values()):
+        if not all(_HEADER_NAME.fullmatch(name) and _sendable(value) for name, value in headers.items()):
+            sources = "POWERCONTEXT_SERVER_INFERENCE_GENERATION_HEADERS"
+            if sdk_headers:
+                sources += f" and {sdk_header_source}"
             return input_error(
                 "Core's HTTP client refuses to send a configured background generation header value (leading or "
-                "trailing whitespace, a line break, NUL or a non-ASCII character), so background generation "
-                "requests fail before they leave Core.",
-                "Correct the values in POWERCONTEXT_SERVER_INFERENCE_GENERATION_HEADERS and re-run this check.",
+                "trailing whitespace, a line break, NUL or a non-ASCII character) or an invalid header name, so "
+                "background generation requests fail before they leave Core.",
+                f"Correct the headers in {sources} and re-run this check.",
                 marker,
             )
         exact_route = _route(endpoint, proxy, gateway, None, None)[0]

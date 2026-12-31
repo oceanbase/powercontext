@@ -54,7 +54,8 @@ def no_proxy(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv(name.lower(), raising=False)
     monkeypatch.setenv("NO_PROXY", "localhost.invalid")
     monkeypatch.setenv("no_proxy", "localhost.invalid")
-    monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
+    for name in ("OPENAI_BASE_URL", "OPENAI_CUSTOM_HEADERS", "ANTHROPIC_BASE_URL", "ANTHROPIC_CUSTOM_HEADERS"):
+        monkeypatch.delenv(name, raising=False)
 
 
 @pytest.fixture(autouse=True)
@@ -296,6 +297,114 @@ def test_provider_base_url_fallback_is_part_of_the_route(tmp_path: Path) -> None
     assert check(fallback, *options)["finding"] == "potential_feedback_loop"
     report = check(default, *options)
     assert (report["finding"], report["route_basis"]) == ("insufficient_information", "core_endpoint_unknown")
+
+
+LOCAL_GATEWAY = "http://127.0.0.1:8787/gateway/v1"
+
+
+@pytest.mark.parametrize(
+    ("endpoint", "bypass", "direct"),
+    [
+        (LOCAL_GATEWAY, "127.0.0.1:8787", True),
+        (LOCAL_GATEWAY, "127.0.0.1:8788", False),
+        (LOCAL_GATEWAY, "127.0.0.1", True),
+        ("http://localhost:8787/gateway/v1", "localhost:8787", True),
+        ("http://[::1]:8787/gateway/v1", "::1", True),
+        ("https://a.gateway.example:8443/gateway/v1", "gateway.example:8443", True),
+        ("https://gateway.example:8443/gateway/v1", "http://gateway.example:8443", False),
+        # The client drops the scheme's default port from the URL but not from the entry.
+        ("https://gateway.example/gateway/v1", "gateway.example:443", False),
+        # An address range matches only the address it is written with.
+        ("http://10.0.0.2:8787/gateway/v1", "10.0.0.1/8", False),
+    ],
+)
+def test_no_proxy_matches_host_and_port_as_core_does(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, endpoint: str, bypass: str, direct: bool
+) -> None:
+    for name in ("HTTP_PROXY", "HTTPS_PROXY"):
+        monkeypatch.setenv(name, "http://proxy.example:3128")
+    monkeypatch.setenv("NO_PROXY", bypass)
+    monkeypatch.setenv("no_proxy", bypass)
+    options = ("--gateway-url", endpoint)
+
+    unmarked = check(write_env(tmp_path / "unmarked.env", flat(endpoint)), *options, "--gateway-capture", "on")
+    rejected = check(write_env(tmp_path / "rejected.env", flat(endpoint, "true")), *options, "--gateway-capture", "off")
+
+    if direct:
+        assert (unmarked["finding"], unmarked["route_basis"]) == ("potential_feedback_loop", "endpoint_match")
+        assert rejected["finding"] == "input_error"
+        assert "HTTP 400" in rejected["reason"]
+    else:
+        assert (unmarked["finding"], unmarked["route_basis"]) == ("insufficient_information", "proxy")
+        assert (rejected["finding"], rejected["route_basis"]) == ("ruled_out", "proxy")
+
+
+@pytest.mark.parametrize(
+    ("ambient", "configured", "expected"),
+    [
+        ("X-PowerContext-Turn: Internal", None, ("ruled_out", "internal")),
+        ("X-PowerContext-Turn: true", None, ("input_error", "invalid")),
+        ("x-powercontext-turn: true", "internal", ("ruled_out", "internal")),
+        ("X-PowerContext-Turn: internal", "true", ("input_error", "invalid")),
+        ("no separator", None, ("potential_feedback_loop", "absent")),
+        ("X-PowerContext-Turn: int\u00e9rnal", None, ("input_error", "unsendable")),
+        (f"bad name: {SECRET}", None, ("input_error", "absent")),
+    ],
+)
+@pytest.mark.parametrize("source", ["file", "process"])
+def test_sdk_environment_headers_are_part_of_the_request(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    ambient: str,
+    configured: str | None,
+    expected: tuple[str, str],
+    source: str,
+) -> None:
+    values = flat(GATEWAY, configured)
+    if source == "file":
+        values["OPENAI_CUSTOM_HEADERS"] = ambient
+    else:
+        monkeypatch.setenv("OPENAI_CUSTOM_HEADERS", ambient)
+
+    report = check(write_env(tmp_path / "core.env", values), "--gateway-url", GATEWAY, "--gateway-capture", "on")
+
+    assert (report["finding"], report["turn_marker"]) == expected
+
+
+@pytest.mark.parametrize(
+    "fallback",
+    [
+        f"http://127.0.0.1:{SECRET}/gateway/v1",
+        "127.0.0.1:8787/gateway/v1",
+        "ftp://gateway.example/gateway/v1",
+        f" {GATEWAY}",
+        "",
+    ],
+)
+@pytest.mark.parametrize("capture", ["on", "off"])
+def test_unusable_provider_fallback_is_an_input_error(tmp_path: Path, fallback: str, capture: str) -> None:
+    broken = {"OPENAI_BASE_URL": fallback}
+    options = ("--gateway-url", GATEWAY, "--gateway-capture", capture)
+
+    report = check(write_env(tmp_path / "fallback.env", flat(None) | broken), *options)
+    explicit = check(write_env(tmp_path / "explicit.env", flat(GATEWAY) | broken), *options)
+
+    assert (report["finding"], report["route"]) == ("input_error", "not_evaluated")
+    assert "OPENAI_BASE_URL" in report["reason"]
+    # A configured generation URL takes precedence, so the fallback is never read.
+    assert explicit["route_basis"] == "endpoint_match"
+
+
+def test_no_proxy_entry_that_breaks_the_client_is_an_input_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("NO_PROXY", "[::1]:8787")
+    monkeypatch.setenv("no_proxy", "[::1]:8787")
+
+    report = check(write_env(tmp_path / "core.env", flat(GATEWAY)), "--gateway-url", GATEWAY)
+
+    assert report["finding"] == "input_error"
+    assert "NO_PROXY" in report["reason"]
 
 
 @pytest.mark.parametrize(

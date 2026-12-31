@@ -189,7 +189,7 @@ powercontext server check-gateway-capture --env-file core.env \
   --gateway-url http://127.0.0.1:8787/gateway/v1 --gateway-capture on
 ```
 
-该命令使用与 `powercontext server run` 相同的加载器读取 Core 配置，包括嵌套的 `POWERCONTEXT_SERVER_INFERENCE` JSON、覆盖其中字段的扁平 `POWERCONTEXT_SERVER_INFERENCE_*` 变量、`OPENAI_BASE_URL` 或 `ANTHROPIC_BASE_URL` 服务商回退地址以及出站代理变量。开启推理保护时，保护使用自己的传输层，代理变量不生效。与 `server run` 一样，进程变量覆盖文件；添加 `--no-process-env-overrides` 可检查原生服务使用的以文件为准的配置。未指定 `--env-file` 时，命令在工作目录中查找 `.env`；`--no-env-file` 只使用进程环境。该命令不启动服务、不打开数据库、不解析主机名、不调用模型，也不修改任何文件。
+该命令使用与 `powercontext server run` 相同的加载器读取 Core 配置，包括嵌套的 `POWERCONTEXT_SERVER_INFERENCE` JSON、覆盖其中字段的扁平 `POWERCONTEXT_SERVER_INFERENCE_*` 变量、`OPENAI_BASE_URL` 或 `ANTHROPIC_BASE_URL` 服务商回退地址、服务商 SDK 读取的 `OPENAI_CUSTOM_HEADERS` 或 `ANTHROPIC_CUSTOM_HEADERS`，以及出站代理变量。配置的生成请求头优先于 SDK 的同名请求头，`NO_PROXY` 条目按 HTTP 客户端的规则匹配主机和端口。开启推理保护时，保护使用自己的传输层，代理变量不生效。与 `server run` 一样，进程变量覆盖文件；添加 `--no-process-env-overrides` 可检查原生服务使用的以文件为准的配置。未指定 `--env-file` 时，命令在工作目录中查找 `.env`；`--no-env-file` 只使用进程环境。该命令不启动服务、不打开数据库、不解析主机名、不调用模型，也不修改任何文件。
 
 传入已知的 Gateway 信息：
 
@@ -201,7 +201,7 @@ powercontext server check-gateway-capture --env-file core.env \
 |---|---:|---|
 | `potential_feedback_loop` | 1 | 已知路由到达该 Gateway，采集已开启，且后台生成请求头不含 `X-PowerContext-Turn: internal`。请核实 Gateway 采集写入的 Scope。该检查无法确定循环是否已经发生。 |
 | `ruled_out` | 0 | 有效的 `internal` 标记、已关闭的采集或已核实的直连路由排除了后台生成路由的这条采集路径。 |
-| `input_error` | 2 | Core 配置或选项无效，或后台生成按当前配置无法工作。包括：Core 拒绝的模型服务商与自定义基础地址、自定义请求头或推理保护的组合（只有 `openai`、`openai-chat`、`openai-responses` 和 `anthropic` 支持这些设置，`claude-cli` 不能运行后台生成）；Core 的 HTTP 客户端拒绝发送的请求头的值（首尾空白、换行、NUL 或非 ASCII 字符）；以及已知 Gateway 路由携带的回合标记不是单个 `internal`，Gateway 会以 HTTP 400 拒绝。 |
+| `input_error` | 2 | Core 配置或选项无效，或后台生成按当前配置无法工作。包括：Core 拒绝的模型服务商与自定义基础地址、自定义请求头或推理保护的组合（只有 `openai`、`openai-chat`、`openai-responses` 和 `anthropic` 支持这些设置，`claude-cli` 不能运行后台生成）；Core 的 HTTP 客户端拒绝发送的请求头的值（首尾空白、换行、NUL 或非 ASCII 字符）或无效的请求头名称；不是绝对 HTTP(S) URL 的 `OPENAI_BASE_URL` 或 `ANTHROPIC_BASE_URL`；HTTP 客户端无法解析的 `NO_PROXY` 条目；以及已知 Gateway 路由携带的回合标记不是单个 `internal`，Gateway 会以 HTTP 400 拒绝。 |
 | `insufficient_information` | 3 | 代理、不同的地址或服务商默认地址、缺少 Gateway 地址或采集设置未知，无法得出结论。`anthropic` 模型也属于此类：Core 向基础地址下的 `/v1/messages` 发送 Anthropic Messages 请求，而 Gateway 只采集 `/gateway/v1/chat/completions` 和 `/gateway/v1/responses`，因此还需确认是否有代理转换协议。下一步说明需要核实的内容。 |
 
 标记只接受单个 `internal`，ASCII 字母大小写不限。仅将其加入 `POWERCONTEXT_SERVER_INFERENCE_GENERATION_HEADERS` 中的后台生成请求头，并保留其中的认证头；普通客户端请求必须保持无标记，以便其回合仍被采集。结论仅适用于后台生成路由。
