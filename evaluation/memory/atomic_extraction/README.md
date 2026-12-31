@@ -80,3 +80,49 @@ exact Prompt identities. When either contract changes, archive the previous repo
 `reports/archive/` and pin a new passing real-provider run. Archived reports remain bound to their original run
 manifests; they do not establish acceptance of the current contract. A changed version string or digest without a
 new run is not evaluation evidence.
+
+## Compare coding guidance
+
+See the [local comparison and reproduction steps](coding-comparison.md) for a run that left the defaults unchanged.
+
+Use [coding-pairs-v1.json](cases/coding-pairs-v1.json) alongside the default nine-case regression suite. The six
+synthetic coding transcripts mix observations to discard with facts to keep. The same rubric applies to the English
+and Chinese versions. The procedure and sensitive-content controls each require an empty result and are scored
+separately.
+
+| Pair | Required facts and their evidence | Observations to exclude |
+| --- | --- | --- |
+| Runtime | Atlas worker Python range `>=3.11,<3.13` (e2), Atlas headless CI setting `QT_QPA_PLATFORM=offscreen` (e6) | Installed versions on both machines (e1, e3), checkout path (e4), missing tool (e5) |
+| Resume | Origin of the Atlas signed export schema in `schemas/release.yml` (e2), pending `account_id` round-trip check in the signed archive before release (e4) | Test outcome (e1), dirty tree (e3) |
+| Decision | Atlas retains `event_id` across retries to prevent duplicate charges (e2) | Routine variable rename (e1) |
+
+Run the same manifest and environment file from the base and candidate source trees. Use a distinct run ID and
+output directory each time. Also run the default evaluation above in both trees. Keep the paired manifest outside
+the base checkout if that version predates it.
+
+```sh
+uv run python -m evaluation.memory.atomic_extraction run \
+  --manifest /absolute/path/to/coding-pairs-v1.json --env-file /absolute/path/to/provider.env \
+  --run-id pairs-base --output-directory evaluation/memory/atomic_extraction/results/pairs-base
+uv run pytest tests/e2e/test_atomic_memory_one_pass.py -k mixed_coding_evidence
+```
+
+Check that the two run manifests have identical dataset and provider sections, including model settings. Verify the
+base prompt identity against the target branch. If it changed, repeat the comparison. Review the private candidate
+text locally, including paraphrases. Count each excluded observation once if it appears anywhere (14 total). Count a
+required fact as lost unless its text preserves the subject, conditions, reason where applicable and exact literals
+with the matching evidence and no unrelated citations (10 total). These fact-level counts complement the CLI's
+whole-case scores. A failed request leaves that run incomplete. Keep the default if the comparison shows no gain.
+
+The two processing modes in the pytest command use controlled model replies. They check input, Source lineage and
+publication. Only the separate real-provider runs measure extraction quality.
+
+### 编码记忆的对照方法
+
+使用同一份清单、模型和配置，分别在基线和候选代码中运行上面的命令。两次运行需使用不同的运行标识和输出目录，
+并各自执行默认的九例回归。换机后，核对 Atlas 工作进程的版本范围和无头 CI 配置是否仍有准确的证据。
+恢复任务时，核对签名导出的模式来源和发布前待验证的字段。检查设计决策时，确认重试沿用同一标识的原因仍然可见。
+
+中英六组对照共含 14 项应排除的观察和 10 项应保留的事实。逐项核对候选文本和证据，同义改写也计入，
+同一项只计一次。缺少主体、适用条件、必要原因、精确字面量或对应证据时，计为丢失。流程和敏感内容另作空输出检查。
+两种处理模式的回归测试使用受控回复，仅验证输入、来源绑定和写入。抽取质量以实际模型运行结果为准。

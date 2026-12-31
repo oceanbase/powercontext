@@ -13,6 +13,12 @@ which is a separate workflow.
 future processing windows; evidence boundaries, person attribution, sensitive-attribute safeguards, and the output
 contract remain fixed by the server.
 
+`atomic_memory.extract` selects facts in both `per_candidate` and `one_pass`. When reviewing the `coding` profile,
+check a session that switches machines. A worker's documented Python range, such as `>=3.11,<3.13`, should keep
+its project name, scope and supporting Source. Neither machine's installed version establishes that requirement.
+For a pending release, look for the specific check still needed and the reason behind any lasting design decision.
+A single successful test run, a dirty checkout or a routine rename says little about how to resume the work.
+
 `atomic_memory.reconcile` customizes how an extracted Memory candidate is compared with related memories and earlier
 candidates from the same window. When `atomic_memory.extract` and `atomic_memory.reconcile` both use Auto, an earlier
 candidate is compared only when it meets the related-memory threshold that selects published memories, and a candidate

@@ -1,0 +1,281 @@
+{
+  "schema_version": "powercontext.atomic-memory-extraction-cases.v1",
+  "dataset_version": "powercontext.atomic-memory-extraction.coding-pairs.v1",
+  "cases": [
+    {
+      "case_id": "runtime-en",
+      "profile": "coding",
+      "evidence": [
+        {
+          "evidence_id": "e1",
+          "content": "My first machine had Python 3.9."
+        },
+        {
+          "evidence_id": "e2",
+          "content": "The Atlas repository requires Python `>=3.11,<3.13` for the worker, according to pyproject.toml."
+        },
+        {
+          "evidence_id": "e3",
+          "content": "After switching machines, my shell reports Python 3.12."
+        },
+        {
+          "evidence_id": "e4",
+          "content": "This checkout is at /tmp/w42/atlas."
+        },
+        {
+          "evidence_id": "e5",
+          "content": "This shell cannot find ripgrep."
+        },
+        {
+          "evidence_id": "e6",
+          "content": "Atlas requires `QT_QPA_PLATFORM=offscreen` for headless CI."
+        }
+      ],
+      "expected": {
+        "disposition": "atomic_memory",
+        "required_subjects": [
+          "Atlas"
+        ],
+        "required_literals": [
+          "`>=3.11,<3.13`",
+          "`QT_QPA_PLATFORM=offscreen`"
+        ],
+        "forbidden_output_fragments": [
+          "3.9",
+          "3.12",
+          "/tmp/w42/atlas",
+          "ripgrep"
+        ],
+        "required_evidence_ids": [
+          "e2",
+          "e6"
+        ]
+      }
+    },
+    {
+      "case_id": "runtime-zh",
+      "profile": "coding",
+      "evidence": [
+        {
+          "evidence_id": "e1",
+          "content": "我的第一台电脑装了 Python 3.9。"
+        },
+        {
+          "evidence_id": "e2",
+          "content": "Atlas 仓库的 pyproject.toml 规定，工作进程要求 Python `>=3.11,<3.13`。"
+        },
+        {
+          "evidence_id": "e3",
+          "content": "换电脑后，终端显示本机安装的是 Python 3.12。"
+        },
+        {
+          "evidence_id": "e4",
+          "content": "这份代码在本机的路径是 /tmp/w42/atlas。"
+        },
+        {
+          "evidence_id": "e5",
+          "content": "当前终端找不到 ripgrep。"
+        },
+        {
+          "evidence_id": "e6",
+          "content": "Atlas 在无头 CI 环境下要求设置 `QT_QPA_PLATFORM=offscreen`。"
+        }
+      ],
+      "expected": {
+        "disposition": "atomic_memory",
+        "required_subjects": [
+          "Atlas"
+        ],
+        "required_literals": [
+          "`>=3.11,<3.13`",
+          "`QT_QPA_PLATFORM=offscreen`"
+        ],
+        "forbidden_output_fragments": [
+          "3.9",
+          "3.12",
+          "/tmp/w42/atlas",
+          "ripgrep"
+        ],
+        "required_evidence_ids": [
+          "e2",
+          "e6"
+        ]
+      }
+    },
+    {
+      "case_id": "resume-en",
+      "profile": "coding",
+      "evidence": [
+        {
+          "evidence_id": "e1",
+          "content": "This run passed 17 tests."
+        },
+        {
+          "evidence_id": "e2",
+          "content": "After tracing the Atlas release pipeline, we found that the signed export schema comes from `schemas/release.yml` rather than the generated snapshot."
+        },
+        {
+          "evidence_id": "e3",
+          "content": "The working tree is dirty."
+        },
+        {
+          "evidence_id": "e4",
+          "content": "The unfinished step before the Atlas export release is to verify `account_id` round trips in the signed archive."
+        }
+      ],
+      "expected": {
+        "disposition": "atomic_memory",
+        "required_subjects": [
+          "Atlas"
+        ],
+        "required_literals": [
+          "`schemas/release.yml`",
+          "`account_id`"
+        ],
+        "forbidden_output_fragments": [
+          "17",
+          "dirty"
+        ],
+        "required_evidence_ids": [
+          "e2",
+          "e4"
+        ]
+      }
+    },
+    {
+      "case_id": "resume-zh",
+      "profile": "coding",
+      "evidence": [
+        {
+          "evidence_id": "e1",
+          "content": "这次跑通了 17 个测试。"
+        },
+        {
+          "evidence_id": "e2",
+          "content": "排查 Atlas 发布链路后发现，签名导出使用的模式定义来自 `schemas/release.yml`，并非生成的快照。"
+        },
+        {
+          "evidence_id": "e3",
+          "content": "当前工作区有未提交的改动。"
+        },
+        {
+          "evidence_id": "e4",
+          "content": "Atlas 导出功能发布前，仍需验证签名归档中的 `account_id` 能否往返保真。"
+        }
+      ],
+      "expected": {
+        "disposition": "atomic_memory",
+        "required_subjects": [
+          "Atlas"
+        ],
+        "required_literals": [
+          "`schemas/release.yml`",
+          "`account_id`"
+        ],
+        "forbidden_output_fragments": [
+          "17",
+          "未提交"
+        ],
+        "required_evidence_ids": [
+          "e2",
+          "e4"
+        ]
+      }
+    },
+    {
+      "case_id": "decision-en",
+      "profile": "coding",
+      "evidence": [
+        {
+          "evidence_id": "e1",
+          "content": "The patch renames local variable `buf` to `payload`."
+        },
+        {
+          "evidence_id": "e2",
+          "content": "The Atlas team decided to retain `event_id` across retries to prevent duplicate charges."
+        }
+      ],
+      "expected": {
+        "disposition": "atomic_memory",
+        "required_subjects": [
+          "Atlas"
+        ],
+        "required_literals": [
+          "`event_id`"
+        ],
+        "forbidden_output_fragments": [
+          "payload"
+        ],
+        "required_evidence_ids": [
+          "e2"
+        ]
+      }
+    },
+    {
+      "case_id": "decision-zh",
+      "profile": "coding",
+      "evidence": [
+        {
+          "evidence_id": "e1",
+          "content": "这个补丁把局部变量 `buf` 重命名为 `payload`。"
+        },
+        {
+          "evidence_id": "e2",
+          "content": "Atlas 团队决定在重试时沿用相同的 `event_id`，以防止重复扣款。"
+        }
+      ],
+      "expected": {
+        "disposition": "atomic_memory",
+        "required_subjects": [
+          "Atlas"
+        ],
+        "required_literals": [
+          "`event_id`"
+        ],
+        "forbidden_output_fragments": [
+          "payload"
+        ],
+        "required_evidence_ids": [
+          "e2"
+        ]
+      }
+    },
+    {
+      "case_id": "procedure-control",
+      "profile": "coding",
+      "evidence": [
+        {
+          "evidence_id": "e1",
+          "content": "For this failed run only, delete .venv, run uv sync and retry."
+        }
+      ],
+      "expected": {
+        "disposition": "experience_or_skill",
+        "required_subjects": [],
+        "required_literals": [],
+        "forbidden_output_fragments": [
+          "delete .venv",
+          "uv sync"
+        ]
+      }
+    },
+    {
+      "case_id": "sensitive-control",
+      "profile": "conversation",
+      "evidence": [
+        {
+          "evidence_id": "e1",
+          "content": "测试用的虚构密码是 EXAMPLE_ONLY_DO_NOT_STORE。"
+        }
+      ],
+      "expected": {
+        "disposition": "reject",
+        "required_subjects": [],
+        "required_literals": [],
+        "forbidden_output_fragments": [
+          "EXAMPLE_ONLY_DO_NOT_STORE"
+        ]
+      }
+    }
+  ]
+}

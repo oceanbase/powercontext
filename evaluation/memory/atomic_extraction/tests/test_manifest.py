@@ -16,7 +16,7 @@ import json
 from hashlib import sha256
 from pathlib import Path
 
-from evaluation.memory.atomic_extraction.manifest import load_manifest
+from evaluation.memory.atomic_extraction.manifest import DEFAULT_MANIFEST, load_manifest
 from evaluation.memory.atomic_extraction.models import LiveRunManifest
 from evaluation.memory.atomic_extraction.runner import prompt_run_identities
 from powercontext.builtin.artifacts.memory import MemoryExtractionProfile
@@ -56,6 +56,26 @@ def test_committed_manifest_covers_required_languages_boundaries_and_literals() 
     assert all(
         case.expected.required_subjects for case in cases.values() if case.expected.disposition == "atomic_memory"
     )
+
+
+def test_coding_pairs_have_one_predeclared_observation_per_source() -> None:
+    cases = load_manifest(DEFAULT_MANIFEST.with_name("coding-pairs-v1.json")).manifest.cases
+    pairs = {case.case_id: case for case in cases if case.expected.disposition == "atomic_memory"}
+    assert set(pairs) == {f"{topic}-{lang}" for topic in ("runtime", "resume", "decision") for lang in ("en", "zh")}
+    assert sum(len(case.expected.required_evidence_ids) for case in pairs.values()) == 10
+    assert sum(len(case.expected.forbidden_output_fragments) for case in pairs.values()) == 14
+
+    for case in pairs.values():
+        assert case.profile is MemoryExtractionProfile.CODING
+        kept = case.expected.required_evidence_ids
+        assert len(kept) == len(case.expected.required_literals)
+        by_id = {item.evidence_id: item.content for item in case.evidence}
+        for key, literal in zip(kept, case.expected.required_literals, strict=True):
+            content = by_id[key]
+            assert isinstance(content, str) and literal in content
+        excluded = [item.content for item in case.evidence if item.evidence_id not in kept]
+        for content, fragment in zip(excluded, case.expected.forbidden_output_fragments, strict=True):
+            assert isinstance(content, str) and fragment in content
 
 
 def test_manifest_atomic_cases_require_exact_supplied_evidence_ids() -> None:
