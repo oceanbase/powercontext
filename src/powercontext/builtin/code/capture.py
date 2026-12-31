@@ -20,6 +20,7 @@ import re
 import selectors
 import stat
 import subprocess
+import sys
 import time
 from dataclasses import dataclass, field
 from functools import lru_cache
@@ -294,10 +295,20 @@ def _exclusion_groups(patterns: tuple[str, ...]) -> tuple[frozenset[str], re.Pat
     return exact, compiled
 
 
-def _suffix_lower(name: str) -> str:
-    # Matches Path(name).suffix.lower() without allocating a Path object per file.
-    dot = name.rfind(".")
-    return name[dot:].lower() if 0 < dot < len(name) - 1 else ""
+if sys.version_info >= (3, 14):
+
+    def _suffix_lower(name: str) -> str:
+        # Matches Python 3.14+ Path(name).suffix.lower() without allocating a Path object per file.
+        stripped = name.lstrip(".")
+        dot = stripped.rfind(".")
+        return stripped[dot:].lower() if dot != -1 else ""
+
+else:
+
+    def _suffix_lower(name: str) -> str:
+        # Matches Python <3.14 Path(name).suffix.lower() without allocating a Path object per file.
+        dot = name.rfind(".")
+        return name[dot:].lower() if 0 < dot < len(name) - 1 else ""
 
 
 def _excluded(path: str, config: CodeRepositoryConfig) -> str | None:
