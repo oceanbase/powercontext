@@ -1,0 +1,4 @@
+{"scope_id":"S1","receipt":{"receipt_id":"R5","selected":[{"kind":"atomic-memory","artifact_address":{"scope_id":"S1","artifact":{"family":"atomic-memory","artifact_id":"M1","revision":2}},"rendered_bytes":240,"truncated":false}]}}
+{"scope_id":"S1","receipt":{"receipt_id":"R6","selected":[{"kind":"atomic-memory","artifact_address":{"scope_id":"S1","artifact":{"family":"atomic-memory","artifact_id":"M2","revision":1}},"rendered_bytes":247,"truncated":false}]}}
+{"scope_id":"S1","receipt":{"receipt_id":"R7","selected":[{"kind":"atomic-memory","artifact_address":{"scope_id":"S1","artifact":{"family":"atomic-memory","artifact_id":"M4","revision":1}},"rendered_bytes":246,"truncated":false}]}}
+{"scope_id":"S1","receipt":{"receipt_id":"R8","selected":[]}}
