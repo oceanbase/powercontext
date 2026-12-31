@@ -69,7 +69,9 @@ powercontext doctor kimi-code --cwd /absolute/project --json
 node "<Kimi home>/plugins/managed/powercontext/scripts/scope.mjs" unbind --cwd /absolute/project
 ```
 
-In workspace mode, pass `--session-id` to bind, resolve or clear just one session. The key is `kimi-code` / `session` with the exact host session ID. These writes leave the shared workspace binding intact. Omitting the option targets the workspace. Only use the current request's binding metadata for MCP calls. Changing a binding does not remove history already held by Kimi. Use a fresh session when switching between isolated projects. A gateway provider's static Scope header does not follow session changes.
+In workspace mode, pass `--session-id` to bind, resolve or clear just one session. The key is `kimi-code` / `session` with the exact host session ID. These writes leave the shared workspace binding intact. Omitting the option targets the workspace. Changing a binding does not remove history already held by Kimi. Use a fresh session when switching between isolated projects. A gateway provider's static Scope header does not follow session changes.
+
+Run `kimi session list --cwd "$PWD" --json` and set `SESSION_ID` to the `id` of the intended conversation. Verify the conversation instead of assuming the latest entry is the current one.
 
 ```bash
 node "<Kimi home>/plugins/managed/powercontext/scripts/scope.mjs" bind --cwd "$PWD" --session-id "$SESSION_ID" --scope-id "$SCOPE_ID"
@@ -85,7 +87,9 @@ Workspace binding writes use the cross-host integration `shared`, kind `workspac
 
 Bind/unbind changes only that workspace's Server-owned binding. The JSON result keeps `binding` separate from subsequent resolution: a saved binding may be masked by an explicit Scope (`bound_scope_is_current: false`), or remain saved when resolution fails. An unconfirmed write stays `unknown` and is not retried automatically. Resolve again before claiming the active Scope changed.
 
-For native MCP operations, use this request's Hook binding metadata or a successful read-only Scope-script result for the actual workspace; never infer a Scope from historical content. Doctor reports the current Scope ID, selection strategy (`explicit`, `session_workspace_or_default` or `workspace_or_default`), and `matched_key` (`explicit`, `kimi-code:session`, `shared:workspace:<id>`, `kimi-code:workspace:<id>`, or `default`).
+For native MCP operations, use this request's Hook binding metadata. When it is absent, the Skill instructs the model to run the read-only resolver. In workspace mode, Kimi expands `${KIMI_SESSION_ID}` in the installed session-start Skill, making the current ID visible to the model. The resolver must receive that ID via `--session-id` and the actual workspace via `--cwd`. If the ID is unavailable or the resolver checks only the workspace, stop before reading or writing. Explicit Scope mode needs no session ID. After updating the plugin, open a new session so Kimi loads the new Skill.
+
+Doctor reports the current Scope ID, selection strategy (`explicit`, `session_workspace_or_default` or `workspace_or_default`), and `matched_key` (`explicit`, `kimi-code:session`, `shared:workspace:<id>`, `kimi-code:workspace:<id>`, or `default`).
 
 ## Select a workflow profile
 
@@ -197,8 +201,9 @@ derived from the limits; they were not measured against Kimi's compaction.
 Scope that this header names, or `PC_GATEWAY_DEFAULT_SCOPE` without it (`gateway:default` when that is unset), not the
 Scope the plugin resolves for each workspace. Kimi sends a provider's `custom_headers` with every request of every
 session, so one provider entry selects one Scope. Keep the two Scopes the same: run setup with `--scope-id` set to the
-header's Scope, or add one provider entry per project. `node "<Kimi home>/plugins/managed/powercontext/scripts/scope.mjs"
-resolve --cwd /absolute/project` prints the plugin's current `scope_id`. Any client that can call the gateway can
+header's Scope, or add one provider entry per project. In workspace mode, check the session's `scope_id` with
+`node "<Kimi home>/plugins/managed/powercontext/scripts/scope.mjs" resolve --cwd "$PWD" --session-id "$SESSION_ID"`.
+Any client that can call the gateway can
 select any Scope that the gateway's Core credential can access; see
 [Gateway request Scope](../operate/deploy-server.md#gateway-request-scope).
 
@@ -219,9 +224,9 @@ turn recall off, `true`, `1`, `yes` and `on` keep it on. With any other value, t
 doctor's settings check and the plugin's scripts fail; each reports `invalid_settings`.
 
 With recall off, the hook sends no preparation request and injects nothing, so its message no longer carries this
-request's binding metadata. The Skill then resolves the Scope with its `scope.mjs resolve` script, a shell command that
-Kimi may ask you to approve. The hook still captures prompts unless setup turned capture off; with both off, it sends no
-request for a prompt. The MCP tools and the Skill keep working; they return no prepared-context block. After a prompt,
+request's binding metadata. In workspace mode, the Skill uses `scope.mjs resolve` with both `--cwd` and `--session-id`
+before MCP access. Kimi may ask you to approve this command. The hook still captures prompts unless setup turned
+capture off. With both off, the hook sends no request for a prompt. After a prompt,
 `powercontext doctor kimi-code --runtime --json` in the workspace reports the runtime check's `prepare` as
 `skipped: disabled`. The hook's runtime observations record whether recall was on, so run the doctor and the status
 script with the same `POWERCONTEXT_KIMI_PROMPT_RECALL`; otherwise runtime status reports `configuration_mismatch`.

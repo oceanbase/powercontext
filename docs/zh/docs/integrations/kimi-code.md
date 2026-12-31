@@ -74,7 +74,9 @@ powercontext doctor kimi-code --cwd /绝对路径/项目 --json
 node "<Kimi home>/plugins/managed/powercontext/scripts/scope.mjs" unbind --cwd /绝对路径/项目
 ```
 
-工作区模式下，给脚本传入 `--session-id` 可单独绑定、解析或解绑一个会话。绑定键为 `kimi-code` / `session`，外部标识为宿主提供的精确会话 ID。此操作保留共享工作区绑定，省略该参数时操作工作区。MCP 调用只使用本轮的绑定元数据。修改绑定不会清除 Kimi 已保存的历史，切换隔离项目时请开启新会话。网关提供方的静态 Scope 请求头不会跟随会话绑定变化。
+工作区模式下，给脚本传入 `--session-id` 可单独绑定、解析或解绑一个会话。绑定键为 `kimi-code` / `session`，外部标识为宿主提供的精确会话 ID。此操作保留共享工作区绑定，省略该参数时操作工作区。修改绑定不会清除 Kimi 已保存的历史，切换隔离项目时请开启新会话。网关提供方的静态 Scope 请求头不会跟随会话绑定变化。
+
+运行 `kimi session list --cwd "$PWD" --json`，将目标对话的 `id` 赋给 `SESSION_ID`。请核对具体对话，不要默认最近一条就是当前会话。
 
 ```bash
 node "<Kimi home>/plugins/managed/powercontext/scripts/scope.mjs" bind --cwd "$PWD" --session-id "$SESSION_ID" --scope-id "$SCOPE_ID"
@@ -93,6 +95,7 @@ Hook、Scope 脚本与 `doctor` 共用 Server 解析顺序：`显式 Scope -> Ki
 - `unbind` 同时删除 `shared` 键与 Kimi 的旧键，其他宿主在该 checkout 上也随之解绑；仍保留升级前单宿主绑定的宿主会改用各自的旧绑定。
 - 路径解析时，POSIX 先跟随符号链接再解释后续 `..` 分量；Windows 在真实路径解析后统一盘符大小写与扩展路径前缀；末尾子目录尚不存在时，先解析最深已存在祖先目录中的符号链接。请绑定已存在且可访问的目录，解析身份变化后需重新绑定。
 - `bind`/`unbind` 的 JSON 输出会将写入状态与当前解析结果分开呈现（若同时配置了显式 Scope，`bound_scope_is_current` 会显示 `false`）；写入状态为 `unknown` 时请先重新执行 `resolve` 确认当前生效 Scope。
+- 原生 MCP 操作优先使用本轮 Hook 绑定元数据。缺少元数据时，Skill 指引模型运行只读解析脚本。在工作区模式下，Kimi 会在会话启动时展开已安装 Skill 中的 `${KIMI_SESSION_ID}`，模型可见当前会话 ID。解析脚本必须通过 `--session-id` 接收该 ID，并通过 `--cwd` 接收实际工作区路径。若无法取得 ID 或只核对了工作区，应停止读写。显式 Scope 模式无需会话 ID。更新插件后请新建会话，让 Kimi 加载新 Skill。
 - `doctor` 会输出当前 `scope_id`、解析策略（`explicit`、`session_workspace_or_default` 或 `workspace_or_default`）与 `matched_key`（`explicit`、`kimi-code:session`、`shared:workspace:<id>`、`kimi-code:workspace:<id>` 或 `default`），据此可确认具体命中的绑定。
 
 <details>
@@ -166,7 +169,7 @@ capabilities = ["tool_use"]
 
 - **使用 Responses API**：Kimi 总是发送流式请求。在本例的受管配置中，gateway 以非流式方式调用模型，再把检查过的响应以流的形式回放给 Kimi，因此这一轮能完成并被采集。在 Chat Completions 路由（`type = "openai"`）上，enforcing 模式的 Core 会扣留流式响应，这一轮会失败。
 - **字节与上下文窗口上限**：gateway 接受的模型请求最多为 1 MiB（按注入上下文并加入成本指引之后的大小计算，配置无法提高该上限，见 [Gateway 字节容量](../operate/deploy-server.md#gateway-字节容量)）；到达时超限返回 HTTP 413，注入或加入指引后超限返回 HTTP 403 `request_payload_too_large`。enforcing 模式的 Core 把每个字节计为一个 token（按示例中 `32000` 的 `max_output_size`，`context_window_tokens = 400000` 的目标会以 `context_window_exceeded` 暂缓超过约 368,000 字节的请求）。Kimi 每次发送完整历史，请把 `max_context_size` 设得足够低以提前触发压缩（示例 `64000` 按每 token 约 4 字节计约在 256 KB 压缩；非 enforcing 模式只有 1 MiB 上限，`128000` 约 512 KB 亦在上限内，以上为基于上限的推算值）。
-- **Scope 请求头与组合部署**：`X-PowerContext-Scope-ID` 选择 gateway 准备、检查和采集所用的 Scope（未发送时使用 `PC_GATEWAY_DEFAULT_SCOPE`，默认 `gateway:default`）。Kimi 在每个请求中发送 provider 的 `custom_headers`，因此一个 provider 条目对应一个 Scope；请通过 setup `--scope-id` 与请求头保持一致或按项目配置独立 provider（可用 `node "<Kimi home>/plugins/managed/powercontext/scripts/scope.mjs" resolve --cwd /absolute/project` 查看当前 `scope_id`）。任何能调用 gateway 的客户端都可选择 gateway Core 凭据可访问的任意 Scope，见 [Gateway 请求 Scope](../operate/deploy-server.md#gateway-请求-scope)。组合部署（`PC_GATEWAY_CORE_UDS`）中，插件的 Server URL 可以指向 gateway 地址。
+- **Scope 请求头与组合部署**：`X-PowerContext-Scope-ID` 选择 gateway 准备、检查和采集所用的 Scope（未发送时使用 `PC_GATEWAY_DEFAULT_SCOPE`，默认 `gateway:default`）。Kimi 在每个请求中发送 provider 的 `custom_headers`，因此一个 provider 条目对应一个 Scope；请通过 setup `--scope-id` 与请求头保持一致或按项目配置独立 provider。在工作区模式下，请用 `node "<Kimi home>/plugins/managed/powercontext/scripts/scope.mjs" resolve --cwd "$PWD" --session-id "$SESSION_ID"` 核对会话的 `scope_id`。任何能调用 gateway 的客户端都可选择 gateway Core 凭据可访问的任意 Scope，见 [Gateway 请求 Scope](../operate/deploy-server.md#gateway-请求-scope)。组合部署（`PC_GATEWAY_CORE_UDS`）中，插件的 Server URL 可以指向 gateway 地址。
 
 ### 关闭插件的提示词时召回和采集
 
@@ -177,7 +180,7 @@ kimi
 ```
 
 - **生效范围与取值**：Hook 从启动 Kimi 时的环境读取 `POWERCONTEXT_KIMI_PROMPT_RECALL`（setup 不保存，默认 `true`）；`false`/`0`/`no`/`off` 关闭召回，`true`/`1`/`yes`/`on` 保持开启，其余值导致 Hook 跳过提示词并使 doctor 与状态脚本报 `invalid_settings`。
-- **关闭后的行为**：Hook 不再发送准备请求或注入内容，Skill 改用 `scope.mjs resolve` 解析 Scope（Kimi 可能请求批准该 shell 命令）；除非同时关闭采集，Hook 仍会采集提示词。MCP 工具与 Skill 照常工作。运行 `powercontext doctor kimi-code --runtime --json` 时 `prepare` 会报告 `skipped: disabled`（运行 doctor 与状态脚本请保持相同 `POWERCONTEXT_KIMI_PROMPT_RECALL`，否则报 `configuration_mismatch`）。
+- **关闭后的行为**：Hook 不再发送准备请求或注入内容，工作区模式下，Skill 在调用 MCP 前通过 `scope.mjs resolve` 同时传入 `--cwd` 和 `--session-id` 解析 Scope。Kimi 可能请求批准该命令。除非同时关闭采集，Hook 仍会采集提示词。两项都关闭时，Hook 不会为提示词发送请求。运行 `powercontext doctor kimi-code --runtime --json` 时 `prepare` 会报告 `skipped: disabled`（运行 doctor 与状态脚本请保持相同 `POWERCONTEXT_KIMI_PROMPT_RECALL`，否则报 `configuration_mismatch`）。
 
 > [!IMPORTANT]
 > 修改后请开启新会话。Kimi 会将历史 Hook 结果留在会话中并随后续每轮重发，旧会话保留的插件块会被 Core 拒绝。

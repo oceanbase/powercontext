@@ -4,7 +4,7 @@ The Kimi plugin provides Memory search and save, exact Artifact readback over HT
 
 Install from a local checkout with powercontext setup kimi-code --source /path/to/powercontext --scope-id <existing-id>. Alternatively use `--workspace-scope` and the installed `scripts/scope.mjs bind --cwd <absolute-workspace> --scope-id <existing-id>` to select per-workspace Scopes. Keep Node on PATH, start Server, and open a fresh Kimi session afterwards.
 
-In workspace mode, add `--session-id <id>` to `scope.mjs bind`, `resolve` or `unbind` to target one Kimi session. An explicit Scope takes priority, followed by the session binding, the workspace binding and the Server default.
+In workspace mode, add `--session-id <id>` to `scope.mjs bind`, `resolve` or `unbind` to target one Kimi session. An explicit Scope takes priority, followed by the session binding, the workspace binding and the Server default. In workspace mode the session-start Skill exposes the current Kimi session ID to the model. Without Hook binding metadata, the model needs both `--session-id` and `--cwd` to verify the Scope before MCP access.
 
 See the [English guide](../../docs/en/docs/integrations/kimi-code.md) or [中文指南](../../docs/zh/docs/integrations/kimi-code.md).
 
