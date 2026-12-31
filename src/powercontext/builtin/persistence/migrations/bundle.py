@@ -177,7 +177,10 @@ class MigrationBundle:
         rows = [row for row in inventory if row[1] in names or row[2] in names]
         if not rows:
             return tuple(schema["gateway_replay"])
-        if digest(rows) != schema["gateway_replay_fingerprint"]:
+        fingerprint = digest(rows)
+        if fingerprint == schema["gateway_source_fingerprint"]:
+            return (schema["gateway_alter"], *schema["gateway_replay"][2:])
+        if fingerprint not in (schema["gateway_replay_fingerprint"], schema["gateway_upgraded_fingerprint"]):
             raise MigrationError("incompatible_schema", "Gateway replay storage does not match its registered layout.")
         return ()
 

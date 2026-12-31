@@ -778,7 +778,7 @@ class SQLiteMigrationRunner:
 
                 config = self._config(connection)
                 if self.configuration.get("gateway_replay") and revision == self.bundle.gateway_replay["revision"]:
-                    config.attributes["gateway_replay"] = bool(self._replay_statements(sqlite_inventory(connection)))
+                    config.attributes["gateway_replay"] = self._replay_statements(sqlite_inventory(connection))
                 with adopt_existing_tables(connection, self.bundle, revision), ALEMBIC_CONTEXT_LOCK:
                     command.upgrade(config, revision)
             else:

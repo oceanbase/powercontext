@@ -1,9 +1,5 @@
 {
-  "statements": [
-    "CREATE INDEX ix_pc_dream_operation_list ON pc_dream_runs (scope_id, operation, accepted_at, run_id)",
-    "CREATE INDEX ix_pc_access_relationships_subject_resource ON pc_access_relationships (subject_type, subject_id, state, resource_type, resource_key_hash)",
-    "CREATE INDEX ix_pc_access_relationships_scope_binding ON pc_access_relationships (scope_id, binding_id)"
-  ],
+  "statements": [],
   "gateway_replay": [
     "\nCREATE TABLE pc_gateway_conversations (\n\thandle VARCHAR(64) NOT NULL, \n\tsession_key VARCHAR(64) NOT NULL, \n\tactive_key VARCHAR(64), \n\testablishment_reference VARCHAR(128) NOT NULL, \n\tcompatibility VARCHAR(1024) NOT NULL, \n\tlifecycle VARCHAR(16) NOT NULL, \n\texpires_at BIGINT NOT NULL, \n\tupdated_at BIGINT NOT NULL, \n\texecution_state VARCHAR(24) NOT NULL, \n\towner VARCHAR(128), \n\tprocess_generation VARCHAR(64) NOT NULL, \n\tversion BIGINT NOT NULL, \n\tsnapshot_revision BIGINT DEFAULT '0' NOT NULL, \n\tlast_transition_id VARCHAR(128), \n\trequest_hash VARCHAR(64), \n\tresult_version BIGINT, \n\tPRIMARY KEY (handle), \n\tCONSTRAINT uq_pc_gateway_active UNIQUE (active_key), \n\tCONSTRAINT uq_pc_gateway_establishment UNIQUE (session_key, establishment_reference), \n\tCONSTRAINT uq_pc_gateway_transition UNIQUE (session_key, last_transition_id)\n)\n\n",
     "CREATE INDEX ix_pc_gateway_expiry ON pc_gateway_conversations (owner, expires_at)",
@@ -13,7 +9,7 @@
     "CREATE INDEX ix_pc_gateway_tool_expiry ON pc_gateway_tool_calls (expires_at, call_key)"
   ],
   "gateway_replay_fingerprint": "d9188b56f3f8a708431fe03ca7639b55fc7fac76bf281530884ba33ea2309626",
-  "vector_statements": [
-    "CREATE TABLE pc_vector_backfill_state (\n\tfamily VARCHAR(128) NOT NULL, \n\tprofile_fingerprint VARCHAR(64) NOT NULL, \n\tstatus VARCHAR(16) NOT NULL, \n\tcursor_json TEXT, \n\tprogress_json TEXT NOT NULL, \n\tlast_error_code VARCHAR(64), \n\tverified_at DATETIME, \n\tupdated_at DATETIME NOT NULL, \n\tPRIMARY KEY (family), \n\tCONSTRAINT ck_pc_vector_backfill_family CHECK (family IN ('atomic-memory', 'topic-memory')), \n\tCONSTRAINT ck_pc_vector_backfill_status CHECK (status IN ('running', 'verifying', 'failed', 'completed')), \n\tCONSTRAINT ck_pc_vector_backfill_verified CHECK ((status = 'completed' AND verified_at IS NOT NULL) OR (status <> 'completed' AND verified_at IS NULL)), \n\tCONSTRAINT ck_pc_vector_backfill_error CHECK ((status = 'failed' AND last_error_code IS NOT NULL) OR (status <> 'failed' AND last_error_code IS NULL))\n)"
-  ]
+  "gateway_source_fingerprint": "9396b3b958cff74c5fc77580bfcf97f488197798ff72c3cbc0d9418ad103c4e3",
+  "gateway_alter": "ALTER TABLE pc_gateway_conversations ADD COLUMN snapshot_revision BIGINT DEFAULT '0' NOT NULL",
+  "gateway_upgraded_fingerprint": "ce313cdaea9eee19cc5a8fa090ab7d3c4d795c6f404bfd8d33ea4579e4c6632c"
 }
