@@ -254,7 +254,26 @@ export function TopBar({
                 </DropdownMenuTrigger>
                 <DropdownMenuContent
                   align="start"
-                  className="context-menu min-w-[260px] max-w-[360px]"
+                  className="context-menu min-w-[260px] max-w-[360px] scroll-pt-[calc(var(--pc-controls-height-field)+0.5rem)]"
+                  onKeyDownCapture={(event) => {
+                    if (
+                      event.key !== "ArrowUp" ||
+                      event.nativeEvent.isComposing
+                    )
+                      return;
+                    const menu = event.currentTarget;
+                    const field = menu.querySelector<HTMLInputElement>(
+                      'input[type="search"]',
+                    );
+                    if (
+                      field &&
+                      menu.querySelector(scopeMenuItems) === event.target
+                    ) {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      field.focus();
+                    }
+                  }}
                   onCloseAutoFocus={(event) => {
                     if (openingScopeDialog.current) {
                       event.preventDefault();
@@ -263,7 +282,11 @@ export function TopBar({
                   }}
                 >
                   <ScopeMenu
-                    key={active.generation}
+                    key={JSON.stringify([
+                      active.connectionId,
+                      active.generation,
+                      canListSpaces,
+                    ])}
                     active={active.scope}
                     generation={active.generation}
                     list={canListSpaces && open === "scope"}
@@ -423,6 +446,9 @@ function appendScopes(
   return items;
 }
 
+const scopeMenuItems =
+  '[role="menuitemradio"], [role="menuitem"]:not([data-disabled]):not(:disabled)';
+
 function ScopeMenu({
   active,
   generation,
@@ -450,38 +476,55 @@ function ScopeMenu({
   onCreate: () => void;
   onRename: (scope: ScopeDescriptor) => void;
 }) {
+  const t = messages[language];
+  const search = useRef<HTMLInputElement>(null);
+  const [query, setQuery] = useState("");
   const [request, setRequest] = useState<{ cursor: string | null }>();
   const [paginationPending, setPaginationPending] = useState(false);
   const [page, setPage] = useState<ScopePage>();
   const [error, setError] = useState<unknown>(null);
   useEffect(() => {
+    if (list && !preview) search.current?.focus();
+  }, [list, preview]);
+
+  useEffect(() => {
     if (!list || preview) return;
     let current = true;
     const cursor = request?.cursor ?? null;
-    setError(null);
-    void desktopApi.scopes(generation, "", cursor).then(
-      (next) => {
+    async function readPage() {
+      setError(null);
+      try {
+        const next = await desktopApi.scopes(generation, query, cursor);
         if (!current) return;
-        setPage((previous) =>
-          cursor && previous
-            ? { ...next, items: appendScopes(previous.items, next.items) }
-            : next,
-        );
-        setPaginationPending(false);
-      },
-      (reason: unknown) => {
-        if (current) {
-          setError(reason);
-          setPaginationPending(false);
-        }
-        if (onState) void refreshConnectionState(onState);
-      },
-    );
+        setPage((previous) => ({
+          ...next,
+          items: appendScopes(
+            cursor && previous ? previous.items : [],
+            next.items,
+          ),
+        }));
+      } catch (reason) {
+        if (!current) return;
+        setError(reason);
+        if (connectionErrorCode(reason) === "forbidden") setPage(undefined);
+        if (onState)
+          void refreshConnectionState((state) => {
+            if (current) onState(state);
+          });
+      } finally {
+        if (current) setPaginationPending(false);
+      }
+    }
+    // 只对新输入延迟发起读取, 重试和翻页直接使用当前查询。
+    const timer = query && !request ? setTimeout(readPage, 180) : undefined;
+    if (!timer) void readPage();
     return () => {
       current = false;
+      clearTimeout(timer);
     };
-  }, [request, generation, list, onState, preview]);
+  }, [query, request, generation, list, onState, preview]);
 
+  const denied = connectionErrorCode(error) === "forbidden";
   const nextCursor = page?.next_cursor;
   // Keep page-one recovery available if the restart itself also fails.
   const restart =
@@ -489,7 +532,7 @@ function ScopeMenu({
     (request?.cursor === null && (paginationPending || error != null));
   const scopes = preview ? previewScopes(language) : (page?.items ?? []);
   let choices = scopes;
-  if (active) {
+  if (active && !query) {
     choices = scopes.some((scope) => scope.scope_id === active.scope_id)
       ? scopes.map((scope) =>
           scope.scope_id === active.scope_id ? active : scope,
@@ -501,6 +544,57 @@ function ScopeMenu({
 
   return (
     <>
+      {list && !preview && (
+        <div className="sticky top-0 z-10 bg-popover p-1">
+          <Input
+            ref={search}
+            type="search"
+            readOnly={denied}
+            aria-label={t.searchSpaceTitle}
+            placeholder={t.searchSpaceTitle}
+            value={query}
+            onChange={(event) => {
+              const value = Array.from(event.target.value)
+                .slice(0, 256)
+                .join("");
+              if (value === query) return;
+              setQuery(value);
+              setPage(undefined);
+              setRequest(undefined);
+              setError(null);
+              setPaginationPending(false);
+            }}
+            onKeyDown={(event) => {
+              // 输入框处理文字和输入法, 列表中的移动与选择仍由 Radix 负责。
+              if (event.key === "Escape" || event.key === "Tab") return;
+              event.stopPropagation();
+              if (event.nativeEvent.isComposing) return;
+              const menu = event.currentTarget.closest('[role="menu"]');
+              if (event.key === "Enter") {
+                event.preventDefault();
+                menu
+                  ?.querySelector<HTMLElement>('[role="menuitemradio"]')
+                  ?.click();
+              }
+              if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+                event.preventDefault();
+                if (query && !page && !error) return;
+                const items =
+                  menu?.querySelectorAll<HTMLElement>(scopeMenuItems);
+                items?.[
+                  event.key === "ArrowDown" ? 0 : items.length - 1
+                ]?.focus();
+              }
+            }}
+          />
+        </div>
+      )}
+      {!preview && !list && (
+        <DropdownMenuItem disabled>{t.spaceListUnavailable}</DropdownMenuItem>
+      )}
+      {query && page && !page.items.length && !error && (
+        <DropdownMenuItem disabled>{t.noSpaceMatches}</DropdownMenuItem>
+      )}
       <DropdownMenuRadioGroup
         value={active?.scope_id ?? ""}
         onValueChange={onSelect}
@@ -512,7 +606,7 @@ function ScopeMenu({
             className="menu-item"
           >
             <span className="min-w-0">
-              <span className="block">{scope.title}</span>
+              <span className="block wrap-anywhere">{scope.title}</span>
               {!preview && (
                 <small className="block break-all">{scope.scope_id}</small>
               )}
@@ -530,7 +624,17 @@ function ScopeMenu({
           {messages[language].loadingScopes}
         </DropdownMenuItem>
       )}
-      {(restart || nextCursor) && (
+      {onSelectById && (
+        <>
+          {(choices.length > 0 || list) && (
+            <DropdownMenuSeparator className="menu-separator" />
+          )}
+          <DropdownMenuItem className="menu-item" onSelect={onSelectById}>
+            {messages[language].selectScopeById}
+          </DropdownMenuItem>
+        </>
+      )}
+      {!denied && (restart || nextCursor || error != null) && (
         <DropdownMenuItem
           disabled={paginationPending}
           aria-busy={paginationPending}
@@ -542,21 +646,13 @@ function ScopeMenu({
           }}
         >
           {restart
-            ? messages[language].restartScopeSearch
-            : language === "zh"
-              ? "加载更多空间"
-              : "Load more spaces"}
+            ? t.restartScopeSearch
+            : !nextCursor
+              ? t.retryRead
+              : language === "zh"
+                ? "加载更多空间"
+                : "Load more spaces"}
         </DropdownMenuItem>
-      )}
-      {onSelectById && (
-        <>
-          {(choices.length > 0 || list) && (
-            <DropdownMenuSeparator className="menu-separator" />
-          )}
-          <DropdownMenuItem className="menu-item" onSelect={onSelectById}>
-            {messages[language].selectScopeById}
-          </DropdownMenuItem>
-        </>
       )}
       {showActions && (
         <>

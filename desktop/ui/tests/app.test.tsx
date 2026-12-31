@@ -28,6 +28,7 @@ import userEvent from "@testing-library/user-event";
 import { StrictMode } from "react";
 import { readSavedStartupContext } from "../src/app/context";
 import { App } from "../src/app/App";
+import { TopBar } from "../src/app/TopBar";
 import { TooltipProvider } from "../src/components/ui/tooltip";
 import type {
   DesktopState,
@@ -1461,6 +1462,231 @@ test("deleting a saved profile leaves no startup context to restore", async () =
   });
   expect(desktopApi.check).not.toHaveBeenCalled();
   expect(desktopApi.selectScope).not.toHaveBeenCalled();
+});
+
+test("finds a space outside the first fifty by title and switches the displayed content by ID", async () => {
+  globalThis.localStorage.setItem("desktop-language", "en");
+  const connected = connectedMemoryState();
+  const active = connected.active!;
+  active.report.supportedOperations.push(
+    "get_stats",
+    "list_scopes",
+    "get_scope",
+  );
+  const first = Array.from({ length: 50 }, (_, index) => ({
+    ...active.scope!,
+    scope_id: "scope-" + index,
+    title: index === 0 ? "Release Assistant" : "Planning " + index,
+  }));
+  const target = { ...first[0], scope_id: "scope-51" };
+  const selected = {
+    ...connected,
+    generation: 2,
+    active: { ...active, scope: target, generation: 2 },
+  };
+  vi.mocked(desktopApi.state).mockResolvedValue(connected);
+  vi.mocked(desktopApi.scopes).mockImplementation(async (generation, query) => {
+    if (query === "ease Ass") return { items: [first[0], target] };
+    return { items: first, next_cursor: "next-" + generation };
+  });
+  vi.mocked(desktopApi.selectScope).mockResolvedValueOnce(selected);
+  const nextStats = homeStatistics(target.scope_id);
+  nextStats.inventory.memory.entries.total = 17;
+  nextStats.inventory.memory.entries.active = 17;
+  vi.mocked(desktopApi.stats)
+    .mockResolvedValueOnce(homeStatistics(active.scope!.scope_id))
+    .mockResolvedValue(nextStats);
+  const user = userEvent.setup();
+  render(<App />);
+  await screen.findByText("12");
+  const trigger = screen.getByRole("button", {
+    name: "Current memory space: Original space",
+  });
+  trigger.focus();
+  await user.keyboard("{Enter}");
+  await screen.findByText("Planning 49");
+  expect(screen.queryByText("scope-51")).toBeNull();
+  const input = screen.getByRole("searchbox", { name: "Find spaces by name" });
+  expect(document.activeElement).toBe(input);
+  await user.keyboard("ease Ass");
+  const targetRow = await screen.findByRole("menuitemradio", {
+    name: /Release Assistant scope-51/,
+  });
+  expect(screen.getAllByRole("menuitemradio")).toHaveLength(2);
+  expect(desktopApi.scopes).toHaveBeenLastCalledWith(1, "ease Ass", null);
+  await user.keyboard("{ArrowDown}");
+  expect(document.activeElement).toBe(
+    screen.getByRole("menuitemradio", { name: /Release Assistant scope-0/ }),
+  );
+  // 测试环境的菜单替身没有 Radix 的游标移动, 在目标项继续验证按键选择。
+  targetRow.focus();
+  await user.keyboard("{Enter}");
+  expect(desktopApi.selectScope).toHaveBeenCalledExactlyOnceWith(
+    1,
+    target.scope_id,
+  );
+  await screen.findByText("17");
+  await user.click(
+    screen.getByRole("button", {
+      name: "Current memory space: Release Assistant",
+    }),
+  );
+  expect(
+    screen
+      .getByRole("menuitemradio", { name: /Release Assistant scope-51/ })
+      .getAttribute("aria-checked"),
+  ).toBe("true");
+});
+
+test("search paging deduplicates IDs and changing or clearing a query replaces its cursor", async () => {
+  const state = connectedMemoryState();
+  const active = state.active!;
+  active.report.supportedOperations.push("list_scopes");
+  const original = active.scope!;
+  const result = { ...original, title: "Operations", scope_id: "ops" };
+  const next = { ...result, scope_id: "ops-next" };
+  const selected = vi.fn();
+  vi.mocked(desktopApi.scopes)
+    .mockResolvedValueOnce({ items: [original], next_cursor: "base" })
+    .mockResolvedValueOnce({ items: [result], next_cursor: "filtered" })
+    .mockResolvedValueOnce({
+      items: [result, next, next],
+      next_cursor: "later",
+    })
+    .mockResolvedValueOnce({ items: [] })
+    .mockResolvedValueOnce({ items: [original] });
+  const user = userEvent.setup();
+  render(
+    <TopBar
+      language="en"
+      state={state}
+      onManageConnections={vi.fn()}
+      onSelectScope={selected}
+    />,
+  );
+  await user.click(
+    screen.getByRole("button", { name: /Current memory space/ }),
+  );
+  const input = screen.getByRole("searchbox");
+  await user.type(input, "Ops");
+  await screen.findByText("ops");
+  await user.click(screen.getByRole("menuitem", { name: "Load more spaces" }));
+  await screen.findByText("ops-next");
+  expect(screen.getAllByRole("menuitemradio")).toHaveLength(2);
+  await user.type(input, "x");
+  await screen.findByText("No matching spaces");
+  expect(screen.queryByRole("menuitemradio")).toBeNull();
+  await user.clear(input);
+  await screen.findByRole("menuitemradio", { name: /Original space/ });
+  expect(vi.mocked(desktopApi.scopes).mock.calls).toEqual([
+    [1, "", null],
+    [1, "Ops", null],
+    [1, "Ops", "filtered"],
+    [1, "Opsx", null],
+    [1, "", null],
+  ]);
+  expect(selected).not.toHaveBeenCalled();
+});
+
+test("discards old queries, reconnects and failures while keeping retries bound to the current title", async () => {
+  const state = connectedMemoryState();
+  const active = state.active!;
+  active.report.supportedOperations.push("list_scopes");
+  const original = active.scope!;
+  const fresh = { ...original, scope_id: "fresh", title: "New team" };
+  let resolveOld!: (page: ScopePage) => void;
+  let rejectOld!: (reason: unknown) => void;
+  vi.mocked(desktopApi.scopes)
+    .mockResolvedValueOnce({ items: [original] })
+    .mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveOld = resolve;
+        }),
+    )
+    .mockRejectedValueOnce({ code: "network" })
+    .mockResolvedValueOnce({ items: [fresh] })
+    .mockImplementationOnce(
+      () =>
+        new Promise((_, reject) => {
+          rejectOld = reject;
+        }),
+    )
+    .mockResolvedValueOnce({ items: [original] });
+  const user = userEvent.setup();
+  const actions = {
+    onManageConnections: vi.fn(),
+    onSelectScope: vi.fn(),
+    onState: vi.fn(),
+  };
+  const { rerender } = render(
+    <TopBar language="en" state={state} {...actions} />,
+  );
+  await user.click(
+    screen.getByRole("button", { name: /Current memory space/ }),
+  );
+  const input = screen.getByRole("searchbox");
+  await user.type(input, "old");
+  await waitFor(() =>
+    expect(desktopApi.scopes).toHaveBeenLastCalledWith(1, "old", null),
+  );
+  fireEvent.change(input, { target: { value: "team" } });
+  await screen.findByText("Unable to reach the Server.");
+  await user.click(screen.getByRole("menuitem", { name: "Retry read" }));
+  await screen.findByText("fresh");
+  expect(desktopApi.scopes).toHaveBeenLastCalledWith(1, "team", null);
+  await act(async () =>
+    resolveOld({ items: [original], next_cursor: "stale" }),
+  );
+  expect(screen.getByText("fresh")).toBeTruthy();
+  expect(screen.queryByText("Load more spaces")).toBeNull();
+  fireEvent.change(input, { target: { value: "another" } });
+  await waitFor(() =>
+    expect(desktopApi.scopes).toHaveBeenLastCalledWith(1, "another", null),
+  );
+  const reconnected = {
+    ...state,
+    generation: 2,
+    active: { ...active, generation: 2 },
+  };
+  rerender(<TopBar language="en" state={reconnected} {...actions} />);
+  await waitFor(() =>
+    expect(desktopApi.scopes).toHaveBeenLastCalledWith(2, "", null),
+  );
+  vi.mocked(desktopApi.state).mockClear();
+  await act(async () => rejectOld({ code: "network" }));
+  expect(desktopApi.state).not.toHaveBeenCalled();
+  expect(screen.queryByText("Unable to reach the Server.")).toBeNull();
+  expect(screen.queryByText("fresh")).toBeNull();
+  expect(screen.getByRole("searchbox")).toHaveProperty("value", "");
+  expect(actions.onSelectScope).not.toHaveBeenCalled();
+});
+
+test("retains exact ID selection without querying an unavailable space list", async () => {
+  const state = connectedMemoryState();
+  state.active!.report.supportedOperations.push("get_scope");
+  const user = userEvent.setup();
+  const select = vi.fn(async () => {});
+  render(
+    <TopBar
+      language="en"
+      state={state}
+      onManageConnections={vi.fn()}
+      onSelectScope={select}
+    />,
+  );
+  await user.click(
+    screen.getByRole("button", { name: /Current memory space/ }),
+  );
+  expect(screen.queryByRole("searchbox")).toBeNull();
+  expect(screen.getByText("This connection cannot list spaces.")).toBeTruthy();
+  await user.click(
+    screen.getByRole("menuitem", { name: "Select space by ID" }),
+  );
+  await user.type(screen.getByRole("textbox", { name: "Space ID" }), "space-9");
+  await user.click(screen.getByRole("button", { name: "Select space" }));
+  expect(select).toHaveBeenCalledExactlyOnceWith(1, "space-9");
+  expect(desktopApi.scopes).not.toHaveBeenCalled();
 });
 
 test("keeps a pending space page when Load More is clicked twice", async () => {
