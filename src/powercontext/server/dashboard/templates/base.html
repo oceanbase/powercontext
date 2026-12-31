@@ -32,6 +32,25 @@ limitations under the License.
   <script src="/dashboard/static/vendor/surreal.js"></script>
   <script src="/dashboard/static/vendor/css-scope-inline.js"></script>
   <script defer src="/dashboard/static/vendor/htmx.min.js"></script>
+  <script>
+    (() => {
+      // History restores bypass hx-sync. Keep them in order with page and record navigation.
+      let pending;
+      function navigate(xhr) {
+        const previous = pending;
+        pending = xhr;
+        xhr.addEventListener('loadend', () => {
+          if (pending === xhr) pending = null;
+        }, {once: true});
+        previous?.abort();
+      }
+      document.addEventListener('htmx:historyCacheMiss', event => navigate(event.detail.xhr));
+      document.addEventListener('htmx:beforeSend', event => {
+        const {requestConfig, target, xhr} = event.detail;
+        if (requestConfig.verb === 'get' && target.matches('#workspace, #notes-browser')) navigate(xhr);
+      });
+    })();
+  </script>
   <script defer src="/dashboard/static/artifact-processing.js"></script>
   <script src="/dashboard/static/vendor/tabler.min.js"></script>
   <script src="/dashboard/static/vendor/apexcharts.min.js"></script>
