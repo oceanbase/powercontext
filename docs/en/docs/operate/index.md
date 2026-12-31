@@ -17,6 +17,7 @@ Start with the operational task you need:
 | Send traces to an analysis service | [Phoenix](trace-with-phoenix.md), [Langfuse](trace-with-langfuse.md) |
 | Diagnose failures and restore service or data | [Troubleshoot](troubleshoot.md) |
 | Look up defaults and environment variables | [Configuration](configuration.md) |
+| Measure the MCP tool catalog and preview a smaller tool set | [Measure the MCP tool catalog](mcp-tool-catalog-size.md) |
 
 The native personal service uses systemd on Linux, LaunchAgent on macOS, and Task Scheduler on Windows.
 Windows support is `experimental`. Check the service-specific installation and environment-file requirements.
