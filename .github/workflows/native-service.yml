@@ -7,6 +7,11 @@ on:
         description: Scope already selected by the Main orchestrator
         required: true
         type: string
+      macos:
+        description: Hosted macOS scope selected by the Main orchestrator
+        required: false
+        type: string
+        default: ''
   workflow_dispatch:
 
 permissions:
@@ -89,7 +94,11 @@ jobs:
 
   macos-launchagent:
     needs: changes
-    if: ${{ !cancelled() && ((inputs.suites == '' && needs.changes.result != 'success') || fromJSON(inputs.suites || needs.changes.outputs.suites || '{}').native) }}
+    if: >-
+      ${{ !cancelled() &&
+          ((inputs.suites == '' && needs.changes.result != 'success') ||
+           (fromJSON(inputs.suites || needs.changes.outputs.suites || '{}').native &&
+            fromJSON(inputs.macos || needs.changes.outputs.macos || '{"native":true}').native)) }}
     runs-on: macos-latest
     timeout-minutes: 30
     env:
