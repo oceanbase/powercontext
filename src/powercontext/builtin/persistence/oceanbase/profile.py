@@ -276,6 +276,7 @@ def _create_engine(config: OceanBaseConfig, url: URL) -> AsyncEngine:
         # Match AsyncDatabase's explicit transaction ownership even when the
         # server handshake omits the autocommit status flag.
         connect_args={"init_command": "SET autocommit = 0"},
+        isolation_level="READ COMMITTED",
         echo=config.echo,
         hide_parameters=True,
         pool_pre_ping=config.pool_pre_ping,

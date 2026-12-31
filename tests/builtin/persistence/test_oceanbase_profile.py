@@ -206,6 +206,7 @@ def test_oceanbase_profile_applies_pool_limits_and_hides_sql_parameters(monkeypa
         assert (captured["pool_size"], captured["max_overflow"]) == (7, 3)
         assert captured["pool_timeout"] == 0.25
         assert captured["connect_args"] == {"init_command": "SET autocommit = 0"}
+        assert captured["isolation_level"] == "READ COMMITTED"
         assert captured["hide_parameters"] is True
 
     asyncio.run(scenario())
