@@ -181,6 +181,8 @@ pub enum OpsErrorCode {
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum OpsAction {
+    AgentDiscover,
+    AgentVerify,
     Inspect,
     ConfigValidate,
     Preflight,
@@ -193,8 +195,16 @@ pub enum OpsAction {
 }
 
 impl OpsAction {
+    pub(super) fn protocol_version(self) -> u8 {
+        match self {
+            Self::AgentDiscover | Self::AgentVerify => 2,
+            _ => 1,
+        }
+    }
     pub(super) fn wire_name(self) -> &'static str {
         match self {
+            Self::AgentDiscover => "agent_discover",
+            Self::AgentVerify => "agent_verify",
             Self::Inspect => "inspect",
             Self::ConfigValidate => "config_validate",
             Self::Preflight => "preflight",

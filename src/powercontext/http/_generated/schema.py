@@ -7558,6 +7558,32 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "tags": {"items": {"type": "string", "minLength": 1}, "type": "array", "maxItems": 64},
                     "tag_match": {"$ref": "#/components/schemas/TagMatch"},
                     "limit": {"type": "integer", "maximum": 100.0, "minimum": 1.0, "default": 20},
+                    "include_scores": {
+                        "type": "boolean",
+                        "description": "Return "
+                        "fusion, "
+                        "reranked, "
+                        "and "
+                        "per-hit "
+                        "channel "
+                        "scores. "
+                        "By "
+                        "default "
+                        "the "
+                        "response "
+                        "omits "
+                        "these "
+                        "fields. "
+                        "The "
+                        "hit "
+                        "order, "
+                        "score, "
+                        "and "
+                        "matched_by "
+                        "are "
+                        "unchanged.",
+                        "default": False,
+                    },
                     "min_similarity": {
                         "type": "number",
                         "maximum": 1.0,

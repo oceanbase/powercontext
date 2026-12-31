@@ -632,14 +632,31 @@ def test_bootstrap_receipts_expire_after_the_retry_window(tmp_path) -> None:
             scope = await client.create_scope(
                 CreateScopeRequest(title="Receipt retention", summary="Bound receipt rows", idempotency_key="expiry")
             )
+            remembered = await client.remember_memory(
+                RememberMemoryRequest(scope_id=scope.scope_id, kind="decision", text="Verify the release manifest.")
+            )
+            await _tag_for_bootstrap(client, scope.scope_id, remembered.records[0].artifact.artifact_id)
             old = await client.prepare_bootstrap_context(
                 BootstrapContextRequest.model_validate({
                     "scope_id": scope.scope_id,
+                    "enabled": True,
                     "lifecycle": "startup",
                     "integration": "acceptance",
                     "event_id": "expired-event",
                 })
             )
+            await client.record_bootstrap_delivery(
+                RecordBootstrapDeliveryRequest.model_validate({
+                    "scope_id": scope.scope_id,
+                    "receipt_id": old.receipt.receipt_id,
+                    "outcome": "injected",
+                })
+            )
+            request = PrepareContextRequest(
+                scope_id=scope.scope_id, query="release manifest", bootstrap_receipt_id=old.receipt.receipt_id
+            )
+            deduplicated = await client.prepare_context(request)
+            assert isinstance(deduplicated, PreparedContext) and not deduplicated.content
             database = app.state.application._bootstrap_receipts._database
             async with database.transaction() as connection:
                 await connection.execute(
@@ -648,15 +665,14 @@ def test_bootstrap_receipts_expire_after_the_retry_window(tmp_path) -> None:
                     .values(created_at=datetime.now(UTC) - timedelta(days=31))
                 )
 
-            await client.prepare_context(
-                PrepareContextRequest(
-                    scope_id=scope.scope_id,
-                    query="Check whether retained context exists.",
-                    bootstrap_receipt_id=old.receipt.receipt_id,
-                )
-            )
+            prepared = await client.prepare_context(request)
+            assert isinstance(prepared, PreparedContext)
+            assert prepared.content and "Verify the release manifest." in prepared.content
+            # Expiration affects reads immediately; the next bootstrap write reclaims storage.
             async with database.transaction() as connection:
-                assert (await connection.execute(select(CONTEXT_BOOTSTRAP_RECEIPTS_TABLE))).all() == []
+                assert (
+                    await connection.scalar(select(CONTEXT_BOOTSTRAP_RECEIPTS_TABLE.c.receipt_id))
+                ) == old.receipt.receipt_id
 
             await client.prepare_bootstrap_context(
                 BootstrapContextRequest.model_validate({

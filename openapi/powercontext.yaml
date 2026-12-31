@@ -6611,6 +6611,12 @@ components:
           minimum: 1
           maximum: 100
           default: 20
+        include_scores:
+          type: boolean
+          default: false
+          description: >-
+            Return fusion, reranked, and per-hit channel scores. By default the response
+            omits these fields. The hit order, score, and matched_by are unchanged.
         min_similarity:
           type: number
           minimum: 0
