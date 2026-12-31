@@ -1,0 +1,199 @@
+integrations/dify/plugin/powercontext_dify/contract.json
+  s_0775e71aa8f89c::t_74b38a18e1f781 2
+evaluation/skills/skill-up/evals/fixtures/repos/powercontext-tool-contract/CLAUDE.md
+  s_0775e71aa8f89c::t_74b38a18e1f781 311
+desktop/ui/src/generated/ipc.ts
+  s_0775e71aa8f89c::t_74b38a18e1f781 31
+integrations/dsh/plugins/powercontext/README.md
+  s_0775e71aa8f89c::t_74b38a18e1f781 49-50
+docs/zh/docs/operate/database-migrations.md
+  s_0775e71aa8f89c::t_74b38a18e1f781 55-56,126,133,156,162,164-168,170-171,177,229
+  s_0775e71aa8f89c::t_5f3f6e5a733d1f 18,169
+docs/zh/docs/integrations/alma.md
+  s_0775e71aa8f89c::t_74b38a18e1f781 1-95
+tests/e2e/test_alma.py
+  s_0775e71aa8f89c::t_74b38a18e1f781 1-298
+desktop/src-tauri/src/ops_bridge/tests.rs
+  s_0775e71aa8f89c::t_74b38a18e1f781 208,213-230,2085-2114
+tests/test_migration_revision_names.py
+  s_0775e71aa8f89c::t_74b38a18e1f781 63
+src/powercontext/http/_generated/operations.py
+  s_0775e71aa8f89c::t_74b38a18e1f781 254
+tests/builtin/persistence/test_startup_ddl.py
+  s_0775e71aa8f89c::t_5f3f6e5a733d1f 47
+openapi/powercontext.yaml
+  s_0775e71aa8f89c::t_74b38a18e1f781 19,6613-6618
+docs/zh/development/desktop-interface.md
+  s_0775e71aa8f89c::t_74b38a18e1f781 159-160
+README.md
+  s_0775e71aa8f89c::t_74b38a18e1f781 137,142,167,243
+docs/zh/development/dashboard.md
+  s_0775e71aa8f89c::t_74b38a18e1f781 237
+scripts/schema_release.py
+  s_0775e71aa8f89c::t_74b38a18e1f781 273-274
+integrations/alma/src/powercontext.ts
+  s_0775e71aa8f89c::t_74b38a18e1f781 1-169
+src/powercontext/builtin/persistence/migrations/server_resources/vector_backfill_v1_6_5.py
+  s_0775e71aa8f89c::t_74b38a18e1f781 1-43
+README_CN.md
+  s_0775e71aa8f89c::t_74b38a18e1f781 137,142,167,241
+src/powercontext/builtin/persistence/migrations/server_resources/schemas/mysql-v1_6_5.json
+  s_0775e71aa8f89c::t_74b38a18e1f781 1-1471
+docs/en/rfcs/3183-desktop-native-agent-discovery.md
+  s_0775e71aa8f89c::t_74b38a18e1f781 409,434,436-437,524
+docs/en/development/dashboard.md
+  s_0775e71aa8f89c::t_74b38a18e1f781 252
+desktop/ui/tests/agent-health.test.tsx
+  s_0775e71aa8f89c::t_74b38a18e1f781 174-229
+tests/test_ops_agent_verify.py
+  s_0775e71aa8f89c::t_74b38a18e1f781 64,78-95,214-220,227,268-269,273-275,278,282-284,287-289,300-313,322-361,374-376
+docs/en/docs/operate/local-server-ops.md
+  s_0775e71aa8f89c::t_74b38a18e1f781 53-64
+src/powercontext/ops/agents.py
+  s_0775e71aa8f89c::t_74b38a18e1f781 45,200,208,268
+README_JP.md
+  s_0775e71aa8f89c::t_74b38a18e1f781 136,141,166,241
+tests/test_ci_changes.py
+  s_0775e71aa8f89c::t_74b38a18e1f781 91-92,96-98,131,135,160,243,293,311,466-467,471,501,505
+docs/zh/rfcs/3183-desktop-native-agent-discovery.md
+  s_0775e71aa8f89c::t_74b38a18e1f781 409,434,436-437,524
+src/powercontext/builtin/persistence/migrations/server_resources/manifest.json
+  s_0775e71aa8f89c::t_74b38a18e1f781 72-74,78,81,136,396,398,485,516
+desktop/ui/src/generated/operations.ts
+  s_0775e71aa8f89c::t_74b38a18e1f781 18
+.github/ci-paths.toml
+  s_0775e71aa8f89c::t_74b38a18e1f781 138-140,142,329-338,343,350,361,366,373,411,437
+integrations/alma/manifest.json
+  s_0775e71aa8f89c::t_74b38a18e1f781 1-84
+src/powercontext/builtin/persistence/migrations/server_resources/versions/v1_6_5.py
+  s_0775e71aa8f89c::t_74b38a18e1f781 1-33
+tests/e2e/test_atomic_memory_search_scores.py
+  s_0775e71aa8f89c::t_74b38a18e1f781 111-139,153,164,184,203,211-218,280
+integrations/alma/tests/host.mjs
+  s_0775e71aa8f89c::t_74b38a18e1f781 1-52
+integrations/alma/tests/server.mjs
+  s_0775e71aa8f89c::t_74b38a18e1f781 1-42
+docker/README.md
+  s_0775e71aa8f89c::t_74b38a18e1f781 111
+docker/.env.example
+  s_0775e71aa8f89c::t_74b38a18e1f781 7
+release/upgrade-support.json
+  s_0775e71aa8f89c::t_74b38a18e1f781 3
+  s_0775e71aa8f89c::t_5f3f6e5a733d1f 6-7
+tests/test_client.py
+  s_0775e71aa8f89c::t_74b38a18e1f781 513-519,537,543
+docs/en/docs/integrations/index.md
+  s_0775e71aa8f89c::t_74b38a18e1f781 81-83
+gateway/README.md
+  s_0775e71aa8f89c::t_74b38a18e1f781 51
+Makefile
+  s_0775e71aa8f89c::t_74b38a18e1f781 235-245
+src/powercontext/ops/agent_verify.py
+  s_0775e71aa8f89c::t_74b38a18e1f781 22,26,31,35,41,43,48,50,52,54-55,57-58,61,63-89,134-142,165,171,184-187,189-194
+tests/release_upgrades/README.md
+  s_0775e71aa8f89c::t_74b38a18e1f781 9,11,56-58,73,77-78,80-81
+integrations/alma/tsdown.config.ts
+  s_0775e71aa8f89c::t_74b38a18e1f781 1-33
+src/powercontext/http/_generated/models.py
+  s_0775e71aa8f89c::t_74b38a18e1f781 5148-5153
+desktop/ui/src/generated/api.d.ts
+  s_0775e71aa8f89c::t_74b38a18e1f781 2921-2925
+src/powercontext/builtin/persistence/migrations/server_resources/schemas/sqlite-v1_6_5.json
+  s_0775e71aa8f89c::t_74b38a18e1f781 1-14
+scripts/release_version.py
+  s_0775e71aa8f89c::t_74b38a18e1f781 38-39
+docs/zh/docs/workflows/atomic-memory.md
+  s_0775e71aa8f89c::t_74b38a18e1f781 109
+integrations/alma/README.md
+  s_0775e71aa8f89c::t_74b38a18e1f781 1-32
+docs/en/development/desktop-interface.md
+  s_0775e71aa8f89c::t_74b38a18e1f781 164-165
+docs/en/development/ci-scope.md
+  s_0775e71aa8f89c::t_74b38a18e1f781 194
+docs/zh/development/releasing.md
+  s_0775e71aa8f89c::t_74b38a18e1f781 59,187,221-222,225,236,338-340
+docs/zh/docs/get-started/install-and-run.md
+  s_0775e71aa8f89c::t_74b38a18e1f781 103,106,111,169,172-173,186,189,245,342-343,347,349,353,369
+src/powercontext/ops/agent_hosts.py
+  s_0775e71aa8f89c::t_74b38a18e1f781 131,135,139,165,249,277,288-290,332,346,349,367-372,394,400,409,413-415
+integrations/capabilities.toml
+  s_0775e71aa8f89c::t_74b38a18e1f781 19
+src/powercontext/server/atomic_memory.py
+  s_0775e71aa8f89c::t_74b38a18e1f781 84,97,101-102,104-109,190
+integrations/alma/src/main.ts
+  s_0775e71aa8f89c::t_74b38a18e1f781 1-321
+docs/en/docs/integrations/alma.md
+  s_0775e71aa8f89c::t_74b38a18e1f781 1-153
+docs/zh/docs/operate/local-server-ops.md
+  s_0775e71aa8f89c::t_74b38a18e1f781 47-58
+tests/test_schema_release.py
+  s_0775e71aa8f89c::t_74b38a18e1f781 29,146-153
+  s_0775e71aa8f89c::t_526cb289802d9f 154-155
+docs/en/docs/get-started/manual-start.md
+  s_0775e71aa8f89c::t_74b38a18e1f781 52,182,217
+docs/en/docs/integrations/meta.json
+  s_0775e71aa8f89c::t_74b38a18e1f781 8
+tests/test_release_version.py
+  s_0775e71aa8f89c::t_74b38a18e1f781 59-60,96,101-105
+docs/zh/docs/get-started/manual-start.md
+  s_0775e71aa8f89c::t_74b38a18e1f781 54,184,219
+docs/zh/docs/integrations/index.md
+  s_0775e71aa8f89c::t_74b38a18e1f781 75-76
+docs/en/development/releasing.md
+  s_0775e71aa8f89c::t_74b38a18e1f781 62,203,247-248,252,264,373-375
+src/powercontext/builtin/persistence/migrations/server_resources/mysql/versions/v1_6_5.py
+  s_0775e71aa8f89c::t_74b38a18e1f781 1-24
+docs/en/docs/get-started/install-and-run.md
+  s_0775e71aa8f89c::t_74b38a18e1f781 95,98,103,164,167-168,181,184,242,344-347,358-362,364,368,384
+src/powercontext/http/_generated/schema.py
+  s_0775e71aa8f89c::t_74b38a18e1f781 10,7560-7585
+integrations/alma/tests/hooks.test.mjs
+  s_0775e71aa8f89c::t_74b38a18e1f781 1-350
+docs/en/docs/operate/database-migrations.md
+  s_0775e71aa8f89c::t_74b38a18e1f781 85,87-88,202,225,253,264,266-274,277,280-281,284-285,401
+  s_0775e71aa8f89c::t_5f3f6e5a733d1f 30,275-276,278-279
+docs/zh/development/ci-scope.md
+  s_0775e71aa8f89c::t_74b38a18e1f781 198
+desktop/src-tauri/src/transport/operations.json
+  s_0775e71aa8f89c::t_74b38a18e1f781 2
+src/powercontext/cli/authorization.py
+  s_0775e71aa8f89c::t_74b38a18e1f781 25,27,189,191-201,203,205,207,209-212,218,222-294
+.github/workflows/master.yml
+  s_0775e71aa8f89c::t_74b38a18e1f781 1238-1277,2119
+docs/en/docs/workflows/atomic-memory.md
+  s_0775e71aa8f89c::t_74b38a18e1f781 105-113
+src/powercontext/builtin/persistence/migrations/server_sources/1.4.0/manifest.json
+  s_0775e71aa8f89c::t_74b38a18e1f781 71-73,77,80,135,400,402,489,520
+desktop/ui/src/app/AgentHealthDialog.tsx
+  s_0775e71aa8f89c::t_74b38a18e1f781 47-50,52-61,189-202,254-255
+desktop/src-tauri/src/ops_bridge/agent_verify.rs
+  s_0775e71aa8f89c::t_74b38a18e1f781 51-56,231-232,250,259-263,271,286-291
+  s_0775e71aa8f89c::t_b2a51538d49573 292
+docs/zh/docs/integrations/meta.json
+  s_0775e71aa8f89c::t_74b38a18e1f781 8
+release/notes/powercontext-v1.6.5.md
+  s_0775e71aa8f89c::t_74b38a18e1f781 1-181
+website/src/lib/releases.ts
+  s_0775e71aa8f89c::t_74b38a18e1f781 35-117
+  s_0775e71aa8f89c::t_3e7367bddb4538 34
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.8.3",
+  "base_commit_sha": "0658881082b92735202d65dd1807649acea9a08a",
+  "prompts": {},
+  "sessions": {
+    "s_0775e71aa8f89c": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26b80-94c1-7f13-9eb9-d9bee8841fb6",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Frey <110882560+Zxf-xufeng@users.noreply.github.com>"
+    }
+  },
+  "trace_turns": {
+    "t_5f3f6e5a733d1f": 31,
+    "t_74b38a18e1f781": 31
+  }
+}
