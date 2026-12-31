@@ -355,3 +355,48 @@ unavailable.
 the Runtime recalls active Memory and approved Experience heads, owns their shared selection and total output budget,
 and intentionally does not project the operation as an MCP tool. The public schema remains
 `powercontext.prepared-context.v1`; Experience items carry an exact Artifact reference inside the prepared content.
+
+### Measure an MCP tool catalog offline
+
+Use `report` to see which tools take up the most space and preview exclusions without changing the Server or its
+profiles. From the repository root, try this two-tool example with Python 3.11 or later. The dash reads standard input.
+
+```bash
+python3 scripts/mcp_catalog.py report - --exclude 查找 <<'JSON'
+{"result":{"tools":[
+  {"name":"查找","description":"雪","inputSchema":{"type":"object"}},
+  {"name":"ping","inputSchema":{"type":"object"}}
+]}}
+JSON
+```
+
+The array shrinks from 119 to 49 UTF-8 bytes. Removing the 69-byte definition also removes one comma.
+Removing both tools leaves `[]`, which still takes two bytes.
+
+Run `export` in the project environment to list built-in tools on a local in-process Server. Like a Server
+with default settings, it includes `get_handoff_report`. Use `export --no-handoff-report` to measure a setup
+with Handoff reporting disabled. Keep the export private because it contains descriptions and schemas.
+
+```bash
+catalog=$(mktemp)
+uv run --locked python scripts/mcp_catalog.py export > "$catalog"
+python3 scripts/mcp_catalog.py report "$catalog"
+python3 scripts/mcp_catalog.py report "$catalog" --exclude revise_candidate --exclude get_handoff_report --json
+rm -f "$catalog"
+```
+
+For a deployed Server, save its complete `tools/list` response. Follow every `result.nextCursor`, combine all
+pages into one `result.tools` array and omit the cursor once complete. Each tool needs a unique name and an
+`inputSchema` of type `object`. Repeat `--exclude` for exact names. Each name counts once and unknown names appear
+separately. The offline command uses only the standard library, needs no credentials or network access, calls
+no tools and leaves the file untouched. Both formats show only names, measurements and diagnostics.
+
+The report ranks up to ten original definitions by size, breaking ties by name. **Input schema** and **Output schema** measure
+the serialized schema values. **Other** includes all remaining bytes in the definition, including field names
+and punctuation. **Cumulative** shows the share of the original array occupied by the definitions through that
+row. Array brackets and commas count toward the array size only.
+
+The report measures both arrays as compact Python JSON (`ensure_ascii=False`, `separators=(",", ":")`) in UTF-8.
+Other serializers can format numbers differently, for example `1` in place of `1.0`. Token estimates divide bytes
+by four and round up. Host loading, formatting and tokenization affect actual usage. The estimates cannot
+establish model usage or billing savings.

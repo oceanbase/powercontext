@@ -282,3 +282,45 @@ Proposal 包含名称、发现描述、instructions、validation 及精确 Sourc
 
 - **Readiness 状态码**：所有检查通过时 `/health/ready` 返回 HTTP `200 ready`；必选检查通过但已配置的推理检查失败或本地 Artifact Processing Supervisor 降级时返回 HTTP `200 degraded`；Runtime、数据库或已启用的认证/访问控制提供方不可用时返回 HTTP `503 not_ready`。数据库和推理检查使用 `ready`、`unavailable`、`timeout` 或 `misconfigured`；刻意不绑定 Runtime 时，`runtime` 检查返回 `not_ready`。
 - **临时上下文准备**：`POST /v1/context/prepare` 及对应 Python Client 方法返回有界的临时 `PreparedContext`（schema 为 `powercontext.prepared-context.v1`）。Runtime 召回 active Memory 与 approved Experience head 并统一控制总输出预算，Experience 条目内携带精确 Artifact 引用。该操作不提供 MCP 工具。
+
+### 离线测量 MCP 工具清单
+
+用 `report` 找出占用空间最大的工具，预览排除部分工具后的清单大小。预览不会改动 Server 或工具配置。
+在仓库根目录用 Python 3.11 或更高版本运行下面的双工具示例。短横线表示从标准输入读取。
+
+```bash
+python3 scripts/mcp_catalog.py report - --exclude 查找 <<'JSON'
+{"result":{"tools":[
+  {"name":"查找","description":"雪","inputSchema":{"type":"object"}},
+  {"name":"ping","inputSchema":{"type":"object"}}
+]}}
+JSON
+```
+
+数组从 119 个 UTF-8 字节减至 49 个。排除占 69 字节的工具定义时，还会少一个逗号。
+排除两个工具后，空数组 `[]` 仍占两个字节。
+
+在项目环境中运行 `export`，即可在本地进程内启动 Server 并列出内置工具。导出的清单与 Server 默认配置一致，
+包含 `get_handoff_report`。要测量关闭 Handoff 报告的配置，请使用 `export --no-handoff-report`。
+导出文件含有工具描述和模式定义，请妥善保管。
+
+```bash
+catalog=$(mktemp)
+uv run --locked python scripts/mcp_catalog.py export > "$catalog"
+python3 scripts/mcp_catalog.py report "$catalog"
+python3 scripts/mcp_catalog.py report "$catalog" --exclude revise_candidate --exclude get_handoff_report --json
+rm -f "$catalog"
+```
+
+要测量已部署的 Server，请保存完整的 `tools/list` 响应。根据 `result.nextCursor` 逐页读取，将各页合并为一个
+`result.tools` 数组，读完后移除游标。每个工具的名称必须唯一，`inputSchema` 的类型必须为 `object`。
+可重复使用 `--exclude` 按名称精确排除多个工具。重复名称只计一次，未知名称单独列出。
+离线分析只依赖标准库，无需凭据或网络连接，不调用工具，也不修改输入文件。两种输出格式都只展示名称、测量结果和诊断信息。
+
+报告按大小列出原清单中最大的十个工具定义，大小相同时按名称升序排列。**Input schema** 和 **Output schema** 分别统计序列化后的
+输入和输出模式值所占的字节。**Other** 包含工具定义中的其余字节，包括字段名和标点。
+**Cumulative** 表示从第一行到当前行的工具定义合计占原数组的比例。数组的方括号和分隔逗号只计入数组大小。
+
+报告分别用 Python 将两个数组序列化为紧凑 JSON（`ensure_ascii=False`、`separators=(",", ":")`），再统计 UTF-8 字节数。
+其他序列化器可能采用不同的数字格式，例如将 `1.0` 写为 `1`。Token 估算值取字节数除以四后向上取整的结果。
+宿主的加载方式、格式化方式和分词方式都会影响实际用量。估算值不能用于确定模型的实际用量或节省的费用。
