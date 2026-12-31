@@ -2975,7 +2975,9 @@ class ArtifactProcessingSupervisor:
                     running.assignment,
                     deferred=deferred,
                     report_generation=running.report_generation,
-                    stopped=task.cancelled() and not revoke_unconfirmed,
+                    # An exception can win the race with cancel(). As in _reap,
+                    # shutdown releases either outcome without a failure report.
+                    stopped=ended is None and not revoke_unconfirmed,
                 )
                 released = isinstance(failed, ArtifactProcessingClaimLostError) or await self._release(state, pending)
                 if not released and revoke_unconfirmed:

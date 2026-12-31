@@ -230,8 +230,8 @@ def test_supervisor_closes_its_queue_when_it_stops(tmp_path):
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("new_request", [False, True])
-def test_stopped_shared_worker_is_rediscovered_ahead_of_a_backlog(tmp_path, new_request):
+@pytest.mark.parametrize(("new_request", "fail_on_stop"), [(False, False), (True, False), (False, True)])
+def test_stopped_shared_worker_is_rediscovered_ahead_of_a_backlog(tmp_path, new_request, fail_on_stop):
     async def scenario():
         async with _profile(tmp_path, "stopped") as profile:
             db = profile.database
@@ -250,11 +250,15 @@ def test_stopped_shared_worker_is_rediscovered_ahead_of_a_backlog(tmp_path, new_
                     stage="worker",
                 )
                 await intents.release(connection, "stopped", BINDING, "previous", report=report)
-            first = _Launcher(db, gates={"stopped": asyncio.Event()})
+            gate = asyncio.Event()
+            first = _Launcher(db, gates={"stopped": gate}, on_work=_fail)
             async with _supervisor(profile, first, queue=DatabaseArtifactProcessingQueue(db)):
                 await _wait(lambda: (BINDING, "stopped") in first.active)
                 if new_request:
                     await _request(db, BINDING, "stopped")
+                if fail_on_stop:
+                    # Let the Worker fail as close() starts, before cancellation can reach it.
+                    gate.set()
             row = await _schedule(db, BINDING, "stopped")
             assert row.claim_token is None and row.report == report and row.handled_generation == 0
 
