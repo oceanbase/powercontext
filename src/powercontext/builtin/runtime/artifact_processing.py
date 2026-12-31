@@ -1572,22 +1572,36 @@ class ArtifactProcessingSupervisor:
             state.queue_size = await self._queue.size(binding.binding_name)
             self._log_queued(binding, ready)
         if len(rows) < limit or state.requested_after >= upper:
-            # One pass over the pending Scopes is complete; the next scan starts over, at once if a conflict hold
-            # ended while this pass was beyond its Scope.
-            state.requested_after = 0
-            state.round_upper = None
-            state.next_discovery_at = min((state.next_discovery_at, *state.conflict_holds))
-            state.scan_counts, state.round_counts = state.round_counts, {}
-            retained = {key for key, seen in state.pending_round.items() if seen == state.scan_round}
-            retained |= state.running.keys()
-            state.scan_round += 1
-            state.pending_observed = {key: seen for key, seen in state.pending_observed.items() if key in retained}
-            state.pending_since = {key: since for key, since in state.pending_since.items() if key in retained}
-            state.pending_round = {key: seen for key, seen in state.pending_round.items() if key in retained}
+            self._finish_request_round(state)
         else:
             state.next_discovery_at = loop.time() + self._discovery_page_delay_seconds
             if not self._queue.shared:
                 self._wake.set()
+
+    def _finish_request_round(self, state: _FamilyState) -> None:
+        # One pass over the pending Scopes is complete; the next scan starts over, at once if a conflict hold
+        # ended while this pass was beyond its Scope.
+        state.requested_after = 0
+        state.round_upper = None
+        state.next_discovery_at = min((state.next_discovery_at, *state.conflict_holds))
+        state.scan_counts, state.round_counts = state.round_counts, {}
+        retained = {key for key, seen in state.pending_round.items() if seen == state.scan_round}
+        retained |= state.running.keys()
+        # Only the leader scans. A peer's acknowledgement removes its request from
+        # the next complete round, even when no local worker has finished. Use that
+        # progress as a scheduling hint; the dirty scan still decides admission.
+        if (
+            self._queue.shared
+            and state.binding.catchup_interval is not None
+            and not retained.issuperset(state.pending_round)
+        ):
+            state.catchup_active = True
+            state.automatic_pending = True
+            state.discovery_pending = True
+        state.scan_round += 1
+        state.pending_observed = {key: seen for key, seen in state.pending_observed.items() if key in retained}
+        state.pending_since = {key: since for key, since in state.pending_since.items() if key in retained}
+        state.pending_round = {key: seen for key, seen in state.pending_round.items() if key in retained}
 
     def _claim_in_flight(self, state: _FamilyState, row: StoredProcessingSchedule, now: datetime) -> bool:
         if row.claim_token is not None and row.claim_expires_at is not None and row.claim_expires_at > now:

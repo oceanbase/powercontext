@@ -209,6 +209,63 @@ def test_nodes_sharing_a_queue_each_run_different_scopes(tmp_path, monkeypatch, 
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("kind", ["database", "redis"])
+def test_leader_catches_up_when_only_a_peer_finishes_a_window(tmp_path, monkeypatch, kind):
+    server = fakeredis.FakeServer()
+    monkeypatch.setattr(
+        Redis, "from_url", lambda *_, **__: fakeredis.FakeAsyncRedis(server=server, decode_responses=True)
+    )
+
+    async def scenario():
+        async with _profile(tmp_path, f"peer-catchup-{kind}") as profile:
+            hold = asyncio.Event()
+            leader = _Launcher(profile.database, gates={"busy": hold})
+
+            async def leave_input(work):
+                if work.claimed_request_generation == 1:
+                    async with profile.database.transaction() as connection:
+                        await ArtifactProcessingIntentRepository().acknowledge(
+                            connection, work.scope_id, BINDING, 1, claim_token=work.worker_id
+                        )
+                    return ArtifactProcessingWorkerCompletion()
+                return None
+
+            peer = _Launcher(profile.database, on_work=leave_input)
+
+            def node(launcher):
+                return _supervisor(
+                    profile,
+                    launcher,
+                    lease_mode="oceanbase",
+                    queue=DatabaseArtifactProcessingQueue(profile.database)
+                    if kind == "database"
+                    else RedisArtifactProcessingQueue("redis://queue.test"),
+                    binding=ArtifactProcessingBinding(
+                        BINDING,
+                        "memory",
+                        launcher,
+                        automatic_processing_interval=timedelta(hours=1),
+                        catchup_interval=timedelta(milliseconds=100),
+                    ),
+                )
+
+            await _request(profile.database, BINDING, "busy")
+            async with node(leader) as master:
+                await _wait(lambda: bool(leader.assignments))
+                await _request(profile.database, BINDING, "partial")
+                async with node(peer) as standby:
+                    await _wait(lambda: standby.family_status["memory"]["completed"] == 2)
+                    assert master.family_status["memory"]["completed"] == 0
+                    assert standby.family_status["memory"]["supervisor_role"] == "standby"
+                    assert [(work.scope_id, work.claimed_request_generation) for work in peer.assignments] == [
+                        ("partial", 1),
+                        ("partial", 2),
+                    ]
+                    hold.set()
+
+    asyncio.run(scenario())
+
+
 class _ClosableQueue(InMemoryArtifactProcessingQueue):
     def __init__(self) -> None:
         super().__init__()
