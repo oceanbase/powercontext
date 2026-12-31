@@ -100,7 +100,6 @@ jobs:
             uv.lock
             integrations/langchain/pyproject.toml
             integrations/langgraph/pyproject.toml
-            integrations/opendal/pyproject.toml
             integrations/deepagents/pyproject.toml
       - name: Install locked Server test dependencies
         working-directory: .

@@ -625,7 +625,7 @@ def test_large_diff_includes_code_after_hundreds_of_docs(repository: Path) -> No
     selected = run_selector(repository, "pull_request", base, head)
     assert selected["tests"] and selected["isolated_installations"]
     assert not selected["database"]
-    assert selected["website"] and selected["bub"] and selected["opendal"]
+    assert selected["website"] and selected["bub"]
 
 
 @pytest.mark.parametrize("event", ["workflow_dispatch"])

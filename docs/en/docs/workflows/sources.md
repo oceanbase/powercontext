@@ -54,7 +54,6 @@ and list endpoints and remain eligible for processing, while only new writes are
   writes ordinary Content Sources only, binds its persistent checkpoint to that Server, and skips sessions whose
   workspace cannot resolve to a Scope. Extraction remains a separate operation: configured background processing can
   still process imported Sources. Preview the scan with `--dry-run`.
-- Files and object stores: use the [OpenDAL connector](ingest-text-files-with-opendal.md).
 - Subject evidence for a Scope profile: follow [Scope profiles](use-profiles.md).
 - Application or evaluation events: use the application's adapter; [Bub capture](../integrations/evaluation.md) is opt-in.
 
@@ -150,8 +149,8 @@ historical backfill is performed. Existing worker manifests retain their exact f
 the expanded text-evidence schema must increment its Source Definition version before registering it.
 `TextEvidence` keeps its original schema for existing Source plugins; `TextEvidenceV1` is an alias for that
 stable model. Plugins that need positions explicitly use `LocatedTextEvidence` and increment their Source Definition
-version before registering the expanded schema. Built-in Content and OpenDAL version-1 definitions retain the
-original shape; their journal locators are attached during extraction.
+version before registering the expanded schema. Built-in Content and previously registered OpenDAL version-1
+definitions retain the original shape; their journal locators are attached during extraction.
 
 Locators survive candidate payloads, Artifact lineage, Handoff citations, HTTP/MCP reads and portable bundle
 export/restore. Distinct positions in the same Source remain distinct citations. A missing locator stays omitted

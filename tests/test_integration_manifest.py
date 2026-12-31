@@ -547,8 +547,8 @@ def test_removing_a_declaration_does_not_hide_its_directory(integration_tree: Pa
 
 def test_stale_directory_exclusion_is_reported(integration_tree: Path) -> None:
     manifest = _manifest()
-    (integration_tree / "integrations/opendal").rmdir()
-    assert integration_directory_errors(manifest, integration_tree) == ("integrations/opendal/: excluded but absent",)
+    (integration_tree / "integrations/lifecycle").rmdir()
+    assert integration_directory_errors(manifest, integration_tree) == ("integrations/lifecycle/: excluded but absent",)
 
 
 @pytest.mark.parametrize("locale", ["en", "zh"])

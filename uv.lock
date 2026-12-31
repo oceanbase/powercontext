@@ -3152,19 +3152,6 @@ wheels = [
 ]
 
 [[package]]
-name = "opendalfs"
-version = "0.1.0"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "fsspec", marker = "python_full_version >= '3.12'" },
-    { name = "opendal", marker = "python_full_version >= '3.12'" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/0d/23/fdb4d34f08ac68a27b2d553256e13b15ce139916d36bab33f9a0e71e8770/opendalfs-0.1.0.tar.gz", hash = "sha256:5ceaeccc0852ef10c8ef2ce20e5927dbc18083909c06550ad36f81bcacb5774d", size = 75112, upload-time = "2026-08-26T05:30:33.497Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/ec/7d/baac5ab7f0fcd4d4f06484531e30dbee2eaf924cc0bf007572bc54bbc14a/opendalfs-0.1.0-py3-none-any.whl", hash = "sha256:8b180c9dae767053023ea4923250ce66d40a9bcad2e6f947df5ec8152208365b", size = 16278, upload-time = "2026-08-26T05:30:32.22Z" },
-]
-
-[[package]]
 name = "opentelemetry-api"
 version = "1.45.2"
 source = { registry = "https://pypi.org/simple" }
@@ -3858,7 +3845,6 @@ notebooks = [
     { name = "nbformat" },
     { name = "playwright" },
     { name = "powercontext", extra = ["cli", "server"] },
-    { name = "powercontext-connector-opendal", marker = "python_full_version >= '3.12'" },
     { name = "powercontext-langchain" },
     { name = "powercontext-langgraph" },
     { name = "python-dotenv" },
@@ -4138,7 +4124,6 @@ notebooks = [
     { name = "nbformat", specifier = ">=5.10,<6" },
     { name = "playwright", specifier = ">=1.64,<2" },
     { name = "powercontext", extras = ["cli", "server"] },
-    { name = "powercontext-connector-opendal", marker = "python_full_version >= '3.12'", editable = "integrations/opendal" },
     { name = "powercontext-langchain", editable = "integrations/langchain" },
     { name = "powercontext-langgraph", editable = "integrations/langgraph" },
     { name = "python-dotenv", specifier = ">=1,<2" },
@@ -4175,21 +4160,6 @@ tracing-tests = [
     { name = "powercontext", extras = ["tracing-otlp"] },
 ]
 website-tests = [{ name = "playwright", specifier = ">=1.64,<2" }]
-
-[[package]]
-name = "powercontext-connector-opendal"
-version = "0.0.1"
-source = { editable = "integrations/opendal" }
-dependencies = [
-    { name = "opendalfs", marker = "python_full_version >= '3.12'" },
-    { name = "powercontext", extra = ["client"], marker = "python_full_version >= '3.12'" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "opendalfs", specifier = ">=0.1,<0.2" },
-    { name = "powercontext", extras = ["client"] },
-]
 
 [[package]]
 name = "powercontext-deepagents"

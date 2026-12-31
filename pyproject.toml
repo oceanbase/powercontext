@@ -197,7 +197,6 @@ notebooks = [
     "powercontext[cli,server]",
     "powercontext-langchain",
     "powercontext-langgraph",
-    "powercontext-connector-opendal; python_version >= '3.12'",
     "ipykernel>=6.29,<8",
     "jupyterlab>=4.3,<5",
     "nbclient>=0.10,<1",
@@ -242,7 +241,6 @@ dev = [
 [tool.uv.sources]
 powercontext-langchain = { path = "integrations/langchain", editable = true }
 powercontext-langgraph = { path = "integrations/langgraph", editable = true }
-powercontext-connector-opendal = { path = "integrations/opendal", editable = true }
 powercontext-deepagents = { path = "integrations/deepagents", editable = true }
 
 [build-system]
@@ -292,7 +290,6 @@ exclude = [
     "integrations/dify",
     "integrations/pydantic-ai",
     "integrations/langgraph",
-    "integrations/opendal",
     "tests/langgraph_adapter",
     "tests/e2e/test_langgraph_chain.py",
     "evaluation/coding",

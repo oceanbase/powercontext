@@ -18,7 +18,6 @@ full = [
   "tests/test_ci_changes.py", "tests/test_ci_pipeline.py",
   "tests/conftest.py", "tests/e2e/conftest.py", "tests/fixtures/**", "integrations/capabilities.toml",
   "integrations/langchain/pyproject.toml", "integrations/langgraph/pyproject.toml",
-  "integrations/opendal/pyproject.toml",
 ]
 
 # These files still receive the always-running preflight checks.
@@ -176,7 +175,6 @@ claude_code = [
   "tests/e2e/test_host_model_messages.py", "tests/e2e/host_models/__init__.py", "tests/e2e/host_models/script.py",
   "tests/e2e/host_models/messages.py", "tests/e2e/zcode_acceptance/protocol.py", "tests/e2e/zcode_acceptance/runner.py",
 ]
-opendal = ["integrations/opendal/**"]
 website = [
   "docs/**", "website/**", "assets/**", "README*.md", "MAINTAINERS.md",
   "scripts/generate_integration_manifest_docs.py", "scripts/integration_manifest.py",
@@ -348,7 +346,7 @@ suites = ["tests", "dsh", "cindy", "alma", "pi", "opencode", "openclaw", "zcode"
 patterns = ["pyproject.toml", "uv.lock"]
 suites = [
   "tests", "windows_portability", "evaluation", "database", "dify", "hermes", "dsh", "cindy", "alma", "pi", "opencode", "bub",
-  "openclaw", "codex", "claude_code", "opendal", "website", "native", "harness", "oceanbase_acceptance", "zcode",
+  "openclaw", "codex", "claude_code", "website", "native", "harness", "oceanbase_acceptance", "zcode",
   "kimi", "upgrade", "observability", "isolated_installations", "script_installation", "desktop", "managed_resources",
 ]
 
@@ -358,7 +356,7 @@ suites = [
 patterns = ["openapi/**"]
 suites = [
   "tests", "website", "desktop", "skill_guidance", "harness",
-  "dify", "hermes", "dsh", "cindy", "alma", "pi", "opencode", "bub", "openclaw", "codex", "claude_code", "opendal",
+  "dify", "hermes", "dsh", "cindy", "alma", "pi", "opencode", "bub", "openclaw", "codex", "claude_code",
   "zcode", "kimi",
 ]
 
@@ -370,7 +368,7 @@ suites = [
 patterns = ["src/**"]
 suites = [
   "tests", "isolated_installations", "observability", "evaluation", "database", "oceanbase_acceptance",
-  "dify", "hermes", "dsh", "cindy", "alma", "pi", "opencode", "bub", "openclaw", "codex", "claude_code", "opendal",
+  "dify", "hermes", "dsh", "cindy", "alma", "pi", "opencode", "bub", "openclaw", "codex", "claude_code",
 ]
 
 # Public Python SDK modules scanned by website/scripts/generate-content.ts.
@@ -442,7 +440,6 @@ bub = ["bub-host"]
 openclaw = ["openclaw-package"]
 codex = ["codex-host"]
 claude_code = ["claude-code-host"]
-opendal = ["opendal-package"]
 website = ["check-website", "website-link-validation-windows"]
 docs_tests = ["docs-tests"]
 native = ["native-service"]

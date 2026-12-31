@@ -43,7 +43,6 @@ jobs:
             uv.lock
             integrations/langchain/pyproject.toml
             integrations/langgraph/pyproject.toml
-            integrations/opendal/pyproject.toml
             integrations/deepagents/pyproject.toml
             website/python/pyproject.toml
             website/python/uv.lock
