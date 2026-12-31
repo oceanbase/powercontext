@@ -15,6 +15,7 @@
  */
 
 import { captureUserPrompt } from './capture.ts'
+import { resolveCapturePauseController, type CapturePauseController } from './capture-control.ts'
 import { combineSignals, createTimeoutSignal, type PowerContextClient } from './client.ts'
 import type { ResolvedConfig } from './config.ts'
 import type { DiagnosticEvent } from './diagnostics.ts'
@@ -27,6 +28,7 @@ export interface PluginRuntime {
   client: PowerContextClient
   config: ResolvedConfig
   resolveScope: (cwd: string) => Promise<string>
+  captureControl?: CapturePauseController
   recordCapture?: (scopeId: string, position: number) => void
   flushPending?: (lifecycleEvent: string, signal?: AbortSignal) => Promise<PendingFlushResult>
   diagnostic?: (event: string, error: unknown, extra?: Record<string, unknown>) => void
@@ -64,7 +66,10 @@ export function formatUntrustedContext(content: string): string {
 export async function recallBeforeAgentStart(input: BeforeAgentStartInput): Promise<{ systemPrompt: string } | undefined> {
   const prompt = input.prompt.trim()
   const { promptRecall, capturePrompts } = input.runtime.config
-  if (!prompt || (!promptRecall && !capturePrompts)) return undefined
+  const normalizedSessionId = sessionId(input.sessionId)
+  // Snapshot capture eligibility at turn start so in-flight turns finish and paused turns never enqueue writes.
+  const captureEnabledForTurn = capturePrompts && !resolveCapturePauseController(input.runtime).isPaused(normalizedSessionId)
+  if (!prompt || (!promptRecall && !captureEnabledForTurn)) return undefined
 
   let scopeId: string
   try {
@@ -115,20 +120,22 @@ export async function recallBeforeAgentStart(input: BeforeAgentStartInput): Prom
       }
     }
 
-    const position = await captureUserPrompt({
-      client: input.runtime.client,
-      config: input.runtime.config,
-      scopeId,
-      prompt,
-      cwd: input.cwd,
-      sessionId: sessionId(input.sessionId),
-      turnId: nextTurnId(input.branch),
-      signal,
-      onFlushFailure: (position) => input.runtime.recordCapture?.(scopeId, position),
-      onFailure: (event, error) => input.runtime.diagnostic?.(event, error),
-    })
-    if (position !== undefined && !input.runtime.config.flushOnCapture) {
-      input.runtime.recordCapture?.(scopeId, position)
+    if (captureEnabledForTurn) {
+      const position = await captureUserPrompt({
+        client: input.runtime.client,
+        config: input.runtime.config,
+        scopeId,
+        prompt,
+        cwd: input.cwd,
+        sessionId: normalizedSessionId,
+        turnId: nextTurnId(input.branch),
+        signal,
+        onFlushFailure: (position) => input.runtime.recordCapture?.(scopeId, position),
+        onFailure: (event, error) => input.runtime.diagnostic?.(event, error),
+      })
+      if (position !== undefined && !input.runtime.config.flushOnCapture) {
+        input.runtime.recordCapture?.(scopeId, position)
+      }
     }
 
     return content ? { systemPrompt: `${input.systemPrompt}\n\n${formatUntrustedContext(content)}` } : undefined

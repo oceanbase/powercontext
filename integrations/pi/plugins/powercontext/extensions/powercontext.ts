@@ -15,6 +15,7 @@
  */
 
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent'
+import { createCapturePauseController } from '../src/capture-control.ts'
 import { PowerContextClient } from '../src/client.ts'
 import { registerCommands } from '../src/commands.ts'
 import { resolveConfig } from '../src/config.ts'
@@ -64,12 +65,14 @@ function createRuntime(): PluginRuntime {
     }
   }
   const flusher = createPendingSourceFlusher(client, config, diagnostic)
+  const captureControl = createCapturePauseController()
   return {
     client,
     config,
     resolveScope(cwd) {
       return resolveScopeId(client, cwd, config.scopeId)
     },
+    captureControl,
     recordCapture: (scopeId, position) => flusher.record(scopeId, position),
     flushPending: (lifecycleEvent, signal) => flusher.flush(lifecycleEvent, signal),
     diagnostic,
@@ -225,5 +228,6 @@ export default function powercontextPi(pi: ExtensionAPI): void {
 
   pi.on('session_shutdown', async (_event, ctx) => {
     await runtime?.flushPending?.('session_shutdown', ctx.signal)
+    runtime?.captureControl?.clear?.(ctx.sessionManager?.getSessionId())
   })
 }

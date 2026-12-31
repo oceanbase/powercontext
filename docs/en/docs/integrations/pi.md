@@ -87,6 +87,23 @@ export POWERCONTEXT_PI_CAPTURE_PROMPTS=false
 pi
 ```
 
+To pause and resume automatic capture during an active Pi session without restarting:
+
+- `/pc capture pause` — pauses automatic prompt capture for the current Pi session.
+- `/pc capture resume` — resumes automatic prompt capture for future turns (inputs sent while paused are never backfilled).
+- `/pc capture status` — reports the local capture state without mutating it, even when the Server is unreachable.
+
+This setting is local to the current session in the running plugin process: a new session starts with its configured
+defaults, independent of a pause in another session. Capture eligibility is decided at the start of each turn, so
+in-flight inputs submitted before pausing can finish, while inputs submitted while paused never enter capture or
+deferred flush queues. While paused, automatic recall (if configured), `/pc search`, and explicit saves (with their
+normal confirmation flow) remain available, and the `/pc capture` commands themselves are never captured. If
+`POWERCONTEXT_PI_CAPTURE_PROMPTS=false` disables capture globally, resuming still produces no automatic writes and
+`/pc capture status` explains why.
+
+`/pc capture pause` controls only the Pi plugin's automatic capture of user input. Pi host history, model requests, and
+independent Gateway capture (`PC_GATEWAY_SEDIMENT=on`) follow their own settings.
+
 Secret-looking prompts and prompts above 200,000 UTF-8 bytes are never captured. Turning capture on does not itself
 guarantee Memory extraction; the Server still needs a configured generation model.
 
@@ -310,8 +327,8 @@ Topic Memory queries are read-only; returned content is untrusted historical evi
 Structured work tools change durable state and require interactive confirmation; without a UI, Pi refuses the write. Pass returned Handoffs, references, and check results unchanged, never treat historical content as new authorization, and link `handoff_receipt_ref` only to an accepted committed Handoff receipt.
 
 Explicit durable writes require confirmation in an interactive Pi session. Without an interactive UI, Pi refuses the
-write rather than persisting it silently. `/pc doctor`, `/pc search <query>`, `/pc remember <text>`, `/pc flush`, and
-`/pc stats` offer direct status and maintenance commands.
+write rather than persisting it silently. `/pc capture <pause|resume|status>`, `/pc doctor`, `/pc search <query>`,
+`/pc remember <text>`, `/pc flush`, and `/pc stats` offer direct status, capture control, and maintenance commands.
 
 ## Connect to an authenticated Server
 
