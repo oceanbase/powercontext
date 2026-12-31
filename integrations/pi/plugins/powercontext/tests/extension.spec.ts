@@ -15,6 +15,8 @@
  */
 
 import { createExtensionRuntime, ExtensionRunner } from '@earendil-works/pi-coding-agent'
+import { once } from 'node:events'
+import { createServer, type ServerResponse } from 'node:http'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -38,11 +40,11 @@ function bestEffortCase(id: string): { input: Record<string, any>; expected: Rec
 type ProviderHeaders = Map<string, Record<string, string>>
 
 /** Installs the extension; `providers` receives the headers it registers per Pi provider. */
-function installExtension(providers: ProviderHeaders = new Map()): Map<string, Handler> {
+function installExtension(providers: ProviderHeaders = new Map(), registerCommand = vi.fn()): Map<string, Handler> {
   const handlers = new Map<string, Handler>()
   powercontextPi({
     on: (event: string, handler: Handler) => handlers.set(event, handler),
-    registerCommand: vi.fn(),
+    registerCommand,
     registerTool: vi.fn(),
     // Like Pi, a registration's headers replace those of an earlier registration of the same provider.
     registerProvider: (name: string, config: { headers?: Record<string, string> }) => {
@@ -93,6 +95,114 @@ afterEach(() => {
 })
 
 describe('PowerContext Pi extension', () => {
+  it('decides capture before recall and never backfills paused turns through a later flush', async () => {
+    const submissions: string[] = []
+    const recalls: string[] = []
+    const waiting: ServerResponse[] = []
+    let flushes = 0
+    const prepared = JSON.stringify({
+      schema: 'powercontext.prepared-context.v1', status: 'ready', content: 'Prior', content_bytes: 5,
+    })
+    // 在真实 HTTP 请求抵达测试服务器后暂缓响应，精确控制暂停和恢复的时点。
+    const server = createServer(async (request, response) => {
+      let raw = ''
+      for await (const chunk of request) raw += chunk
+      const body = JSON.parse(raw)
+      response.setHeader('content-type', 'application/json')
+      switch (request.url) {
+        case '/v1/scope-bindings/resolve':
+          return response.end(JSON.stringify({ scope_id: 'project:demo' }))
+        case '/v1/context/prepare':
+          recalls.push(body.query)
+          if (recalls.length <= 2) return waiting.push(response)
+          return response.end(prepared)
+        case '/v1/sources/content':
+          submissions.push(body.content)
+          return response.end(JSON.stringify({ position: submissions.length }))
+        case '/v1/memory/flush':
+          flushes++
+          return response.end(JSON.stringify(flushProgress(submissions.length)))
+        default:
+          return response.writeHead(404).end()
+      }
+    })
+    server.listen(0, '127.0.0.1')
+    await once(server, 'listening')
+    try {
+      const address = server.address()
+      if (!address || typeof address === 'string') throw new Error('missing test port')
+      vi.stubEnv('POWERCONTEXT_PI_BASE_URL', 'http://127.0.0.1:' + address.port)
+      vi.stubEnv('POWERCONTEXT_PI_AUTHORIZATION', undefined)
+      vi.stubEnv('POWERCONTEXT_PI_CAPTURE_PROMPTS', 'true')
+      vi.stubEnv('POWERCONTEXT_PI_PROMPT_RECALL', 'true')
+      vi.stubEnv('POWERCONTEXT_PI_FLUSH_ON_CAPTURE', 'false')
+      const register = vi.fn()
+      const handlers = installExtension(new Map(), register)
+      const pc = register.mock.calls[0][1].handler
+      const ctx = {
+        cwd: tmpdir(), hasUI: true, ui: { notify: vi.fn() },
+        sessionManager: { getSessionId: () => 'first', getBranch: () => [] },
+      }
+      const submit = (prompt: string, context = ctx) =>
+        handlers.get('before_agent_start')!({ prompt, systemPrompt: 'Base' }, context)
+      const a = 'We normally release on Wednesday'
+      const b = 'What if we moved to Thursday?'
+      const c = 'Friday is confirmed for the release'
+      const first = submit(a)
+      await vi.waitFor(() => expect(waiting).toHaveLength(1))
+      await pc('capture pause', ctx)
+      waiting.shift()!.end(prepared)
+      await first
+      const second = submit(b)
+      await vi.waitFor(() => expect(waiting).toHaveLength(1))
+      await pc('capture resume', ctx)
+      waiting.shift()!.end(prepared)
+      expect(await second).toMatchObject({ systemPrompt: expect.stringContaining('Prior') })
+      await submit(c)
+      await submit('/pc capture pause')
+      await submit('/pc capture resume')
+      await handlers.get('session_before_compact')!({}, ctx)
+      await handlers.get('session_shutdown')!({}, ctx)
+      expect(recalls).toEqual([a, b, c])
+      expect(submissions).toEqual([a, c])
+      expect(flushes).toBe(1)
+    } finally {
+      server.closeAllConnections()
+      server.close()
+    }
+  })
+
+  it('isolates sessions and respects the configured off switch after resume', async () => {
+    vi.stubEnv('POWERCONTEXT_PI_PROMPT_RECALL', 'false')
+    const fetch = scopeAwareFetch(async () => Response.json({ position: 1 }))
+    vi.stubGlobal('fetch', fetch)
+    const context = (id: string) => ({
+      cwd: tmpdir(), hasUI: true, ui: { notify: vi.fn() },
+      sessionManager: { getSessionId: () => id, getBranch: () => [] },
+    })
+    const first = context('one')
+    const second = context('two')
+    const register = vi.fn()
+    const hooks = installExtension(new Map(), register)
+    const pc = register.mock.calls[0][1].handler
+    await pc('capture pause', first)
+    const turn = { prompt: 'Remember the release date', systemPrompt: 'Base' }
+    await hooks.get('before_agent_start')!(turn, first)
+    await hooks.get('session_before_compact')!({}, first)
+    expect(fetch).not.toHaveBeenCalled()
+    await hooks.get('before_agent_start')!(turn, second)
+    const writes = fetch.mock.calls.filter(([url]) => url.endsWith('/v1/sources/content'))
+    expect(writes).toHaveLength(1)
+    expect(JSON.parse(String(writes[0][1]?.body)).metadata.session_id).toBe('two')
+    vi.stubEnv('POWERCONTEXT_PI_CAPTURE_PROMPTS', 'false')
+    register.mockClear()
+    fetch.mockClear()
+    const off = installExtension(new Map(), register)
+    await register.mock.calls[0][1].handler('capture resume', first)
+    await off.get('before_agent_start')!(turn, first)
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
   it('injects prepared context and captures the submitted prompt in the current Scope', async () => {
     vi.stubEnv('POWERCONTEXT_PI_SCOPE_ID', 'project:demo')
     const fetch = scopeAwareFetch(async (url: string, _init?: RequestInit) => {

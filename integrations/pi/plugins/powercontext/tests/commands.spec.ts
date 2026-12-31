@@ -41,6 +41,7 @@ function runtime(fetch: typeof globalThis.fetch, resolveScope = async () => 'sco
       diagnostics: 'off',
     },
     resolveScope,
+    pausedSessions: new Set(),
   }
 }
 
@@ -49,6 +50,55 @@ afterEach(() => {
 })
 
 describe('/pc command', () => {
+  it('controls capture offline without changing other sessions or global configuration', async () => {
+    const offline = vi.fn(async (): Promise<never> => { throw new Error('offline') })
+    const plugin = runtime(offline, offline)
+    const notify = vi.fn()
+    const run = async (input: string, id = 'first') => {
+      await handlePcCommand(input, plugin, {
+        cwd: '.', hasUI: true, sessionManager: { getSessionId: () => id },
+        ui: { notify, confirm: async () => false },
+      })
+      return notify.mock.lastCall?.[0]
+    }
+    const paused = await run('capture pause')
+    expect(paused).toContain('session: paused')
+    expect(paused).toContain('Host history, model requests and independent Gateway capture')
+    expect(await run('capture pause')).toBe(paused)
+    expect(await run('capture status', 'second')).toContain('Eligible prompts will be captured')
+    for (const command of ['capture', 'capture reset', 'capture resume extra']) {
+      expect(await run(command)).toContain('Usage: /pc capture')
+      expect(await run('capture status')).toBe(paused)
+    }
+    plugin.config.capturePrompts = false
+    expect(await run('capture status')).toContain('session: paused')
+    const resumed = await run('capture resume')
+    expect(resumed).toContain('session: not paused')
+    expect(resumed).toContain('POWERCONTEXT_PI_CAPTURE_PROMPTS=false')
+    expect(await run('capture resume')).toBe(resumed)
+    expect(await run('capture status')).toBe(resumed)
+    expect(plugin.config.capturePrompts).toBe(false)
+    expect(offline).not.toHaveBeenCalled()
+  })
+
+  it('keeps search and explicit save confirmation available while paused', async () => {
+    const fetch = vi.fn(async (_url: RequestInfo | URL) => Response.json({ items: [] }))
+    const plugin = runtime(fetch)
+    const confirm = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true)
+    const ctx = {
+      cwd: '.', hasUI: true, sessionManager: { getSessionId: () => 'first' }, ui: { confirm, notify: vi.fn() },
+    }
+    await handlePcCommand('capture pause', plugin, ctx)
+    await handlePcCommand('search release', plugin, ctx)
+    await handlePcCommand('remember new date', plugin, ctx)
+    expect(fetch).toHaveBeenCalledTimes(1)
+    await handlePcCommand('remember new date', plugin, ctx)
+    expect(confirm).toHaveBeenCalledTimes(2)
+    expect(fetch.mock.calls.map(([url]) => new URL(String(url)).pathname)).toEqual([
+      '/v1/memory/search', '/v1/memory/remember',
+    ])
+  })
+
   it('dispatches query commands with the current Scope and reports results', async () => {
     const requests: Array<{ url: URL; body: unknown }> = []
     const notifications: Array<{ message: string; level: 'info' | 'error' }> = []

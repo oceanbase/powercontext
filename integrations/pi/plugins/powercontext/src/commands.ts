@@ -27,6 +27,7 @@ import type { PluginRuntime } from './recall.ts'
 
 type CommandContext = {
   cwd: string
+  sessionManager?: { getSessionId(): string }
   hasUI: boolean
   signal?: AbortSignal
   ui: {
@@ -68,6 +69,29 @@ export async function handlePcCommand(
     } catch {
       report(context, format(unavailableResult()), true)
     }
+    return
+  }
+  if (command === 'capture') {
+    const action = tokens[1]
+    if (tokens.length !== 2 || !['pause', 'resume', 'status'].includes(action)) {
+      report(context, 'Usage: /pc capture pause | resume | status', true)
+      return
+    }
+    const session = context.sessionManager?.getSessionId()
+    if (!session) {
+      report(context, 'Pi session unavailable. Capture settings unchanged.', true)
+      return
+    }
+    if (action === 'pause') runtime.pausedSessions.add(session)
+    if (action === 'resume') runtime.pausedSessions.delete(session)
+    const paused = runtime.pausedSessions.has(session)
+    const effect = runtime.config.capturePrompts
+      ? (paused ? 'Use /pc capture resume to capture future prompts.' : 'Eligible prompts will be captured.')
+      : 'Automatic writes are disabled by POWERCONTEXT_PI_CAPTURE_PROMPTS=false.'
+    report(context, [
+      `Pi automatic prompt capture for this session: ${paused ? 'paused' : 'not paused'}. ${effect}`,
+      'Host history, model requests and independent Gateway capture are unchanged.',
+    ].join('\n'))
     return
   }
   if (command === 'doctor') {
@@ -113,14 +137,14 @@ export async function handlePcCommand(
   }
   report(
     context,
-    'Unknown /pc subcommand. Try doctor, search, remember, flush, or stats.',
+    'Unknown /pc subcommand. Try capture pause|resume|status, doctor, search, remember, flush, or stats.',
     true,
   )
 }
 
 export function registerCommands(pi: ExtensionAPI, runtime: PluginRuntime): void {
   pi.registerCommand('pc', {
-    description: 'PowerContext status, search, and diagnostics',
+    description: 'PowerContext status, search, diagnostics and /pc capture pause|resume|status',
     handler: async (args, context) => {
       await handlePcCommand(args, runtime, context)
     },
