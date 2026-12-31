@@ -198,6 +198,35 @@ cache reads separately in [Gateway evidence](gateway-evidence.md).
 
 Do not route Core's own generation through automatic Gateway recall or capture without a separate recursion boundary.
 
+### Check Core generation against Gateway capture
+
+Before deployment, check whether the Gateway could capture Core's background generation and write it back to a Scope that Core processes. The check loads settings as `powercontext server run` does, with the process environment taking precedence over the file. It starts no service, opens no database, calls no model and changes no file.
+
+```bash
+powercontext config check-gateway-capture --env-file /path/to/powercontext.env \
+  --gateway-url http://127.0.0.1:8787/gateway/v1 --gateway-capture on
+```
+
+- `--gateway-url` accepts the Gateway base URL or the full request URL. The check matches `openai-chat`, `azure`, `vllm` and `ollama` to `/chat/completions`, and `openai`, `openai-responses` and `azure-responses` to `/responses`. It ignores one trailing slash. The check ignores credentials and fragments in this URL and in Core's generation URL, and rejects URLs with a query string. The Gateway does not serve Anthropic Messages.
+- `--gateway-capture` is the Gateway's `PC_GATEWAY_SEDIMENT` setting, `on` or `off`.
+- `--direct-route` states that you verified that generation requests reach the model provider without this Gateway, including through any proxy.
+- `--json` prints the same finding, reason and next step as JSON.
+
+Core supports custom generation URLs and headers for OpenAI and Anthropic models. If `inference.generation_base_url` is unset, these models use `OPENAI_BASE_URL` or `ANTHROPIC_BASE_URL` when present. Azure uses `AZURE_OPENAI_ENDPOINT`. Azure, DeepSeek, vLLM and Ollama read `OPENAI_CUSTOM_HEADERS` and ignore `OPENAI_BASE_URL`. vLLM requires `VLLM_BASE_URL` and Ollama requires `OLLAMA_BASE_URL`. SDK URLs must be absolute HTTP or HTTPS URLs.
+
+If Core processes the Scope that receives captured turns, route generation directly to the provider. For models that support custom headers, you can instead add `X-PowerContext-Turn: internal` to `POWERCONTEXT_SERVER_INFERENCE_GENERATION_HEADERS` alongside existing headers. Keep the marker out of shared SDK headers so ordinary clients stay unmarked.
+
+Another hostname or an applicable HTTP proxy leaves the route unknown. The check follows the model client's proxy and `NO_PROXY` settings, including system proxies on macOS and Windows. Inference protection bypasses proxies. In enforcing mode, Core withholds requests unless exactly one target matches the request URL and model. The local `test` model sends no requests in any mode.
+
+| Finding | Exit code | Meaning |
+| --- | ---: | --- |
+| `ruled_out` | 0 | Capture is off, the route is verified direct, no request can reach a Gateway model route, or the request carries a single `X-PowerContext-Turn: internal` header in any ASCII letter case. |
+| `potential_feedback_loop` | 1 | The generation endpoint is the Gateway endpoint, capture is on and the marker is absent. Verify the Scope the Gateway writes these requests to. |
+| `input_error` | 2 | A setting or option is invalid, or the Gateway would reject the marker on a matching route with HTTP 400. |
+| `insufficient_information` | 3 | The route or capture setting is unknown. Follow the suggested next step to verify it. |
+
+The output names failing setting locations and omits credentials, header values and raw configuration. A finding covers only Core's background generation route, not ordinary client traffic or other Core routes, and cannot establish that a loop occurred.
+
 ### Startup discovery and independent model traffic
 
 The Gateway reads `/v1/capabilities` at startup. When both access control and inference protection are `disabled`, Core includes `powercontext.gateway-independent.v1` in `context_protection.check_versions`. Compatible routes with a local upstream then call the model directly without another switch. Required target binding, access-controlled deployments, other protection settings and older Core releases retain both checks. The `enforcing=false` flag alone cannot enable independent execution.

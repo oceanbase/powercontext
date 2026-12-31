@@ -180,6 +180,35 @@ PC_GATEWAY_UPSTREAM_PROFILE=approved-qwen \
 - 独立路由中，符合条件的 Codex 流式 Responses 请求默认使用上游 WebSocket，客户端无需调整。Gateway 沿用现有线程或会话标识，按已知任务延续服务端路由状态，仅在完整历史匹配时发送增量。受管请求和前缀抽取沿用 HTTP。网络拒绝升级时，Gateway 可在发送模型消息前改用 HTTP。设置 `PC_GATEWAY_CODEX_WEBSOCKET=off` 可直接使用 HTTP。在[网关证据](gateway-evidence.md)中分别对比 `request_body_bytes` 与模型返回的缓存读取量。
 - 请勿在未设置递归隔离边界时，将 Core 内部模型生成流量导回自动召回或采集对话的 Gateway。
 
+### 检查 Core 生成路由与 Gateway 采集
+
+部署前，检查 Gateway 是否可能采集 Core 的后台生成内容并将其写回 Core 处理的 Scope。检查按 `powercontext server run` 的方式加载配置，进程环境中的设置优先于环境文件。检查不启动服务、不打开数据库、不调用模型，也不修改任何文件。
+
+```bash
+powercontext config check-gateway-capture --env-file /path/to/powercontext.env \
+  --gateway-url http://127.0.0.1:8787/gateway/v1 --gateway-capture on
+```
+
+- `--gateway-url` 接受 Gateway 基础 URL 或完整请求 URL。检查将 `openai-chat`、`azure`、`vllm` 和 `ollama` 与 `/chat/completions` 匹配，将 `openai`、`openai-responses` 和 `azure-responses` 与 `/responses` 匹配，并忽略末尾的一个斜杠。检查忽略该 URL 和 Core 生成 URL 中的凭据和片段，并拒绝带查询字符串的 URL。Gateway 不提供 Anthropic Messages 接口。
+- `--gateway-capture` 为 Gateway 的 `PC_GATEWAY_SEDIMENT` 设置，取 `on` 或 `off`。
+- `--direct-route` 表示你已核实生成请求不经过该 Gateway（包括经由任何代理）即到达模型服务商。
+- `--json` 以 JSON 输出相同的结论、原因和下一步。
+
+Core 支持为 OpenAI 和 Anthropic 模型自定义生成请求的 URL 和请求头。未设置 `inference.generation_base_url` 时，这些模型会使用已设置的 `OPENAI_BASE_URL` 或 `ANTHROPIC_BASE_URL`。Azure 使用 `AZURE_OPENAI_ENDPOINT`。Azure、DeepSeek、vLLM 和 Ollama 都会读取 `OPENAI_CUSTOM_HEADERS`，但忽略 `OPENAI_BASE_URL`。vLLM 必须设置 `VLLM_BASE_URL`，Ollama 必须设置 `OLLAMA_BASE_URL`。SDK 的 URL 必须是 HTTP 或 HTTPS 绝对地址。
+
+如果 Core 会处理采集内容写入的 Scope，请将生成请求直接发往模型服务商。对于支持自定义请求头的模型，也可以在 `POWERCONTEXT_SERVER_INFERENCE_GENERATION_HEADERS` 中添加 `X-PowerContext-Turn: internal`，并保留已有请求头。请勿在共享的 SDK 请求头中设置标记，以免影响普通客户端。
+
+主机名不同或请求经过 HTTP 代理时，无法确定路由。检查遵循模型客户端的代理和 `NO_PROXY` 设置，包括 macOS 和 Windows 的系统代理。启用推理保护时，请求绕过代理。在强制模式下，只有恰好一个目标与请求 URL 和模型匹配时，Core 才可能发送请求。本地 `test` 模型在任何模式下都不会发送请求。
+
+| 结论 | 退出码 | 含义 |
+| --- | ---: | --- |
+| `ruled_out` | 0 | 采集已关闭、已核实为直连路由、请求无法到达 Gateway 模型路由，或请求携带单个 `X-PowerContext-Turn: internal` 请求头（ASCII 字母大小写不限）。 |
+| `potential_feedback_loop` | 1 | 生成端点即 Gateway 端点，采集已开启，且缺少该标记。请核实 Gateway 将这些请求写入的 Scope。 |
+| `input_error` | 2 | 配置或选项无效，或 Gateway 会在匹配的路由上以 HTTP 400 拒绝该标记。 |
+| `insufficient_information` | 3 | 路由或采集设置尚未确定。请按下一步提示核实。 |
+
+输出会列出校验失败的设置位置，但不包含凭据、请求头值和原始配置。结论仅针对 Core 的后台生成路由，不涉及普通客户端流量或 Core 的其他路由，也无法确认回环已经发生。
+
 ### 启动确认与独立模型调用
 
 Gateway 启动时读取 `/v1/capabilities`。Core 的访问控制和推理保护均为 `disabled` 时，`context_protection.check_versions` 会包含 `powercontext.gateway-independent.v1`。使用本地上游的兼容路由据此直接调用模型，无需额外开关。强制目标绑定、需要访问授权、其他保护配置及旧 Core 保留两阶段检查。单凭 `enforcing=false` 无法启用独立调用。
