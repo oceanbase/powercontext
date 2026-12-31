@@ -16,6 +16,8 @@ limitations under the License.
 (() => {
   const instances = new Map();
   const closing = new WeakMap();
+  const deniedStatuses = [401, 403, 404];
+  let carried = null;
 
   function closeDrawer(root) {
     const drawer = root.querySelector('[data-processing-drawer]');
@@ -52,6 +54,31 @@ limitations under the License.
     });
   }
 
+  // The fixed target lives only in this page's memory; refreshed positions never move it.
+  function renderTracking(root, state) {
+    const tracker = root.querySelector('[data-processing-tracker]');
+    if (!tracker) return;
+    const part = name => tracker.querySelector(`[data-track="${name}"]`);
+    const {reading, tracking} = state;
+    part('start').hidden = Boolean(tracking);
+    part('start').disabled = !reading || root.hasAttribute('aria-busy');
+    part('reset').hidden = part('cancel').hidden = part('result').hidden = !tracking;
+    part('cursor').textContent = tracking?.cursor ?? '';
+    part('target').textContent = tracking?.target ?? '';
+    part('head').textContent = tracking?.head ?? '';
+    if (!tracking) return;
+    const complete = tracking.cursor >= tracking.target;
+    part('last-known').hidden = Boolean(reading);
+    part('pending').hidden = complete;
+    part('complete').hidden = !complete;
+    part('newer').hidden = !complete || tracking.head <= tracking.target;
+  }
+
+  function clearTracking(root, state) {
+    state.reading = state.tracking = null;
+    renderTracking(root, state);
+  }
+
   async function load(root, state) {
     state.controller?.abort();
     const controller = new AbortController();
@@ -61,16 +88,18 @@ limitations under the License.
     const refresh = root.querySelector('[data-processing-refresh]');
     refresh.disabled = true;
     root.setAttribute('aria-busy', 'true');
+    renderTracking(root, state);
     const requestedAt = performance.now();
     const deadline = setTimeout(() => controller.abort(), 3500);
     try {
       const response = await fetch(root.dataset.url, {
         credentials: 'same-origin', cache: 'no-store', signal: controller.signal,
       });
-      if ([401, 403, 404].includes(response.status)) {
+      if (deniedStatuses.includes(response.status)) {
         await closeDrawer(root);
         if (!root.isConnected || state.controller !== controller || state.suspended) return;
         result.replaceChildren();
+        clearTracking(root, state);
         feedback.textContent = root.dataset.denied;
         return;
       }
@@ -86,6 +115,9 @@ limitations under the License.
       if (!root.isConnected || state.controller !== controller || state.suspended) return;
       result.replaceChildren(content.content);
       feedback.textContent = '';
+      const {sourceCursor, sourceHead} = snapshot.dataset;
+      state.reading = sourceHead === undefined ? null : {cursor: Number(sourceCursor), head: Number(sourceHead)};
+      if (state.tracking && state.reading) Object.assign(state.tracking, state.reading);
       const button = root.querySelector('[data-processing-details]');
       const drawer = root.querySelector('[data-processing-drawer]');
       button.addEventListener('click', () => {
@@ -102,11 +134,19 @@ limitations under the License.
     } catch {
       if (!root.isConnected || state.controller !== controller || state.suspended) return;
       feedback.textContent = root.dataset.error + (result.childElementCount ? ' ' + root.dataset.previous : '');
+      state.reading = null;
     } finally {
       clearTimeout(deadline);
       if (root.isConnected && state.controller === controller && !state.suspended) {
         refresh.disabled = false;
         root.removeAttribute('aria-busy');
+        renderTracking(root, state);
+        // Cancel may hide the focused button while Refresh is busy; restore focus once it settles.
+        if (state.refocus && document.activeElement === document.body) {
+          const start = root.querySelector('[data-track="start"]');
+          (start.disabled ? refresh : start).focus();
+        }
+        state.refocus = false;
       }
     }
   }
@@ -122,12 +162,29 @@ limitations under the License.
     }
     document.querySelectorAll('[data-artifact-processing]').forEach(root => {
       if (instances.has(root)) return;
+      const kept = carried?.scope === root.dataset.scope && carried.family === root.dataset.family ? carried : null;
       const state = {controller: null, timer: null, suspended: false};
+      state.reading = kept?.reading ?? null;
+      state.tracking = kept?.tracking ?? null;
       instances.set(root, state);
       root.querySelector('[data-processing-refresh]').addEventListener('click', () => load(root, state));
+      root.querySelector('[data-processing-tracker]')?.addEventListener('click', event => {
+        const action = event.target.closest('button[data-track]')?.dataset.track;
+        if (action === 'start') state.tracking = {...state.reading, target: state.reading.head};
+        else if (action === 'reset') state.tracking.target = state.tracking.head;
+        else if (action === 'cancel') state.tracking = null;
+        else return;
+        renderTracking(root, state);
+        const start = root.querySelector('[data-track="start"]');
+        const refresh = root.querySelector('[data-processing-refresh]');
+        if (action === 'start') root.querySelector('[data-track="cancel"]').focus();
+        else if (action === 'cancel' && refresh.disabled) state.refocus = true;
+        else if (action === 'cancel') (start.disabled ? refresh : start).focus();
+      });
       expire(root, state);
       void load(root, state);
     });
+    carried = null;
   }
 
   document.addEventListener('htmx:beforeRequest', event => {
@@ -142,6 +199,7 @@ limitations under the License.
       if (url.pathname !== location.pathname || scopeChanged || (family && family !== root.dataset.family)) {
         state.suspended = true;
         root.querySelector('[data-processing-refresh]').disabled = true;
+        clearTracking(root, state);
         const navigation = event.detail.xhr;
         state.navigation = navigation;
         state.controller?.abort();
@@ -166,6 +224,11 @@ limitations under the License.
   document.addEventListener('htmx:beforeCleanupElement', event => {
     for (const [root, state] of instances) {
       if (event.detail.elt !== root && !event.detail.elt.contains(root)) continue;
+      // Transfer the target only when HTMX actually replaces the panel.
+      if (state.tracking) {
+        const {scope, family} = root.dataset;
+        carried = {scope, family, reading: state.reading, tracking: state.tracking};
+      }
       state.suspended = true;
       state.controller?.abort();
       clearTimeout(state.timer);
@@ -178,10 +241,36 @@ limitations under the License.
     for (const [root, state] of instances) {
       state.suspended = true;
       state.controller?.abort();
+      state.controller = null;
       clearTimeout(state.timer);
       void closeDrawer(root);
+      root.removeAttribute('aria-busy');
+      root.querySelector('[data-processing-refresh]').disabled = true;
       root.querySelector('[data-processing-result]')?.replaceChildren();
+      renderTracking(root, {});
     }
+  });
+  document.addEventListener('htmx:historyCacheMiss', event => {
+    // History requests skip htmx:afterRequest, including on disconnect.
+    const {xhr} = event.detail;
+    for (const [root, state] of instances) {
+      state.navigation = xhr;
+      xhr.addEventListener('loadend', () => {
+        if (!root.isConnected || state.navigation !== xhr) return;
+        state.navigation = null;
+        state.suspended = false;
+        state.reading = null;
+        const denied = deniedStatuses.includes(xhr.status);
+        if (denied) state.tracking = null;
+        root.querySelector('[data-processing-feedback]').textContent = denied ? root.dataset.denied : root.dataset.error;
+        root.querySelector('[data-processing-refresh]').disabled = false;
+        renderTracking(root, state);
+      });
+    }
+  });
+  window.addEventListener('pagehide', () => {
+    carried = null;
+    for (const [root, state] of instances) clearTracking(root, state);
   });
   document.addEventListener('htmx:load', mount);
   document.addEventListener('DOMContentLoaded', mount);

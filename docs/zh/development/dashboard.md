@@ -326,6 +326,16 @@ Source 消费、调用意图、执行观察、阻塞和 Dream 记录是独立证
 
 Node 可加载 Playwright 时，可执行 `node scripts/dashboard_processing_browser.cjs SERVER_URL SCOPE_ID OTHER_SCOPE_ID`，选择两个已有且可读取的 Scope。需要鉴权时设置 `POWERCONTEXT_TOKEN`。脚本读取现有数据，并拦截响应来验证失败、过期和导航竞态，不写入服务端数据。第一个 Scope 包含记忆时，还会检查记录选择行为。
 
+### 跟踪固定的 Memory 批次
+
+导入对话后，打开**记忆**页面，点击**刷新状态**，再点击**跟踪到当前位置**。面板将上次有效读数中的最新输入位置（`source_head`）设为固定目标。每次手动刷新都会显示当前位置（`source_cursor`）、固定目标和最新输入位置。这些位置表示 Source 输入的处理进度，不能用来推算已创建的记忆数量。
+
+例如，开始跟踪时读数为 40/60，刷新后变为 50/70，目标仍为 60。游标达到或超过 60 时，面板会提示原批次已处理完成，若有新输入到达也会一并提示。刷新失败、缺少进度或游标超过最新输入位置时，面板会将原有数值标为上次已知结果。只有有效读数才能触发完成提示。
+
+**重置**将目标更新为上次有效读数中的最新输入位置。**取消**停止跟踪。每个标签页在内存中单独保存目标，选择其他记忆或翻页时保留目标。浏览器后退或前进失败后，点击**刷新状态**即可继续跟踪。切换 Scope、离开页面或失去读取权限时会清除目标。
+
+运行 `uv run --group website-tests pytest tests/test_dashboard_processing_tracking_browser.py`，在 Chromium 中使用脚本模拟处理读数。设置 `POWERCONTEXT_TEST_BROWSER_CHANNEL=chrome` 可使用已安装的 Chrome。
+
 ## 启用与访问
 
 通过 `POWERCONTEXT_SERVER_DASHBOARD_ENABLED=true` 启用 Dashboard。本地 `ACCESS_MODE=disabled` 时直接访问，无需 token；`ACCESS_MODE=enforced` 时要求 `AUTH_TOKEN`，使用内置静态 Bearer 身份，所有 token 持有者共享同一权限。注入认证或授权 Provider 的团队部署必须关闭它。页面遵循服务的访问模式和当前权限，不提供成员或角色管理。个人启用步骤见[安装和运行](../docs/get-started/install-and-run.md)。

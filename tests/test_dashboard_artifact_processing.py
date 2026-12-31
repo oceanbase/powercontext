@@ -72,6 +72,7 @@ def test_empty_artifact_pages_offer_independent_status(dashboard, page, params, 
     assert response.status_code == 200, response.text
     assert f'data-family="{family}"' in response.text
     assert "data-artifact-processing" in response.text
+    assert ("data-processing-tracker" in response.text) == (family == "atomic-memory")
     status = dashboard.get(
         "/dashboard/artifact-processing-status", params={"scope": scope, "family": family, "lang": "en"}
     )
@@ -81,6 +82,12 @@ def test_empty_artifact_pages_offer_independent_status(dashboard, page, params, 
     assert "No associated operation records found" in status.text
     assert "data-processing-drawer" in status.text
     assert "Dream operations: " in status.text
+    if family == "atomic-memory":
+        assert 'data-source-cursor="0"' in status.text
+        assert 'data-source-head="0"' in status.text
+    else:
+        assert "data-source-cursor" not in status.text
+        assert "data-source-head" not in status.text
 
 
 @pytest.mark.parametrize(
@@ -884,8 +891,16 @@ def test_drawer_shows_unavailable_progress_when_cursor_exceeds_head(tmp_path):
                     params={"scope": scopes[0], "family": "atomic-memory", "lang": "en"},
                 )
                 assert html.status_code == 200, html.text
+                assert "data-source-cursor" not in html.text
+                assert "data-source-head" not in html.text
                 drawer = html.text.split("data-processing-drawer", maxsplit=1)[1]
                 assert "Input progress is unavailable" in drawer
                 assert "Consumed through 5; input head is 0." in drawer
 
     asyncio.run(scenario())
+
+
+def test_memory_tracking_controls_in_chinese(dashboard):
+    scope = create_scope(dashboard, "Tracked batch")["scope_id"]
+    notes = dashboard.get("/dashboard/notes", params={"scope": scope, "lang": "zh"}).text
+    assert 'data-track="start"' in notes and "跟踪到当前位置" in notes and "固定目标" in notes
