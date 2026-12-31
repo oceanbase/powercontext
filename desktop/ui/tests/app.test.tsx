@@ -1038,7 +1038,21 @@ test.each(["forbidden", "unavailable", "unqualified"] as const)(
     const exactAction = await screen.findByRole("menuitem", {
       name: "Select space by ID",
     });
-    await user.tab();
+    if (listing === "unavailable") {
+      expect(screen.getByRole("menuitem", { name: "Retry" })).toBeTruthy();
+      await user.tab();
+      expect(document.activeElement).toBe(
+        screen.getByRole("textbox", { name: "Search memory spaces by name" }),
+      );
+      await user.tab();
+      expect(document.activeElement).toBe(
+        screen.getByRole("menuitem", { name: "Retry" }),
+      );
+      await user.tab();
+    } else {
+      expect(screen.queryByRole("menuitem", { name: "Retry" })).toBeNull();
+      await user.tab();
+    }
     expect(document.activeElement).toBe(exactAction);
     await user.keyboard("{Enter}");
     const dialog = await screen.findByRole("dialog", {
