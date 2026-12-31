@@ -1,0 +1,81 @@
+<!--
+Copyright (c) 2026 OceanBase.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+-->
+
+{% macro reference(record) %}
+  <div class="d-flex flex-wrap gap-2 align-items-center small">
+    <span class="badge bg-secondary-lt">{{ t.get(record.kind, record.kind) }}</span>
+    <a href="/dashboard/notes?{{ {'scope': scope, 'lang': language, 'artifact': record.artifact_id, 'revision': record.revision}|urlencode }}#note-reading">{{ record.artifact_id }} · {{ t.revision }} {{ record.revision }}</a>
+  </div>
+{% endmacro %}
+<section data-scope="{{ scope }}" data-artifact="{{ source.artifact_id }}" data-revision="{{ source.revision }}"
+         {% if target %}data-other="{{ target.artifact_id }}" data-other-revision="{{ target.revision }}"{% endif %}
+         tabindex="-1" aria-label="{{ t.similar_title if target else t.similar_suggestions }}">
+  {% if target %}
+    {% set identical = source.text == target.text %}
+    {% if identical %}<p class="alert alert-info" role="status">{{ t.similar_identical }}</p>{% endif %}
+    <div class="similar-columns mb-4">
+      {% for record in [source, target] %}
+      {% set tag = 'del' if loop.first else 'ins' %}
+      {% set parts = changes[loop.index0] %}
+      <div class="card">
+        <div class="card-body">
+          <div class="d-flex align-items-center flex-wrap justify-content-between gap-2 mb-2">
+            <h3 class="mb-0">{{ t.note_selected if loop.first else t.similar_target }}</h3>
+            {% if parts|selectattr(0)|list %}
+              <span class="badge {{ 'bg-red-lt' if loop.first else 'bg-green-lt' }}">{{ '− ' ~ t.similar_removed if loop.first else '+ ' ~ t.similar_added }}</span>
+            {% endif %}
+          </div>
+          {{ reference(record) }}
+          <p class="similar-text mt-3 mb-0">
+            {%- for changed, text in parts -%}
+              {%- if changed -%}
+                <{{ tag }}{% if text.isspace() %} {{ 'data-break' if '\n' in text or '\r' in text else 'data-space' }}{% endif %}>{{ text }}</{{ tag }}>
+              {%- else -%}
+                {{ text }}
+              {%- endif -%}
+            {%- endfor -%}
+          </p>
+        </div>
+      </div>
+      {% endfor %}
+    </div>
+  {% else %}
+    <div class="bg-primary-lt rounded p-3 mb-4" data-source-preview>
+      <h3 class="mb-2">{{ t.note_selected }}</h3>
+      {{ reference(source) }}
+      <p class="similar-preview note-text text-body mt-2 mb-0">{{ source.text|truncate(240, true) }}</p>
+    </div>
+    {% if shortened %}<p class="alert alert-warning">{{ t.similar_shortened.format(limit=query_limit) }}</p>{% endif %}
+    <h3 class="mb-1">{{ t.similar_suggestions }}</h3>
+    {% if suggestions %}
+    <p class="text-secondary mb-3">{{ t.similar_hint }}</p>
+    <ul class="list-group">
+      {% for record in suggestions %}
+      <li class="list-group-item d-flex align-items-center justify-content-between gap-3 flex-wrap flex-sm-nowrap">
+        <div id="suggestion-{{ loop.index }}">
+          {{ reference(record) }}
+          <p class="similar-preview note-text mt-2 mb-0">{{ record.text|truncate(240, true) }}</p>
+        </div>
+        <button type="button" class="btn btn-outline-primary flex-shrink-0" data-other="{{ record.artifact_id }}"
+                data-other-revision="{{ record.revision }}" aria-describedby="suggestion-{{ loop.index }}" aria-pressed="false">{{ t.revision_compare }}</button>
+      </li>
+      {% endfor %}
+    </ul>
+    {% else %}
+    <p class="text-secondary mb-0" role="status">{{ t.similar_empty }}</p>
+    {% endif %}
+  {% endif %}
+</section>

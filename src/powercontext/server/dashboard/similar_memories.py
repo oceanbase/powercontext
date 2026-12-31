@@ -1,0 +1,117 @@
+# Copyright (c) 2026 OceanBase.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Find suggestions by text and compare exact Atomic Memory revisions."""
+
+import re
+from difflib import SequenceMatcher
+from typing import Any
+
+from fastapi import Query, Request
+from fastapi.responses import HTMLResponse
+
+from powercontext.server.dashboard.api import DashboardAPI, ReadError, segment
+from powercontext.server.dashboard.preferences import presentation
+
+_QUERY_LIMIT = 8192
+# Keep dotted versions together. Match punctuation, line breaks and non-Latin characters losslessly.
+_TOKENS = re.compile(r"[vV]?\d+(?:\.\d+)+|[a-zA-Z0-9_]+|[ \t]+|\r\n|.", re.DOTALL)
+
+
+def _changes(left: str, right: str) -> tuple[list[tuple[bool, str]], list[tuple[bool, str]]]:
+    if left == right:
+        return [(False, left)], [(False, right)]
+    a, b = _TOKENS.findall(left), _TOKENS.findall(right)
+    before, after = [], []
+    for op, i, j, k, end in SequenceMatcher(None, a, b).get_opcodes():
+        if i < j:
+            before.append((op != "equal", "".join(a[i:j])))
+        if k < end:
+            after.append((op != "equal", "".join(b[k:end])))
+    return before, after
+
+
+async def _exact(api: DashboardAPI, scope: str, artifact: str, revision: int) -> dict[str, Any]:
+    value = await api.artifact_revision(scope, "atomic-memory", artifact, revision)
+    if (value["scope_id"], value["family"], value["artifact_id"], value["revision"]) != (
+        scope,
+        "atomic-memory",
+        artifact,
+        revision,
+    ):
+        raise ReadError(404, "not_found")
+    return api.artifact_record(value)
+
+
+async def _suggestions(api: DashboardAPI, scope: str, source: dict[str, Any]) -> list[dict[str, Any]]:
+    artifact = source["artifact_id"]
+    state = await api.read(f"/v1/scopes/{segment(scope)}/artifacts/atomic-memory/{segment(artifact)}/state")
+    if state["state"] != "active":
+        raise ReadError(409, "inactive_memory")
+    result = await api.read(
+        "/v1/atomic-memory/search",
+        {"scope_id": scope, "query": source["text"][:_QUERY_LIMIT], "mode": "text", "limit": 6},
+    )
+    seen = {artifact}
+    suggestions = []
+    for hit in result["hits"]:
+        memory = hit["memory"]
+        ref = memory["artifact"]
+        if memory["state"] != "active" or ref["family"] != "atomic-memory" or ref["artifact_id"] in seen:
+            continue
+        seen.add(ref["artifact_id"])
+        suggestions.append({**memory, **ref})
+        if len(suggestions) == 5:
+            break
+    return suggestions
+
+
+async def similar_memories(
+    request: Request,
+    scope: str = Query(min_length=1, max_length=256),
+    artifact: str = Query(min_length=1, max_length=128),
+    revision: int = Query(ge=1),
+    other: str | None = Query(default=None, min_length=1, max_length=128),
+    other_revision: int | None = Query(default=None, ge=1),
+) -> HTMLResponse:
+    """Serve only the requested comparison or one bounded search through the Dashboard session."""
+    from powercontext.server.dashboard.routes import ENV
+
+    headers = {"Cache-Control": "no-store"}
+    if (other is None) != (other_revision is None) or other == artifact:
+        return HTMLResponse(status_code=422, headers=headers)
+    api = DashboardAPI(request)
+    try:
+        source = await _exact(api, scope, artifact, revision)
+        ctx = presentation(request)
+        if other is not None and other_revision is not None:
+            target = await _exact(api, scope, other, other_revision)
+            # Exact Artifact shares may outlive access to the Scope used to discover suggestions.
+            await api.authorize_scope(scope, "dashboard_compare_memories")
+            ctx.update(target=target, changes=_changes(source["text"], target["text"]))
+        else:
+            ctx.update(
+                target=None,
+                suggestions=await _suggestions(api, scope, source),
+                shortened=len(source["text"]) > _QUERY_LIMIT,
+                query_limit=_QUERY_LIMIT,
+            )
+        html = ENV.get_template("components/similar-memories-result.html").render(**ctx, scope=scope, source=source)
+        return HTMLResponse(html, headers=headers)
+    except ReadError as error:
+        if error.code == "inactive_memory":
+            headers["X-Dashboard-Memory-Inactive"] = "1"
+        return HTMLResponse(status_code=error.status, headers=headers)
+    finally:
+        await api.client.aclose()

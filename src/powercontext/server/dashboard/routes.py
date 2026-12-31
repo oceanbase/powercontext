@@ -55,6 +55,7 @@ from powercontext.server.dashboard.prompts_editor import (
 )
 from powercontext.server.dashboard.review import load_review, load_review_inspection, submit_review
 from powercontext.server.dashboard.session import login_response, same_origin
+from powercontext.server.dashboard.similar_memories import similar_memories
 
 ROOT = Path(__file__).parent
 LABELS = CATALOGS["zh"]
@@ -114,6 +115,7 @@ def plural(t, key, count):
 
 
 router = APIRouter()
+router.add_api_route("/notes/similar", similar_memories, methods=["GET"])
 
 
 def render(
