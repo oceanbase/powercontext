@@ -61,6 +61,36 @@ async def enabled_processing_scopes(
     )
 
 
+async def runnable_memory_scopes(connection: AsyncConnection, scope_ids: tuple[str, ...]) -> frozenset[str]:
+    """Skip automatic worker starts while all origins are backing off and there is no room for new input."""
+    from powercontext.builtin.dream.bindings import operations_for_binding
+    from powercontext.builtin.persistence.dream import DreamRepository
+    from powercontext.builtin.persistence.errors import InvalidStoredPayloadError
+    from powercontext.builtin.runtime.processing_schedule import cursor_time
+    from powercontext.builtin.triggers import SOURCE_WINDOW_TRIGGER_NAME
+
+    binding = SOURCE_WINDOW_TRIGGER_NAME
+    try:
+        cursors = await SourceCursorRepository().load_many(connection, scope_ids, binding)
+    except InvalidStoredPayloadError:
+        # The owning worker reports a corrupt cursor. It must not strand a whole admission page.
+        return frozenset(scope_ids)
+    split = {scope: row.cursor for scope, row in cursors.items() if row.cursor.progress}
+    if not split:
+        return frozenset(scope_ids)
+    now = await cursor_time(connection)
+    heads = SOURCE_JOURNAL_HEADS_TABLE.c
+    rows = await connection.execute(select(heads.scope_id, heads.position).where(heads.scope_id.in_(split.keys())))
+    waiting = tuple(scope for scope, head in rows if not split[scope].runnable(head, now))
+    if not waiting:
+        return frozenset(scope_ids)
+    # Dream work shares this binding but does not depend on the Source cursor.
+    dreams = await DreamRepository().next_pending_by_scope(
+        connection, waiting, operations_for_binding(binding), binding=binding
+    )
+    return frozenset(scope_ids).difference(waiting).union(dreams)
+
+
 async def enabled_profile_scopes(connection: AsyncConnection, scope_ids: tuple[str, ...]) -> frozenset[str]:
     """Qualify one bounded automatic page before accepting any invocation.
 

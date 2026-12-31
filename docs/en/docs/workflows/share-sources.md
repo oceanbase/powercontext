@@ -175,8 +175,8 @@ and explicit links. When space permits, Atomic Memory labels the evidence IDs of
 and linked predecessors, even without role information. When several people reply to the same message,
 the model should record each speaker's action separately.
 
-To interpret short replies such as “Done”, each family can look back over its last 10 consumed positions,
-including the cursor. For each origin and subject, select up to four earlier messages in original order.
+To interpret short replies such as “Done”, each family can read consumed material from the 10 receiving
+positions before the first input in the current window. For each origin and subject, select up to four earlier messages in original order.
 Skip messages already cited, unavailable messages and bodies over 2,048 characters. This read-only
 background takes no new-message slots, cannot be cited independently and never advances the cursor.
 Use `context_ref` for messages far apart.
@@ -199,6 +199,27 @@ reports that the index is ready.
   location. A single assignment does not establish a profession, skill or preference.
 
 Suppose a group discusses a Friday deadline, proposes Wednesday development and Thursday testing, then says “Agreed, @Lin.” If only the last message matches `related`, Lin receives only that message. When all three messages are suitable for Lin, capture the decision as one Source and tag Lin on it. For separate messages, deliver the proposal first and link the reply to it with `context_ref`. The worker never browses the group for extra context.
+
+### Process Atomic Memory separately for each origin
+
+A Scope that has received shared references tracks each origin separately by default.
+Each Atomic Memory `flush` consumes new material from one origin. Each original Scope is one origin. Direct writes to the receiving Scope form one group.
+Scopes that have never received shared references retain contiguous windows and their existing
+timeout recovery. Grouping preserves subscription delivery, memory ownership, Topic Memory and Profile behavior.
+A more diverse set of origins can increase model calls and cost.
+
+Suppose a personal Scope receives four alternating messages from the inventory and orders groups.
+The first window can consume positions 1 and 3, leaving the contiguous cursor at 1. The next consumes
+2 and 4, moving it to 4. If generation produces invalid output for inventory, orders can proceed while
+inventory waits to retry. In that case `status` can be `processed` while `current_cursor` stays at 0.
+Use `processed_source_count` for the number of primary inputs and `remaining_work` to detect a backlog.
+When only retries remain, wait for the next scheduled run to avoid polling in a loop.
+
+A cursor tracks up to 64 unfinished origins and 256 explicit positions, subject to a serialized size
+limit. At capacity, new messages wait in the receiving journal. Upgrade all readers, writers and backup
+tools before processing shared references. To use mixed windows, set
+`RuntimeConfig(atomic_memory_independent_cursors=False)`. The updated runtime finishes registered work
+before combining new messages. Older versions cannot read a cursor with outstanding gaps.
 
 ## Stop delivery or clear a message
 

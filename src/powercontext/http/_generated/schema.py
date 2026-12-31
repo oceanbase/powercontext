@@ -14110,7 +14110,37 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "properties": {
                     "status": {"$ref": "#/components/schemas/FlushStatus"},
                     "previous_cursor": {"type": "integer", "minimum": 0.0},
-                    "current_cursor": {"type": "integer", "minimum": 0.0},
+                    "current_cursor": {
+                        "type": "integer",
+                        "minimum": 0.0,
+                        "description": "Last "
+                        "contiguous "
+                        "position "
+                        "consumed. "
+                        "With "
+                        "independent "
+                        "origin "
+                        "cursors "
+                        "a "
+                        "completed "
+                        "window "
+                        "can "
+                        "leave "
+                        "this "
+                        "position "
+                        "unchanged "
+                        "or "
+                        "close "
+                        "an "
+                        "earlier "
+                        "gap. "
+                        "Use "
+                        "remaining_work "
+                        "to "
+                        "check "
+                        "for "
+                        "backlog.",
+                    },
                     "high_watermark": {"type": "integer", "minimum": 0.0},
                     "processed_source_count": {"type": "integer", "minimum": 0.0},
                     "memory": {"$ref": "#/components/schemas/ArtifactReference", "nullable": True},
@@ -14145,25 +14175,17 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                         "the "
                         "window "
                         "contains. "
-                        "A "
+                        "The "
+                        "Runtime "
+                        "consumes "
+                        "a "
                         "held "
                         "window "
-                        "is "
-                        "consumed: "
-                        "current_cursor "
-                        "advances "
-                        "past "
-                        "those "
-                        "Sources "
-                        "and "
-                        "the "
-                        "Runtime "
-                        "does "
-                        "not "
-                        "retry "
-                        "them, "
-                        "so "
-                        "a "
+                        "without "
+                        "retrying "
+                        "its "
+                        "Sources. "
+                        "A "
                         "caller "
                         "that "
                         "needs "

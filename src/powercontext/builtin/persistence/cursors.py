@@ -30,10 +30,16 @@ from powercontext.builtin.persistence.database import SELECTION_BATCH_SIZE
 from powercontext.builtin.persistence.errors import (
     GenerationConflictError,
     InvalidRepositoryArgumentError,
+    InvalidStoredPayloadError,
 )
-from powercontext.builtin.persistence.tables import SOURCE_CURSORS_TABLE
+from powercontext.builtin.persistence.tables import SOURCE_CURSORS_TABLE, SOURCES_TABLE
 from powercontext.builtin.sources import SourceCursor
+from powercontext.builtin.sources.journal import MAX_PENDING_POSITIONS
+from powercontext.builtin.sources.origin_cursor import OriginWindow, recover_page, register_page
+from powercontext.builtin.triggers.source_window import SOURCE_WINDOW_TRIGGER_NAME
 from powercontext.limits import MAX_BINDING_NAME_LENGTH, MAX_SCOPE_ID_LENGTH
+
+MAX_CURSOR_BYTES = 32 * 1024
 
 
 class StoredSourceCursor(BaseModel):
@@ -47,6 +53,51 @@ class StoredSourceCursor(BaseModel):
 
 class SourceCursorRepository:
     """Persist source-window cursors with generation CAS."""
+
+    async def select_origin_window(
+        self,
+        connection: AsyncConnection,
+        scope_id: str,
+        cursor: SourceCursor,
+        *,
+        head: int,
+        limit: int,
+        now: int,
+    ) -> OriginWindow:
+        """Select one origin. Scan at most one bounded metadata page per invocation."""
+
+        if cursor.through > head:
+            raise InvalidStoredPayloadError("source-cursor", SOURCE_WINDOW_TRIGGER_NAME, "cursor beyond journal head")
+        if limit <= 0:
+            raise InvalidRepositoryArgumentError("limit", "must be positive")
+        if not cursor.runnable(head, now):
+            return OriginWindow(cursor)
+        progress = cursor.progress
+        key = progress.ready(now) if progress else None
+        # When automatic runs are farther apart than the retry delay, a
+        # permanently failing origin is ready at every run. Register one
+        # more page alongside its retry, then drain that page on later runs.
+        if key is None or (
+            progress is not None and progress.pending[key].attempts and cursor.through < head and progress.can_scan()
+        ):
+            count = min(head - cursor.through, limit, progress.free_positions if progress else MAX_PENDING_POSITIONS)
+            page = await _origin_page(connection, scope_id, cursor.through + 1, count)
+            cursor = register_page(cursor, page)
+        elif progress is not None and not progress.pending[key].positions:
+            start = progress.pending[key].resume_from
+            page = await _origin_page(
+                connection, scope_id, start, min(MAX_PENDING_POSITIONS, cursor.through - start + 1)
+            )
+            cursor = recover_page(progress, key, page, limit)
+
+        progress = cursor.progress
+        if progress is not None and key is None:
+            key = progress.ready(now)
+        if progress is None or key is None or not progress.pending[key].positions:
+            return OriginWindow(cursor)
+        row = progress.pending[key]
+        size = min(limit, row.batch_limit or limit)
+        return OriginWindow(cursor, key, row.positions[:size], row.attempts)
 
     async def load(
         self,
@@ -113,6 +164,8 @@ class SourceCursorRepository:
         if expected_generation is not None and expected_generation < 1:
             raise InvalidRepositoryArgumentError("expected_generation", "must be positive")
         payload = dump_model(cursor, kind="source-cursor", name=binding_name)
+        if len(payload) > MAX_CURSOR_BYTES or (cursor.progress and binding_name != SOURCE_WINDOW_TRIGGER_NAME):
+            raise InvalidRepositoryArgumentError("cursor", "unsupported cursor for binding")
         if expected_generation is None:
             generation = 1
             created = await _insert_if_absent(
@@ -188,16 +241,34 @@ async def _insert_if_absent(
     return result.rowcount == 1
 
 
+async def _origin_page(connection: AsyncConnection, scope_id: str, start: int, count: int) -> tuple[str, ...]:
+    source = SOURCES_TABLE.c
+    rows = (
+        await connection.execute(
+            select(source.journal_position, source.origin_scope_id)
+            .where(source.scope_id == scope_id, source.journal_position.between(start, start + count - 1))
+            .order_by(source.journal_position)
+        )
+    ).all()
+    if len(rows) != count or any(row.journal_position != start + i for i, row in enumerate(rows)):
+        raise InvalidStoredPayloadError("source-cursor", SOURCE_WINDOW_TRIGGER_NAME, "journal position missing")
+    return tuple(row.origin_scope_id if row.origin_scope_id is not None else scope_id for row in rows)
+
+
+def decode_source_cursor(payload: bytes, binding_name: str) -> SourceCursor:
+    if len(payload) > MAX_CURSOR_BYTES:
+        raise InvalidStoredPayloadError("source-cursor", binding_name, "oversize cursor")
+    cursor = load_model(SourceCursor, payload, kind="source-cursor", name=binding_name)
+    if not cursor.model_fields_set or (cursor.progress and binding_name != SOURCE_WINDOW_TRIGGER_NAME):
+        raise InvalidStoredPayloadError("source-cursor", binding_name, "unsupported cursor for binding")
+    return cursor
+
+
 def _decode_row(row: Mapping[Any, Any]) -> StoredSourceCursor:
     return StoredSourceCursor(
         scope_id=str(row["scope_id"]),
         binding_name=str(row["binding_name"]),
-        cursor=load_model(
-            SourceCursor,
-            stored_bytes(row["cursor"], column="cursor"),
-            kind="source-cursor",
-            name=str(row["binding_name"]),
-        ),
+        cursor=decode_source_cursor(stored_bytes(row["cursor"], column="cursor"), str(row["binding_name"])),
         generation=int(row["generation"]),
     )
 

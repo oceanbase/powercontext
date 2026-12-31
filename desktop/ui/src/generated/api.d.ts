@@ -5371,6 +5371,7 @@ export interface components {
         FlushMemoryResponse: {
             status: components["schemas"]["FlushStatus"];
             previous_cursor: number;
+            /** @description Last contiguous position consumed. With independent origin cursors a completed window can leave this position unchanged or close an earlier gap. Use remaining_work to check for backlog. */
             current_cursor: number;
             high_watermark: number;
             processed_source_count: number;
@@ -5381,7 +5382,7 @@ export interface components {
              */
             remaining_work: boolean;
             /**
-             * @description Indicator that the write gate held this window: 0 for no HOLD, 1 for HOLD, regardless of how many Sources the window contains. A held window is consumed: current_cursor advances past those Sources and the Runtime does not retry them, so a caller that needs the content re-captures it.
+             * @description Indicator that the write gate held this window: 0 for no HOLD, 1 for HOLD, regardless of how many Sources the window contains. The Runtime consumes a held window without retrying its Sources. A caller that needs the content re-captures it.
              * @default 0
              */
             held_count: number;

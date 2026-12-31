@@ -82,6 +82,7 @@ from powercontext.builtin.persistence.atomic_memory_evidence_schema import (
     SOURCE_EVIDENCE_BINDINGS_TABLE,
 )
 from powercontext.builtin.persistence.candidates import decode_candidate_proposal_envelope
+from powercontext.builtin.persistence.cursors import decode_source_cursor
 from powercontext.builtin.persistence.database import AsyncDatabase
 from powercontext.builtin.persistence.errors import (
     IdentityMismatchError,
@@ -127,7 +128,7 @@ from powercontext.builtin.persistence.tables import (
 )
 from powercontext.builtin.records import ArtifactRevisionActor, InvalidBaseAccessRequestError
 from powercontext.builtin.scope.models import ScopeExternalReference
-from powercontext.builtin.sources import CONTENT_SOURCE_ADAPTER, SourceCursor
+from powercontext.builtin.sources import CONTENT_SOURCE_ADAPTER
 from powercontext.builtin.sources.observation_validation import (
     validate_source_definition_manifest,
     validate_source_observation,
@@ -2125,7 +2126,7 @@ def _validate_dependencies(
                 _validate_subscription(index, record, heads, contains)
                 shared.update((str(record.identity["source_scope_id"]), str(record.identity["target_scope_id"])))
             elif record.record_type == "source_cursor":
-                _validate_source_cursor(record, heads.get(str(record.identity["scope_id"]), 0))
+                _validate_source_cursor(index, record, heads.get(str(record.identity["scope_id"]), 0))
             elif record.record_type == "candidate_version" and record.payload["input_sources"] is not None:
                 _validate_candidate_inputs(index, record)
             elif record.record_type == "source":
@@ -2146,13 +2147,47 @@ def _validate_dependencies(
         yield required_sources, required_families, index
 
 
-def _validate_source_cursor(record: _Record, head: int) -> None:
+def _journal_index_key(scope: str, position: int) -> str:
+    # Keep the existing scratch uniqueness index in numeric journal order.
+    # Fixed-width decimal covers all positive signed BIGINT positions.
+    return _canonical_json((scope, f"{position:019d}")).decode()
+
+
+def _validate_source_cursor(index: sqlite3.Connection, record: _Record, head: int) -> None:
     try:
-        cursor = SourceCursor.model_validate_json(_row_values(record)["cursor"], strict=True)
-    except ValueError as error:
+        cursor = decode_source_cursor(_row_values(record)["cursor"], str(record.identity["binding_name"]))
+    except InvalidStoredPayloadError as error:
         raise BundleFormatError("invalid Source processing cursor") from error
-    if not 0 <= cursor.sequence <= head:
+    if cursor.through > head:
         raise BundleFormatError("Source processing cursor exceeds its journal")
+    progress = cursor.progress
+    if progress is None:
+        return
+    # A failed origin must still cover every one of its positions after the
+    # first gap. Check all compressed tails in one pass, without loading bodies.
+    scope = str(record.identity["scope_id"])
+    explicit = {position: key for key, row in progress.pending.items() for position in row.positions}
+    tails: Counter[str] = Counter()
+    rows = index.execute(
+        "SELECT document FROM identities WHERE record_type = 'source:journal' "
+        "AND identity BETWEEN ? AND ? ORDER BY identity",
+        (_journal_index_key(scope, progress.first), _journal_index_key(scope, progress.through)),
+    )
+    position = progress.first - 1
+    for (origin,) in rows:
+        position += 1
+        key = str(origin) if origin is not None else scope
+        if explicit.get(position, key) != key:
+            raise BundleFormatError("invalid pending Source origin")
+        row = progress.pending.get(key)
+        if position not in explicit and row is not None and position >= row.first:
+            if not row.remaining or position < row.resume_from:
+                raise BundleFormatError("incomplete pending Source batch")
+            tails[key] += 1
+    if position != progress.through:
+        raise BundleFormatError("missing pending Source journal position")
+    if any(tails[key] != row.remaining for key, row in progress.pending.items()):
+        raise BundleFormatError("invalid pending Source count")
 
 
 def _validate_shared_source(
@@ -2908,6 +2943,15 @@ def _unique_identities(record: _Record, /) -> Iterator[dict[str, Any]]:
             yield identity
 
 
+def _unique_index_entries(record: _Record) -> Iterator[tuple[str, str, str | None]]:
+    for identity in _unique_identities(record):
+        if record.record_type == "source" and "journal_position" in identity:
+            key = _journal_index_key(identity["scope_id"], identity["journal_position"])
+            yield "source:journal", key, record.payload["origin_scope_id"]
+        else:
+            yield record.record_type + ":unique", _identity_key(identity), None
+
+
 @contextmanager
 def _identity_index(source: Path, /) -> Iterator[sqlite3.Connection]:
     index_path = _temporary_path(Path(tempfile.gettempdir()), suffix=".identities.sqlite3")
@@ -2938,11 +2982,10 @@ def _identity_index(source: Path, /) -> Iterator[sqlite3.Connection]:
                         _dependency_document(record),
                     ),
                 )
-                for identity in _unique_identities(record):
-                    connection.execute(
-                        "INSERT INTO identities (record_type, identity) VALUES (?, ?)",
-                        (record.record_type + ":unique", _identity_key(identity)),
-                    )
+                connection.executemany(
+                    "INSERT INTO identities (record_type, identity, document) VALUES (?, ?, ?)",
+                    _unique_index_entries(record),
+                )
             except sqlite3.IntegrityError as error:
                 raise BundleFormatError("bundle contains duplicate immutable or unique identity") from error
             _index_publication_dependencies(connection, record)

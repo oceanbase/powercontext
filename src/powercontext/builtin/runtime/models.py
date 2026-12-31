@@ -22,7 +22,7 @@ from enum import StrEnum
 from hashlib import sha256
 from typing import Annotated, Any, Literal, TypeAlias
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, PrivateAttr, field_validator, model_validator
 
 from powercontext.artifacts import ArtifactRef
 from powercontext.artifacts.models import _reject_legacy_memory_citations
@@ -234,9 +234,8 @@ class RuntimeCapabilities(BaseModel):
 class MemoryFlushResult(BaseModel):
     """Result of processing one scoped Source window.
 
-    ``held_count`` and ``hold_codes`` report a write-gate ``HOLD``. A held window commits nothing,
-    yet it still advances the cursor past its Sources, so those Sources are consumed rather than
-    retried; ``held_count`` is 0 or 1 and ``hold_codes`` carries the gate rejection codes.
+    A held window consumes its Sources without writing memories. The public cursor
+    is the contiguous completed prefix and can stay put while another origin succeeds.
     """
 
     previous_cursor: int
@@ -248,9 +247,15 @@ class MemoryFlushResult(BaseModel):
     held_count: int = 0
     hold_codes: tuple[str, ...] = ()
 
+    # Closing a gap, settling only tombstones, and scanning metadata all have
+    # different effects on the prefix and the number of model inputs.
+    _settled: bool | None = PrivateAttr(default=None)
+
     @property
     def processed(self) -> bool:
-        return self.current_cursor > self.previous_cursor
+        if self._settled is not None:
+            return self._settled
+        return self.source_count > 0 or self.current_cursor > self.previous_cursor
 
 
 class TopicMemoryFlushResult(BaseModel):

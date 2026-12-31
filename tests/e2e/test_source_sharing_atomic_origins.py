@@ -34,7 +34,7 @@ from tests.e2e.test_atomic_memory_one_pass import _Conversation, _facts, _write
 from tests.e2e.test_source_sharing_processing import _scopes, _shared
 
 
-def _runtime(*replies, extractor=None):
+def _runtime(*replies, extractor=None, independent=True):
     pipeline = AtomicMemoryGenerationPipeline(
         extractor=extractor or _RevisionExtractor(),
         reconciler=_RevisionReconciler(),
@@ -44,7 +44,9 @@ def _runtime(*replies, extractor=None):
     config = BuiltinConfig(
         database=SQLiteConfig(),
         runtime=RuntimeConfig(
-            atomic_memory_related_mode="fts", atomic_memory_processing_mode="one_pass" if replies else "per_candidate"
+            atomic_memory_related_mode="fts",
+            atomic_memory_independent_cursors=independent,
+            atomic_memory_processing_mode="one_pass" if replies else "per_candidate",
         ),
     )
     return open_builtin_runtime(config, candidate_pipeline=pipeline)
@@ -85,7 +87,8 @@ def test_a_new_memory_can_cite_multiple_sources_only_from_one_origin(mode):
                 _facts("delivery report"),
                 {"operations": [_write("create", text, evidence_ids=["source:1", "source:2"])]},
             ])
-        async with _runtime(*replies, extractor=Extract()) as rt:
+        # Exercise the evidence check even when both groups are deliberately put in one window.
+        async with _runtime(*replies, extractor=Extract(), independent=mode == "same_origin") as rt:
             assert rt.atomic_memory is not None
             alpha, user = await _scopes(rt)
             memory = rt.atomic_memory.for_scope(user)

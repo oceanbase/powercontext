@@ -594,7 +594,8 @@ def test_disabling_scope_during_generation_discards_the_output_even_if_immediate
 
 
 @pytest.mark.parametrize("other", ["group", "private"])
-def test_shared_task_completion_can_only_revise_atomic_memory_from_its_group(other):
+@pytest.mark.parametrize("independent", [True, False])
+def test_shared_task_completion_can_only_revise_atomic_memory_from_its_group(other, independent):
     from powercontext.builtin.artifacts.atomic_memory.extraction import AtomicMemoryGenerationPipeline
     from powercontext.builtin.inference import character_token_estimator
     from powercontext.builtin.runtime import RuntimeConfig
@@ -605,7 +606,10 @@ def test_shared_task_completion_can_only_revise_atomic_memory_from_its_group(oth
         pipeline = AtomicMemoryGenerationPipeline(
             extractor=_RevisionExtractor(), reconciler=reconciler, estimator=character_token_estimator()
         )
-        config = BuiltinConfig(database=SQLiteConfig(), runtime=RuntimeConfig(atomic_memory_related_mode="fts"))
+        config = BuiltinConfig(
+            database=SQLiteConfig(),
+            runtime=RuntimeConfig(atomic_memory_related_mode="fts", atomic_memory_independent_cursors=independent),
+        )
         async with open_builtin_runtime(config, candidate_pipeline=pipeline) as runtime:
             assert runtime.scopes is not None and runtime.atomic_memory is not None
             origin, user = await _scopes(runtime)
@@ -626,7 +630,14 @@ def test_shared_task_completion_can_only_revise_atomic_memory_from_its_group(oth
                 other_ref = receipt.source_ref
             task = await _shared(runtime, origin, user, "task", pending)
             first = await memory.flush()
-            assert (first.previous_cursor, first.current_cursor, first.source_count) == (0, 2, 2)
+            if independent:
+                assert (first.previous_cursor, first.current_cursor, first.source_count) == (0, 1, 1)
+                assert first.remaining_work
+                following = await memory.flush()
+                assert (following.previous_cursor, following.current_cursor, following.source_count) == (1, 2, 1)
+                assert not following.remaining_work
+            else:
+                assert (first.previous_cursor, first.current_cursor, first.source_count) == (0, 2, 2)
             assert [item.text for request in reconciler.requests for item in request.related] == []
             before = {}
             for item in (await memory.list()).items:
@@ -670,7 +681,8 @@ def test_shared_task_completion_can_only_revise_atomic_memory_from_its_group(oth
     asyncio.run(run())
 
 
-def test_atomic_memory_uses_only_earlier_deliveries_for_the_same_group_and_subject_as_context():
+@pytest.mark.parametrize("independent", [True, False])
+def test_atomic_memory_uses_only_earlier_deliveries_for_the_same_group_and_subject_as_context(independent):
     from powercontext.builtin.artifacts.atomic_memory.extraction import (
         AtomicMemoryExtractionOutput,
         AtomicMemoryGenerationPipeline,
@@ -692,7 +704,10 @@ def test_atomic_memory_uses_only_earlier_deliveries_for_the_same_group_and_subje
         pipeline = AtomicMemoryGenerationPipeline(
             extractor=Extractor(), reconciler=_RevisionReconciler(), estimator=character_token_estimator()
         )
-        config = BuiltinConfig(database=SQLiteConfig(), runtime=RuntimeConfig(atomic_memory_related_mode="fts"))
+        config = BuiltinConfig(
+            database=SQLiteConfig(),
+            runtime=RuntimeConfig(atomic_memory_related_mode="fts", atomic_memory_independent_cursors=independent),
+        )
         async with open_builtin_runtime(config, candidate_pipeline=pipeline) as runtime:
             assert (
                 runtime.scopes is not None and runtime.atomic_memory is not None and runtime.source_sharing is not None
@@ -720,7 +735,11 @@ def test_atomic_memory_uses_only_earlier_deliveries_for_the_same_group_and_subje
             await runtime.sources.for_scope(user).capture(
                 CaptureSource(source_id="note", content="Private note.", metadata={"sender_id": "lin"})
             )
+            if independent:
+                assert (await memory.flush()).current_cursor == 7
+                assert (await memory.flush()).current_cursor == 8
             assert (await memory.flush()).current_cursor == 9
+            assert [len(request["evidence"]) for request in requests] == ([7, 1, 1] if independent else [9])
             done = await runtime.source_sharing.subscribe(origin, [lin], source_id="done")
             result = await memory.flush()
             assert (result.previous_cursor, result.current_cursor, result.source_count) == (9, 10, 1)

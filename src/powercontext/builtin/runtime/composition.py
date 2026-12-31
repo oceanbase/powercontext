@@ -142,7 +142,11 @@ from powercontext.builtin.runtime.processing_contracts import (
     WorkerInitializerPreparation,
 )
 from powercontext.builtin.runtime.processing_database_queue import DatabaseArtifactProcessingQueue
-from powercontext.builtin.runtime.processing_discovery import SourceProcessingPendingProvider, enabled_profile_scopes
+from powercontext.builtin.runtime.processing_discovery import (
+    SourceProcessingPendingProvider,
+    enabled_profile_scopes,
+    runnable_memory_scopes,
+)
 from powercontext.builtin.runtime.processing_queue import ArtifactProcessingQueue, InMemoryArtifactProcessingQueue
 from powercontext.builtin.runtime.processing_registry import (
     canonical_processing_manifest,
@@ -1131,6 +1135,9 @@ def _artifact_processing_bindings(  # noqa: C901 - validate and assemble one reg
                 contexts.unsecured_experience_worker_auto_approval = True
         interval = None if family == "profile" else automatic[family]
         binding = canonical[family]
+        automatic_filter = enabled_profile_scopes if family == "profile" else None
+        if family == "memory" and config.runtime.atomic_memory_independent_cursors:
+            automatic_filter = runnable_memory_scopes
         configured.append(
             ArtifactProcessingBinding(
                 binding_name=binding,
@@ -1153,7 +1160,7 @@ def _artifact_processing_bindings(  # noqa: C901 - validate and assemble one reg
                 pending_provider=None
                 if family in {"skill", "handoff", "prompt"}
                 else SourceProcessingPendingProvider(contexts.database, binding, family),
-                automatic_scope_filter=enabled_profile_scopes if family == "profile" else None,
+                automatic_scope_filter=automatic_filter,
                 work_block=partial(topic_memory_processing_block, dream_enabled=config.runtime.dream_enabled)
                 if family == "topic-memory"
                 else None,

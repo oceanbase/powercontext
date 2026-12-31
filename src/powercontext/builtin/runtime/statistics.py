@@ -473,7 +473,7 @@ async def _daily_usage_by_scope(
 
 
 def _processed_sources(cursor: StoredSourceCursor | None, /) -> int:
-    return 0 if cursor is None else cursor.cursor.sequence
+    return 0 if cursor is None else cursor.cursor.processed_count
 
 
 def _as_utc(value: datetime) -> datetime:

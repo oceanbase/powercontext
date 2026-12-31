@@ -2000,7 +2000,7 @@ class _RelationalTriggers:
                 self._services.scope_id,
                 SOURCE_WINDOW_TRIGGER_NAME,
             )
-        return self._trigger.initial_state() if state is None else state.cursor
+        return self._trigger.initial_state() if state is None else SourceCursor(sequence=state.cursor.sequence)
 
     async def flush(
         self,

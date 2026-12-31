@@ -40,6 +40,7 @@ JSON 示例与 Scope 绑定步骤见[部署方系统提示词](../workflows/mana
 | `POWERCONTEXT_SERVER_RUNTIME_ATOMIC_MEMORY_COMPARISON_BATCH_SIZE` | `20` | 每次相关记忆判断最多比较的对象数（正整数，不截断总候选） |
 | `POWERCONTEXT_SERVER_RUNTIME_ATOMIC_MEMORY_INPUT_TOKENS_LIMIT` | `64000` | 单次抽取或判断输入的估算 token 上限（含指令与完整输入，正整数） |
 | `POWERCONTEXT_SERVER_RUNTIME_ATOMIC_MEMORY_PROCESSING_MODE` | `per_candidate` | Source 窗口处理方式：`per_candidate` 先抽取再逐条比较；`one_pass` 在单段对话内先列记忆再一次性给出操作（超预算窗口自动改用 `per_candidate`） |
+| `POWERCONTEXT_SERVER_RUNTIME_ATOMIC_MEMORY_INDEPENDENT_CURSORS` | `true` | 收到过共享引用的 Scope 默认按原文 Scope 分批加工原子记忆。设为 `false` 时，完成已登记的工作后恢复混合窗口。 |
 
 - **签名与并发恢复**：未配置 secret 时不会生成随机密钥；更换 secret 或 key ID 后旧 token 失效，须重新预览。带 token 恢复遇变更返回 `preview_stale`，重试预算不覆盖提交结果未知的连接故障。
 - **相关记忆召回与分批**：Source 处理枚举满足权限、标签与检索条件的全部相关 active 记忆（词法相关性同时衡量候选覆盖与记忆自身覆盖，便于长候选命中短记忆）。比较输入过大时自动缩小单批直至全部处理完；单对象或完整抽取输入仍超预算时窗口失败，不推进 cursor。

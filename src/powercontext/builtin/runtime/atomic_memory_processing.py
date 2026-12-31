@@ -130,6 +130,7 @@ from powercontext.builtin.runtime.atomic_memory import AtomicMemoryApplication, 
 from powercontext.builtin.runtime.decision_policy import emit_decision_observation
 from powercontext.builtin.runtime.models import MemoryFlushResult
 from powercontext.builtin.runtime.processing_execution import ScopeInvocation, bounded_map
+from powercontext.builtin.runtime.processing_schedule import cursor_time, retry_delay_seconds
 from powercontext.builtin.runtime.protocols import RuntimeTracing
 from powercontext.builtin.source_eligibility import is_generation_eligible
 from powercontext.builtin.triggers import SOURCE_WINDOW_TRIGGER_NAME, SourceHighWatermark, SourceWindowTrigger
@@ -153,6 +154,7 @@ class AtomicMemoryProcessingConfig:
     input_tokens_limit: int = 64_000
     processing_mode: Literal["per_candidate", "one_pass"] = "per_candidate"
     generation_concurrency: int = 1
+    independent_cursors: bool = True
 
     def __post_init__(self) -> None:
         if (
@@ -182,6 +184,7 @@ class AtomicMemoryProcessingConfig:
             input_tokens_limit=runtime.atomic_memory_input_tokens_limit,
             processing_mode=runtime.atomic_memory_processing_mode,
             generation_concurrency=runtime.generation_concurrency,
+            independent_cursors=runtime.atomic_memory_independent_cursors,
         )
 
 
@@ -290,8 +293,9 @@ class AtomicMemorySourceWindowProcessor:
             state = trigger.initial_state() if cursor is None else cursor.cursor
             high_watermark, limit = await self.windows.signal(connection, scope_id, state.sequence, limit)
             signal = SourceHighWatermark(sequence=high_watermark, limit=limit)
-            transition = trigger.activate(signal, state)
-            if not transition.actions:
+            if state.through > high_watermark:
+                _conflict("Source cursor exceeds its journal")
+            if state.sequence == high_watermark:
                 if processing is not None:
                     await processing.complete(connection, remaining_work=False)
                 return self._result(state.sequence, state.sequence, high_watermark, 0)
@@ -303,14 +307,37 @@ class AtomicMemorySourceWindowProcessor:
                 if processing is not None:
                     await processing.complete(connection, remaining_work=True)
                 return self._result(state.sequence, state.sequence, high_watermark, 0)
-            action = transition.actions[0]
-            window = await self.sources.list_window(connection, scope_id, after=action.after, through=action.through)
-            self._require_window(window, action.after, action.through)
+            selection = None
+            # A private-only Scope keeps the ordinary contiguous window and immediate timeout recovery.
+            if state.progress is not None or (
+                self.config.independent_cursors and await self.sources.has_deliveries(connection, scope_id)
+            ):
+                # Disabling the feature drains existing gaps before returning to mixed windows.
+                selection = await self.cursors.select_origin_window(
+                    connection,
+                    scope_id,
+                    state,
+                    head=high_watermark if self.config.independent_cursors else state.through,
+                    limit=limit,
+                    now=await cursor_time(connection) if state.progress is not None else 0,
+                )
+                if not selection.positions:
+                    if selection.cursor != state:
+                        await self._checkpoint(connection, scope_id, cursor, selection.cursor, scope_version)
+                    if processing is not None:
+                        await processing.complete(connection, remaining_work=True)
+                    return self._result(state.sequence, selection.cursor.sequence, high_watermark, 0, settled=False)
+                next_state = selection.consume()
+            else:
+                next_state = trigger.activate(signal, state).state
+            window = await self._read_window(connection, scope_id, state, next_state, selection)
             primary = tuple(item for item in window if is_generation_eligible(item.value))
             eligible = await self.sources.with_predecessors(
-                connection, scope_id, primary, through=action.through, limit=limit
+                connection, scope_id, primary, through=window[-1].journal_position, limit=limit
             )
-            history = await self.sources.recent_history(connection, scope_id, primary, through=action.after)
+            history = await self.sources.recent_history(
+                connection, scope_id, primary, through=window[0].journal_position - 1
+            )
             if span is not None:
                 span.set_attributes({"powercontext.memory.flush.source_count": len(eligible)})
             await application.security.authorize_sources(
@@ -341,8 +368,10 @@ class AtomicMemorySourceWindowProcessor:
             )
             if isinstance(error, InferenceBudgetExceededError):
                 reducible = _input_rejected_before_send(error)
-            if reducible and action.through - action.after > 1:
-                await self._reduce_window(scope_id, context, processing, cursor, state, action, high_watermark)
+            if selection is not None and (reducible or isinstance(error, InvalidInferenceOutputError)):
+                await self._defer_origin(scope_id, processing, cursor, selection, scope_version, shrink=reducible)
+            elif reducible and len(window) > 1:
+                await self._reduce_window(scope_id, processing, cursor, state, len(window), high_watermark)
             raise
         try:
             finalized = await self._publish(
@@ -350,8 +379,8 @@ class AtomicMemorySourceWindowProcessor:
                 context,
                 processing,
                 cursor,
-                transition,
-                action,
+                next_state,
+                selection,
                 window,
                 eligible,
                 scope_version,
@@ -368,15 +397,47 @@ class AtomicMemorySourceWindowProcessor:
         if finalized is not None:
             emit_decision_observation(finalized)
         return self._result(
-            action.after,
-            action.through,
+            state.sequence,
+            next_state.sequence,
             high_watermark,
             len(primary),
+            settled=True,
             held=decision is not None and decision.verdict is MemoryWriteVerdict.HOLD,
             hold_codes=() if decision is None or decision.code is None else (decision.code.value,),
         )
 
-    async def _reduce_window(self, scope_id, context, processing, cursor, state, action, high_watermark):
+    async def _read_window(self, connection, scope_id, state, next_state, selection):
+        if selection is not None:
+            return await self.sources.list_origin_window(
+                connection, scope_id, selection.origin_scope_id, selection.positions
+            )
+        window = await self.sources.list_window(connection, scope_id, after=state.sequence, through=next_state.sequence)
+        self._require_window(window, state.sequence, next_state.sequence)
+        return window
+
+    async def _checkpoint(self, connection, scope_id, cursor, state, scope_version):
+        await require_processing_enabled(connection, scope_id, expected_version=scope_version, for_update=True)
+        await self.cursors.save(
+            connection,
+            scope_id,
+            SOURCE_WINDOW_TRIGGER_NAME,
+            state,
+            expected_generation=None if cursor is None else cursor.generation,
+        )
+
+    async def _defer_origin(self, scope_id, processing, cursor, selection, scope_version, *, shrink):
+        async with self.application.database.transaction() as connection:
+            if processing is not None:
+                await processing.guard(connection)
+            delay = retry_delay_seconds(selection.origin_scope_id, selection.attempts + 1)
+            retry_at = await cursor_time(connection) + math.ceil(delay)
+            deferred = selection.park(retry_at, shrink=shrink and len(selection.positions) > 1)
+            await self._checkpoint(connection, scope_id, cursor, deferred, scope_version)
+            if processing is not None:
+                # Keep the binding dirty. Its next invocation can select another origin.
+                await processing.complete(connection, remaining_work=True)
+
+    async def _reduce_window(self, scope_id, processing, cursor, state, size, high_watermark):
         async with self.application.database.transaction() as connection:
             if processing is not None:
                 await processing.guard(connection)
@@ -392,7 +453,7 @@ class AtomicMemorySourceWindowProcessor:
                 connection,
                 scope_id,
                 source_through=high_watermark,
-                window_limit=max(1, (action.through - action.after) // 2),
+                window_limit=max(1, size // 2),
             )
 
     async def _inspect_decisions(self, scope_id, workset, context):
@@ -463,8 +524,8 @@ class AtomicMemorySourceWindowProcessor:
         context,
         processing,
         cursor,
-        transition,
-        action,
+        next_state,
+        selection,
         window,
         eligible,
         scope_version,
@@ -495,14 +556,10 @@ class AtomicMemorySourceWindowProcessor:
                 actual = await self.cursors.load(connection, scope_id, SOURCE_WINDOW_TRIGGER_NAME, for_update=True)
                 actual_generation = None if actual is None else actual.generation
                 expected_generation = None if cursor is None else cursor.generation
-                if (
-                    0 if actual is None else actual.cursor.sequence
-                ) != action.after or actual_generation != expected_generation:
+                if actual != cursor:
                     raise GenerationConflictError(SOURCE_WINDOW_TRIGGER_NAME, expected_generation, actual_generation)
-                current_window = await self.sources.list_window(
-                    connection, scope_id, after=action.after, through=action.through
-                )
-                self._require_window(current_window, action.after, action.through)
+                state = SourceWindowTrigger().initial_state() if cursor is None else cursor.cursor
+                current_window = await self._read_window(connection, scope_id, state, next_state, selection)
                 if current_window != window:
                     _conflict("Source window changed during preparation")
                 local_policy = False
@@ -562,17 +619,10 @@ class AtomicMemorySourceWindowProcessor:
                 )
                 # Usage accounting also locks the Scope. Serialize with the switch only at
                 # the final commit boundary. A concurrent change rolls back all writes.
-                await require_processing_enabled(connection, scope_id, expected_version=scope_version, for_update=True)
-                await self.cursors.save(
-                    connection,
-                    scope_id,
-                    SOURCE_WINDOW_TRIGGER_NAME,
-                    transition.state,
-                    expected_generation=expected_generation,
-                )
-                await self.windows.clear_consumed(connection, scope_id, action.through)
+                await self._checkpoint(connection, scope_id, cursor, next_state, scope_version)
+                await self.windows.clear_consumed(connection, scope_id, next_state.sequence)
                 if processing is not None:
-                    await processing.complete(connection, remaining_work=action.through < high_watermark)
+                    await processing.complete(connection, remaining_work=next_state.sequence < high_watermark)
         return finalized
 
     async def _prepare(self, scope_id, eligible, pipeline, context, *, primary_count, history):  # noqa: C901
@@ -1682,8 +1732,8 @@ class AtomicMemorySourceWindowProcessor:
             )
 
     @staticmethod
-    def _result(after, through, high_watermark, count, *, held=False, hold_codes=()):
-        return MemoryFlushResult(
+    def _result(after, through, high_watermark, count, *, settled=False, held=False, hold_codes=()):
+        result = MemoryFlushResult(
             previous_cursor=after,
             current_cursor=through,
             high_watermark=high_watermark,
@@ -1693,6 +1743,8 @@ class AtomicMemorySourceWindowProcessor:
             held_count=1 if held else 0,
             hold_codes=hold_codes,
         )
+        result._settled = settled
+        return result
 
 
 def _one_pass_scope_guidance(prompt: ResolvedPrompt | None) -> str | None:

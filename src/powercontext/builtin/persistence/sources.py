@@ -621,6 +621,12 @@ class SourceRepository:
                 origins.setdefault((family, artifact_id, revision), set()).add(origin)
         return origins
 
+    async def has_deliveries(self, connection: AsyncConnection, scope_id: str, /) -> bool:
+        """Use the (scope_id, origin_key) index, including unavailable references."""
+        source = SOURCES_TABLE.c
+        delivered = select(source.origin_key).where(source.scope_id == scope_id, source.origin_key.is_not(None))
+        return await connection.scalar(delivered.limit(1)) is not None
+
     async def comparison_lineage(
         self,
         connection: AsyncConnection,
@@ -632,13 +638,9 @@ class SourceRepository:
         remaining: int = _COMPARISON_PARENT_DEPTH,
     ) -> tuple[dict[tuple[str, str, int], set[str | None]], dict[tuple[str, str, int], tuple[StoredSource, ...]]]:
         """A merge may cite only prior revisions. Inherit their origins without replaying their bodies."""
-        if remaining == _COMPARISON_PARENT_DEPTH:
-            # The (scope_id, origin_key) index covers even unavailable references. Without
-            # deliveries every revision is private, including arbitrarily long manual edit chains.
-            source = SOURCES_TABLE.c
-            delivered = select(source.origin_key).where(source.scope_id == scope_id, source.origin_key.is_not(None))
-            if not refs or await connection.scalar(delivered.limit(1)) is None:
-                return {}, {}
+        # Without deliveries even arbitrarily long manual edit chains are private.
+        if remaining == _COMPARISON_PARENT_DEPTH and (not refs or not await self.has_deliveries(connection, scope_id)):
+            return {}, {}
         origins = await self.lineage_origins(connection, scope_id, refs)
         chronology = await self.shared_lineage(connection, scope_id, refs) if include_chronology else {}
         missing = sorted({(ref.family, ref.artifact_id, ref.revision) for ref in refs} - origins.keys())
@@ -1335,6 +1337,28 @@ class SourceRepository:
             if len(rows) < size:
                 return
             after = rows[-1]["journal_position"]
+
+    async def list_origin_window(
+        self,
+        connection: AsyncConnection,
+        scope_id: str,
+        origin_scope_id: str,
+        positions: tuple[int, ...],
+    ) -> tuple[StoredSource, ...]:
+        """Resolve only the selected receiving positions, including purged placeholders."""
+        table = SOURCES_TABLE.c
+        query = (
+            select(SOURCES_TABLE)
+            .where(table.scope_id == scope_id, table.journal_position.in_(positions))
+            .order_by(table.journal_position)
+        )
+        rows = (await connection.execute(query)).mappings().all()
+        # Hydration deliberately omits origin metadata on a purged placeholder.
+        if tuple(row["journal_position"] for row in rows) != positions or any(
+            (row["origin_scope_id"] or scope_id) != origin_scope_id for row in rows
+        ):
+            raise InvalidRepositoryArgumentError("positions", "Source window does not match its origin and positions")
+        return await self.resolve_rows(connection, scope_id, rows)
 
     async def list_window(
         self,

@@ -44,6 +44,41 @@ def maintenance_cli(monkeypatch):
     return create_cli([app])
 
 
+def test_inspection_preserves_pending_origin_windows(tmp_path, monkeypatch, maintenance_cli):
+    from powercontext.builtin.runtime import open_builtin_runtime
+    from tests.e2e.dream_support import atomic_memory_pipeline
+    from tests.e2e.test_atomic_memory_origin_cursor import _config, _deliver, _RecordingExtractor
+
+    path = tmp_path / "split.db"
+    config = _config(path)
+    extractor = _RecordingExtractor()
+    pipeline = atomic_memory_pipeline(extractor)
+
+    async def seed():
+        async with open_builtin_runtime(config, candidate_pipeline=pipeline) as runtime:
+            _, _, user = await _deliver(runtime)
+            assert runtime.atomic_memory is not None
+            first = await runtime.atomic_memory.for_scope(user).flush()
+            assert first.current_cursor == 1 and first.remaining_work
+            return user
+
+    async def resume(user):
+        async with open_builtin_runtime(config, candidate_pipeline=pipeline) as runtime:
+            assert runtime.atomic_memory is not None
+            memory = runtime.atomic_memory.for_scope(user)
+            assert (await memory.flush()).current_cursor == 2
+            assert (await memory.flush()).current_cursor == 5
+            assert extractor.windows == [(1, 4), (2, 5), (3,)]
+
+    user = asyncio.run(seed())
+    monkeypatch.setenv("POWERCONTEXT_SERVER_DATABASE_URL", f"sqlite+aiosqlite:///{path}")
+    for action in ("plan", "verify"):
+        result = CliRunner().invoke(maintenance_cli, ["server", "atomic-memory-migrate", "--action", action])
+        assert result.exit_code == 0, result.output
+        assert json.loads(result.output)["ready"] is True
+    asyncio.run(resume(user))
+
+
 @pytest.mark.parametrize("action", ["plan", "apply", "verify"])
 @pytest.mark.parametrize("uri", [False, True])
 @pytest.mark.parametrize("access_mode", ["disabled", "enforced"])

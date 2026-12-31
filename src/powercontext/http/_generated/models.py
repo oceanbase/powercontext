@@ -6032,7 +6032,13 @@ class FlushMemoryResponse(BaseModel):
     )
     status: FlushStatus
     previous_cursor: Annotated[StrictInt, Field(ge=0)]
-    current_cursor: Annotated[StrictInt, Field(ge=0)]
+    current_cursor: Annotated[
+        StrictInt,
+        Field(
+            description="Last contiguous position consumed. With independent origin cursors a completed window can leave this position unchanged or close an earlier gap. Use remaining_work to check for backlog.",
+            ge=0,
+        ),
+    ]
     high_watermark: Annotated[StrictInt, Field(ge=0)]
     processed_source_count: Annotated[StrictInt, Field(ge=0)]
     memory: ArtifactReference | None = None
@@ -6042,7 +6048,7 @@ class FlushMemoryResponse(BaseModel):
     held_count: Annotated[
         StrictInt,
         Field(
-            description="Indicator that the write gate held this window: 0 for no HOLD, 1 for HOLD, regardless of how many Sources the window contains. A held window is consumed: current_cursor advances past those Sources and the Runtime does not retry them, so a caller that needs the content re-captures it.",
+            description="Indicator that the write gate held this window: 0 for no HOLD, 1 for HOLD, regardless of how many Sources the window contains. The Runtime consumes a held window without retrying its Sources. A caller that needs the content re-captures it.",
             ge=0,
         ),
     ] = 0

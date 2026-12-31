@@ -21,13 +21,21 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import Callable
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
+
+from sqlalchemy.ext.asyncio import AsyncConnection
 
 from powercontext.builtin.persistence.processing_intents import ProcessingReport
+from powercontext.builtin.persistence.supervision import database_utc_now
 
 RETRY_BASE_SECONDS = 30.0
 RETRY_CAP_SECONDS = 1800.0
 BLOCKED_CHECK_SECONDS = 300.0
+
+
+async def cursor_time(connection: AsyncConnection) -> int:
+    """Use the same UTC clock for origin retry deadlines on every worker."""
+    return int((await database_utc_now(connection)).replace(tzinfo=UTC).timestamp())
 
 
 def retry_jitter(scope_id: str, failures: int) -> float:
