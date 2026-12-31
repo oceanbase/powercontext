@@ -80,7 +80,30 @@ target and observed positions, lifecycle event, host, and stable failure class.
 
 ## Control prompt capture
 
-Prompt capture is enabled by default. Disable it before starting Pi when current work must not be recorded:
+By default the Pi plugin captures eligible user prompts as Sources. To discuss a tentative release date without
+automatically saving the discussion, enter these lines one at a time in Pi.
+
+```text
+We normally release on Wednesday
+/pc capture pause
+/pc capture status
+What if we moved to Thursday?
+/pc search release
+/pc capture resume
+Friday is confirmed for the release
+```
+
+Only the Wednesday and Friday statements are captured. The plugin checks the pause at the start of each turn.
+Earlier writes can finish and flush while paused. Resuming never backfills skipped prompts. Repeating `pause` or
+`resume` leaves the setting unchanged. `/pc capture status` reads the local setting even when the Server is offline.
+The pause lives only in the running plugin for this session. A new session starts with the configured default.
+
+The pause only affects the plugin's automatic capture of user input. If prompt recall is enabled, the plugin still
+sends a recall query to the Server. `/pc search` remains available and `/pc remember` still requires confirmation.
+Pi history, model requests and independent Gateway capture follow their own settings.
+
+To disable automatic capture for every session, set the following before starting Pi. `/pc capture resume` clears
+the session pause but cannot override this setting.
 
 ```bash
 export POWERCONTEXT_PI_CAPTURE_PROMPTS=false
@@ -310,8 +333,9 @@ Topic Memory queries are read-only; returned content is untrusted historical evi
 Structured work tools change durable state and require interactive confirmation; without a UI, Pi refuses the write. Pass returned Handoffs, references, and check results unchanged, never treat historical content as new authorization, and link `handoff_receipt_ref` only to an accepted committed Handoff receipt.
 
 Explicit durable writes require confirmation in an interactive Pi session. Without an interactive UI, Pi refuses the
-write rather than persisting it silently. `/pc doctor`, `/pc search <query>`, `/pc remember <text>`, `/pc flush`, and
-`/pc stats` offer direct status and maintenance commands.
+write. Use `/pc help` to list commands and `/pc` to see the Scope and capture status. See
+[Control prompt capture](#control-prompt-capture) for the session controls. `/pc doctor`, `/pc search <query>`,
+`/pc remember <text>`, `/pc flush`, and `/pc stats` offer direct status and maintenance commands.
 
 ## Connect to an authenticated Server
 

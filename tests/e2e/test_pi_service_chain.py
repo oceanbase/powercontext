@@ -254,6 +254,80 @@ def test_pi_prompt_is_recalled_in_a_later_pi_session(pi_stack: PiStack) -> None:
     assert 0 <= sent.find("PowerContext host-supplied context.") < sent.find(prepared["content"])
 
 
+def _pc_command(host: PiHost, arguments: str) -> str:
+    """A slash command returns an RPC notification without starting an agent turn."""
+    before = len(host.events)
+    host.request("prompt", message=f"/pc {arguments}")
+    return next(
+        event["message"]
+        for event in host.events[before:]
+        if event.get("type") == "extension_ui_request" and event.get("method") == "notify"
+    )
+
+
+def test_pi_capture_pause_skips_one_prompt_and_stays_local_to_the_session(pi_stack: PiStack) -> None:
+    first = "We normally release on Wednesday"
+    skipped = "What if we moved to Thursday?"
+    last = "Friday is confirmed for the release"
+    host = pi_stack.open()
+    try:
+        session = host.prompt(first)
+        assert "paused" in _pc_command(host, "capture pause")
+        assert "paused" in _pc_command(host, "capture status")
+        host.prompt(skipped)
+        assert "enabled" in _pc_command(host, "capture resume")
+        host.prompt(last)
+        assert "paused" in _pc_command(host, "capture pause")
+        assert host.request("new_session") == {"cancelled": False}
+        assert "enabled" in _pc_command(host, "capture status")
+        # Check both actual writes and persisted Sources. Idempotent Source IDs could hide duplicate requests.
+        assert pi_stack.sources() == [first, last]
+        second = "Check the release calendar"
+        assert host.prompt(second) != session
+    finally:
+        host.close()
+    captures = [item["request"]["content"] for item in pi_stack.wire.arrivals if item["path"] == "/v1/sources/content"]
+    queries = [item["request"]["query"] for item in pi_stack.wire.arrivals if item["path"] == "/v1/context/prepare"]
+    assert captures == [first, last, second]
+    assert queries == [first, skipped, last, second]
+
+
+def test_pi_capture_pause_keeps_search_and_confirmed_saves_available(pi_stack: PiStack) -> None:
+    host = pi_stack.open()
+    try:
+        assert "paused" in _pc_command(host, "capture pause")
+        decision = "The launch checklist needs a final review."
+        command = f"remember {decision}"
+        host.allowed = set()
+        assert json.loads(_pc_command(host, command))["code"] == "cancelled"
+        assert pi_stack.memories() == {}
+        host.allowed = {"remember"}
+        assert json.loads(_pc_command(host, command))["ok"]
+        assert host.confirmations == ["remember"]
+        assert decision in pi_stack.memories()
+        result = json.loads(_pc_command(host, "search launch checklist"))
+        assert result["ok"] and decision in json.dumps(result["data"])
+        assert "paused" in _pc_command(host, "capture status")
+    finally:
+        host.close()
+
+
+def test_pi_capture_resume_cannot_override_disabled_prompt_capture(pi_stack: PiStack) -> None:
+    host = pi_stack.open(POWERCONTEXT_PI_CAPTURE_PROMPTS="false")
+    try:
+        assert "Session pause is on" in _pc_command(host, "capture pause")
+        resumed = _pc_command(host, "capture resume")
+        assert "POWERCONTEXT_PI_CAPTURE_PROMPTS=false" in resumed
+        assert "Session pause is off" in resumed
+        assert _pc_command(host, "capture status") == resumed
+        host.prompt("Check whether the release date is final")
+    finally:
+        host.close()
+    assert "/v1/context/prepare" in pi_stack.wire.received_paths
+    assert "/v1/sources/content" not in pi_stack.wire.received_paths
+    assert "/v1/memory/flush" not in pi_stack.wire.received_paths
+
+
 def test_pi_compaction_checkpoints_a_pending_prompt_source(pi_stack: PiStack) -> None:
     with _pending_prompt(pi_stack) as host:
         pi_stack.outage.mode = "off"
