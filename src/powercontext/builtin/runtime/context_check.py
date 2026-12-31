@@ -383,15 +383,17 @@ async def _correlate(
 
 def _target_rejection(
     request: CheckContextRequest,
-    config: InferenceProtectionConfig,
+    policy: PrivacyPolicy,
     document: ModelJsonDocument,
     *,
     resolve_target: bool,
 ) -> str | None:
-    profile = config.targets.get(request.target_profile)
+    profile = policy.config.targets.get(request.target_profile)
     if profile is None:
         return "target_unsupported"
     if resolve_target and isinstance(request, CheckContextBeforeSend):
+        if policy.request_exceeds_window(profile, len(document.body)):
+            return "context_window_exceeded"
         # Target authority is mandatory even when privacy inspection is observational or disabled.
         try:
             model = document.unique_object().get("model")
@@ -431,9 +433,9 @@ async def check_context(
     body, upstream_body = _bounded_payload_bodies(request, config)
     upstream = request.upstream_payload if isinstance(request, CheckContextBeforeRelease) else None
     document = ModelJsonDocument(body, config.max_json_depth)
-    if target_rejection := _target_rejection(request, config, document, resolve_target=resolve_target):
-        return _withheld(request, config, now, target_rejection)
     policy = PrivacyPolicy(config)
+    if target_rejection := _target_rejection(request, policy, document, resolve_target=resolve_target):
+        return _withheld(request, config, now, target_rejection)
     # Match the existing transport: observation modes do not inspect responses.
     assessed = (
         policy.inspect_json(

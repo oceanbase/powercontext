@@ -112,8 +112,9 @@ credentials for forwarded API, MCP or Dashboard routes. See [authentication boun
 request to `/v1/server-info` through the Gateway should return the same Server identity as Core. Standalone HTTP mode
 does not forward Core routes. Provider/model acceptance remains separate from startup and connection checks.
 
-For an upgrade, stop the Gateway, download and verify the matching release, replace the executable, then restart with
-the existing configuration. Follow the Server's database maintenance requirements separately. Keep the previous binary
+For an upgrade, stop the Gateway and upgrade the Server first. An older Server can reject a large response check
+after the provider has billed the call. Retrying the resulting HTTP 503 can incur another charge. Download and verify
+the matching Gateway release, replace the executable, and restart with the existing configuration. Follow the Server's database maintenance requirements separately. Keep the previous binary
 for operational rollback; replacing a Gateway binary does not roll back Core's database.
 
 

@@ -456,6 +456,15 @@ async def test_duplicate_fields_preserve_privacy_evidence_and_prevent_target_res
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("resolve_target", [False, True])
+async def test_over_window_request_is_withheld_before_parsing_or_target_resolution(resolve_target):
+    payload = ModelJsonPayload(headers={"content-type": "application/json"}, body="[" * 65_536)
+    result = await _check(_send(payload=payload), BindingCodec(), resolve_target=resolve_target)
+    assert result.decision == "withhold" and result.reason_codes == ("context_window_exceeded",)
+    assert result.binding is None and result.target_endpoint is None
+
+
+@pytest.mark.anyio
 async def test_target_resolution_keeps_nested_forbidden_content_visible_to_privacy_checks():
     result = await _check(_send(r'{"note":"synthetic-\u0066orbidden-value"}'), BindingCodec(), resolve_target=True)
     assert result.decision == "block" and result.reason_codes == ("forbidden_content",)

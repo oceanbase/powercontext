@@ -111,13 +111,14 @@ responses. Saturation returns `503` with error code `server_overloaded` and `Ret
 queueing or reading the rejected request body. Exceptions and cancellation release the slot. Trusted in-process
 MCP-to-HTTP projections reuse the external request's admission.
 
-Before downstream parsing, the Server checks the actual body against a 16 MiB limit, including chunked uploads.
+Before downstream parsing, the Server checks the actual body including chunked uploads. The default is 40 MiB for
+`POST /v1/context/check` and 16 MiB for other routes.
 An oversized declared `Content-Length` is rejected early; an absent or smaller declared length cannot bypass the
 actual-byte check. Oversized requests return `413` with error code `request_too_large`, and reading stops at the
 first excess chunk. This deployment-level cap is configurable and does not change domain field limits. The default
 fits the current 5 MiB Skill archive limit, whose base64 representation takes at most 6,990,508 characters, plus its
 JSON envelope. Lower caps can reject otherwise valid operations. Both HTTP limits must be positive integers.
-Size them for available memory: 64 requests retaining 16 MiB each already represent 1 GiB of body data, before
+Allow for 2.5 GiB of body data for 64 concurrent 40 MiB context checks, or 1 GiB for 64 ordinary 16 MiB requests, before
 parsing and application overhead; replay briefly copies each accepted body once before releasing its input buffer.
 
 Public routes that do not use a request body, such as health probes and enabled Dashboard assets, still check a
