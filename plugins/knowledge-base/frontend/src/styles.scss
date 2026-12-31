@@ -60,6 +60,52 @@ body {
   gap: var(--ob-space-400);
   align-items: start;
 }
+.reader-grid[hidden] {
+  display: none;
+}
+.comparison-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--ob-space-400);
+  align-items: start;
+}
+.comparison-hits {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.comparison-hit {
+  position: relative;
+  padding: var(--ob-space-300) 0;
+  overflow-wrap: anywhere;
+}
+.comparison-hit + .comparison-hit {
+  border-top: 1px solid var(--ob-color-divider);
+}
+.comparison-hit:hover {
+  background: var(--ob-color-bg-secondary);
+}
+.comparison-hit .comparison-open {
+  position: static;
+  height: auto;
+  min-width: 0;
+  padding: 0;
+  text-align: left;
+  white-space: normal;
+}
+// The whole result is the click target, while the document name stays the one accessible control.
+.comparison-hit .comparison-open::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+.comparison-snippet {
+  display: -webkit-box;
+  -webkit-line-clamp: 5;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  margin: var(--ob-space-200) 0;
+}
 .chunk-directory {
   max-height: 70vh;
   overflow: auto;
@@ -168,6 +214,11 @@ body {
 .markdown-body td {
   padding: var(--ob-space-200) var(--ob-space-300);
   border: 1px solid var(--ob-color-divider);
+}
+@media (max-width: 760px) {
+  .comparison-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 @media (max-width: 1000px) {
   .reader-grid {

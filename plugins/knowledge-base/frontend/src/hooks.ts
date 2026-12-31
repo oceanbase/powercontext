@@ -13,9 +13,10 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 */
+import { useRef, useState } from "react";
 import { useInfiniteQuery, useMutation, useQueries, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
-import { ApiError, isForbidden, service } from "./services";
-import type { KB, Target, Edit, ImportResult } from "./types";
+import { ApiError, isForbidden, isRetrievalDenied, service } from "./services";
+import type { Hit, KB, Target, Edit, ImportResult } from "./types";
 export const keys = {
   processing: ["processing-requests"],
   documentChanges: (scope: string) => ["document-changes", scope],
@@ -233,6 +234,66 @@ export const useRetrieve = () =>
     mutationFn: ({ space, scopes, query, mode }: { space: string; scopes: string[]; query: string; mode: string }) =>
       service.retrieve(space, scopes, query, mode),
   });
+
+export const comparisonModes = ["fts", "vector", "hybrid"] as const;
+export type ComparisonMode = (typeof comparisonModes)[number];
+export type ComparisonColumn =
+  | { state: "pending" }
+  | { state: "success"; hits: Hit[] }
+  | { state: "error"; message: string };
+export type ComparisonColumns = Record<ComparisonMode, ComparisonColumn>;
+type ComparisonInput = { space: string; scopes: string[]; query: string };
+/** Runs one question through every mode. `key` identifies the inputs; a result for any other key is out of date. */
+export function useComparison(input: ComparisonInput, key: string) {
+  // Updated synchronously, so a second click in the same frame and responses to an earlier run are both recognized.
+  const run = useRef<{ key: string; input: ComparisonInput; pending: Set<ComparisonMode> }>();
+  const [result, setResult] = useState<{ key: string; columns?: ComparisonColumns; denied?: string }>();
+  const request = async (mode: ComparisonMode) => {
+    const current = run.current;
+    if (!current || current.pending.has(mode)) return;
+    const update = (column: ComparisonColumn) =>
+      setResult((previous) => previous?.columns && { ...previous, columns: { ...previous.columns, [mode]: column } });
+    current.pending.add(mode);
+    update({ state: "pending" });
+    try {
+      const { space, scopes, query } = current.input;
+      const response = await service.retrieve(space, scopes, query, mode, 5);
+      if (!Array.isArray(response?.hits)) throw new Error("未收到有效的检索结果");
+      if (run.current === current) update({ state: "success", hits: response.hits });
+    } catch (error) {
+      if (run.current !== current) return;
+      const message = error instanceof Error ? error.message : String(error);
+      if (isRetrievalDenied(error)) {
+        run.current = undefined;
+        setResult({ key: current.key, denied: message });
+      } else update({ state: "error", message });
+    } finally {
+      current.pending.delete(mode);
+    }
+  };
+  const current = result?.key === key ? result : undefined;
+  return {
+    columns: current?.columns,
+    denied: current?.denied,
+    started: !!result,
+    outdated: !!result && !current,
+    pending: comparisonModes.some((mode) => current?.columns?.[mode].state === "pending"),
+    start: () => {
+      if (run.current?.key === key && run.current.pending.size) return;
+      run.current = { key, input, pending: new Set() };
+      setResult({
+        key,
+        columns: { fts: { state: "pending" }, vector: { state: "pending" }, hybrid: { state: "pending" } },
+      });
+      for (const mode of comparisonModes) void request(mode);
+    },
+    retry: (mode: ComparisonMode) => void request(mode),
+    clear: () => {
+      run.current = undefined;
+      setResult(undefined);
+    },
+  };
+}
 
 export type ProcessingTarget = { scope: string; document: string; request: string };
 export const useProcessingRequests = () =>

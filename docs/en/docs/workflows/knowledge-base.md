@@ -379,6 +379,31 @@ groups them by document revision and applies its limit to documents; each docume
 Prepared Context receives the grouped passages with chunk IDs, headings, original Source references, locations and manual-edit
 markers in the text, so Artifact-level deduplication retains distinct matches from the same document. Its output byte budget still applies.
 
+### Compare retrieval modes
+
+Use the comparison on the **Retrieval test** (**检索测试**) page to see which passages full-text, vector and hybrid retrieval find
+for one question. Select 1–20 knowledge bases, enter the question and click **Compare** (**对比检索**). The page sends one request per
+mode, each with a limit of five, and shows the results in three columns. **Search** (**检索**) and Enter still run only the selected mode.
+
+- Each result shows its rank, document name, knowledge base, revision, heading and passage in the order its mode returned them.
+  Ranks count within one mode. Raw scores use different scales in each mode, so the page does not show or compare them.
+- Results in different columns are the same passage only if the knowledge base, document ID, revision and chunk ID all match.
+  A tag then marks the passage as shared by all three modes (**三种方式共有**), by two modes (**两种方式共有**) or exclusive to one
+  (for example, **仅向量检索**). Tags describe only the top five results of each mode. A lower-ranked match can still exist.
+- If one mode fails, the other columns stay readable and **Retry** (**重试**) repeats only the failed mode. Tags appear after all three modes
+  succeed. A mode that finds nothing shows **没有匹配结果** instead of an error.
+- Click a result to open its exact revision and chunk. If that revision or chunk is no longer available, the reader says so and
+  does not open another revision.
+- Changing the question or the selected knowledge bases, a document change, or losing access clears the columns. Compare again to
+  see current results.
+
+To try it, upload two documents that describe the same task with different words, such as `restart.md` containing
+`Check the backup timestamp before restarting.` and `recovery.md` containing `Verify the latest snapshot before a reboot.`
+Compare `backup timestamp`. Full-text retrieval finds the exact words. Vector retrieval can also return the passage that uses synonyms.
+The ranks depend on your documents and embedding model.
+
+### Storage engines
+
 SQLite uses FTS5 and sqlite-vec cosine distance; SeekDB/OceanBase use native FULLTEXT and VECTOR storage/distance. Retrieval fuses
 lexical/vector ranks, then verifies current active document/result/profile and refills candidates. It never compares raw per-library
 BM25 scores. Results include Scope, exact document revision, chunk ID, original Source and location. Candidate work is bounded at

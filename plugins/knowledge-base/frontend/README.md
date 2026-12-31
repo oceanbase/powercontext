@@ -22,4 +22,4 @@ Scope, document ID and revision. Markdown preview disables raw HTML and remote i
 
 The UI provides a document table, processing receipts, upload and Server-directory import, a chunk reader with
 historical revisions and synchronous editing, retrieval testing, and chunking settings. Browser regressions live in
-`tests/e2e/test_knowledge_base_dashboard.py` and run against a real Server with deterministic test embeddings.
+`tests/e2e/test_knowledge_base_dashboard*.py` and run against a real Server with deterministic test embeddings.

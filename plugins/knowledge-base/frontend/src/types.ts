@@ -61,6 +61,7 @@ export type Hit = {
   document: Ref;
   chunk_id: string;
   text: string;
+  relative_path?: string | null;
   heading_path: string[];
   locator: Record<string, unknown>;
   manually_modified: boolean;
