@@ -1,0 +1,74 @@
+<!--
+Copyright (c) 2026 OceanBase.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+-->
+{# Each viewport renders its own copy. A response replaces every copy of the same Scope and revision, and nothing else. #}
+{% set startup = startup_selection %}
+{% set replaces = startup_replaces_page_control is defined %}
+<section class="mb-4" data-startup-selection="{{ startup.key }}" aria-label="{{ t.startup_heading }}"
+         {% if replaces %}hx-swap-oob="outerHTML:[data-startup-selection='{{ startup.key }}']"{% endif %}
+         hx-target="this" hx-swap="none" hx-select="unset" hx-push-url="false" hx-request='{"timeout": 60000}'
+         hx-on::before-swap="if (event.detail.xhr.status === 401) location.reload()"
+         {% for failure in ['send-error', 'timeout', 'response-error'] %}hx-on::{{ failure }}="event.stopPropagation(); this.querySelector('[data-startup-body]').hidden = true; this.querySelector('[data-startup-lost]').hidden = false"
+         {% endfor %}>
+  <h2 class="h3 mb-2">{{ t.startup_heading }}
+    {% if startup.status == 'ready' and startup.notice not in ['conflict', 'unconfirmed'] %}<span class="badge {{ 'bg-green-lt' if startup.selected else 'bg-secondary-lt' }} ms-2" data-startup-state="{{ 'selected' if startup.selected else 'unselected' }}">{{ t.startup_selected if startup.selected else t.startup_unselected }}</span>{% endif %}
+  </h2>
+  {% macro reload_link() %}<a class="btn btn-sm" href="{{ startup.current_url(language) }}" hx-get="{{ startup.control_url(language) }}" hx-sync="closest [data-startup-selection]:drop">{{ t.startup_reload }}</a>{% endmacro %}
+  <div class="alert alert-warning" role="alert" hidden data-startup-lost><p>{{ t.startup_lost }}</p>{{ reload_link() }}</div>
+  <div data-startup-body>
+  {% if startup.notice %}
+    {% set done = startup.notice in ['added', 'removed'] %}
+    <div class="alert {{ 'alert-success' if done else 'alert-warning' }}" role="{{ 'status' if done else 'alert' }}" tabindex="-1" autofocus data-startup-notice="{{ startup.notice }}">
+      <p class="mb-0">{{ t['startup_notice_' ~ startup.notice].format(limit=startup.tag_limit) }}</p>
+      {% if startup.notice in ['conflict', 'unconfirmed'] %}<div class="mt-2">{{ reload_link() }}</div>{% endif %}
+    </div>
+  {% endif %}
+  {% if startup.notice in ['conflict', 'unconfirmed'] %}
+  {% elif startup.status == 'historical' %}
+    <p class="text-secondary mb-0">{{ t.startup_historical }} <a href="{{ startup.current_url(language) }}">{{ t.startup_open_current }}</a></p>
+  {% elif startup.status == 'inactive' %}
+    <p class="text-secondary mb-0">{{ t.startup_inactive }}</p>
+  {% elif startup.status == 'unreadable' %}
+    <div class="alert alert-warning mb-0" role="alert" data-startup-unreadable><p>{{ t.startup_unreadable }} {{ t.get('error_' ~ startup.error_status, t.error_503) }}</p>{{ reload_link() }}</div>
+  {% else %}
+    <p class="mb-2">{{ t.startup_selected_body if startup.selected else t.startup_unselected_body }}</p>
+    <p class="small text-secondary mb-2">{{ t.startup_candidate }}</p>
+    <p class="small mb-2">{{ t.startup_other_tags }}: {% for tag in startup.ordinary_tags %}<span class="badge bg-secondary-lt text-wrap text-break" data-startup-tag>{{ tag }}</span> {% else %}<span class="text-secondary">{{ t.startup_no_other_tags }}</span>{% endfor %}</p>
+    {% if startup.excluded_kind and startup.selected %}<p class="small text-warning mb-2">{{ t.startup_blocked_excluded_kind }}</p>{% endif %}
+    {% if startup.blocked %}
+      <p class="small text-secondary mb-0" data-startup-blocked="{{ startup.blocked }}">{{ t['startup_blocked_' ~ startup.blocked].format(limit=startup.tag_limit) }}</p>
+    {% else %}
+      <details data-startup-confirm>
+        <summary class="btn btn-sm">{{ t['startup_' ~ startup.action] }}</summary>
+        <form class="card card-body mt-2" method="post" action="{{ startup.control_url(language) }}" hx-post="{{ startup.control_url(language) }}" hx-sync="this:drop" hx-disabled-elt="find fieldset">
+          <ul class="ps-3 mb-3">
+            {% for point in (['scope', 'revisions', 'candidate', 'content'] if startup.action == 'add' else ['scope', 'tags', 'sessions']) %}<li>{{ t['startup_' ~ startup.action ~ '_' ~ point] }}</li>
+            {% endfor %}
+          </ul>
+          <input type="hidden" name="scope" value="{{ startup.scope }}">
+          <input type="hidden" name="artifact" value="{{ startup.artifact_id }}">
+          <input type="hidden" name="revision" value="{{ startup.revision }}">
+          <input type="hidden" name="action" value="{{ startup.action }}">
+          <input type="hidden" name="etag" value="{{ startup.etag }}">
+          <fieldset class="btn-list">
+            <button class="btn btn-primary" type="submit">{{ t['startup_confirm_' ~ startup.action] }}</button>
+            <button class="btn" type="button" data-startup-cancel onclick="const panel = this.closest('details'); panel.open = false; panel.querySelector('summary').focus()">{{ t.startup_cancel }}</button>
+          </fieldset>
+        </form>
+      </details>
+    {% endif %}
+  {% endif %}
+  </div>
+</section>

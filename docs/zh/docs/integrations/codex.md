@@ -137,7 +137,7 @@ export POWERCONTEXT_CODEX_BOOTSTRAP_MAX_BYTES=6144
 export POWERCONTEXT_CODEX_BOOTSTRAP_HANDOFF='{"artifact_id":"HANDOFF_ID","revision":3}'
 ```
 
-- **标签与去重回执**：建议仅通过 Atomic Memory Artifact tag API 为经审阅的关键约束或指南打上 `bootstrap-context` 标签。成功注入后，首轮普通查询携带不含正文的 delivery receipt，Runtime 跳过正文已完整交付的精确修订版（被截断或后续修订仍可召回）。
+- **标签与去重回执**：建议仅通过 [Dashboard](../workflows/manage-artifact-tags.md#在-dashboard-中选择会话启动记忆) 或 Atomic Memory Artifact tag API 为经审阅的关键约束或指南打上 `bootstrap-context` 标签。成功注入后，首轮普通查询携带不含正文的 delivery receipt，Runtime 跳过正文已完整交付的精确修订版（被截断或后续修订仍可召回）。
 - **降级处理**：准备、校验或回执失败时自动降级放行（不注入内容）并清理过期回执。
 
 ## Experience 和 Skill 能力

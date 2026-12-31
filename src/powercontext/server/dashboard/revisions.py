@@ -275,6 +275,15 @@ def _revision_param(value: str | None) -> int | None:
 
 
 async def _can_replace(request: Request, api: DashboardAPI, scope: str, family: str, artifact_id: str) -> bool:
+    try:
+        return await replace_allowed(request, api, scope, family, artifact_id)
+    except ReadError:
+        return False
+
+
+async def replace_allowed(request: Request, api: DashboardAPI, scope: str, family: str, artifact_id: str) -> bool:
+    """Return the current write decision. A failed check raises instead of looking like a denial."""
+
     # Disabled mode has no access check. Treating that 503 as a denial hides rollback
     # from the local deployment that is otherwise allowed to write.
     if request.app.state.access_mode == "disabled":
@@ -291,10 +300,7 @@ async def _can_replace(request: Request, api: DashboardAPI, scope: str, family: 
                 "selector": None,
             },
         }
-    try:
-        result = await api.read("/v1/access/check", {"match": "all", "requirements": [requirement]})
-    except ReadError:
-        return False
+    result = await api.read("/v1/access/check", {"match": "all", "requirements": [requirement]})
     return result.get("allowed") is True
 
 
