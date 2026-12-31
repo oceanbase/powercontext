@@ -91,7 +91,8 @@ Submit to `POST /v1/atomic-memory/search`:
 ```
 
 `mode` accepts `text`, `vector` or `hybrid` and defaults to `text`. Vector and hybrid modes require an available,
-matching Embedding profile. Search returns active memories only. Each `hits[].memory` contains the content, exact
+matching Embedding profile; without one, they return HTTP `422` with `error.code: "artifact_search_not_supported"`.
+Search returns active memories only. Each `hits[].memory` contains the content, exact
 Artifact reference and state version; the hit also has `score` and `matched_by`. Preserve `memory.artifact` for citations.
 Ordinary vector search on seekdb and OceanBase uses native approximate nearest-neighbor retrieval, with Scope, kind
 and tag eligibility inside the candidate query before its limit. ANN can omit exact nearest neighbors; tune and measure
@@ -101,11 +102,15 @@ selects usable vectors and validates selected results rather than auditing the w
 threshold enumeration used by generation and exact recovery probes still reject incomplete eligible vectors.
 Enumeration remains exact on every backend.
 
-`score` is an RRF rank value (at most 1/61 for one channel and 2/61 for hybrid), not a similarity. Each hit also has
-`scores` for the channels in its `matched_by`. `scores.vector.similarity` is the cosine similarity and
-`scores.vector.distance` is the Euclidean distance between the unit vectors. `scores.text.relevance` is the lexical
-score normalized to 0 to 1. The response has `fusion: "rrf"` and `reranked`, which is `true` when a reranker decided
-the order of `hits`; `score` is then still the value before the rerank. Set `mode` to `vector` or `hybrid` to
+Each hit includes `matched_by` and an RRF rank `score` (at most 1/61 for one channel and 2/61 for hybrid).
+Set `include_scores` to `true` to also see `scores` for the channels in `matched_by`. This option defaults
+to `false` and leaves filtering, rank scores, and result order unchanged.
+`scores.vector.similarity` is the cosine similarity and `scores.vector.distance` is the Euclidean distance
+between the unit vectors. `scores.text.relevance` is the lexical score normalized to 0 to 1.
+With this option the response also includes `fusion: "rrf"` and `reranked`. When `reranked` is `true`,
+a reranker decided the order of `hits`. The `score` still reflects the rank before reranking.
+
+Set `mode` to `vector` or `hybrid` to
 apply `min_similarity` to vector matches. The threshold accepts values from 0 to 1 and defaults to 0.3 when
 omitted or set to `null`. The default `text` mode ignores it, and the text channel in `hybrid` is unaffected.
 OceanBase and seekdb apply the threshold to the candidates returned by ANN.

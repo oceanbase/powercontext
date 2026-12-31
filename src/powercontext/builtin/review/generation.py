@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+from contextlib import AbstractAsyncContextManager, nullcontext
 from enum import StrEnum
 from typing import TypeAlias
 
@@ -77,7 +78,10 @@ class GeneratedCandidateResult(BaseModel):
 
 
 class ReviewedGenerationService:
-    """Resolve evidence, call the model outside a transaction, then enter Review."""
+    """Resolve evidence, call the model outside a transaction, then enter Review.
+
+    ``commit_lock`` is held only while the Candidate is stored, so other writes don't wait for the model.
+    """
 
     def __init__(
         self,
@@ -114,6 +118,7 @@ class ReviewedGenerationService:
         target: ArtifactRef | None,
         reason: str | None,
         on_commit: CandidateCommitHook | None = None,
+        commit_lock: AbstractAsyncContextManager[None] | None = None,
     ) -> GeneratedCandidateResult:
         if self._experience_generator is None:
             raise GenerationCapabilityUnavailableError(Experience.family)
@@ -123,14 +128,15 @@ class ReviewedGenerationService:
         proposal = await self._experience_generator.generate(_generation_input(evidence, target))
         if proposal is None:
             return GeneratedCandidateResult()
-        candidate = await self._review.propose_experience(
-            proposal,
-            sources=sources,
-            artifacts=_with_prompt_lineage(artifacts, "experience.generate"),
-            target=target,
-            reason=reason,
-            **({"on_commit": on_commit} if on_commit is not None else {}),
-        )
+        async with nullcontext() if commit_lock is None else commit_lock:
+            candidate = await self._review.propose_experience(
+                proposal,
+                sources=sources,
+                artifacts=_with_prompt_lineage(artifacts, "experience.generate"),
+                target=target,
+                reason=reason,
+                **({"on_commit": on_commit} if on_commit is not None else {}),
+            )
         return GeneratedCandidateResult(candidate=candidate)
 
     @prompt_operation("skill.generate")
@@ -143,6 +149,7 @@ class ReviewedGenerationService:
         target: ArtifactRef | None,
         reason: str | None,
         on_commit: CandidateCommitHook | None = None,
+        commit_lock: AbstractAsyncContextManager[None] | None = None,
     ) -> GeneratedCandidateResult:
         if self._skill_generator is None:
             raise GenerationCapabilityUnavailableError(Skill.family)
@@ -151,14 +158,15 @@ class ReviewedGenerationService:
         proposal = await self._skill_generator.generate(_generation_input(evidence, target))
         if proposal is None:
             return GeneratedCandidateResult()
-        candidate = await self._review.propose_skill(
-            proposal,
-            sources=sources,
-            artifacts=_with_prompt_lineage(artifacts, "skill.generate"),
-            target=target,
-            reason=reason,
-            **({"on_commit": on_commit} if on_commit is not None else {}),
-        )
+        async with nullcontext() if commit_lock is None else commit_lock:
+            candidate = await self._review.propose_skill(
+                proposal,
+                sources=sources,
+                artifacts=_with_prompt_lineage(artifacts, "skill.generate"),
+                target=target,
+                reason=reason,
+                **({"on_commit": on_commit} if on_commit is not None else {}),
+            )
         return GeneratedCandidateResult(candidate=candidate)
 
     async def _evidence(

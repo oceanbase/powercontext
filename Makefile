@@ -24,7 +24,7 @@ notebooks-test: ## Execute provider-free tutorials in fresh kernels; use ARGS fo
 .PHONY: check check-quality
 check: upgrade-policy-check check-quality ## Run all repository quality checks.
 
-check-quality: schema-check version-check workflow-actions-check ci-runners-check integration-manifest-check integration-guidance-check integration-lifecycle-check ## Run schema, version, workflow, runner, and integration checks.
+check-quality: schema-check version-check workflow-actions-check ci-runners-check ci-paths-check integration-manifest-check integration-guidance-check integration-lifecycle-check ## Run schema, version, workflow, runner, CI path ownership, and integration checks.
 
 .PHONY: integration-guidance integration-guidance-check
 integration-guidance: ## Copy shared Skills into native packages.
@@ -40,9 +40,12 @@ integration-lifecycle: ## Write the lifecycle helper copies that plugins and SDK
 integration-lifecycle-check: ## Reject a lifecycle helper copy that has drifted from its source.
 	@uv run python scripts/generate_integration_lifecycle.py --check
 
-.PHONY: ci-runners-check
+.PHONY: ci-runners-check ci-paths-check
 ci-runners-check: ## Verify actual Linux job routing and shared CI examples.
 	@uv run python scripts/check_ci_runners.py
+
+ci-paths-check: ## Verify every tracked file has explicit CI scope ownership.
+	@uv run python scripts/ci_changes.py --check-ownership
 
 .PHONY: workflow-actions-check
 workflow-actions-check: ## Verify third-party GitHub Actions use immutable commit pins.
@@ -228,6 +231,17 @@ dsh-pet-runtime-test: ## Exercise the packed pet adapter in pinned DSH Web (or s
 dsh-runtime-test: ## Test the built plugin in the pinned real DSH runtime with a local model fixture.
 	@$(CI_PNPM) --dir integrations/dsh/plugins/powercontext/tests/runtime install --frozen-lockfile
 	@pnpm --dir integrations/dsh/plugins/powercontext test:e2e:runtime
+
+.PHONY: alma-build
+alma-build: ## Build the standalone Alma plugin in integrations/alma/dist/powercontext.
+	@$(CI_PNPM) --dir integrations/dsh/plugins/powercontext install --frozen-lockfile --config.auto-install-peers=false
+	@pnpm --dir integrations/dsh/plugins/powercontext exec tsdown --config ../../../alma/tsdown.config.ts
+
+.PHONY: alma-test
+alma-test: alma-build ## Type-check and test the packaged Alma hooks and their Server integration.
+	@pnpm --dir integrations/dsh/plugins/powercontext exec tsc --strict --module esnext --moduleResolution bundler --types node --target es2022 --noEmit --skipLibCheck --allowImportingTsExtensions ../../../alma/src/main.ts
+	@node --test integrations/alma/tests/*.test.mjs
+	@uv run pytest tests/e2e/test_alma.py -q
 
 .PHONY: cindy-test
 cindy-test: ## Build and test the standalone Cindy hook adapter; no DSH runtime is packaged.

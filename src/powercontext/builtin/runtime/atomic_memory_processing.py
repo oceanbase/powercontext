@@ -26,7 +26,7 @@ from functools import partial
 from hashlib import sha256
 from typing import TYPE_CHECKING, Any, Literal, NoReturn
 
-from sqlalchemy import func, literal, select, true, tuple_
+from sqlalchemy import literal, select, true, tuple_
 from sqlalchemy.exc import OperationalError
 
 from powercontext._logging import log_safely
@@ -123,7 +123,7 @@ from powercontext.builtin.processing_diagnostics import (
 from powercontext.builtin.runtime.atomic_memory import AtomicMemoryApplication, deferred_decision_audit
 from powercontext.builtin.runtime.decision_policy import emit_decision_observation
 from powercontext.builtin.runtime.models import MemoryFlushResult
-from powercontext.builtin.runtime.processing_execution import ScopeInvocation
+from powercontext.builtin.runtime.processing_execution import ScopeInvocation, bounded_map
 from powercontext.builtin.runtime.protocols import RuntimeTracing
 from powercontext.builtin.source_eligibility import is_generation_eligible
 from powercontext.builtin.triggers import SOURCE_WINDOW_TRIGGER_NAME, SourceHighWatermark, SourceWindowTrigger
@@ -145,6 +145,7 @@ class AtomicMemoryProcessingConfig:
     comparison_batch_size: int = 20
     input_tokens_limit: int = 64_000
     processing_mode: Literal["per_candidate", "one_pass"] = "per_candidate"
+    generation_concurrency: int = 1
 
     def __post_init__(self) -> None:
         if (
@@ -159,6 +160,7 @@ class AtomicMemoryProcessingConfig:
             )
             or self.comparison_batch_size < 1
             or self.input_tokens_limit < 1
+            or self.generation_concurrency < 1
         ):
             raise ValueError("Atomic Memory processing requires a valid mode, threshold, page size and budgets")  # noqa: TRY003
 
@@ -172,6 +174,7 @@ class AtomicMemoryProcessingConfig:
             comparison_batch_size=runtime.atomic_memory_comparison_batch_size,
             input_tokens_limit=runtime.atomic_memory_input_tokens_limit,
             processing_mode=runtime.atomic_memory_processing_mode,
+            generation_concurrency=runtime.generation_concurrency,
         )
 
 
@@ -217,7 +220,10 @@ class AtomicMemorySourceWindowProcessor:
         # Scope checks may retain a separate configured audit connection. Flush its
         # decision events after every business transaction in this operation closes.
         async with deferred_decision_audit(selected_context):
-            with self._stage("memory.flush", {"powercontext.memory.flush.source_count": 0}) as span:
+            with (
+                self.application.vector_readiness.capture(),
+                self._stage("memory.flush", {"powercontext.memory.flush.source_count": 0}) as span,
+            ):
                 if self.prompts is not None:
                     keys = ("memory.extract", "atomic_memory.extract", "atomic_memory.reconcile")
                     async with self.prompts.snapshot(scope_id, keys):
@@ -262,6 +268,14 @@ class AtomicMemorySourceWindowProcessor:
                 if processing is not None:
                     await processing.complete(connection, remaining_work=False)
                 return self._result(state.sequence, state.sequence, high_watermark, 0)
+            if (
+                application.vector_readiness.snapshot.atomic_memory.pending
+                and self.config.related_mode in {"hybrid", "vector"}
+                and not self.config.related_fts_fallback
+            ):
+                if processing is not None:
+                    await processing.complete(connection, remaining_work=True)
+                return self._result(state.sequence, state.sequence, high_watermark, 0)
             action = transition.actions[0]
             window = await self.sources.list_window(connection, scope_id, after=action.after, through=action.through)
             self._require_window(window, action.after, action.through)
@@ -284,9 +298,10 @@ class AtomicMemorySourceWindowProcessor:
                 if context is None or context.access is None
                 else context.access.point_decision_batch(context.principal, context=context.audit)
             )
-            async with policy_batch:
-                workset, consulted_artifacts = await self._prepare(scope_id, eligible, pipeline, context)
-            prepared, decision, observation = await self._inspect_decisions(scope_id, workset, context)
+            with application.publisher.document_window():
+                async with policy_batch:
+                    workset, consulted_artifacts = await self._prepare(scope_id, eligible, pipeline, context)
+                prepared, decision, observation = await self._inspect_decisions(scope_id, workset, context)
         except (InferenceTimeoutError, InvalidInferenceOutputError, InferenceBudgetExceededError) as error:
             reducible = (isinstance(error, InferenceTimeoutError) and error.operation == "generate") or (
                 isinstance(error, InvalidInferenceOutputError) and error.operation == "atomic-memory-input-budget"
@@ -584,7 +599,7 @@ class AtomicMemorySourceWindowProcessor:
             prompt is not None and prompt.selection == "built_in"
             for prompt in (extraction_prompt, current_prompt("atomic_memory.reconcile"))
         )
-        window_vectors: dict[str, tuple[float, ...]] = {}
+        document_inputs = tuple(atomic_memory_embedding_input(item.kind, item.text) for item in candidates)
         for ordinal, (candidate, request) in enumerate(zip(candidates, requests, strict=True)):
             selected = tuple(by_id[identifier] for identifier in dict.fromkeys(candidate.evidence_ids))
             key = workset.add(
@@ -606,7 +621,11 @@ class AtomicMemorySourceWindowProcessor:
                 else await self._with_related_filters(scope_id, request, context, local_policy=local_policy)
             )
             prior = await self._window_comparisons(
-                workset, key, related_request, window_vectors, related_only=skip_unrelated
+                workset,
+                key,
+                related_request,
+                related_only=skip_unrelated,
+                prefetch=document_inputs if ordinal == 1 else (),
             )
 
             compared_keys.clear()
@@ -684,7 +703,13 @@ class AtomicMemorySourceWindowProcessor:
                 return key  # noqa: B023 - the callback mutates the surrounding proposal key
 
             await self._recall_related_items(
-                scope_id, context, workset, compare_page, admissions, request=related_request, local_policy=local_policy
+                scope_id,
+                context,
+                workset,
+                compare_page,
+                admissions,
+                snapshot=await self._related_rank_snapshot(scope_id, related_request),
+                local_policy=local_policy,
             )
             if not compared:
                 await compare_pending([], required=True)
@@ -794,29 +819,14 @@ class AtomicMemorySourceWindowProcessor:
         entries = await conversation.turn(first, parse_one_pass_entries)
         await self._authorize_model_input(scope_id, context, eligible, prompt_refs)
 
-        async def recall(query: str) -> tuple[str, ...]:
-            recalled: list[str] = []
-
-            async def keep_page(keys: tuple[str, ...]) -> None:
-                recalled.extend(keys)
-
-            await self._recall_related_items(
-                scope_id,
-                context,
-                workset,
-                keep_page,
-                admissions,
-                request=await self._related_request_for(scope_id, query, context, local_policy=local_policy),
-                local_policy=local_policy,
-                limit=ONE_PASS_MEMORIES_PER_QUERY,
+        async def recall(queries: tuple[str, ...], *, capped: bool = False) -> list[tuple[str, ...]]:
+            return await self._recall_one_pass(
+                scope_id, context, workset, admissions, queries, local_policy=local_policy, capped=capped
             )
-            return tuple(recalled)
 
         shown: dict[str, str] = {}
-        for entry in entries.output:
-            if len(shown) >= ONE_PASS_MAX_MEMORIES:
-                break
-            for key in await recall(entry.query):
+        for keys in await recall(tuple(entry.query for entry in entries.output), capped=True):
+            for key in keys:
                 if len(shown) < ONE_PASS_MAX_MEMORIES and key not in shown.values():
                     shown[f"M{len(shown) + 1}"] = key
         message = render_existing_memories({label: workset.items[key] for label, key in shown.items()})
@@ -840,6 +850,45 @@ class AtomicMemorySourceWindowProcessor:
         _log_one_pass("success", conversation)
         return self._with_prompt_refs(workset, {}, prompt_refs)
 
+    async def _recall_one_pass(self, scope_id, context, workset, admissions, queries, *, local_policy, capped):
+        if not queries:
+            return []
+        requests = await self._related_requests(
+            queries, filters=await self._related_filters(scope_id, context, local_policy=local_policy)
+        )
+        # Only rank snapshots are independent. Admit bodies and mutate the shared workset in entry order.
+        external_policy = not local_policy and context is not None and context.access is not None
+        # A child task would wait on the shared connection held by this task.
+        inline = external_policy or self.application.database.owns_shared_transaction()
+        concurrency = 1 if inline else self.config.generation_concurrency
+        results = []
+        seen: set[str] = set()
+        while len(results) < len(requests):
+            width = concurrency
+            if capped:
+                # Never issue a lookup the preceding pages could make unnecessary.
+                width = min(width, math.ceil((ONE_PASS_MAX_MEMORIES - len(seen)) / ONE_PASS_MEMORIES_PER_QUERY))
+            batch = requests[len(results) : len(results) + width]
+            if results and external_policy:
+                batch = (await self._with_related_filters(scope_id, batch[0], context, local_policy=local_policy),)
+            snapshots = await bounded_map(concurrency, partial(self._related_rank_snapshot, scope_id), batch)
+            for snapshot in snapshots:
+                keys = await self._recall_related_items(
+                    scope_id,
+                    context,
+                    workset,
+                    None,
+                    admissions,
+                    snapshot=snapshot,
+                    local_policy=local_policy,
+                    limit=ONE_PASS_MEMORIES_PER_QUERY,
+                )
+                results.append(keys)
+                seen.update(keys)
+                if capped and len(seen) >= ONE_PASS_MAX_MEMORIES:
+                    return results
+        return results
+
     async def _recheck_one_pass(
         self, scope_id, context, conversation, workset, created, basis, recall, operations, extraction_input
     ):
@@ -853,10 +902,11 @@ class AtomicMemorySourceWindowProcessor:
         compared = {read.ref.artifact_id for item in basis for read in item.origins}
         # A memory that several created memories recall keeps one label, so the model sees it is the same memory.
         labels: dict[str, str] = {}
-        for key in created:
+        recalled = await recall(tuple(workset.items[key].content.text for key in created))
+        for key, keys in zip(created, recalled, strict=True):
             found = tuple(
                 item
-                for item in dict.fromkeys(await recall(workset.items[key].content.text))
+                for item in dict.fromkeys(keys)
                 if not any(read.ref.artifact_id in compared for read in workset.items[item].origins)
             )
             if found:
@@ -986,11 +1036,6 @@ class AtomicMemorySourceWindowProcessor:
             )
         return recalled
 
-    async def _related_request_for(self, scope_id, query, context, *, local_policy):
-        filters = await self._related_filters(scope_id, context, local_policy=local_policy)
-        (request,) = await self._related_requests((query,), filters=filters)
-        return request
-
     async def _related_filters(self, scope_id, context, *, local_policy) -> AtomicMemoryIndexFilter:
         application = self.application
         # Local policy already checked Scope and rechecks its revision before admitting bodies.
@@ -1003,17 +1048,18 @@ class AtomicMemorySourceWindowProcessor:
         return replace(request, filters=await self._related_filters(scope_id, context, local_policy=local_policy))
 
     async def _recall_related_items(
-        self, scope_id, context, workset, compare_page, admissions, *, request, local_policy=False, limit=None
+        self, scope_id, context, workset, compare_page, admissions, *, snapshot, local_policy=False, limit=None
     ):
         """Page through the related memories in rank order.
 
         Compared pages are released from the workset. With ``limit``, only the closest memories are read and they
         stay in the workset for the caller.
         """
-        request, ranks = await self._related_rank_snapshot(scope_id, request)
+        request, ranks = snapshot
         ranks = ranks[:limit]
         if not ranks:
-            return
+            return ()
+        recalled: list[str] = []
         cursor = AtomicMemoryRelatedCursor(ranks)
         while True:
             page, loaded = await self._read_related_page(
@@ -1022,11 +1068,14 @@ class AtomicMemorySourceWindowProcessor:
             if page is None:
                 break
             cursor = page.cursor
-            if loaded:
+            if loaded and compare_page is not None:
                 key = await compare_page(tuple(loaded))
-                workset.release(() if limit is not None else loaded, keep=key)
+                workset.release(loaded, keep=key)
+            else:
+                recalled.extend(loaded)
             if cursor is None:
                 break
+        return tuple(recalled)
 
     async def _read_related_page(self, scope_id, context, workset, request, cursor, admissions, *, local_policy):
         application = self.application
@@ -1085,15 +1134,20 @@ class AtomicMemorySourceWindowProcessor:
             break
         return request, ranks
 
-    async def _window_comparisons(self, workset, key, request, vectors, *, related_only):
+    async def _window_comparisons(self, workset, key, request, *, related_only, prefetch):
         items = tuple(item for item in workset.items.values() if item.key != key and item.changed and item.retain)
         if not related_only or not items:
             return tuple(item.key for item in items)
         # Earlier window items are not indexed until publication. The threshold that selects published memories
         # selects them too, so an unrelated sibling no longer forces a comparison of its own.
-        if items and request.mode in {"vector", "hybrid"}:
+        vectors = {}
+        if request.mode in {"vector", "hybrid"}:
+            inputs = tuple(atomic_memory_embedding_input(item.content.kind, item.content.text) for item in items)
             try:
-                await self._embed_window_items(items, vectors)
+                # The first comparison also prepares unchanged siblings for later comparisons and publication.
+                documents = (*inputs, *prefetch)
+                embedded = await self.application.publisher.embed_documents(documents)
+                vectors = dict(zip(documents, embedded, strict=True))
             except (AtomicMemoryIndexError, InferenceUnavailableError, InferenceTimeoutError):
                 if not self.config.related_fts_fallback:
                     raise
@@ -1110,25 +1164,6 @@ class AtomicMemorySourceWindowProcessor:
             )
         )
 
-    async def _embed_window_items(self, items, vectors) -> None:
-        profile = self.application.index.capabilities.embedding_profile
-        model = self.application.embedding_model
-        if model is None or profile is None or model.profile != profile:
-            raise AtomicMemoryIndexError("embedding-profile", "Related-memory vector profile is unavailable")
-        inputs = tuple(
-            text
-            for item in items
-            if (text := atomic_memory_embedding_input(item.content.kind, item.content.text)) not in vectors
-        )
-        try:
-            result = await embed_unique(model, inputs)
-        except InvalidInferenceOutputError as error:
-            raise AtomicMemoryIndexError("embedding-result", "Related window items require one vector each") from error
-        vectors.update({
-            text: canonical_embedding(vector, dimension=profile.dimension, normalization=profile.normalization)
-            for text, vector in zip(inputs, result.vectors, strict=True)
-        })
-
     async def _related_requests(
         self, queries: tuple[str, ...], *, filters: AtomicMemoryIndexFilter
     ) -> tuple[AtomicMemoryRelatedRequest, ...]:
@@ -1136,6 +1171,10 @@ class AtomicMemorySourceWindowProcessor:
             return ()
         application = self.application
         mode = self.config.related_mode
+        if application.vector_readiness.snapshot.atomic_memory.pending and (
+            mode == "auto" or self.config.related_fts_fallback
+        ):
+            mode = "fts"
         profile = application.index.capabilities.embedding_profile
         if mode == "auto":
             mode = "fts" if profile is None else "hybrid"
@@ -1230,14 +1269,9 @@ class AtomicMemorySourceWindowProcessor:
         sources = tuple({(item.ref.source_type, item.ref.source_id): item for item in generation_sources}.values())
         policy = literal(None)
         if include_policy:
-            from powercontext.builtin.authz.repository import ACCESS_POLICY_HEADS_TABLE
+            from powercontext.builtin.authz.repository import policy_revision_expression
 
-            policy = func.coalesce(
-                select(ACCESS_POLICY_HEADS_TABLE.c.revision)
-                .where(ACCESS_POLICY_HEADS_TABLE.c.name == "authorization")
-                .scalar_subquery(),
-                0,
-            )
+            policy = policy_revision_expression(frozenset((scope_id,)))
         revision = None
         for offset in range(0, max(len(sources), 1), 100):
             source_rows = sources[offset : offset + 100]

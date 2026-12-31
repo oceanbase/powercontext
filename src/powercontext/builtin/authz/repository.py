@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import json
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -27,6 +28,7 @@ from sqlalchemy import (
     Boolean,
     CheckConstraint,
     Column,
+    Index,
     Integer,
     MetaData,
     String,
@@ -44,6 +46,8 @@ from sqlalchemy import (
     union_all,
     update,
 )
+from sqlalchemy.dialects.mysql import insert as mysql_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
@@ -73,6 +77,7 @@ from powercontext.builtin.authz.service import (
     ReplaceBinding,
 )
 from powercontext.builtin.persistence.database import SELECTION_BATCH_SIZE, AsyncDatabase
+from powercontext.builtin.persistence.errors import PersistenceError
 from powercontext.builtin.persistence.tables import identity_string
 from powercontext.limits import (
     MAX_ARTIFACT_FAMILY_LENGTH,
@@ -123,6 +128,15 @@ ACCESS_BINDINGS_TABLE = Table(
     Column("revoked_by_id", identity_string(255)),
     Column("revoked_by_description", Text),
     CheckConstraint("version > 0", name="ck_pc_access_relationships_version_positive"),
+    Index(
+        "ix_pc_access_relationships_subject_resource",
+        "subject_type",
+        "subject_id",
+        "state",
+        "resource_type",
+        "resource_key_hash",
+    ),
+    Index("ix_pc_access_relationships_scope_binding", "scope_id", "binding_id"),
 )
 
 ACCESS_OWNERS_TABLE = Table(
@@ -210,11 +224,31 @@ ACCESS_TABLES = (
     ACCESS_IDEMPOTENCY_TABLE,
     ACCESS_AUDIT_EVENTS_TABLE,
 )
+# Reuse the pre-split counter as the Server epoch. The sum for a fixed set of
+# dependencies changes on every committed mutation. Never reset or delete a head.
 _POLICY_HEAD = "authorization"
 _RECEIPT_IDENTITY_OPERATION = "handoff.receipt.identity"
 _RECEIPT_COMMITTED_OPERATION = "handoff.receipt.committed"
 _RECEIVER_IDENTITY_MATCHES = "receiver_identity_matches"
 _RECEIVER_IDENTITY_MISMATCH = "receiver_identity_mismatch"
+
+
+def _scope_head(scope_id: str) -> str:
+    # name is VARCHAR(32). A shared key would only cause conservative invalidation.
+    return "s:" + _digest(scope_id)[:30]
+
+
+def policy_revision_expression(scope_ids: frozenset[str] | None):
+    """Read the Server and relevant Scope counters in the caller's statement snapshot.
+
+    None covers the full relationship ledger. An empty set covers just the Server.
+    An absent Scope counter contributes zero, including for pre-split databases.
+    """
+    heads = ACCESS_POLICY_HEADS_TABLE
+    statement = select(func.coalesce(func.sum(heads.c.revision), 0))
+    if scope_ids is not None:
+        statement = statement.where(heads.c.name.in_([_POLICY_HEAD, *sorted(map(_scope_head, scope_ids))]))
+    return statement.scalar_subquery()
 
 
 class RelationalAccessRepository:
@@ -359,11 +393,12 @@ class RelationalAccessRepository:
         return identity
 
     async def policy_revision(self) -> str:
+        return await self.revision_for_scopes(None)
+
+    async def revision_for_scopes(self, scope_ids: frozenset[str] | None, /) -> str:
         async with self._database.connection(self._bound_connection) as connection:
-            revision = await connection.scalar(
-                select(ACCESS_POLICY_HEADS_TABLE.c.revision).where(ACCESS_POLICY_HEADS_TABLE.c.name == _POLICY_HEAD)
-            )
-        return str(revision or 0)
+            revision = await connection.scalar(select(policy_revision_expression(scope_ids)))
+        return str(revision)
 
     async def active_bindings(
         self,
@@ -391,6 +426,21 @@ class RelationalAccessRepository:
         async with self._database.connection(self._bound_connection) as connection:
             row = await _binding_by_id(connection, binding_id)
         return None if row is None else _decode_binding(row)
+
+    async def binding_with_revision(
+        self, binding_id: str, resource: ResourceRef, /
+    ) -> tuple[AccessBinding, str] | None:
+        """Re-read a possible grant and both levels of policy in one SQL snapshot."""
+        bindings = ACCESS_BINDINGS_TABLE
+        scopes = frozenset((resource.scope_id,)) if resource.scope_id is not None else frozenset()
+        statement = select(bindings, policy_revision_expression(scopes).label("revision")).where(
+            bindings.c.binding_id == binding_id,
+            bindings.c.resource_type == resource.type.value,
+            bindings.c.resource_key_hash == _digest(resource.key),
+        )
+        async with self._database.connection(self._bound_connection) as connection:
+            row = (await connection.execute(statement)).mappings().one_or_none()
+        return None if row is None else (_decode_binding(row), str(row["revision"]))
 
     async def list_bindings(self, request: BindingSearchRequest, /) -> tuple[AccessBinding, ...]:
         statement = select(ACCESS_BINDINGS_TABLE).where(*_boundary_predicates(request.management_resource))
@@ -456,9 +506,7 @@ class RelationalAccessRepository:
                 else:
                     raise AccessConflictError("artifact-owner")
             if missing:
-                last_revision = await self._increment_policy_revision(connection, amount=len(missing))
-                revisions = iter(range(last_revision - len(missing) + 1, last_revision + 1))
-                established = tuple(replace(relation, policy_revision=str(next(revisions))) for relation in missing)
+                established = await self._version_owners(connection, missing)
                 try:
                     await connection.execute(
                         insert(ACCESS_OWNERS_TABLE), [_owner_row(relation) for relation in established]
@@ -593,8 +641,8 @@ class RelationalAccessRepository:
                 # Nothing to remove, so an ordinary restart must not churn the
                 # revision and stale every outstanding signed cursor.
                 return 0
-            # Same lock order as every other relationship write: policy head first.
-            await self._increment_policy_revision(connection)
+            # This recovery operation spans every Scope and invalidates every view.
+            await self._increment_policy_revision(connection, None)
             result = await connection.execute(delete(ACCESS_OWNERS_TABLE).where(*stale))
         return result.rowcount
 
@@ -644,6 +692,7 @@ class RelationalAccessRepository:
         artifact_resources: Sequence[ResourceRef] = (),
         owned_by: PrincipalRef | None = None,
         binding_resources: Sequence[ResourceRef] | None = None,
+        discovery: bool = False,
     ) -> DecisionState:
         """Read policy and its inputs in one SQL statement snapshot, including READ COMMITTED.
 
@@ -662,16 +711,17 @@ class RelationalAccessRepository:
                 ),
             )
 
-        revision = (
-            select(ACCESS_POLICY_HEADS_TABLE.c.revision)
-            .where(ACCESS_POLICY_HEADS_TABLE.c.name == _POLICY_HEAD)
-            .scalar_subquery()
-        )
+        scopes = None
+        if discovery:
+            scopes = frozenset()
+        elif binding_resources is not None and owned_by is None:
+            scopes = frozenset(r.scope_id for r in (*binding_resources, *artifact_resources) if r.scope_id is not None)
+        revision = policy_revision_expression(scopes)
         statements = [
             select(
                 literal("revision").label("decision_kind"),
                 *(
-                    cast(func.coalesce(revision, 0), String(MAX_POLICY_REVISION_LENGTH)).label(name)
+                    cast(revision, String(MAX_POLICY_REVISION_LENGTH)).label(name)
                     if name == "policy_revision"
                     else literal(None, type_=column.type).label(name)
                     for name, column in columns.items()
@@ -711,22 +761,33 @@ class RelationalAccessRepository:
             )
         async with self._database.connection(self._bound_connection) as connection:
             rows = (await connection.execute(union_all(*statements))).mappings().all()
+        stamp = next(str(row["policy_revision"]) for row in rows if row["decision_kind"] == "revision")
+        active = tuple(
+            binding
+            for row in rows
+            if row["decision_kind"] == "binding" and (binding := _decode_binding(row)).active_at(now)
+        )
+        owned = tuple(_decode_resource(row, artifact_only=True) for row in rows if row["decision_kind"] == "owned")
+        if discovery:
+            # Rebuild the cursor stamp from this statement's Server revision and
+            # actual grants. A previously unseen Scope can appear on any page.
+            grants = sorted((binding.binding_id, binding.version) for binding in active)
+            keys = sorted(resource.key for resource in owned)
+            stamp = "d:" + _digest(json.dumps([stamp, grants, keys], separators=(",", ":")))[:32]
+        elif scopes and (len(scopes) > 1 or any(r.scope_id is None for r in binding_resources or ())):
+            # A mixed decision and a later single-resource decision may have
+            # equal sums despite a revocation. Distinguish their audit stamps.
+            stamp = "m:" + _digest(json.dumps([sorted(scopes), stamp], separators=(",", ":")))[:32]
         return DecisionState(
-            policy_revision=next(str(row["policy_revision"]) for row in rows if row["decision_kind"] == "revision"),
-            bindings=tuple(
-                binding
-                for row in rows
-                if row["decision_kind"] == "binding" and (binding := _decode_binding(row)).active_at(now)
-            ),
+            policy_revision=stamp,
+            bindings=active,
             artifact_owners={
                 relation.resource.key: relation
                 for row in rows
                 if row["decision_kind"] == "owner"
                 for relation in (_decode_owner(row),)
             },
-            owned_resources=tuple(
-                _decode_resource(row, artifact_only=True) for row in rows if row["decision_kind"] == "owned"
-            ),
+            owned_resources=owned,
         )
 
     async def static_scope_initialized(self, actor: PrincipalRef, keys: Sequence[str]) -> bool:
@@ -746,7 +807,7 @@ class RelationalAccessRepository:
     async def create_binding(self, binding: AccessBinding, /) -> AccessBinding:
         payload_hash = _creation_hash(binding)
         async with self._database.connection(self._bound_connection) as connection:
-            replay = await _idempotent_result(
+            replay = await self._replayed_bindings(
                 connection,
                 actor=binding.granted_by,
                 key=binding.idempotency_key,
@@ -754,11 +815,19 @@ class RelationalAccessRepository:
                 payload_hash=payload_hash,
             )
             if replay is not None:
-                row = await _binding_by_id(connection, replay[0])
-                if row is None:
-                    raise AccessConflictError("idempotency-key")
-                return _decode_binding(row)
-            revision = await self._increment_policy_revision(connection)
+                return replay[0]
+            await self._lock_policy_revision(connection, binding.resource.scope_id)
+            replay = await self._replayed_bindings(
+                connection,
+                actor=binding.granted_by,
+                key=binding.idempotency_key,
+                operation="binding.create",
+                payload_hash=payload_hash,
+                locked=True,
+            )
+            if replay is not None:
+                return replay[0]
+            revision = await self._increment_policy_revision(connection, binding.resource.scope_id)
             created = replace(binding, policy_revision=str(revision))
             await _insert_binding(connection, created)
             try:
@@ -786,7 +855,7 @@ class RelationalAccessRepository:
     ) -> AccessBinding:
         payload_hash = _digest(f"{binding_id}\0{expected_version}")
         async with self._database.connection(self._bound_connection) as connection:
-            replay = await _idempotent_result(
+            replay = await self._replayed_bindings(
                 connection,
                 actor=revoked_by,
                 key=idempotency_key,
@@ -794,14 +863,19 @@ class RelationalAccessRepository:
                 payload_hash=payload_hash,
             )
             if replay is not None:
-                row = await _binding_by_id(connection, replay[0])
-                if row is None:
-                    raise AccessConflictError("idempotency-key")
-                return _decode_binding(row)
-            revision = await self._increment_policy_revision(connection)
-            current_row = await _binding_by_id(connection, binding_id, for_update=True)
-            if current_row is None:
-                raise AccessConflictError("binding-version")
+                return replay[0]
+            scope_id = await self._lock_binding_scope(connection, binding_id)
+            replay = await self._replayed_bindings(
+                connection,
+                actor=revoked_by,
+                key=idempotency_key,
+                operation="binding.revoke",
+                payload_hash=payload_hash,
+                locked=True,
+            )
+            if replay is not None:
+                return replay[0]
+            current_row, revision = await self._complete_locked_binding_mutation(connection, binding_id, scope_id)
             current = _decode_binding(current_row)
             if current.version != expected_version or current.state is not AccessBindingState.ACTIVE:
                 raise AccessConflictError("binding-version")
@@ -853,7 +927,7 @@ class RelationalAccessRepository:
             ))
         )
         async with self._database.connection(self._bound_connection) as connection:
-            replay = await _idempotent_result(
+            replay = await self._replayed_bindings(
                 connection,
                 actor=actor,
                 key=request.idempotency_key,
@@ -861,15 +935,19 @@ class RelationalAccessRepository:
                 payload_hash=payload_hash,
             )
             if replay is not None:
-                old_row = await _binding_by_id(connection, replay[0])
-                new_row = None if replay[1] is None else await _binding_by_id(connection, replay[1])
-                if old_row is None or new_row is None:
-                    raise AccessConflictError("idempotency-key")
-                return BindingReplacement(_decode_binding(old_row), _decode_binding(new_row))
-            revision = await self._increment_policy_revision(connection)
-            old_row = await _binding_by_id(connection, request.binding_id, for_update=True)
-            if old_row is None:
-                raise AccessConflictError("binding-version")
+                return BindingReplacement(replay[0], replay[1])
+            scope_id = await self._lock_binding_scope(connection, request.binding_id)
+            replay = await self._replayed_bindings(
+                connection,
+                actor=actor,
+                key=request.idempotency_key,
+                operation="binding.replace",
+                payload_hash=payload_hash,
+                locked=True,
+            )
+            if replay is not None:
+                return BindingReplacement(replay[0], replay[1])
+            old_row, revision = await self._complete_locked_binding_mutation(connection, request.binding_id, scope_id)
             old = _decode_binding(old_row)
             if old.version != request.expected_version or old.state is not AccessBindingState.ACTIVE:
                 raise AccessConflictError("binding-version")
@@ -1005,32 +1083,127 @@ class RelationalAccessRepository:
             rows = (await connection.execute(statement)).mappings().all()
         return tuple(_decode_audit(row) for row in rows)
 
-    @staticmethod
-    async def _increment_policy_revision(connection: Any, *, amount: int = 1) -> int:
-        # All Binding mutations acquire this row before locking Binding rows.
-        # Keeping one lock order also covers expiration and replacement races.
-        current = await connection.scalar(
-            select(ACCESS_POLICY_HEADS_TABLE.c.revision)
-            .where(ACCESS_POLICY_HEADS_TABLE.c.name == _POLICY_HEAD)
-            .with_for_update()
+    async def _version_owners(
+        self, connection: AsyncConnection, missing: Sequence[ArtifactOwnerRelation]
+    ) -> tuple[ArtifactOwnerRelation, ...]:
+        # Acquire heads in a deterministic order across mixed-Scope batches.
+        # Preserve both caller order and consecutive revisions within each Scope.
+        scopes: list[str] = []
+        for relation in missing:
+            scope = relation.resource.scope_id
+            if scope is None:
+                raise AccessInvalidRequestError("artifact-identity")
+            scopes.append(scope)
+        counts = Counter(scopes)
+        revisions = {}
+        for scope in sorted(counts, key=_scope_head):
+            amount = counts[scope]
+            last = await self._increment_policy_revision(connection, scope, amount=amount)
+            revisions[scope] = iter(range(last - amount + 1, last + 1))
+        return tuple(
+            replace(relation, policy_revision=str(next(revisions[scope])))
+            for relation, scope in zip(missing, scopes, strict=True)
         )
-        if current is None:
-            try:
-                await connection.execute(insert(ACCESS_POLICY_HEADS_TABLE).values(name=_POLICY_HEAD, revision=amount))
-            except IntegrityError as error:
-                raise AccessConflictError("binding-version") from error
-            return amount
-        result = await connection.execute(
-            update(ACCESS_POLICY_HEADS_TABLE)
-            .where(
-                ACCESS_POLICY_HEADS_TABLE.c.name == _POLICY_HEAD,
-                ACCESS_POLICY_HEADS_TABLE.c.revision == current,
-            )
-            .values(revision=int(current) + amount)
+
+    async def _replayed_bindings(
+        self,
+        connection: AsyncConnection,
+        *,
+        actor: PrincipalRef,
+        key: str,
+        operation: str,
+        payload_hash: str,
+        locked: bool = False,
+    ) -> tuple[AccessBinding, ...] | None:
+        """Return the Bindings that an earlier request with the same key stored."""
+        result = await _idempotent_result(
+            connection, actor=actor, key=key, operation=operation, payload_hash=payload_hash, for_update=locked
         )
-        if result.rowcount != 1:
+        if result is None:
+            return None
+        binding_ids = result if operation == "binding.replace" else result[:1]
+        rows = [
+            None if binding_id is None else await _binding_by_id(connection, binding_id, for_update=locked)
+            for binding_id in binding_ids
+        ]
+        if any(row is None for row in rows):
+            raise AccessConflictError("idempotency-key")
+        return tuple(_decode_binding(row) for row in rows if row is not None)
+
+    async def _lock_binding_scope(self, connection: AsyncConnection, binding_id: str) -> str | None:
+        # The resource is immutable. Locate and lock its head before locking any
+        # Binding or idempotency row so replays neither deadlock nor bump policy.
+        binding = await _binding_by_id(connection, binding_id)
+        if binding is None:
             raise AccessConflictError("binding-version")
-        return int(current) + amount
+        scope_id = binding["scope_id"]
+        await self._lock_policy_revision(connection, scope_id)
+        return scope_id
+
+    async def _complete_locked_binding_mutation(
+        self, connection: AsyncConnection, binding_id: str, scope_id: str | None
+    ) -> tuple[Mapping[Any, Any], int]:
+        revision = await self._increment_policy_revision(connection, scope_id)
+        locked = await _binding_by_id(connection, binding_id, for_update=True)
+        if locked is None or locked["scope_id"] != scope_id:
+            raise AccessConflictError("binding-version")
+        return locked, revision
+
+    @staticmethod
+    async def _lock_policy_revision(connection: AsyncConnection, scope_id: str | None) -> None:
+        await _require_read_committed(connection)
+        heads = ACCESS_POLICY_HEADS_TABLE
+        name = _POLICY_HEAD if scope_id is None else _scope_head(scope_id)
+        # Ensure a lazy Scope head exists with zero delta and hold its write lock
+        # while checking whether a parallel request already committed this key.
+        if connection.dialect.name == "sqlite":
+            await connection.execute(
+                sqlite_insert(heads)
+                .values(name=name, revision=0)
+                .on_conflict_do_update(index_elements=[heads.c.name], set_={"revision": heads.c.revision})
+            )
+            return
+        await connection.execute(
+            mysql_insert(heads).values(name=name, revision=0).on_duplicate_key_update(revision=heads.c.revision)
+        )
+        await connection.scalar(select(heads.c.revision).where(heads.c.name == name).with_for_update())
+
+    @staticmethod
+    async def _increment_policy_revision(connection: AsyncConnection, scope_id: str | None, *, amount: int = 1) -> int:
+        await _require_read_committed(connection)
+        heads = ACCESS_POLICY_HEADS_TABLE
+        name = _POLICY_HEAD if scope_id is None else _scope_head(scope_id)
+        # The upsert also handles two writers creating a Scope's first counter.
+        # It serializes just that head, through the ownership/binding commit.
+        if connection.dialect.name == "sqlite":
+            statement = (
+                sqlite_insert(heads)
+                .values(name=name, revision=amount)
+                .on_conflict_do_update(index_elements=[heads.c.name], set_={"revision": heads.c.revision + amount})
+            )
+        else:
+            statement = (
+                mysql_insert(heads)
+                .values(name=name, revision=amount)
+                .on_duplicate_key_update(revision=heads.c.revision + amount)
+            )
+        await connection.execute(statement)
+        scopes = frozenset() if scope_id is None else frozenset((scope_id,))
+        return int((await connection.execute(select(policy_revision_expression(scopes)))).scalar_one())
+
+
+async def _require_read_committed(connection: AsyncConnection) -> None:
+    if connection.dialect.name != "mysql":
+        return
+    raw = await connection.get_raw_connection()
+    cache = raw.info if hasattr(raw, "info") else connection.info
+    if cache.get("_powercontext_read_committed"):
+        return
+    if await connection.get_isolation_level() != "READ COMMITTED":
+        raise PersistenceError(  # noqa: TRY003
+            "OceanBase and SeekDB policy writes require READ COMMITTED transaction isolation"
+        )
+    cache["_powercontext_read_committed"] = True
 
 
 def _receipt_identity_event_id(scope_id: str, source_id: str, *, operation: str) -> str:
@@ -1051,19 +1224,15 @@ async def _idempotent_result(
     key: str,
     operation: str,
     payload_hash: str,
+    for_update: bool = False,
 ) -> tuple[str, str | None] | None:
-    row = (
-        (
-            await connection.execute(
-                select(ACCESS_IDEMPOTENCY_TABLE).where(
-                    ACCESS_IDEMPOTENCY_TABLE.c.actor_id == actor.id,
-                    ACCESS_IDEMPOTENCY_TABLE.c.idempotency_key_hash == _digest(key),
-                )
-            )
-        )
-        .mappings()
-        .one_or_none()
+    statement = select(ACCESS_IDEMPOTENCY_TABLE).where(
+        ACCESS_IDEMPOTENCY_TABLE.c.actor_id == actor.id,
+        ACCESS_IDEMPOTENCY_TABLE.c.idempotency_key_hash == _digest(key),
     )
+    if for_update:
+        statement = statement.with_for_update()
+    row = (await connection.execute(statement)).mappings().one_or_none()
     if row is None:
         return None
     if row["operation"] != operation or row["payload_hash"] != payload_hash:
