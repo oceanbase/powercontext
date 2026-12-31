@@ -131,8 +131,8 @@ def test_topic_matching_rules_survive_guidance_overrides(
 @pytest.mark.parametrize(
     ("profile", "mode", "expected"),
     [
-        ("coding", "auto", "0d00a91627b131333047dadce1768137389300ce2dcec2b7207e11ba7cda6cf7"),
-        ("coding", "custom", "0f2bc409a5f31db9f1702bc4bdc4430bd9d82c0ef2fef89b6868fea803fc7c07"),
+        ("coding", "auto", "d59f1823959c3863a95a942c37c2b9426824fce228a02e72584a88d750f01c2e"),
+        ("coding", "custom", "f3eb02f97089c8a4893510064d5b4380c1df97f0128cddfe238f6f24c47a9afb"),
         ("conversation", "auto", "998de756954c6ef8f0a4d0e41925a40a4b30802221b1f10893e90d37112f5cd5"),
         ("conversation", "custom", "77e27ae58317b011116a7310b8639d7bda2691154460a56df32e1a307d430353"),
     ],
@@ -159,6 +159,20 @@ def test_unassigned_prompt_bytes_match_upstream(profile: str, mode: Literal["aut
         )
     fingerprints = {key: sha256(value.encode("utf-8")).hexdigest() for key, value in instructions.items()}
     assert sha256(json.dumps(fingerprints, sort_keys=True).encode("utf-8")).hexdigest() == expected
+
+
+def test_only_the_built_in_coding_selection_changes_how_one_pass_steps_leave_entries_out() -> None:
+    registry = PromptRegistry(
+        builtin_prompt_definitions(),
+        supported=frozenset({"atomic_memory.extract"}),
+        system_prompts={ENTRY: SystemPromptEntry(version=1, keys={"atomic_memory.extract": "Keep everything."})},
+    )
+    definition = registry.get("atomic_memory.extract")
+    replaced = definition.resolve("scope-a", None, assignment=ENTRY, system_prompts=registry.system_prompts)
+    drop_entry = "noop, with target_ids empty"
+
+    assert drop_entry in one_pass_instructions(definition.resolve("scope-a", None).compiled_instructions)
+    assert drop_entry not in one_pass_instructions(replaced.compiled_instructions)
 
 
 def test_omitted_key_keeps_builtin_but_missing_assignment_fails() -> None:

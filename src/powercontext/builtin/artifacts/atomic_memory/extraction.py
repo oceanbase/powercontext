@@ -91,19 +91,15 @@ A language difference alone is not a factual correction and does not authorize r
 """.strip()
 
 
-_INSTRUCTIONS_REVISIONS = {MemoryExtractionProfile.CODING: 5, MemoryExtractionProfile.CONVERSATION: 4}
+_INSTRUCTIONS_REVISIONS = {MemoryExtractionProfile.CODING: 6, MemoryExtractionProfile.CONVERSATION: 4}
 
-_CODING_SELECTION = """
-Keep durable preferences, decisions, constraints, expensive-to-rediscover facts and unfinished progress.
-Exclude ordinary logs, temporary steps and cheaply recoverable code facts.
-Record what would still be true and useful in a fresh checkout on another machine:
-- An installed version, a missing tool and the absolute path of a checkout describe one machine. Leave them out, and
-  keep what the project itself declares or needs, such as a supported version or a required environment variable.
-- The result of one test run and the state of the working tree describe a moment. Leave them out, and keep the specific
-  step that remains, with the file, value or condition needed to resume it.
-- What a patch changed can be read in the code. Leave it out, and keep a lasting design decision together with its reason.
-Judge each statement on its own. A passing observation beside a durable fact is no reason to drop that fact, and it does
-not belong in the text of that fact.
+# The one-pass instructions recognize this text and add how to leave its exclusions out of each step.
+CODING_SELECTION = """
+Keep durable preferences, decisions, constraints, expensive-to-rediscover facts and unfinished progress: what the
+project itself declares or needs, with limits verbatim, and the specific step that remains.
+Exclude ordinary logs, temporary steps and cheaply recoverable code facts. Leave out, even inside another memory,
+what holds for one machine or run: installed or upgraded versions, missing tools, checkout paths, test, build or
+benchmark results, working tree state, patch descriptions.
 """.strip()
 
 
@@ -117,7 +113,7 @@ def atomic_memory_extraction_instructions(
     profile: MemoryExtractionProfile, *, include_default_guidance: bool = True
 ) -> str:
     selection = (
-        _CODING_SELECTION
+        CODING_SELECTION
         if profile is MemoryExtractionProfile.CODING
         else "Keep reusable personal facts, preferences, relationships, plans, experiences and historical events. "
         "Preserve exact entities, quantities, dates, reasons, outcomes and applicability."

@@ -71,7 +71,7 @@ def test_atomic_memory_auto_uses_the_versioned_subject_bound_contract(profile: M
 
     resolved = definition.resolve("scope-a", None)
 
-    revision = {MemoryExtractionProfile.CODING: "v5", MemoryExtractionProfile.CONVERSATION: "v4"}[profile]
+    revision = {MemoryExtractionProfile.CODING: "v6", MemoryExtractionProfile.CONVERSATION: "v4"}[profile]
     assert definition.builtin_version == f"powercontext.atomic-memory.extract.{profile.value}.{revision}"
     assert definition.definition_version == "powercontext.prompt.atomic-memory.extract.v2"
     assert resolved.compiled_instructions == atomic_memory_extraction_instructions(profile)
