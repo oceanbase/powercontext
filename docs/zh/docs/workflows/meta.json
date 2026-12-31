@@ -38,6 +38,7 @@
     "manage-prompts",
     "---上下文输出---",
     "prepare-context-text",
+    "analyze-memory-selections",
     "repository-code",
     "configure-vector-search"
   ]
