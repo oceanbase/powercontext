@@ -23,7 +23,7 @@ from pathlib import Path
 
 import httpx
 import pytest
-from pydantic import ValidationError
+from pydantic import AnyUrl, HttpUrl, ValidationError
 
 from powercontext.client import PowerContextClient
 from powercontext.client.settings import ClientSettings
@@ -45,6 +45,16 @@ def test_client_common_environment_allows_plaintext_but_explicit_false_denies(mo
     asyncio.run(client.aclose())
     with pytest.raises(ValueError, match="non-loopback"):
         PowerContextClient("http://memory.example", allow_insecure_http=False)
+
+
+def test_parsed_urls_follow_the_same_client_policy() -> None:
+    assert (
+        ClientSettings.model_validate({"server_url": HttpUrl("http://localhost:8000/")}).server_url
+        == "http://localhost:8000"
+    )
+    for url in ("http://memory.example", "https://user@example.org", "https://example.org/?query", "ftp://example.org"):
+        with pytest.raises(ValidationError):
+            ClientSettings.model_validate({"server_url": AnyUrl(url)})
 
 
 def test_client_settings_accept_explicit_plaintext_consent() -> None:

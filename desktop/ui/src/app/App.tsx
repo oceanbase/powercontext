@@ -61,6 +61,8 @@ import {
   useServiceNotifications,
   type DesktopPreferences,
 } from "./desktop-preferences";
+import { useAgentDiscovery } from "./useAgentDiscovery";
+import { DiscoveredAgents } from "./DiscoveredAgents";
 import { ServiceAgentWorkspace } from "./ServiceAgentWorkspace";
 import {
   LocalServiceDeploymentDialog,
@@ -251,6 +253,7 @@ export function App() {
     browserPreviewState === "remote-only" ||
     browserPreviewState === "local-only";
   const previewMode = browserPreviewMode;
+  const discovery = useAgentDiscovery(page, previewMode);
   const [previewConnected, setPreviewConnected] = useState(
     browserPreviewConnected,
   );
@@ -1500,6 +1503,16 @@ export function App() {
                 preview={previewMode}
               />
             )}
+          {page === "home" && !previewMode && (
+            <div className="mt-6">
+              <DiscoveredAgents
+                state={displayedDesktop}
+                language={language}
+                discovery={discovery}
+                stoppedEndpoint={discovery.homeStoppedEndpoint}
+              />
+            </div>
+          )}
           {page === "memories" && (
             <>
               <MemoryWriteRecovery
@@ -1578,6 +1591,7 @@ export function App() {
           )}
           {page === "connections" && (
             <ServiceAgentWorkspace
+              discovery={previewMode ? undefined : discovery}
               state={displayedDesktop}
               language={language}
               onState={receiveUserState}

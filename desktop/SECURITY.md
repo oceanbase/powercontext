@@ -52,7 +52,7 @@ Framework references: [Tauri capabilities](https://v2.tauri.app/security/capabil
 
 ## Independent Ops boundary
 
-Only the packaged main window may use the seven fixed Ops commands and the retained-reference reader. Inputs are typed
+Only the packaged main window may use the fixed Ops commands and the retained-reference reader. Inputs are typed
 operation/options or native-issued approval/reference IDs; executable, binding paths, URLs, service names, and complete
 plans cannot cross renderer IPC. The main window receives validated progress through `ops-progress`; no global
 renderer event-emission permission is granted. Preflight retains the exact plan for ten minutes and apply/resume consume
@@ -67,6 +67,12 @@ Native code writes private files atomically (0600/0700 on POSIX; current-user pr
 links/reparse points, and validates ownership/protection on existing control files. This same-user bridge is not a
 privilege boundary against another process running as that user.
 
+Read-only Agent discovery uses a separate two-slot lane. Identical in-flight requests share one five-second deadline,
+including complete bundle verification. When packaged, the pinned helper runs in place in host-only mode with a private
+working directory. Discovery never accepts a target or endpoint from the renderer. Validated service bases and profile
+matches are display data only. No profile credential is selected. An expired discovery child can be terminated without
+signalling a Server operation. Discovery results never enter session observations.
+
 The native reference file stores operation IDs, binding fingerprints and the approved action/options before dispatch. It stores no outcome, raw plan, endpoint, path or credential. Legacy references without action metadata remain queryable but cannot authorize resume. Resume must match the retained action/options. Progress is correlated to the native approval ID as well as operation/attempt. Ops journals and locks
 
 The native reference file stores only operation IDs and binding fingerprints before dispatch. Ops journals and locks
@@ -77,7 +83,7 @@ identity, sequence or enums never reach the renderer; valid structured nonzero e
 Nonblocking drains finish at helper exit even when a descendant holds a pipe open.
 
 Timeout/lost response/Quit retain the operation reference and report unknown. Normal Quit closes admission and waits
-at most two seconds without signalling Ops, Server or manager processes. Pipe closure can produce a durable safe-boundary
+at most two seconds without signalling Server Ops, Server or manager processes. Pipe closure can produce a durable safe-boundary
 progress failure; accepted work may continue. Cancellation calls Ops and does not imply rollback. Recovery reads the
 existing operation, then requires a newly approved plan; no automatic replay or parallel outcome journal exists.
 
