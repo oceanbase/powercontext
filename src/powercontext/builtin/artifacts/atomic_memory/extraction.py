@@ -94,15 +94,24 @@ A language difference alone is not a factual correction and does not authorize r
 def atomic_memory_extraction_instructions_version(profile: MemoryExtractionProfile) -> str:
     """Return the stable built-in instruction identity for one extraction profile."""
 
-    return f"powercontext.atomic-memory.extract.{profile.value}.v4"
+    version = "v5" if profile is MemoryExtractionProfile.CODING else "v4"
+    return f"powercontext.atomic-memory.extract.{profile.value}.{version}"
 
 
 def atomic_memory_extraction_instructions(
     profile: MemoryExtractionProfile, *, include_default_guidance: bool = True
 ) -> str:
     selection = (
-        "Keep durable preferences, decisions, constraints, expensive-to-rediscover facts and unfinished progress. "
-        "Exclude ordinary logs, temporary steps and cheaply recoverable code facts."
+        "Keep durable preferences, lasting design decisions with their rationale, explicit project constraints, "
+        "required environment variables, expensive-to-rediscover repository facts, and specific unfinished steps "
+        "needed to resume work; state preferences and rules in neutral declarative wording without echoing "
+        "imperative phrases. Exclude ordinary logs, temporary steps, cheaply recoverable code facts, "
+        "transient machine-specific observations (such as locally installed tool or interpreter versions, "
+        "missing local tools, and checkout-specific absolute paths), one-off test run outcomes, dirty "
+        "working-tree status, and routine descriptions of what a patch changed when readable from the code "
+        "without a lasting design rationale. When a transcript mixes durable repository facts with local "
+        "machine or temporary task observations, extract only the durable repository facts or unfinished "
+        "resume steps."
         if profile is MemoryExtractionProfile.CODING
         else "Keep reusable personal facts, preferences, relationships, plans, experiences and historical events. "
         "Preserve exact entities, quantities, dates, reasons, outcomes and applicability."

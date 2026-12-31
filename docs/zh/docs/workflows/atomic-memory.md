@@ -298,6 +298,16 @@ Python Client 适配要点如下：
 
 </details>
 
+## 默认编码抽取指引
+
+`per_candidate` 与 `one_pass` 两种处理模式共用内置 `coding` 抽取指引（`powercontext.atomic-memory.extract.coding.v5`）：
+
+- **保留内容**：长期偏好（以中性陈述句表达）、带原因的长期设计决策、明确的项目约束、必需的环境变量、重新发现成本高的仓库事实，以及续作所需的具体未完成步骤。
+- **排除内容**：瞬态本机观察（本地安装的解释器或工具版本、缺失的本地工具、仅属于某次检出的绝对路径）、单次测试运行结果、脏工作区状态、可直接从代码读出且无长期决策原因的常规改动描述、普通日志以及一次性排障流程。
+- **混合记录**：当同一段记录同时包含仓库持久事实与本机临时观察（例如本机默认 `python3` 版本与仓库 `pyproject.toml` 版本约束并存）时，仅抽取持久的仓库事实或未完成续作步骤，并保留主体、精确技术字面量与证据引用。
+
+`conversation` 抽取画像（`powercontext.atomic-memory.extract.conversation.v4`）、自定义提示词覆盖、候选结构定义、过程性材料排除以及敏感内容处理保持不变。
+
 ## 只读元数据的召回清单
 
 `POST /v1/recall/manifest`（MCP / Python：`get_recall_manifest`）按页列出活跃 Atomic Memory 的窄元数据，用于先筛选再按需读正文。
