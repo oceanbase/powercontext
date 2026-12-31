@@ -26,6 +26,7 @@ from urllib.parse import urlsplit
 import httpx2
 from httpx2._utils import URLPattern, get_environment_proxies
 from pydantic import AnyHttpUrl, BaseModel, TypeAdapter, ValidationError
+from sqlalchemy.exc import ArgumentError
 
 from powercontext.builtin.inference.privacy import PrivacyPolicy
 from powercontext.builtin.runtime.config import InferenceConfig
@@ -110,8 +111,9 @@ def check_gateway_capture(
             return _check_generation(settings.inference, gateway, capture, direct_route=direct_route)
     except ServerConfigurationError as error:
         return _configuration_error(error.cause)
-    except (OSError, RuntimeError) as error:
-        # Path.expanduser() raises RuntimeError for an unknown home directory.
+    except (ArgumentError, OSError, RuntimeError) as error:
+        # Path.expanduser() raises RuntimeError for an unknown home directory, and
+        # the SQLite profile validator lets ArgumentError escape for an unparseable URL.
         return _configuration_error(error)
 
 

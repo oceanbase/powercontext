@@ -575,7 +575,7 @@ def test_invalid_configuration_is_reported_separately_from_missing_information(t
     database = tmp_path / "database.env"
     database.write_text(f"POWERCONTEXT_SERVER_DATABASE_URL=not-a-url-{SECRET}\n", encoding="utf-8")
     code, finding = check(database, "--gateway-url", GATEWAY, "--gateway-capture", "on")
-    assert (code, finding["reason"]) == (2, "Core settings failed validation at database.")
+    assert (code, finding["reason"]) == (2, "Core could not read or parse its configuration.")
 
 
 def test_no_generation_model_means_no_background_route(tmp_path: Path) -> None:
