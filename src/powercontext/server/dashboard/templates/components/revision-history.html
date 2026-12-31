@@ -57,6 +57,7 @@ limitations under the License.
               <a class="btn btn-sm" href="{{ link('notes', artifact=history.artifact_id, revision=item.revision, compare=none, fragment='note-reading') }}">{{ t.revision }} {{ item.revision }}</a>
             {% else %}
               <a class="btn btn-sm" href="{{ link(none, artifact=history.artifact_id, revision=item.revision) }}">{{ t.revision }} {{ item.revision }}</a>
+              {% if history.family == "skill" %}<a class="btn btn-sm" href="{{ link(none, artifact=history.artifact_id, revision=item.revision, fragment='skill-files') }}" aria-label="{{ t.skill_files_open }} · {{ t.revision }} {{ item.revision }}">{{ t.skill_files_open }}</a>{% endif %}
             {% endif %}
             {% if item.revision != history.selected %}
               <a class="btn btn-sm" hx-swap="outerHTML show:none" href="{{ link(none, compare=item.revision) }}">{{ t.revision_compare }}</a>

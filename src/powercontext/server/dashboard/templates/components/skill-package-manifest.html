@@ -1,0 +1,44 @@
+<!--
+Copyright (c) 2026 OceanBase.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+-->
+{% macro bytes(size) %}{{ '{:,}'.format(size) }} B{% if size >= 1024 %} ({{ size|filesizeformat(true) }}){% endif %}{% endmacro %}
+<div data-package-manifest data-scope="{{ scope }}" data-artifact="{{ artifact }}" data-revision="{{ revision }}"
+     data-archive-size="{{ package.archive_size }}" data-archive-digest="{{ package.archive_digest }}" data-filename="{{ package.filename }}">
+  <dl class="skill-package-facts">
+    <div><dt>{{ t.revision }}</dt><dd>{{ revision }}</dd></div>
+    <div><dt>{{ t.skill_files_count }}</dt><dd>{{ package.file_count }}</dd></div>
+    <div><dt>{{ t.skill_files_archive_size }}</dt><dd>{{ bytes(package.archive_size) }}</dd></div>
+    <div><dt>{{ t.skill_files_unpacked_size }}</dt><dd>{{ bytes(package.uncompressed_size) }}</dd></div>
+  </dl>
+  <button type="button" class="btn btn-primary mb-3" data-package-download>{{ t.skill_files_download }} · {{ t.revision }} {{ revision }}</button>
+  <div class="table-responsive">
+    <table class="table table-sm">
+      <thead><tr><th scope="col">{{ t.skill_files_path }}</th><th scope="col">{{ t.skill_files_kind }}</th><th scope="col">{{ t.skill_files_size }}</th><th scope="col">{{ t.skill_files_executable }}</th></tr></thead>
+      {% for directory, files in package.directories %}
+      <tbody>
+        <tr><th scope="rowgroup" colspan="4" class="bg-surface-secondary"><bdi dir="ltr" class="skill-package-path">{{ directory or t.skill_files_root }}</bdi></th></tr>
+        {% for file in files %}
+        <tr data-package-file>
+          <td><bdi dir="ltr" class="skill-package-path"><span class="text-secondary">{{ directory }}</span>{{ file.name }}</bdi></td>
+          <td><span class="badge {{ {'instructions': 'bg-blue-lt', 'reference': 'bg-green-lt', 'script': 'bg-orange-lt', 'other': 'bg-secondary-lt'}[file.kind] }}">{{ t['skill_files_kind_' ~ file.kind] }}</span></td>
+          <td class="text-nowrap">{{ bytes(file.size) }}</td>
+          <td>{% if file.executable %}<span class="badge bg-red-lt">{{ t.skill_files_yes }}</span>{% else %}{{ t.skill_files_no }}{% endif %}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+      {% endfor %}
+    </table>
+  </div>
+</div>

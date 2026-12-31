@@ -290,3 +290,10 @@ limitations under the License.
 .artifact-processing { border: 1px solid var(--tblr-border-color); border-radius: .5rem; padding: 1rem 1.25rem; }
 .artifact-processing-drawer { --tblr-offcanvas-width: 30rem; max-width: 100%; }
 .artifact-processing-drawer .offcanvas-body { overflow-wrap: anywhere; }
+
+/* Package paths stay literal text: preserved spacing, no overflow and no bidirectional reordering. */
+.skill-package-path { white-space: pre-wrap; overflow-wrap: anywhere; }
+.skill-package-facts { display: flex; flex-wrap: wrap; gap: .75rem 2rem; margin-bottom: 1rem; }
+.skill-package-facts dt { color: var(--tblr-secondary-color); font-size: .8125rem; font-weight: 500; }
+.skill-package-facts dd { margin: 0; font-size: .9375rem; font-variant-numeric: tabular-nums; }
+.skill-package .table { font-size: .875rem; line-height: 1.6; }

@@ -270,6 +270,8 @@ Home 的记忆、交接、经验和技能可以独立阅读。一类内容缺失
 
 打开记录时保留所选版本的原文，并展示分页的修订历史。版本比较展示选中的两个版本；比较失败不会替换已打开的正文。历史、比较和回滚操作遵循当前权限。回滚会创建新版本并记录来源、原因和操作者；当前版本并发变化时，用户需要先检查新的当前版本再重试。
 
+技能详情页列出当前所示版本的技能包文件，版本历史中的每一行都链接到对应版本的文件。页面使用自身的 Scope、Skill ID 和版本请求清单与 ZIP，不会改用当前版本。清单提供名称、大小和可执行标记；页面不显示也不运行文件正文。路径按文本显示，不可见字符写成 `\u{202e}` 这样的转义形式。只有 ZIP 的字节数和 SHA-256 与所示清单的 `archive_size`、`archive_digest` 一致时，浏览器才会保存文件。HTTPS 和 localhost 页面使用 Web Crypto 计算摘要，普通 HTTP 页面使用等价的内置实现。开始离开页面时会停止读取并清空列表；读取被拒绝或版本不存在时也会清空列表。
+
 ## 布局与交互如何保持一致
 
 ### 内容变化不改变页面的组织方式
@@ -354,6 +356,7 @@ Node 可加载 Playwright 时，可执行 `node scripts/dashboard_processing_bro
 | 交接目录与正文 | `GET /v1/scopes/{scope_id}/artifacts/handoff` 及精确版本读取 | 保留游标；列表顺序不解释为时间顺序 |
 | 经验目录与正文 | `GET /v1/scopes/{scope_id}/artifacts/experience`、`POST /v1/experience/get`、`POST /v1/scopes/{scope_id}/artifacts/experience/search` | Dashboard 提供分页浏览与 Family 相关性搜索；搜索只覆盖 approved 且 active 的当前版本，最多返回 200 条，达到上限时提示缩小查询 |
 | 技能目录与正文 | `POST /v1/skill/library`、`POST /v1/skill/get` | 库检索最多 200 项，达到上限时提示缩小查询；保留来源身份 |
+| 技能包文件与 ZIP | `POST /v1/skill/package/manifest`、`POST /v1/skill/package/download` | 通过 Dashboard 会话发送精确的 Scope、Skill ID 和版本；沿用 Skill 读取权限；没有技能包的版本只显示操作步骤 |
 | 原始材料 | `GET /v1/scopes/{scope_id}/sources/{source_type}/{source_id}` | 验证材料与记录的关联；当前可读取正文的来源类型为 `content` |
 | 用量 | `POST /v1/stats` | 以 `exact` 读取当前范围，使用服务端周期与统计口径 |
 
