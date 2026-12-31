@@ -1277,6 +1277,5 @@
   "startup_error_tag_limit_exceeded": "Cannot add bootstrap-context because this memory has already reached the deployment's tag limit.",
   "startup_error_secret_kind_excluded": "Memories with a secret or credential kind cannot be added to session startup.",
   "startup_error_write_failed": "Could not update the session startup tag right now. Reload and try again.",
-  "startup_error_invalid_request": "The session startup request was invalid. Reload and try again.",
-  "startup_error_not_found": "This memory could not be found."
+  "startup_error_invalid_request": "The session startup request was invalid. Reload and try again."
 }

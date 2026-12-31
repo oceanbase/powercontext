@@ -1277,6 +1277,5 @@
   "startup_error_tag_limit_exceeded": "无法添加 bootstrap-context：该记忆已达到部署配置的标签数量上限。",
   "startup_error_secret_kind_excluded": "密钥或凭据类记忆不能加入会话启动。",
   "startup_error_write_failed": "暂时无法更新会话启动标签，请重新加载后再试。",
-  "startup_error_invalid_request": "会话启动更新请求无效，请重新加载后再试。",
-  "startup_error_not_found": "找不到该记忆。"
+  "startup_error_invalid_request": "会话启动更新请求无效，请重新加载后再试。"
 }

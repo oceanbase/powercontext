@@ -128,10 +128,16 @@ def preserved_notes_params(
 
 
 def notes_view_request(request: Request, params: Mapping[str, str]) -> Request:
-    """Build a request view carrying preserved Notes query parameters for rendering rejections."""
+    """Build a GET /dashboard/notes request view carrying preserved Notes query parameters."""
 
     encoded = urlencode(list(params.items())).encode("ascii")
-    return Request({**request.scope, "query_string": encoded})
+    return Request({
+        **request.scope,
+        "method": "GET",
+        "path": "/dashboard/notes",
+        "raw_path": b"/dashboard/notes",
+        "query_string": encoded,
+    })
 
 
 def parse_submission(request: Request, form: Mapping[str, Any]) -> StartupSelectionSubmission:
@@ -194,6 +200,21 @@ def _is_tag_limit_rejection(response: Any) -> bool:
     return False
 
 
+def _parse_state_payload(response: Any) -> tuple[str, int | None] | None:
+    try:
+        payload = response.json()
+    except (ValueError, TypeError, AttributeError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+    artifact = payload.get("artifact")
+    if not isinstance(artifact, dict):
+        return None
+    raw_revision = artifact.get("revision")
+    revision = raw_revision if isinstance(raw_revision, int) and not isinstance(raw_revision, bool) else None
+    return str(payload.get("state") or ""), revision
+
+
 async def _read_tags(api: DashboardAPI, scope: str, artifact_id: str) -> tuple[list[str], str] | ReadError:
     try:
         response = await api.send("GET", _tags_path(scope, artifact_id))
@@ -220,8 +241,6 @@ async def load_startup_selection(
     api: DashboardAPI,
     request: Request,
     ctx: dict[str, Any],
-    *,
-    outcome: StartupSelectionOutcome | None = None,
 ) -> None:
     """Populate startup eligibility, current tags, ETag, and permission state for the selected note."""
 
@@ -231,8 +250,7 @@ async def load_startup_selection(
         ctx["startup_selection"] = None
         return
 
-    if outcome is None:
-        outcome = ctx.get("startup_outcome")
+    outcome: StartupSelectionOutcome | None = ctx.get("startup_outcome")
 
     artifact_id = note["artifact_id"]
     revision = note["revision"]
@@ -253,15 +271,15 @@ async def load_startup_selection(
 
     tags_result = await _read_tags(api, scope, artifact_id)
     if isinstance(tags_result, ReadError):
+        if tags_result.status == 401:
+            raise tags_result
         loaded = False
         tags: list[str] = []
         etag: str | None = None
-        read_error: ReadError | None = tags_result
         selected: bool | None = None
     else:
         tags, etag = tags_result
         loaded = True
-        read_error = None
         selected = has_startup_tag(tags)
 
     preserved = preserved_notes_params(
@@ -274,10 +292,11 @@ async def load_startup_selection(
 
     requested_result = request.query_params.get("startup_result")
     confirmed_result: str | None = None
-    if requested_result == "added" and loaded and selected is True:
-        confirmed_result = "added"
-    elif requested_result == "removed" and loaded and selected is False:
-        confirmed_result = "removed"
+    if is_active_current and loaded:
+        if requested_result == "added" and selected is True:
+            confirmed_result = "added"
+        elif requested_result == "removed" and selected is False:
+            confirmed_result = "removed"
 
     error_code = outcome.error_code if outcome is not None and not outcome.ok else None
     requires_reload = error_code in {"tag_conflict", "stale_revision", "inactive_memory"}
@@ -289,10 +308,8 @@ async def load_startup_selection(
     ctx["startup_selection"] = {
         "tag": BOOTSTRAP_CONTEXT_TAG,
         "loaded": loaded,
-        "read_error": read_error,
         "selected": selected,
         "tags": tags,
-        "ordinary_tags": ordinary_tags(tags) if loaded else [],
         "etag": etag,
         "is_current": is_current,
         "state": state,
@@ -325,10 +342,11 @@ async def _check_active_current_state(
         return StartupSelectionOutcome(status=503, error_code="write_failed")
     if not await _can_replace(request, api, submission.scope, "atomic-memory", submission.artifact_id):
         return StartupSelectionOutcome(status=403, error_code="forbidden")
-    state_payload = state_resp.json()
-    current_revision = state_payload.get("artifact", {}).get("revision")
-    rev = current_revision if isinstance(current_revision, int) else None
-    if str(state_payload.get("state") or "") != "active":
+    parsed = _parse_state_payload(state_resp)
+    if parsed is None:
+        return StartupSelectionOutcome(status=503, error_code="write_failed")
+    current_state, rev = parsed
+    if current_state != "active":
         return StartupSelectionOutcome(status=409, error_code="inactive_memory", current_revision=rev)
     if rev != submission.revision:
         return StartupSelectionOutcome(status=409, error_code="stale_revision", current_revision=rev)
@@ -400,13 +418,17 @@ async def _verify_readback(
         return StartupSelectionOutcome(status=401, login=True)
     if verify_state_resp.status_code != 200:
         return StartupSelectionOutcome(status=503, error_code="readback_failed")
-    verified_revision = verify_state_resp.json().get("artifact", {}).get("revision")
-    if verified_revision != submission.revision:
-        rev = verified_revision if isinstance(verified_revision, int) else None
-        return StartupSelectionOutcome(status=409, error_code="stale_revision", current_revision=rev)
-
-    if has_startup_tag(verified_tags) != adding or ordinary_tags(verified_tags) != expected_ordinary:
+    parsed_state = _parse_state_payload(verify_state_resp)
+    if parsed_state is None:
         return StartupSelectionOutcome(status=503, error_code="readback_failed")
+    verified_state, verified_revision = parsed_state
+    if (
+        verified_state != "active"
+        or verified_revision != submission.revision
+        or has_startup_tag(verified_tags) != adding
+        or ordinary_tags(verified_tags) != expected_ordinary
+    ):
+        return StartupSelectionOutcome(status=503, error_code="readback_failed", current_revision=verified_revision)
     return StartupSelectionOutcome(ok=True, status=200, result_code="added" if adding else "removed")
 
 

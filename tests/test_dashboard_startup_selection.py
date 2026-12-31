@@ -604,6 +604,185 @@ def test_tag_limit_exceeded_returns_422_and_preserves_existing_tags(
     assert set(tags) == {"alpha", "beta"}
 
 
+def test_post_write_readback_concurrent_inactive_and_revision_return_503_and_gate_success_banner(
+    dashboard: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    scope = create_scope(dashboard, "Readback concurrency scope")["scope_id"]
+    # Case 1: concurrent transition to forgotten after PUT /tags committed -> 503 readback_failed (not ok=True).
+    mem_inactive = _create_memory(dashboard, scope, "Concurrent forget target", tags=["ops"])
+    art_inactive = mem_inactive["artifact_id"]
+    page_inactive = dashboard.get(
+        "/dashboard/notes", params={"scope": scope, "artifact": art_inactive, "revision": "1", "lang": "en"}
+    )
+    action_in, inputs_in = _extract_startup_form(page_inactive.text)
+
+    original_send = DashboardAPI.send
+    put_seen_in = False
+
+    async def state_forgotten_after_put(self, method: str, path: str, payload=None, headers=None):
+        nonlocal put_seen_in
+        if method == "PUT" and path.endswith(f"/artifacts/atomic-memory/{art_inactive}/tags"):
+            put_seen_in = True
+            return await original_send(self, method, path, payload=payload, headers=headers)
+        if put_seen_in and method == "GET" and path.endswith(f"/artifacts/atomic-memory/{art_inactive}/state"):
+            return httpx.Response(
+                200,
+                json={
+                    "state": "forgotten",
+                    "state_version": 1,
+                    "merged_into_id": None,
+                    "artifact": {"family": "atomic-memory", "artifact_id": art_inactive, "revision": 1},
+                },
+            )
+        return await original_send(self, method, path, payload=payload, headers=headers)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(DashboardAPI, "send", state_forgotten_after_put)
+        res_inactive = dashboard.post(action_in, headers={"Origin": "http://testserver"}, data=inputs_in)
+    assert res_inactive.status_code == 503, res_inactive.text
+    reading_in = _note_reading_html(res_inactive.text)
+    assert CATALOGS["en"]["startup_error_readback_failed"] in reading_in
+    assert CATALOGS["en"]["startup_added_success"] not in reading_in
+
+    # Case 2: concurrent newer revision (2) after PUT /tags committed -> 503 readback_failed (NOT 409 "Nothing was saved").
+    mem_rev = _create_memory(dashboard, scope, "Concurrent revision target", tags=["ops"])
+    art_rev = mem_rev["artifact_id"]
+    page_rev = dashboard.get(
+        "/dashboard/notes", params={"scope": scope, "artifact": art_rev, "revision": "1", "lang": "en"}
+    )
+    action_rev, inputs_rev = _extract_startup_form(page_rev.text)
+    put_seen_rev = False
+
+    async def state_rev2_after_put(self, method: str, path: str, payload=None, headers=None):
+        nonlocal put_seen_rev
+        if method == "PUT" and path.endswith(f"/artifacts/atomic-memory/{art_rev}/tags"):
+            put_seen_rev = True
+            return await original_send(self, method, path, payload=payload, headers=headers)
+        if put_seen_rev and method == "GET" and path.endswith(f"/artifacts/atomic-memory/{art_rev}/state"):
+            return httpx.Response(
+                200,
+                json={
+                    "state": "active",
+                    "state_version": 0,
+                    "merged_into_id": None,
+                    "artifact": {"family": "atomic-memory", "artifact_id": art_rev, "revision": 2},
+                },
+            )
+        return await original_send(self, method, path, payload=payload, headers=headers)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(DashboardAPI, "send", state_rev2_after_put)
+        res_rev = dashboard.post(action_rev, headers={"Origin": "http://testserver"}, data=inputs_rev)
+    assert res_rev.status_code == 503, res_rev.text
+    reading_rev = _note_reading_html(res_rev.text)
+    assert CATALOGS["en"]["startup_error_readback_failed"] in reading_rev
+    assert CATALOGS["en"]["startup_error_stale_revision"] not in reading_rev
+    assert CATALOGS["en"]["startup_added_success"] not in reading_rev
+
+    # Case 3: ?startup_result=added on a historical or inactive view must NOT render a success banner.
+    assert (
+        dashboard.put(
+            f"/v1/scopes/{scope}/artifacts/atomic-memory/{art_rev}",
+            headers={"If-Match": '"revision:1"'},
+            json={"content": {"kind": "convention", "text": "Concurrent revision target v2"}},
+        ).status_code
+        == 200
+    )
+    hist_banner = dashboard.get(
+        "/dashboard/notes",
+        params={"scope": scope, "artifact": art_rev, "revision": "1", "lang": "en", "startup_result": "added"},
+    )
+    assert hist_banner.status_code == 200
+    assert CATALOGS["en"]["startup_added_success"] not in _note_reading_html(hist_banner.text)
+
+    assert (
+        dashboard.post(
+            "/v1/atomic-memory/lifecycle",
+            json={
+                "scope_id": scope,
+                "target": {
+                    "artifact": {"family": "atomic-memory", "artifact_id": art_inactive, "revision": 1},
+                    "state_version": 0,
+                },
+                "state": "forgotten",
+            },
+        ).status_code
+        == 200
+    )
+    inactive_banner = dashboard.get(
+        "/dashboard/notes",
+        params={
+            "scope": scope,
+            "note_state": "forgotten",
+            "artifact": art_inactive,
+            "revision": "1",
+            "lang": "en",
+            "startup_result": "added",
+        },
+    )
+    assert inactive_banner.status_code == 200
+    assert CATALOGS["en"]["startup_added_success"] not in _note_reading_html(inactive_banner.text)
+
+
+def test_expired_session_401_on_post_preserves_notes_next_url(
+    dashboard: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    scope = create_scope(dashboard, "Expired session scope")["scope_id"]
+    memory = _create_memory(dashboard, scope, "Session expiry target", tags=["ops"])
+    artifact_id = memory["artifact_id"]
+    page = dashboard.get(
+        "/dashboard/notes",
+        params={"scope": scope, "q": "expiry", "artifact": artifact_id, "revision": "1", "lang": "en"},
+    )
+    assert page.status_code == 200
+    action, inputs = _extract_startup_form(page.text)
+
+    # 1. Middleware-level 401 on an expired/missing session cookie preserves `/dashboard/notes?...` in `next`.
+    anonymous = TestClient(cast(FastAPI, dashboard.app))
+    expired = anonymous.post(
+        action,
+        headers={"Origin": "http://testserver"},
+        data=inputs,
+        follow_redirects=False,
+    )
+    assert expired.status_code == 401, expired.text
+    next_match = re.search(r'<input\b[^>]*name="next"[^>]*value="([^"]+)"', expired.text)
+    assert next_match is not None, f"Expected hidden next input in login response: {expired.text}"
+    parsed = urlsplit(unescape(next_match.group(1)))
+    assert parsed.path == "/dashboard/notes"
+    query = parse_qs(parsed.query)
+    assert query["scope"] == [scope]
+    assert query["artifact"] == [artifact_id]
+    assert query["revision"] == ["1"]
+
+    # 2. Handler-level 401 (upstream API returns 401 mid-request) uses GET /dashboard/notes view_request for `next`.
+    original_send = DashboardAPI.send
+
+    async def fail_state_401(self, method: str, path: str, payload=None, headers=None):
+        if method == "GET" and path.endswith(f"/artifacts/atomic-memory/{artifact_id}/state"):
+            return httpx.Response(401, json={"error": {"code": "unauthorized"}})
+        return await original_send(self, method, path, payload=payload, headers=headers)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(DashboardAPI, "send", fail_state_401)
+        mid_expired = dashboard.post(
+            action,
+            headers={"Origin": "http://testserver"},
+            data=inputs,
+            follow_redirects=False,
+        )
+    assert mid_expired.status_code == 401, mid_expired.text
+    mid_match = re.search(r'<input\b[^>]*name="next"[^>]*value="([^"]+)"', mid_expired.text)
+    assert mid_match is not None, f"Expected hidden next input in handler 401 login response: {mid_expired.text}"
+    mid_parsed = urlsplit(unescape(mid_match.group(1)))
+    assert mid_parsed.path == "/dashboard/notes"
+    mid_query = parse_qs(mid_parsed.query)
+    assert mid_query["scope"] == [scope]
+    assert mid_query["artifact"] == [artifact_id]
+    assert mid_query["revision"] == ["1"]
+    assert "/dashboard/notes/startup-selection" not in mid_expired.text
+
+
 def _launch_browser(playwright_api: Any, runtime: Any) -> Any:
     channel = os.environ.get("POWERCONTEXT_TEST_BROWSER_CHANNEL")
     try:
