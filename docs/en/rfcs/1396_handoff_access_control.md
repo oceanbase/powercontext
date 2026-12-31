@@ -637,14 +637,16 @@ unknown and require an explicit operator policy; current administrator status do
 An existing independent read grant continues to authorize reads without becoming ownership.
 
 When the canonical relational repository owns relationships and audit in the business database, Artifact creation, first Handoff
-commit, cross-Scope publication, and Experience/Skill Candidate creation commit their owner relation or proposed-owner
+commit, cross-Scope publication, Experience/Skill Candidate creation, and Candidate approval that publishes a new
+Artifact (Experience, Skill including Dream `derive_skill`, and Profile) commit their owner relation or proposed-owner
 attestation in the business transaction. This includes generated, uploaded, imported, and scheduled Candidates.
 An ownership failure rolls back the associated write; scheduled incubation also retains its Source cursor for retry.
 Atomic Memory, Profile generation, Dream, and supervised worker writes retain their domain-owned transaction hooks.
 
 External relationship writers and separate audit stores cannot join that transaction. The composed Server persists
 `pc_access_owner_recovery` in the business database for creation paths with domain commit hooks: base Artifact creation,
-first Handoff commit, publication, Candidate proposal/generation/upload/import, scheduled incubation, and Profile flush.
+first Handoff commit, publication, Candidate proposal/generation/upload/import, scheduled incubation, Profile flush,
+and Candidate approval that publishes a new Artifact (Experience, Skill including Dream `derive_skill`, and Profile).
 The immutable intent commits alongside the domain object and retains only the trusted initiating Principal type/ID,
 exact logical resource or Candidate identity and target, idempotency key, and data-minimized audit context. It contains
 no Artifact/Source bodies, model output, tokens, or credentials.
@@ -665,8 +667,11 @@ relations are missing, and legacy Memory collections requiring entry selectors. 
 never a caller-supplied Principal. Unknown history is not replayable. Local publication and Handoff no-op replay do not
 attribute historical ownerless records to the current caller. Existing grants retain their independent read semantics.
 
-Candidate approval already retains its original proposed-owner attestation and approved result; retrying the same
-terminal approval can establish that proposed owner without approving twice. Custom Runtime/RecordService assemblies
+On a shared database, a failed owner write during an approval that publishes a new Artifact rolls the approval back
+so the Candidate stays `pending` and a retry approves it for the first time. On an external store, or for an already
+approved Candidate whose result has no owner yet, Candidate approval retains its original proposed-owner attestation
+and approved result; retrying the same terminal approval delivers or establishes that proposed owner without approving
+twice. Custom Runtime/RecordService assemblies
 without transactional commit hooks retain their explicit business-retry guarantees and do not gain durable recovery
 merely by injecting an external writer. Atomic Memory, Dream, and supervised worker security retain their domain-owned
 transaction requirements. See [operator recovery](../docs/workflows/scopes-and-access.md#recover-external-ownership-writes)

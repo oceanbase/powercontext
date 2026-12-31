@@ -288,6 +288,33 @@ class OwnerRecovery:
                 .values(completed=True)
             )
 
+    async def delivered_artifact_owner(self, resource: ResourceRef) -> ArtifactOwnerRelation | None:
+        """Return the completed recovery owner relation for ``resource``, or ``None`` if absent."""
+        if resource.type is not AccessResourceType.ARTIFACT:
+            raise AccessInvalidRequestError("artifact-identity")
+        operation_id = _key(self.access.deployment_id, "artifact", resource.key)
+        async with self.database.transaction() as connection:
+            row = (
+                (
+                    await connection.execute(
+                        select(OWNER_RECOVERY_TABLE).where(
+                            OWNER_RECOVERY_TABLE.c.operation_id == operation_id,
+                            OWNER_RECOVERY_TABLE.c.deployment_id == self.access.deployment_id,
+                        )
+                    )
+                )
+                .mappings()
+                .one_or_none()
+            )
+        if row is None:
+            return None
+        intent = self._decode_row(row)
+        if not isinstance(intent, _ArtifactIntent):
+            return None
+        if not row["completed"]:
+            raise AccessUnavailableError("artifact_owner_pending")
+        return intent.relation
+
     def _decode_row(self, row: RowMapping) -> _Intent:
         intent = _decode(str(row["payload"]))
         if (
