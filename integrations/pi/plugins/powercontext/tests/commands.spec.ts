@@ -19,6 +19,8 @@ import { handlePcCommand } from '../src/commands.ts'
 import { PowerContextClient } from '../src/client.ts'
 import type { PluginRuntime } from '../src/recall.ts'
 
+const sessionManager = { getSessionId: () => 'session-commands' }
+
 function runtime(fetch: typeof globalThis.fetch, resolveScope = async () => 'scope:demo'): PluginRuntime {
   return {
     client: new PowerContextClient({
@@ -63,6 +65,7 @@ describe('/pc command', () => {
     }
     const context = {
       cwd: '/workspace/repo',
+      sessionManager,
       hasUI: true,
       ui: {
         confirm: async () => true,
@@ -94,6 +97,7 @@ describe('/pc command', () => {
     const fetch = vi.fn(async () => new Response(JSON.stringify({ entry: { text: 'remembered' } })))
     const context = {
       cwd: '/workspace/repo',
+      sessionManager,
       hasUI: false,
       ui: {
         confirm: async () => true,
@@ -116,6 +120,7 @@ describe('/pc command', () => {
     const notifications: Array<{ message: string; level: 'info' | 'error' }> = []
     const context = {
       cwd: '/workspace/repo',
+      sessionManager,
       hasUI: true,
       ui: {
         confirm: async () => true,
@@ -138,6 +143,7 @@ describe('/pc command', () => {
     const notifications: Array<{ message: string; level: 'info' | 'error' }> = []
     const context = {
       cwd: '/workspace/repo',
+      sessionManager,
       hasUI: true,
       ui: {
         confirm: async () => true,
@@ -162,7 +168,7 @@ it.each([undefined, { version: { major: 2, minor: 0 } }])('Pi Doctor rejects inc
   const messages: string[] = []
   const fetch = async (url: string | URL | Request) => Response.json(new URL(String(url)).pathname === '/v1/server-info'
     ? { feature_contracts: { 'memory.explicit': memory } } : { status: 'ok' })
-  await handlePcCommand('doctor', runtime(fetch), { cwd: '/workspace/repo', hasUI: true,
+  await handlePcCommand('doctor', runtime(fetch), { cwd: '/workspace/repo', sessionManager, hasUI: true,
     ui: { notify: message => messages.push(message), confirm: async () => true } })
   expect(JSON.parse(messages[0])).toMatchObject({ ok: false, memory: {
     code: 'memory_protocol_mismatch', recovery: expect.stringContaining('powercontext setup pi'),

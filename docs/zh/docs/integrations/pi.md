@@ -78,6 +78,24 @@ pi
 
 该选项会增加交互延迟；未开启时，扩展会记录 Source position 并在会话与压缩边界以短预算异步 flush。
 
+### 在当前会话中暂停采集
+
+如果不希望自动采集对话中的某一段，例如还在比较方案时，可以先暂停采集，之后再恢复，无需重启 Pi：
+
+```text
+/pc capture pause
+/pc capture status
+/pc capture resume
+```
+
+- 暂停期间发送的提示词不会采集，恢复后也不会补采。重复执行 `pause` 或 `resume` 不会改变状态。
+- 是否采集取决于 Pi 收到提示词时的状态。暂停前发送的提示词仍可完成采集；暂停期间发送的提示词，即使在 Pi 开始该轮之前恢复采集，也不会采集。Pi 终端界面会保留压缩期间输入的消息，并在压缩结束时提交，因此这类消息取决于提交时的状态。如果不希望采集它，请在 Pi 开始该轮之后再恢复。
+- 提示词召回、`/pc search` 以及需要确认的显式保存照常工作。
+- 暂停只属于一个 Pi 会话，持续到你恢复采集或 Pi 退出为止；执行 `/reload`，或切换到其他会话再返回，都不会解除暂停。每个新建或 fork 的会话都以 `POWERCONTEXT_PI_CAPTURE_PROMPTS` 的配置开始。
+- `/pc capture status` 只读取本地状态，Server 无法访问时也能使用。设置 `POWERCONTEXT_PI_CAPTURE_PROMPTS=false` 时，执行 `/pc capture resume` 后采集仍然关闭，状态信息会说明原因。
+
+暂停只控制本扩展对用户输入的自动采集。Pi 仍会保留自己的会话历史并把暂停期间的提示词发送给模型，召回仍会把它们作为查询发送给 Server，设置了 `PC_GATEWAY_SEDIMENT=on` 的 gateway 仍会采集经过它的轮次。
+
 ## 把提示词时上下文交给 gateway
 
 当 Pi 的模型请求经过 PowerContext gateway 时，由 gateway 为每一轮准备并注入上下文；设置 `PC_GATEWAY_SEDIMENT=on` 后，gateway 会自动采集完成轮次。
@@ -182,7 +200,7 @@ Candidate 查看工具仅用于只读检查，不包含审批、安装或执行�
 
 所有持久化写入在交互式 Pi 会话中均须经交互确认（无交互 UI 时拒绝写入），返回的 Handoff、引用和结果须按原值传递（`handoff_receipt_ref` 只能引用已接受的 committed Handoff Receipt）。
 
-你也可以使用 `/pc doctor`、`/pc search <query>`、`/pc remember <text>`、`/pc flush` 和 `/pc stats` 直接检查状态或操作记忆。
+你也可以使用 `/pc doctor`、`/pc search <query>`、`/pc remember <text>`、`/pc flush` 和 `/pc stats` 直接检查状态或操作记忆。`/pc capture <pause|resume|status>` 用于控制[当前会话的自动采集](#在当前会话中暂停采集)。
 
 ## 连接启用鉴权的 Server
 

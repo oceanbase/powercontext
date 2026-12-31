@@ -27,7 +27,16 @@ from uuid import uuid4
 
 
 class PiHost:
-    def __init__(self, node: str, cli: Path, plugin: Path, workspace: Path, environment: dict[str, str]) -> None:
+    def __init__(
+        self,
+        node: str,
+        cli: Path,
+        plugin: Path,
+        workspace: Path,
+        environment: dict[str, str],
+        *,
+        save_sessions: bool = False,
+    ) -> None:
         self.messages: queue.Queue[dict[str, Any] | None] = queue.Queue()
         self.events: list[dict[str, Any]] = []
         self.confirmations: list[str] = []
@@ -38,7 +47,7 @@ class PiHost:
                 str(cli),
                 "--mode",
                 "rpc",
-                "--no-session",
+                *(() if save_sessions else ("--no-session",)),
                 "--no-extensions",
                 "--no-skills",
                 "--no-prompt-templates",

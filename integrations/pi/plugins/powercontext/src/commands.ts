@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+import { isCapturePaused, setCapturePaused } from './capture-pause.ts'
 import { memoryProtocolCheck, memoryProtocolRecovery } from './memory-compatibility.ts'
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent'
 import {
@@ -25,8 +26,13 @@ import {
 } from './invoke.ts'
 import type { PluginRuntime } from './recall.ts'
 
+const CAPTURE_USAGE = 'Usage: /pc capture <pause|resume|status>'
+const CAPTURE_BOUNDARY = "This controls only the Pi plugin's automatic capture of your input in this session. "
+  + "Pi's history, model requests, and Gateway capture follow their own settings."
+
 type CommandContext = {
   cwd: string
+  sessionManager: { getSessionId: () => string }
   hasUI: boolean
   signal?: AbortSignal
   ui: {
@@ -47,6 +53,29 @@ function report(context: CommandContext, message: string, isError = false): void
   console.log(message)
 }
 
+function captureStatus(runtime: PluginRuntime, sessionId: string): string {
+  const paused = isCapturePaused(sessionId)
+  if (!runtime.config.capturePrompts) {
+    return 'Automatic capture: off, because POWERCONTEXT_PI_CAPTURE_PROMPTS=false. '
+      + `${paused ? 'It is also paused in this session. ' : ''}/pc capture resume cannot turn it on; `
+      + 'set the variable to true and restart Pi.'
+  }
+  return paused
+    ? 'Automatic capture: paused in this session. New prompts are not captured, and are not added after /pc capture resume.'
+    : 'Automatic capture: on in this session.'
+}
+
+function handleCapture(runtime: PluginRuntime, context: CommandContext, args: string[]): void {
+  const [action] = args
+  if (args.length !== 1 || !['pause', 'resume', 'status'].includes(action)) {
+    report(context, CAPTURE_USAGE, true)
+    return
+  }
+  const sessionId = context.sessionManager.getSessionId()
+  if (action !== 'status') setCapturePaused(sessionId, action === 'pause')
+  report(context, `${captureStatus(runtime, sessionId)}\n${CAPTURE_BOUNDARY}`)
+}
+
 async function handleRemember(runtime: PluginRuntime, context: CommandContext, text: string): Promise<ToolResult> {
   if (!text) return { ok: false, code: 'invalid_request', message: 'Usage: /pc remember <text>' }
   const confirmation = await confirmDurableWrite(context, 'remember operation')
@@ -64,10 +93,19 @@ export async function handlePcCommand(
   if (!command) {
     try {
       const scopeId = await runtime.resolveScope(context.cwd)
-      report(context, `scope=${scopeId}\nbaseUrl=${runtime.config.baseUrl}\nUse /pc doctor to check Server readiness.`)
+      report(context, [
+        `scope=${scopeId}`,
+        `baseUrl=${runtime.config.baseUrl}`,
+        captureStatus(runtime, context.sessionManager.getSessionId()),
+        'Use /pc doctor to check Server readiness.',
+      ].join('\n'))
     } catch {
       report(context, format(unavailableResult()), true)
     }
+    return
+  }
+  if (command === 'capture') {
+    handleCapture(runtime, context, tokens.slice(1))
     return
   }
   if (command === 'doctor') {
@@ -113,14 +151,14 @@ export async function handlePcCommand(
   }
   report(
     context,
-    'Unknown /pc subcommand. Try doctor, search, remember, flush, or stats.',
+    'Unknown /pc subcommand. Try capture, doctor, search, remember, flush, or stats.',
     true,
   )
 }
 
 export function registerCommands(pi: ExtensionAPI, runtime: PluginRuntime): void {
   pi.registerCommand('pc', {
-    description: 'PowerContext status, search, and diagnostics',
+    description: 'PowerContext status, capture pause and resume, search, and diagnostics',
     handler: async (args, context) => {
       await handlePcCommand(args, runtime, context)
     },

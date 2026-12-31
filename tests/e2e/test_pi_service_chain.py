@@ -96,9 +96,10 @@ class PiStack:
     scope_id: str
     diagnostics: Path
 
-    def open(self, **settings: str) -> PiHost:
+    def open(self, *, save_sessions: bool = False, **settings: str) -> PiHost:
         """Start a Pi process, which is also a new Pi session."""
-        return PiHost(self.node, PI_CLI, PI_PLUGIN, self.workspace, {**self.environment, **settings})
+        environment = {**self.environment, **settings}
+        return PiHost(self.node, PI_CLI, PI_PLUGIN, self.workspace, environment, save_sessions=save_sessions)
 
     def memories(self) -> dict[str, dict[str, Any]]:
         response = self.server.post("/v1/memory/entries/list", json={"scope_id": self.scope_id})
@@ -126,8 +127,15 @@ class PiStack:
         )
         response.raise_for_status()
 
+    def recalled_queries(self) -> list[str]:
+        return [record["request"]["query"] for record in self.wire.records if record["path"] == "/v1/context/prepare"]
+
     def flush_statuses(self) -> list[int]:
         return [record["status"] for record in self.wire.records if record["path"] == "/v1/memory/flush"]
+
+    def flush_arrivals(self) -> list[str]:
+        """Flush requests the Server received, including one whose response is still held."""
+        return [path for path in self.wire.received_paths if path == "/v1/memory/flush"]
 
     def missed_budgets(self) -> list[str]:
         """Lifecycle boundaries whose flush budget expired, from the package's content-free diagnostics."""
@@ -320,6 +328,86 @@ def test_pi_memory_tools_write_only_after_user_confirmation(pi_stack: PiStack) -
         host.close()
 
 
+def test_pi_capture_pause_skips_only_prompts_sent_while_paused(pi_stack: PiStack) -> None:
+    before, paused, after = (
+        "We normally release on Wednesday",
+        "What if we moved to Thursday?",
+        "Friday is confirmed for the release",
+    )
+    host = pi_stack.open(save_sessions=True)
+    try:
+        host.prompt(before)
+        assert "Automatic capture: paused in this session." in _pc(host, "capture pause")
+        host.prompt(paused)
+        assert json.loads(_pc(host, "search release day"))["ok"] is True
+        assert "Automatic capture: paused in this session." in _pc(host, "capture status")
+        assert "Automatic capture: on in this session." in _pc(host, "capture resume")
+        host.prompt(after)
+        assert pi_stack.sources() == [before, after]
+        # The paused prompt was still recalled, and no command reached the model or the Server as a prompt.
+        assert pi_stack.recalled_queries() == [before, paused, after]
+
+        # A new session of the same Pi process starts with the configured default.
+        _pc(host, "capture pause")
+        session = host.request("get_state")["sessionFile"]
+        assert host.request("new_session") == {"cancelled": False}
+        assert "Automatic capture: on in this session." in _pc(host, "capture status")
+        isolated = "The release calendar lists every freeze date"
+        host.prompt(isolated)
+        assert pi_stack.sources() == [before, after, isolated]
+
+        # Pi creates the extension again when the user returns to the paused session.
+        assert host.request("switch_session", sessionPath=session) == {"cancelled": False}
+        assert "Automatic capture: paused in this session." in _pc(host, "capture status")
+        host.prompt(paused)
+    finally:
+        host.close()
+    assert pi_stack.sources() == [before, after, isolated]
+
+
+def test_pi_resume_during_compaction_does_not_capture_the_paused_prompt_it_delays(pi_stack: PiStack) -> None:
+    pi_stack.outage.mode = "unavailable"
+    pi_stack.model.streamed_prompt_tokens = 60_000
+    host = pi_stack.open(POWERCONTEXT_PI_REQUEST_TIMEOUT_MS="30000", POWERCONTEXT_PI_HTTP_BUDGET_MS="60000")
+    try:
+        host.prompt(PENDING_FACT)
+        _wait_until(lambda: 503 in pi_stack.flush_statuses(), "pi_agent_end_flush_missing")
+        pi_stack.model.streamed_prompt_tokens = None
+        _pc(host, "capture pause")
+
+        # Pi now compacts before it starts the next turn, and the checkpoint holds that compaction.
+        host.request("set_auto_compaction", enabled=True)
+        pi_stack.outage.mode = "stalled"
+        arrivals = len(pi_stack.flush_arrivals())
+        start = len(host.events)
+        host.send({"id": "paused", "type": "prompt", "message": "What if we moved to Thursday?"})
+        _wait_until(lambda: len(pi_stack.flush_arrivals()) > arrivals, "pi_compaction_before_turn_missing")
+        assert "What if we moved to Thursday?" not in pi_stack.recalled_queries()
+        assert "Automatic capture: on in this session." in _pc(host, "capture resume")
+        pi_stack.outage.mode = "off"
+        pi_stack.outage.released.set()
+        deadline = time.monotonic() + 60
+        while not any(event.get("type") == "agent_end" for event in host.events[start:]):
+            host.next(deadline)
+
+        assert "What if we moved to Thursday?" in pi_stack.recalled_queries()
+        host.prompt("Friday is confirmed for the release")
+        assert pi_stack.sources() == [PENDING_FACT, "Friday is confirmed for the release"]
+    finally:
+        host.close()
+
+
+def test_pi_resume_writes_nothing_when_capture_is_disabled(pi_stack: PiStack) -> None:
+    host = pi_stack.open(POWERCONTEXT_PI_CAPTURE_PROMPTS="false")
+    try:
+        assert "off, because POWERCONTEXT_PI_CAPTURE_PROMPTS=false" in _pc(host, "capture resume")
+        host.prompt("Friday is confirmed for the release")
+    finally:
+        host.close()
+    assert pi_stack.sources() == []
+    assert pi_stack.flush_statuses() == []
+
+
 def test_pi_linked_worktree_falls_back_to_its_checkout_binding(
     pi_stack: PiStack, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -362,6 +450,15 @@ def _pending_prompt(pi_stack: PiStack) -> Iterator[PiHost]:
         yield host
     finally:
         host.close()
+
+
+def _pc(host: PiHost, arguments: str) -> str:
+    """Run one /pc command in Pi and return the message it shows."""
+    start = len(host.events)
+    host.request("prompt", message=f"/pc {arguments}")
+    shown = [event["message"] for event in host.events[start:] if event.get("method") == "notify"]
+    assert len(shown) == 1, "pi_command_notice_missing"
+    return shown[0]
 
 
 def _last_tool_result(request: dict[str, Any]) -> dict[str, Any]:
