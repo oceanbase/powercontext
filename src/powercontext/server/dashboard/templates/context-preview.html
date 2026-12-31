@@ -1,0 +1,63 @@
+<!--
+Copyright (c) 2026 OceanBase.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+-->
+{% from 'components/page-heading.html' import page_heading %}
+{{ page_heading(t['context-preview'], t.context_preview_subtitle) }}
+<section data-context-preview data-scope="{{ scope }}" data-run-url="/dashboard/context-preview/run?lang={{ language }}"
+         data-sign-in-url="{{ link('context-preview') }}"
+         data-msg-query-blank="{{ t.context_preview_error_query_blank }}" data-msg-query-long="{{ t.context_preview_error_query_long }}"
+         data-msg-families-empty="{{ t.context_preview_error_families_empty }}" data-msg-budget-range="{{ t.context_preview_error_budget_range }}"
+         data-msg-auth-required="{{ t.context_preview_auth_required }}" data-msg-sign-in="{{ t.context_preview_sign_in }}"
+         data-msg-service-error="{{ t.context_preview_service_error }}" data-msg-cancelled="{{ t.context_preview_cancelled }}" data-msg-stale="{{ t.context_preview_stale }}"
+         data-msg-copied="{{ t.context_preview_copied }}" data-msg-copy-failed="{{ t.context_preview_copy_failed }}"
+         data-msg-run="{{ t.context_preview_run }}" data-msg-running="{{ t.context_preview_running }}">
+  <style>
+    me [data-preview-output] { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 32rem; overflow-y: auto; }
+    me [data-preview-result][data-stale] { opacity: .6; }
+    me .context-reference { overflow-wrap: anywhere; }
+  </style>
+  <p class="text-secondary mb-3">{{ data.title }} · <code>{{ scope }}</code></p>
+  <div class="alert alert-info" role="note">{{ t.context_preview_notice }} {{ t.context_preview_cancel_hint }}</div>
+  <form class="card mb-3" data-preview-form method="post" novalidate hx-boost="false" autocomplete="off">
+    <div class="card-body">
+      <input type="hidden" name="scope" value="{{ scope }}">
+      <div class="mb-3">
+        <label class="form-label" for="context-preview-query">{{ t.context_preview_query }}</label>
+        <textarea class="form-control" id="context-preview-query" name="query" rows="3" aria-describedby="context-preview-query-error"></textarea>
+        <div class="invalid-feedback d-block" id="context-preview-query-error" data-field-error="query"></div>
+      </div>
+      <fieldset class="mb-3" aria-describedby="context-preview-families-error">
+        <legend class="form-label">{{ t.context_preview_families }}</legend>
+        {% for family in ['memory', 'experience', 'profile', 'topic-memory'] %}
+        <label class="form-check form-check-inline">
+          <input class="form-check-input" type="checkbox" name="families" value="{{ family }}" checked>
+          <span class="form-check-label">{{ t.context_preview_memory if family == 'memory' else family|artifact_family_label(t) }}</span>
+        </label>
+        {% endfor %}
+        <div class="invalid-feedback d-block" id="context-preview-families-error" data-field-error="families"></div>
+      </fieldset>
+      <div class="mb-3">
+        <label class="form-label" for="context-preview-budget">{{ t.context_preview_budget }}</label>
+        <input class="form-control w-auto" type="number" id="context-preview-budget" name="max_bytes" min="512" max="32768" step="1" value="4096" inputmode="numeric" aria-describedby="context-preview-budget-hint context-preview-budget-error">
+        <div class="form-hint" id="context-preview-budget-hint">{{ t.context_budget_bytes_hint }}</div>
+        <div class="invalid-feedback d-block" id="context-preview-budget-error" data-field-error="max_bytes"></div>
+      </div>
+      <button class="btn btn-primary" type="submit" data-preview-submit disabled>{{ t.context_preview_run }}</button>
+      <noscript><p class="text-secondary small mt-2 mb-0">{{ t.context_preview_no_script }}</p></noscript>
+    </div>
+  </form>
+  <div class="alert alert-warning" data-preview-stale role="status" hidden></div>
+  <div data-preview-result aria-live="polite"></div>
+</section>

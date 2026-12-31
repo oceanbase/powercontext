@@ -56,8 +56,9 @@ injection fields. It identifies selected exact Artifact revisions and code line 
 summarizes retrieval modes, rerank configuration, omissions and stage timings, and hashes the normalized
 query and final UTF-8 content. For example, `receipt.retrieval.searches` distinguishes ordinary `fts`
 from `fts` after `inference_timeout` or `inference_unavailable`, which also covers a query that is too
-long for the Embedding model; `receipt.omitted` distinguishes a zero-hit search from an item dropped by
-the byte budget. An empty context has `content_digest: null`.
+long for the Embedding model. In `receipt.omitted`, `not_retrieved` marks a family with no candidates left
+for assembly. The search may have found a revision that has since changed. Budget exclusions have separate
+reasons. An empty context has `content_digest: null`.
 The receipt never contains the query or evidence bodies. It is an ephemeral diagnostic, not model
 input or a durable read key: inspect selected revisions through the existing authorized exact-read
 APIs. If assembly cannot provide complete evidence or exceeds 8192 serialized UTF-8 bytes, the
@@ -144,6 +145,19 @@ fields such as `sort_by` or `min_confidence`, and explicit `assembly: null` retu
 bytes. When space is insufficient, the Server shortens a body or skips it while retaining complete citations and
 boundaries. It may return fewer entries than requested. Hosts must validate the envelope and budget and preserve
 the returned text; they must not trim it again. Hosts may add their own notice outside it.
+
+## Preview in the Dashboard
+
+1. Save two Atomic Memories in one Scope, a short release checklist and a longer release rollback procedure.
+2. Sign in to the Dashboard, select that Scope and open **Context preview**. Select only **Atomic Memory**.
+3. Ask “How do we release this project?” and select **Prepare context** at 4,096 bytes. Keep the question
+   and selection unchanged, then submit again at 512 bytes. Compare the returned text, UTF-8 byte counts,
+   revisions, truncation flags and omissions. The smaller budget may exclude whole items or return no text.
+
+Only submission runs preparation. It may use models and create a diagnostic record. The Dashboard requests
+`memory` with `include_receipt=true`. Receipts identify Atomic Memory as `atomic-memory`. If the response has
+text but no Receipt, **Copy text** still copies the original text and omissions remain unknown.
+See [Dashboard design principles](../../development/dashboard.md) for details.
 
 ## Configure the combined entry limit
 

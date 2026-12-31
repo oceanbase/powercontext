@@ -1,0 +1,83 @@
+<!--
+Copyright (c) 2026 OceanBase.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+-->
+<div data-preview-fragment data-preview-scope="{{ scope or '' }}" data-preview-state="{{ preview.state }}">
+  {% if preview.max_bytes is defined %}
+  <p class="text-secondary small" data-preview-submitted>{{ t.context_preview_submitted_with.format(max_bytes=preview.max_bytes, families=preview.families|map('artifact_family_label', t)|join(', ')) }}</p>
+  {% endif %}
+  {% if preview.state == 'validation_error' %}
+  <div class="alert alert-danger" role="alert"><ul class="mb-0">
+    {% for field, key in preview.field_errors.items() %}<li data-preview-field-error="{{ field }}">{{ t[key] }}</li>{% endfor %}
+  </ul></div>
+  {% elif preview.state not in ['ready', 'empty'] %}
+  <div class="alert alert-danger" role="alert">
+    {{ t['context_preview_' ~ preview.state] }}
+    {% if preview.state == 'auth_required' %}<a href="{{ link('context-preview') }}">{{ t.context_preview_sign_in }}</a>{% endif %}
+    {% if preview.state == 'rejected' and preview.code %}<code>{{ preview.code }}</code>{% endif %}
+    {% if preview.request_id %}<div class="small">{{ t.context_request_id }} · <code>{{ preview.request_id }}</code></div>{% endif %}
+  </div>
+  {% else %}
+  <section class="card mb-3" aria-label="{{ t.context_result }}">
+    <dl class="card-body row mb-0">
+      <div class="col-12 col-md-4"><dt class="text-secondary fw-normal">{{ t.context_result }}</dt><dd class="mb-0">{{ t['context_' ~ preview.state] }}</dd></div>
+      <div class="col-12 col-md-8"><dt class="text-secondary fw-normal">{{ t.context_budget }}</dt><dd class="mb-0" data-preview-bytes="{{ preview.content_bytes }}" data-preview-budget="{{ preview.max_bytes }}">{{ preview.content_bytes }} / {{ preview.max_bytes }} B</dd><div class="small text-secondary">{{ t.context_budget_bytes_hint }}</div></div>
+    </dl>
+  </section>
+  {% if preview.state == 'ready' %}
+  <div class="card mb-3">
+    <div class="card-body"><pre class="source-text mb-0" data-preview-output>{{ preview.content }}</pre></div>
+    <div class="card-footer d-flex flex-wrap align-items-center gap-2">
+      <script type="application/json" data-preview-raw-text>{{ preview.content|tojson }}</script>
+      <button type="button" class="btn" data-preview-copy>{{ t.context_preview_copy }}</button>
+      <span class="text-secondary small" data-preview-copy-status role="status"></span>
+    </div>
+  </div>
+  {% else %}
+  <div class="alert alert-secondary" role="status" data-preview-empty-cause="{{ preview.empty_cause }}">
+    {{ t['context_preview_empty_' ~ preview.empty_cause] }}
+    {% if preview.empty_cause in ['budget', 'filtered'] %}{{ t.context_reason }}: {% for reason in preview.empty_reasons %}{{ t['context_omit_' ~ reason] }}{% if not loop.last %}, {% endif %}{% endfor %}{% endif %}
+  </div>
+  {% endif %}
+  {% if preview.receipt_state == 'valid' %}
+  {% if preview.state == 'ready' %}
+  <section class="card mb-3" aria-labelledby="context-preview-selected-heading">
+    <div class="card-header"><h2 class="card-title" id="context-preview-selected-heading">{{ t.context_references }}</h2></div>
+    <div class="table-responsive"><table class="table table-vcenter mb-0" data-preview-selected>
+      <thead><tr><th>{{ t.auto_family }}</th><th>{{ t.context_preview_source }}</th><th>{{ t.context_revision }}</th><th>{{ t.context_bytes }}</th><th>{{ t.context_outcome }}</th></tr></thead>
+      <tbody>{% for item in preview.selected %}<tr>
+        <td>{{ item.family|artifact_family_label(t) }}</td>
+        <td class="context-reference">{% if item.scope_id %}<code>{{ item.scope_id }}</code>{% if item.other_scope %}<div class="small text-secondary" data-preview-other-scope>{{ t.context_preview_other_scope }}</div>{% endif %}{% else %}{{ t.unknown_value }}{% endif %}</td>
+        <td class="context-reference" data-preview-reference>{% if item.ref %}{% if item.url %}<a href="{{ item.url }}">{{ item.ref.artifact_id }} @{{ item.ref.revision }}</a>{% else %}{{ item.ref.artifact_id }} @{{ item.ref.revision }}{% endif %}{% else %}{{ t.context_reference_unavailable }}{% endif %}</td>
+        <td>{{ item.bytes }}</td>
+        <td data-preview-truncated="{{ item.truncated|lower }}">{{ t.context_truncated if item.truncated else t.context_full }}</td>
+      </tr>{% else %}<tr><td colspan="5" class="text-secondary">{{ t.context_no_selected }}</td></tr>{% endfor %}</tbody>
+    </table></div>
+  </section>
+  {% endif %}
+  <section class="card mb-3" aria-labelledby="context-preview-omitted-heading">
+    <div class="card-header"><h2 class="card-title" id="context-preview-omitted-heading">{{ t.context_omitted }}</h2></div>
+    <div class="table-responsive"><table class="table table-vcenter mb-0" data-preview-omitted>
+      <thead><tr><th>{{ t.auto_family }}</th><th>{{ t.context_reason }}</th><th>{{ t.context_preview_count }}</th></tr></thead>
+      <tbody>{% for group in preview.omitted %}<tr data-omission-reason="{{ group.reason }}">
+        <td>{{ group.family|artifact_family_label(t) }}</td><td>{{ t['context_omit_' ~ group.reason] }}</td><td>{{ t.context_preview_family_count.format(count=group.count) if group.reason == 'not_retrieved' else group.count }}</td>
+      </tr>{% else %}<tr><td colspan="3" class="text-secondary">{{ t.context_no_omissions }}</td></tr>{% endfor %}</tbody>
+    </table></div>
+    <div class="card-footer text-secondary small">{{ t.context_omitted_hint }}</div>
+  </section>
+  {% else %}
+  <div class="alert alert-warning" role="status" data-preview-receipt-state="{{ preview.receipt_state }}">{{ t['context_' ~ preview.receipt_state] }} {{ t.context_preview_receipt_unavailable_hint }}</div>
+  {% endif %}
+  {% endif %}
+</div>

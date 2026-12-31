@@ -52,7 +52,7 @@ mv "$tmp_context" context.md
 需要排查召回与降级细节时，在请求中设置 `"include_receipt": true`：
 
 - **包含内容**：成功生成的 `receipt` 与原四字段并列，按注入顺序列出 Artifact 精确版本与代码行范围，汇总实际检索模式、重排配置、遗漏原因、阶段耗时，以及规范化查询与最终 UTF-8 内容的摘要（空结果时 `content_digest` 为 `null`）。
-- **常见诊断字段**：`receipt.retrieval.searches` 区分正常 `fts` 与 `inference_timeout` / `inference_unavailable` 触发的降级 `fts`，查询超过 Embedding 模型的长度上限也记为 `inference_unavailable`；`receipt.omitted` 区分零命中与预算排除。
+- **常见诊断字段**：`receipt.retrieval.searches` 区分正常 `fts` 与 `inference_timeout` / `inference_unavailable` 触发的降级 `fts`，查询超过 Embedding 模型的长度上限也记为 `inference_unavailable`。`receipt.omitted` 中的 `not_retrieved` 标记组装时已无候选条目的类型。检索命中的版本可能已发生变化。预算排除有单独的原因。
 - **隐私与大小保护**：Receipt 仅记录元数据，不含查询或证据正文，也不作持久读取键（查看原文请调精确读取接口）。若证据不完整或序列化超过 8192 字节，服务端仍返回原内容并省略 `receipt`，同时记录不含内容的诊断日志。省略 `include_receipt` 或传 `false` / `null` 时保持四字段响应；自动召回默认不请求 Receipt。
 
 ### 如何解读并发写入期间的引用
@@ -124,6 +124,17 @@ asyncio.run(export_context())
 - 单独嵌入仅等待 Memory 召回剩余的 `recall_embedding_timeout_seconds` 预算（默认 500 毫秒），预算用尽后改用 FTS。同一次 prepare 的 recall gate 扩展轮次复用该决策，后续请求可重新尝试 Embedding；直接检索 Topic 仍沿用配置的模型超时。
 
 </details>
+
+## 在 Dashboard 中预览
+
+1. 在同一个 Scope 中保存两条原子记忆，一条简短的发布清单和一条较长的发布回滚流程。
+2. 登录 Dashboard，选择该 Scope，打开**上下文预览**，只勾选**原子记忆**。
+3. 输入“这个项目如何发布？”，以 4,096 字节的预算选择**准备上下文**。保持问题和选项不变，改为 512 字节后再次提交。
+   比较返回正文、UTF-8 字节数、版本、截断标记和省略情况。较小的预算可能导致整条内容被省略，也可能不返回正文。
+
+只有提交时才会准备上下文，可能产生模型用量并创建诊断记录。Dashboard 以 `memory` 请求原子记忆并设置
+`include_receipt=true`。Receipt 中的原子记忆记为 `atomic-memory`。如果响应有正文但没有 Receipt，
+仍可选择**复制原文**，省略情况未知。详见 [Dashboard 设计原则](../../development/dashboard.md)。
 
 ## 配置组合条数上限
 

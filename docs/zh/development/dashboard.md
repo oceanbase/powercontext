@@ -198,6 +198,38 @@ UTF-8 字节预算不是字符数。
 现有受管数据库必须在启动前显式迁移。该表不增加 Scope 删除级联，也不为已删除 Scope 的正文增加权限通道。
 恢复沿用已验证备份流程；采集不提供删表或清理历史操作。
 
+### 上下文准备预览
+
+`/dashboard/context-preview` 预览 Agent 针对当前 Scope 中一个问题将收到的上下文。
+打开页面或编辑输入都不会准备上下文。未选择 Scope 时显示入口页。
+
+用户输入问题，任意组合选择 Atomic Memory、Experience、Profile 和 Topic Memory，并设置 512–32,768 字节的
+UTF-8 字节预算（默认 4,096）。页面把所选类型按固定顺序 `memory`、`experience`、`profile`、`topic-memory`
+作为 `assembly.sections` 发送，并设置 `include_receipt=true`。每种类型分配一个名额。内置 Server 的
+`context_assembly_max_entries` 允许时，原子记忆再分配一个名额。如果所选类型数已超过上限，Server 会拒绝请求。
+Receipt 中用 `atomic-memory` 表示请求中的 `memory`。问题为空、未选择类型或预算超出范围时，页面就地提示且不发送请求。
+超过 8,192 个字符的问题会被拒绝，不会被截断。
+
+每次有效提交只调用一次 `POST /v1/context/prepare`，不重试。内部调用与 Dashboard 请求共用一个 HTTP 并发名额，
+使用运行时的检索和推理超时设置。该调用可能执行检索、产生模型用量，并在内置 Server 上创建一条可在上下文诊断中查看的记录。
+预览不生成回答、不向会话投递上下文，也不修改默认设置。
+
+成功结果原样显示返回正文、其 UTF-8 字节数和提交的预算。复制操作把返回正文原样放入剪贴板。
+Receipt 有效时，页面列出每个选中条目的类型、来源 Scope、精确版本链接、渲染字节数和截断状态，
+以及每个已报告的省略原因和数量。来自引用 Scope 的条目会被标出。只有结构、字节用量、正文摘要和请求预算
+都与响应一致时，Receipt 才有效。没有有效 Receipt 时，正文、字节数和复制仍然可用，
+页面不对选中条目或省略情况作任何判断。
+
+访问被拒绝、Scope 不存在、请求被拒绝和服务失败分别显示为不同的错误，不会显示为空结果。
+对空结果，已报告的 `no_fitting_truncation` 或 `below_min_bytes` 省略解释为预算限制，其他已报告的排除解释为组装筛选。
+`not_retrieved` 按类型计数，检索次数按调用计数。命中的版本可能在组装前过期，因此这些计数无法证明零命中。
+原因未知时，页面只说明未返回上下文。
+
+编辑问题、类型或预算会把已显示的结果标记为过期。请求未完成时编辑会在页面上取消该请求，
+但 Server 上已开始的工作仍可能完成。切换 Scope 期间禁止提交。切换 Scope 或离开页面会清空输入和结果，迟到的响应不会替换当前视图。
+表单使用 Dashboard 会话提交到同源的 `/dashboard/context-preview/run` 路由。页面脚本从不持有凭据，
+现有 Scope 授权同时适用于当前 Scope 和每个引用的 Scope。结果使用 `Cache-Control: no-store` 发送。
+
 ### Artifact 操作证据
 
 Artifact 页面提供紧凑的**处理状态**区域，以及支持键盘操作的**查看详情**抽屉。它跟随选中的 Scope，保留已保存内容的浏览、搜索、精确版本与分页。操作选择器覆盖各类型的 Dream 路径，以及独立的 `revise_tags` 元数据路径。标签记录可能涉及其他类型；只有精确内容基准匹配时才标注关联，否则仍是 Scope 级记录。
@@ -356,6 +388,7 @@ Node 可加载 Playwright 时，可执行 `node scripts/dashboard_processing_bro
 | 技能目录与正文 | `POST /v1/skill/library`、`POST /v1/skill/get` | 库检索最多 200 项，达到上限时提示缩小查询；保留来源身份 |
 | 原始材料 | `GET /v1/scopes/{scope_id}/sources/{source_type}/{source_id}` | 验证材料与记录的关联；当前可读取正文的来源类型为 `content` |
 | 用量 | `POST /v1/stats` | 以 `exact` 读取当前范围，使用服务端周期与统计口径 |
+| 上下文准备预览 | `POST /v1/context/prepare` | 只在提交时准备；原样显示返回正文和 Receipt 证据；证据不完整时，空结果不报告为没有匹配 |
 
 首页显示当前范围的记忆、交接、经验、技能和用量摘要。目录显示可读条目及翻页入口，不推算未经报告的总数。记录和材料引用保留完整身份。
 
