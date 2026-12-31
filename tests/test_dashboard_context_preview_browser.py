@@ -50,11 +50,15 @@ class _Proxy:
     def respond(self, route):
         request = route.request
         headers = {key: value for key, value in request.all_headers().items() if key in FORWARDED}
+        # Fulfilled redirects are not reliably followed by Playwright, so follow them here and keep their cookies.
         response = self.client.request(
-            request.method, request.url, content=request.post_data_buffer, headers=headers, follow_redirects=False
+            request.method, request.url, content=request.post_data_buffer, headers=headers, follow_redirects=True
         )
         self.client.cookies.clear()
         headers = {k: v for k, v in response.headers.items() if k not in {"content-length", "content-encoding"}}
+        cookies = [cookie for hop in (*response.history, response) for cookie in hop.headers.get_list("set-cookie")]
+        if cookies:
+            headers["set-cookie"] = "\n".join(cookies)
         # The page may already have aborted the request.
         with suppress(playwright.Error):
             route.fulfill(status=response.status_code, headers=headers, body=response.content)
