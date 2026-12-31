@@ -60,6 +60,18 @@ both default to `true` and operate independently; restart the gateway after conf
 | `session_end` / `gateway_stop` | Scope for flushing already accepted pending positions; no new transcript | Configured PowerContext Server | Pending positions and available extraction | No separate flush-off setting | Turning off capture prevents new Sources, but does not cancel existing pending work |
 | Explicit search/get/store/revise/retire | Requested query, reference, or mutation payload | Configured PowerContext Server | Explicit tool execution subject to host controls and access checks | Do not invoke, or restrict the tools in OpenClaw | Automatic recall/capture switches do not disable explicit tools |
 
+### What automatic capture keeps
+
+At turn end and before compaction, the plugin selects the latest user message and checks the full text for
+credentials. It then removes recognized host notifications, timestamp lines, fenced metadata and injected memory
+blocks before applying the length limit. Plain strings and text blocks follow the same rules. Tool blocks and
+assistant replies stay out of the Source. If no user text remains, capture stops without reusing an earlier question.
+
+For example, a line containing only `HEARTBEAT_OK` or `NO_REPLY` produces no Source. Add a line saying
+“I only drink unsweetened coffee.” and the Source contains `User: I only drink unsweetened coffee.`
+The question “Why does it return HEARTBEAT_OK?” survives intact. Quoted markers, fenced examples and uncertain
+formats are preserved. Filtering applies only to automatic capture. Recall keeps its existing privacy and length rules.
+
 Automatic capture excludes group, channel and incognito sessions. `captureMaxChars` defaults to `4000`
 (range `128`–`20000`): the latest user text including the `User: ` prefix is **truncated**, not rejected,
 using JavaScript string length/slicing. This is not a UTF-8 byte limit or complete transcript synchronization.

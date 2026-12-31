@@ -17,6 +17,8 @@
 
 import { createHash, type Hash } from "node:crypto";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { filterCaptureText } from "./capture-filter.js";
+import { containsSecret } from "./prompt-privacy.js";
 
 function textBlocks(message: unknown): { role: string; text: string } | undefined {
   const record = asOptionalRecord(message);
@@ -55,14 +57,15 @@ export function latestUserText(messages: unknown[], fallback?: string): string |
   return value || undefined;
 }
 
-export function captureTranscript(messages: unknown[], maxChars: number): string | undefined {
+export function captureTranscript(messages: unknown[], maxChars: number, serverToken?: string): string | undefined {
   for (let index = messages.length - 1; index >= 0; index--) {
-    const part = textBlocks(messages[index]);
-    if (!part || part.role !== "user") {
-      continue;
-    }
-    const value = `User: ${part.text}`;
-    return value.length > maxChars ? value.slice(0, maxChars) : value;
+    // 先定位最后一条用户消息。即使它仅包含工具块或通知，也不能退回上一轮。
+    if (asOptionalRecord(messages[index])?.role !== "user") continue;
+    const raw = textBlocks(messages[index])?.text;
+    // 先检查全文，避免清理包装或截断文本时漏掉凭据。
+    if (!raw || containsSecret(raw, serverToken)) return undefined;
+    const text = filterCaptureText(raw);
+    return text ? `User: ${text}`.slice(0, maxChars) : undefined;
   }
   return undefined;
 }
