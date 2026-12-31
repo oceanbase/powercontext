@@ -1285,7 +1285,7 @@ def _load_full_server_baseline(backend: _BackendTarget) -> None:
         ("CREATE TABLE pc_memory_artifact_archive", "s1400"),
         ("CREATE TABLE pc_atomic_memory_evidence_schema", "v1_5_0_001"),
         ("CREATE TABLE pc_source_evidence_bindings", "v1_5_0_001"),
-        ("ALTER TABLE pc_sources ADD COLUMN origin_key", "v1_6_4"),
+        ("ALTER TABLE pc_sources ADD COLUMN origin_key", "v1_6_5"),
     ],
     ids=(
         "retained-copy",

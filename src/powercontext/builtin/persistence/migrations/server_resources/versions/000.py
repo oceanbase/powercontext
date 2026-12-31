@@ -12,22 +12,18 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Install Dream and access indexes, Scope-owned Source sharing and optional Gateway and vector backfill state."""
+"""Add Scope-owned Source references, processing control and subscriptions."""
 
 import json
 from pathlib import Path
 
-from alembic import context, op
+from alembic import op
 
 revision = "000"
-down_revision = "v1_6_4"
+down_revision = "v1_6_5"
 
 
 def upgrade():
     resource = Path(__file__).parents[1] / "schemas/sqlite-000.json"
-    payload = json.loads(resource.read_text(encoding="utf-8"))
-    for statement in payload["statements"]:
+    for statement in json.loads(resource.read_text(encoding="utf-8"))["statements"]:
         op.get_bind().exec_driver_sql(statement)
-    if context.config.attributes.get("gateway_state"):
-        for statement in payload["gateway_state"]:
-            op.get_bind().exec_driver_sql(statement)

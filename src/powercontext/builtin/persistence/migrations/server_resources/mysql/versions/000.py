@@ -12,12 +12,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Install Dream and access indexes, Scope-owned Source sharing and optional Gateway and vector backfill state."""
+"""Add Scope-owned Source references, processing control and subscriptions."""
 
 from alembic import context
 
 revision = "000"
-down_revision = "v1_6_4"
+down_revision = "v1_6_5"
 
 
 def upgrade() -> None:

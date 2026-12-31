@@ -13,10 +13,10 @@ PowerContext 使用 Alembic 管理受管数据库版本，仅在目标库中新�
 
 `powercontext server db-migrate status/plan/apply/verify` 默认选择 `--bundle server`，并按显式环境文件中的部署配置连接目标数据库。
 
-完整 Server 框架通过两个归一化检查点接入共享迁移链：
+完整 Server 框架通过两个归一化检查点接入共享迁移链。以下路径以存储的 revision ID 列出迁移步骤，包括未发布的草案 `000`。
 
-- **1.3.0**：`s1300 → s1400 → s1401 → s1402 → v1_4_1_004 → v1_4_1_005 → v1_4_1_006 → v1_5_0_001 → v1_5_0_002 → v1_5_0_003 → v1_5_0_004 → v1_5_0_005 → v1_5_0_006 → v1_6_0 → v1_6_3 → v1_6_4 → 000`
-- **1.4.0**：通过独立冻结的来源桥接接入，`r1400 → s1400 → s1401 → s1402 → v1_4_1_004 → v1_4_1_005 → v1_4_1_006 → v1_5_0_001 → v1_5_0_002 → v1_5_0_003 → v1_5_0_004 → v1_5_0_005 → v1_5_0_006 → v1_6_0 → v1_6_3 → v1_6_4 → 000`
+- **1.3.0**：`s1300 → s1400 → s1401 → s1402 → v1_4_1_004 → v1_4_1_005 → v1_4_1_006 → v1_5_0_001 → v1_5_0_002 → v1_5_0_003 → v1_5_0_004 → v1_5_0_005 → v1_5_0_006 → v1_6_0 → v1_6_3 → v1_6_4 → v1_6_5 → 000`
+- **1.4.0**：通过独立冻结的来源桥接接入，`r1400 → s1400 → s1401 → s1402 → v1_4_1_004 → v1_4_1_005 → v1_4_1_006 → v1_5_0_001 → v1_5_0_002 → v1_5_0_003 → v1_5_0_004 → v1_5_0_005 → v1_5_0_006 → v1_6_0 → v1_6_3 → v1_6_4 → v1_6_5 → 000`
 
 应用发布版本与 schema revision 分别编号。1.4.0 发行包的 Candidate 结构已是当前格式，但其 Topic 尝试状态仍需通过 `r1400` 桥接。两条路径均保留既有引用和历史，最终到达相同的受管目标结构。
 
@@ -86,14 +86,14 @@ SQLite、嵌入式 seekDB（自 `0.1.0` 起引入）与 OceanBase 共用同一�
 - **普通启动与初始化**：普通 Server 启动只做只读就绪检查，不修补已有库。空的本地持久 SQLite/seekDB 可按同一版本链初始化；OceanBase 须先执行显式迁移命令初始化。内存 SQLite 仅作临时运行时存储。
 - **Server Identity**：受管库上的 identity 初始化只检查已登记表，不执行 DDL；首次创建与已停止副本的显式轮换沿用原有事务语义。
 - **归档恢复中断**：[可移植归档恢复](portable-archive.md)中断后，请使用同一校验通过的归档重新执行 `powercontext archive restore <bundle> --yes`；普通启动与 worker 会拒绝检索索引不完整的库。
-- **向量配置维护**：要求声明与历史数据完全一致的 embedding profile（ID、模型、维度、距离、归一化方式），并由 `pc_server_storage_profile` 持久化。已有 Atomic 数据升级保留历史向量与 Topic 配置，不调用 embedding provider；SQLite 会补建并回填 vec0 辅助索引与触发器。已受管无向量库不可直接切换启用向量，缺少 Code 表的受管库不可隐式扩展。
+- **向量配置维护**：要求声明与历史数据完全一致的 embedding profile（ID、模型、维度、距离、归一化方式），并由 `pc_server_storage_profile` 持久化。已有 Atomic 数据升级保留历史向量与 Topic 配置，不调用 embedding provider；SQLite 会补建并回填 vec0 辅助索引与触发器。已有受管库首次启用向量时，先用目标配置离线执行 `db-migrate` 准备存储，再启动单个 Server 进行[在线向量补算](vector-backfill.md)。此流程不支持更换或停用已有 embedding profile。缺少 Code 表的受管库不可隐式扩展。
 - **seekDB 依赖版本**：嵌入式 seekDB 必须固定使用 `pylibseekdb==1.4.0.post2`（含恢复事务锁修复）。
 - **局部原型 Bundle**：`--bundle artifacts`（自 `p0001` 起）与 `--bundle topic-memory-recovery` 仅处理各自登记布局，输出 `server_ready=false`，不得将其版本号标记为完整 Server 版本。
 - **兼容转发命令**：受管库上的 `server processing-migrate` 转发到 `db-migrate --bundle processing`（见[迁移 Artifact 处理状态](artifact-processing-migration.md)）；受管库或完整 1.3.0 基线库上的 `server atomic-memory-migrate` 转发到 `db-migrate --bundle server`（见[迁移到 Atomic Memory](atomic-memory-migration.md)），已就绪时 `apply` 保持只读。部署参考[部署 Server](deploy-server.md)。
 
 ## 迁移编号与软件版本
 
-目标发布版本为 **PowerContext 1.6.4**。下一个版本的结构变更累积在公共未发布 revision `000` 中，发版 PR 将其冻结为 `v<主版本>_<次版本>_<补丁版本>`。
+目标发布版本为 **PowerContext 1.6.5**。下一个版本的结构变更累积在公共未发布 revision `000` 中，发版 PR 将其冻结为 `v<主版本>_<次版本>_<补丁版本>`。
 
 执行顺序由 `down_revision` 决定，与名称无关。没有结构变化的发布沿用原数据库 head，不新增 revision。已发布的三位序号、PR 号及历史别名均保持不可改写；`v1_3_0_000` 中的 `000` 表示基线，与完整 ID 为 `000` 的开发草案不同。
 
@@ -116,20 +116,29 @@ SQLite、嵌入式 seekDB（自 `0.1.0` 起引入）与 OceanBase 共用同一�
 | `v1_6_0` | 1.6.0 | — | `v1_6_0` | 独立上下文准备诊断 |
 | `v1_6_3` | 1.6.3 | — | `v1_6_3` | Processing 待处理标记及索引 |
 | `v1_6_4` | 1.6.4 | — | `v1_6_4` | Processing 任务认领、处理报告和数据库队列 |
+| `v1_6_5` | 1.6.5 | — | `v1_6_5` | Dream 和访问关系索引，按配置创建向量补算和 Gateway 状态表 |
+| `000` | 未发布 | — | `000` | Scope 加工开关、Source 引用与订阅、候选输入记录 |
 
 迁移 `v1_6_3` 为 `pc_artifact_processing_intents` 新增 `is_requested` 和 `is_dirty` 两列，分别与 `binding_name`、`pending_sequence` 组成索引。迁移根据已有的代次计数器回填标记，保留计数器原值。
 
 迁移 `v1_6_4` 为 `pc_artifact_processing_intents` 新增 `claim_token`、`claim_expires_at`、`last_report` 和 `report_generation` 四列。现有记录初始没有认领信息和处理报告，报告代次为 0。迁移还会创建空表 `pc_artifact_processing_queue` 和索引 `ix_pc_processing_queue_put`。Leader 会根据处理意图记录将待处理任务放入队列，无需回填队列表。
 
-即使继续使用默认的内存队列或选择 Redis，已有受管数据库也需要完成整库迁移。请停止所有写入，[备份数据库及其维护证据](#备份选择)，再依次执行 `powercontext server db-migrate` 的 `plan`、`apply` 和 `verify` 子命令。验证通过后再启动服务。
+迁移 `v1_6_5` 为所有受管数据库增加三个索引，保留现有数据。
 
-两条已登记来源路径都在 `v1_6_4` 之后到达 `000`；CI 升级验收选择 1.3.0 基线。
+- `pc_dream_runs` 上的 `ix_pc_dream_operation_list` 支持按操作分页读取 Dream 运行历史。
+- `pc_access_relationships` 上的 `ix_pc_access_relationships_subject_resource` 和 `ix_pc_access_relationships_scope_binding` 支持权限查询和按 Scope 分页列出绑定。
+
+启用向量存储时，迁移还会创建 `pc_vector_backfill_state`，用于记录历史向量的补算进度。启用 Gateway 会话状态时，迁移会创建 `pc_gateway_conversations` 和索引 `ix_pc_gateway_expiry`，MySQL 兼容后端还会创建 `pc_gateway_epoch_admission`。关闭 Gateway 会话状态会保留已有表。
+
+即使未启用向量和 Gateway 会话状态，已有受管数据库也需要离线完成整库迁移。迁移前停止所有旧版 Server、Worker 及其他写入者，并暂停自动重启。新旧节点不能混用，旧版节点可能无法及时识别按 Scope 撤销的权限。请[备份数据库及其维护证据](#备份选择)，再依次执行 `powercontext server db-migrate` 的 `plan`、`apply` 和 `verify` 子命令。验证通过后再启动服务。
+
+两条已登记来源路径都从 `v1_6_5` 进入开发草案 `000`。已有 Scope 保持开启加工，已有 Source 保留原文、日志位置和证据。迁移创建空表 `pc_sources_subscriptions`，历史候选的 `input_sources` 为空。原子记忆按来源推进时，未完成的批次写入已有的 `pc_source_cursors.cursor`。旧版进程无法读取有未完成批次的游标。操作前请阅读[共享 Source](../workflows/share-sources.md)。CI 升级验收选择 1.3.0 基线。
 
 ```mermaid
 flowchart LR
   V13["1.3.0: v1_3_0_000"] --> M1["v1_4_1_001 -> v1_4_1_006"]
   V14["1.4.0: v1_4_0_000"] --> M1
-  M1 --> M2["v1_5_0_001 -> v1_5_0_002 -> v1_5_0_003 -> v1_5_0_004 -> v1_5_0_005 -> v1_5_0_006"] --> V16["v1_6_0"] --> V163["v1_6_3"] --> V164["v1_6_4"] --> D000["000"]
+  M1 --> M2["v1_5_0_001 -> v1_5_0_002 -> v1_5_0_003 -> v1_5_0_004 -> v1_5_0_005 -> v1_5_0_006"] --> V16["v1_6_0"] --> V163["v1_6_3"] --> V164["v1_6_4"] --> V165["v1_6_5"] --> Draft["000"]
 ```
 
 `status` 与 `plan` 在机器字段前输出 `source_migration`、`target_migration` 与 `pending_migrations`；`apply` 与 `verify` 输出 `migration`。
@@ -181,9 +190,7 @@ make release-check
 - **发版门禁**：发版 PR 须在发布说明中记录软件版本与 schema head，并通过升级门禁验证最终产物（正式产物禁止含未冻结 `000`）。发布后的下次结构变更再基于新 head 创建 `000`。
 
 > [!NOTE]
-> 历史版本对照：1.5.2 的数据库 head 为 `v1_5_0_005`，Source 采集迁移 `v1_5_0_006` 接在其后。使用原 PR 编号标识的 Source 采集开发库和恢复计划须重建，运行时不提供别名。1.6.0 至 1.6.2 共用 `v1_6_0`，1.6.3 的数据库 head 为 `v1_6_3`，1.6.4 为 `v1_6_4`。
-
-共享未发布修订 `000` 接在 `v1_6_4` 之后，增加 Dream 历史索引 `ix_pc_dream_operation_list` `(scope_id, operation, accepted_at, run_id)`，保留已有运行载荷，为按操作过滤的历史读取提供索引支持；已有托管数据库需要显式迁移。
+> 历史版本对照：1.5.2 的数据库 head 为 `v1_5_0_005`，Source 采集迁移 `v1_5_0_006` 接在其后。使用原 PR 编号标识的 Source 采集开发库和恢复计划须重建，运行时不提供别名。1.6.0 至 1.6.2 共用 `v1_6_0`，1.6.3 的数据库 head 为 `v1_6_3`，1.6.4 为 `v1_6_4`，1.6.5 为 `v1_6_5`。
 
 ## 初始化与维护职责
 

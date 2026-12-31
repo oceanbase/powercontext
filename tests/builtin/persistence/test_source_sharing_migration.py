@@ -28,7 +28,7 @@ from tests.builtin.persistence.test_portable_storage_migration import apply, con
 
 
 @pytest.mark.parametrize("managed", [True, False])
-@pytest.mark.parametrize("revision", ["v1_6_3", "v1_6_4"])
+@pytest.mark.parametrize("revision", ["v1_6_3", "v1_6_4", "v1_6_5"])
 def test_sharing_upgrade_preserves_original_payloads_and_journal_on_reopen(tmp_path, managed, revision):
     database = tmp_path / "old.db"
     config = configuration(None)
@@ -50,11 +50,13 @@ def test_sharing_upgrade_preserves_original_payloads_and_journal_on_reopen(tmp_p
             # An unmanaged SDK may have stopped after only some of the additive DDL.
             connection.execute("ALTER TABLE pc_sources ADD COLUMN origin_scope_id VARCHAR(256)")
     if managed:
-        upgraded = SQLiteMigrationRunner(database, server_bundle(), configuration=config)
+        bundle = server_bundle()
+        upgraded = SQLiteMigrationRunner(database, bundle, configuration=config)
         plan = upgraded.plan()
-        assert plan.revisions == (("v1_6_4", "000") if revision == "v1_6_3" else ("000",))
+        assert previous.revisions + plan.revisions == bundle.revisions
+        assert plan.revisions[0] == {"v1_6_3": "v1_6_4", "v1_6_4": "v1_6_5", "v1_6_5": bundle.head}[revision]
         assert {"pc_sources_subscriptions", "pc_artifact_processing_queue"} <= set(plan.affected_objects)
-        assert apply(upgraded).revision == "000"
+        assert apply(upgraded).revision == bundle.head
         assert upgraded.verify().state == "ready" and not apply(upgraded).changed
     else:
 
@@ -76,3 +78,27 @@ def test_sharing_upgrade_preserves_original_payloads_and_journal_on_reopen(tmp_p
         assert not connection.execute("SELECT input_sources FROM pc_candidate_versions").fetchall()
         assert not connection.execute("SELECT * FROM pc_sources_subscriptions").fetchall()
         assert not connection.execute("SELECT * FROM pc_artifact_processing_queue").fetchall()
+
+
+def test_sharing_upgrade_accepts_the_gateway_layout_and_preserves_existing_epochs(tmp_path):
+    database = tmp_path / "gateway.db"
+    config = {**configuration(None), "gateway_state": True}
+    old = previous_bundle(tmp_path / "old", None, through="v1_6_5", gateway_state=True)
+    assert apply(SQLiteMigrationRunner(database, old, configuration=config)).revision == "v1_6_5"
+    with closing(sqlite3.connect(database)) as connection, connection:
+        connection.execute(
+            "INSERT INTO pc_gateway_conversations "
+            "(handle, session_key, establishment_reference, compatibility, lifecycle, expires_at, updated_at, "
+            "execution_state, process_generation, version) "
+            "VALUES ('epoch', 'session', 'ref', 'v1', 'active', 100, 1, 'idle', 'generation', 1)"
+        )
+    bundle = server_bundle(gateway_state=True)
+    upgraded = SQLiteMigrationRunner(database, bundle, configuration=config)
+    assert apply(upgraded).revision == bundle.head
+    assert upgraded.verify().state == "ready"
+    assert not apply(upgraded).changed
+    with closing(sqlite3.connect(database)) as connection:
+        assert connection.execute("SELECT handle,session_key FROM pc_gateway_conversations").fetchall() == [
+            ("epoch", "session")
+        ]
+        assert not connection.execute("SELECT * FROM pc_sources_subscriptions").fetchall()

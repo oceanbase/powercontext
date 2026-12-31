@@ -100,15 +100,15 @@ powercontext setup codex --ref "powercontext-v$(powercontext --version)"
 
 ## 选择脚本安装版本
 
-不传 `--version` 时默认安装或升级到兼容的最新稳定版（等同于 `--version latest`，排除预发布版）。固定版本时传入版本号，例如安装 PowerContext 1.6.4：
+不传 `--version` 时默认安装或升级到兼容的最新稳定版（等同于 `--version latest`，排除预发布版）。固定版本时传入版本号，例如安装 PowerContext 1.6.5：
 
 ```bash tab="macOS / Linux"
-curl -fsSL https://powercontext.oceanbase.io/install.sh | bash -s -- --version 1.6.4
+curl -fsSL https://powercontext.oceanbase.io/install.sh | bash -s -- --version 1.6.5
 ```
 
 ```powershell tab="Windows"
 irm https://powercontext.oceanbase.io/install.ps1 -OutFile install.ps1
-powershell -ExecutionPolicy Bypass -File .\install.ps1 --version 1.6.4
+powershell -ExecutionPolicy Bypass -File .\install.ps1 --version 1.6.5
 ```
 
 也可指定预发布版（如 `1.3.0rc1`）。若所选索引缺少目标版本，安装会中止并保留原有工具；镜像站同步可能有延迟。
@@ -166,11 +166,11 @@ powercontext setup codex --ref "powercontext-v$(powercontext --version)"
 
 ### 选择版本
 
-固定版本时需确保包与 Agent 集成一致。以 PowerContext 1.6.4 为例：Python 包版本为 `1.6.4`，对应 Git tag 为 `powercontext-v1.6.4`：
+固定版本时需确保包与 Agent 集成一致。以 PowerContext 1.6.5 为例：Python 包版本为 `1.6.5`，对应 Git tag 为 `powercontext-v1.6.5`：
 
 ```bash
-uv tool install --force "powercontext[cli,server]==1.6.4"
-powercontext setup codex --ref powercontext-v1.6.4
+uv tool install --force "powercontext[cli,server]==1.6.5"
+powercontext setup codex --ref powercontext-v1.6.5
 ```
 
 宿主支持范围和维护状态见[能力矩阵](../integrations/capabilities.md)。
@@ -183,10 +183,10 @@ powercontext setup codex --ref powercontext-v1.6.4
 uv tool install --upgrade --force "powercontext[cli,server]"
 ```
 
-从源码安装固定版本（以 PowerContext 1.6.4 为例）：
+从源码安装固定版本（以 PowerContext 1.6.5 为例）：
 
 ```bash
-uv tool install --force "powercontext[cli,server] @ git+https://github.com/oceanbase/powercontext.git@powercontext-v1.6.4"
+uv tool install --force "powercontext[cli,server] @ git+https://github.com/oceanbase/powercontext.git@powercontext-v1.6.5"
 ```
 
 - **角色按需选择**：仅连接远程 Server 时安装 `cli` extra 即可使用 `setup`、`doctor` 和远程内容命令；运行本地 Server 或使用 `service` 命令还需 `server` extra。缺少依赖时，CLI 会提示缺失模块。
@@ -242,7 +242,7 @@ powercontext server run --env-file /path/to/powercontext.env
 在提供兼容 `pylibseekdb` wheel 的 Linux 和 macOS 上可使用嵌入式 seekDB（Windows 不支持）。安装时加入 `seekdb` extra：
 
 ```bash
-uv tool install --force "powercontext[cli,server,seekdb]==1.6.4"
+uv tool install --force "powercontext[cli,server,seekdb]==1.6.5"
 ```
 
 从 SQLite 切换时，先移除 `POWERCONTEXT_SERVER_DATABASE_URL`（seekDB 不接受 SQLAlchemy URL），再指定后端启动：
@@ -297,6 +297,7 @@ export POWERCONTEXT_SERVER_DATABASE_URL='mysql+aoceanbase://user%40tenant:encode
 
 - **URL 格式**：使用 `mysql+aoceanbase` 驱动、显式端口与 `charset=utf8mb4`，用户名和密码中的保留字符需百分号编码（如 `user@tenant` 写为 `user%40tenant`）。
 - **库名规则**：省略路径时默认使用 `powercontext`；自定义库名放在 URL 路径中（如 `/team_context?charset=utf8mb4`，不支持 `db`/`database` 查询参数）。库名支持 1～64 个 BMP 字符，禁止控制字符、斜杠、反斜杠、点、反引号、首尾空白及系统库名。
+- **事务隔离级别**：PowerContext 会将托管的 OceanBase 连接会话自动设为 OceanBase 默认的 `READ COMMITTED`（即使租户全局默认值被改为了 `REPEATABLE READ`）；通过自定义 SQLAlchemy Engine 接入的调用方也必须将会话隔离级别保持为 `READ COMMITTED`。`READ COMMITTED` 使并发写入按行锁排队而非触发 OceanBase 快照隔离序列化冲突（`6235`）；需要跨语句一致性视图的读取会由框架按单事务自动开启一致性快照，不会损失读一致性。
 
 ### 建库与表结构初始化
 
@@ -338,17 +339,19 @@ powercontext capabilities
 
 升级已有部署前，请确认当前版本和后端已有对应的升级路径，或先在独立环境、数据库和端口试用新版：
 
+- 启动任何新版节点前，先停止所有旧版 Server 和 Worker。权限变更现在按记忆空间（Scope）记录，旧节点可能无法及时识别已撤销的权限。升级后调用 `/v1/access/resources/list` 时，请丢弃旧游标，从第一页重新查询。
+- PowerContext 会将受管 OceanBase 和 seekDB 会话设为 `READ COMMITTED`。使用自定义 SQLAlchemy 引擎时，请在升级前配置相同的隔离级别，否则权限策略写入会失败。
 - **完成全量数据库迁移**：单纯替换程序包不会迁移数据库。升级已有数据库需按[数据库迁移](../operate/database-migrations.md)执行全量迁移，并确认 `state=ready` 与 `server_ready=true`（[Artifact 处理迁移](../operate/artifact-processing-migration.md)和 [Atomic Memory 迁移](../operate/atomic-memory-migration.md)仅覆盖各自局部数据，升级矩阵详见[准备发布](../../development/releasing.md)）。
 - **检查 Dream 与 Candidate 路由**：升级前请先查看 [Dream 协调升级要求](../workflows/review-dream-revisions.md#协调升级)。新版将 `/v1/artifact-candidates/*` 统一替换为 `/v1/candidates/*`，Dream 客户端需升级到契约 2，并在排空未完成任务后执行显式迁移。
 - **同步升级客户端与 CLI**：包含[上下文复用与最终准入](../operate/context-protection.md)的 Server 会在 `/v1/capabilities` 中返回 `context_protection` 字段（关闭保护开关时同样返回），旧版 Python SDK 的 `get_capabilities()` 与 CLI 会因未知字段而失败。升级 Server 时，请同步将连接的 Python SDK 和 CLI 升级到匹配的发布版本或 Git ref。
 - **Scope 与 Source 响应的兼容性**。如果新 Server 的 Scope 响应包含 `processing_enabled`、Source 响应包含存储信息，请先把 Python SDK、相关适配器和 Desktop 升级到匹配的发布版本或 Git ref。**未使用共享功能的部署也受影响。** 创建、列举、读取或解析 Scope 时，1.6.4 Python SDK 会抛出 `InvalidResponseError`，可能导致集成无法召回或采集。Desktop 1.6.4 也会拒绝未知的 Scope 字段。
-- **原子记忆检索的 SDK 兼容性**：升级到会在 `POST /v1/atomic-memory/search` 返回通道评分的 Server 时，请同步升级 Python SDK。1.6.4 SDK 调用 `search_atomic_memory()` 时会因响应包含新字段而抛出 `InvalidResponseError`。新版 SDK 在省略 `min_similarity` 时可读取 1.6.4 Server 的响应，旧 Server 收到该请求字段时返回 HTTP 422。
+- **原子记忆检索的 SDK 兼容性**：`POST /v1/atomic-memory/search` 默认保留 1.6.4 Python SDK 可读取的响应格式。若需要 `fusion`、`reranked` 和 `hits[].scores`，请使用支持 `include_scores` 的 Server 和 SDK，并将其设为 `true`。连接 1.6.4 Server 时，请省略 `include_scores` 和 `min_similarity`。新版 SDK 默认省略这两个字段。显式传入任一字段（包括 `include_scores: false`）都会使 1.6.4 Server 返回 HTTP 422。
 
-安装 1.6.4 到独立环境以试用新建部署：
+安装 1.6.5 到独立环境以试用新建部署：
 
 ```bash
 uv venv /path/to/powercontext-preview
-uv pip install --python /path/to/powercontext-preview/bin/python "powercontext[cli,server]==1.6.4"
+uv pip install --python /path/to/powercontext-preview/bin/python "powercontext[cli,server]==1.6.5"
 ```
 
 在独立环境安装其他 Git ref：
@@ -364,7 +367,7 @@ uv pip install --python /path/to/powercontext-preview/bin/python "powercontext[c
 需要在应用中导入异步 Client SDK 时，将其添加到应用自身环境：
 
 ```bash
-uv add "powercontext[client]==1.6.4"
+uv add "powercontext[client]==1.6.5"
 ```
 
 | Extra | 用途 |

@@ -92,15 +92,15 @@ To install an integration with the package, pass `--host codex` to the installer
 
 ## Installer version selection
 
-Without `--version`, the default installs or upgrades to the newest compatible stable release on the selected index, equivalent to `--version latest`. Specify a version only when you need a pinned release, for example PowerContext 1.6.4:
+Without `--version`, the default installs or upgrades to the newest compatible stable release on the selected index, equivalent to `--version latest`. Specify a version only when you need a pinned release, for example PowerContext 1.6.5:
 
 ```bash tab="macOS / Linux"
-curl -fsSL https://powercontext.oceanbase.io/install.sh | bash -s -- --version 1.6.4
+curl -fsSL https://powercontext.oceanbase.io/install.sh | bash -s -- --version 1.6.5
 ```
 
 ```powershell tab="Windows"
 irm https://powercontext.oceanbase.io/install.ps1 -OutFile install.ps1
-powershell -ExecutionPolicy Bypass -File .\install.ps1 --version 1.6.4
+powershell -ExecutionPolicy Bypass -File .\install.ps1 --version 1.6.5
 ```
 
 You can also request an explicit prerelease, such as `1.3.0rc1`. If the selected index lacks that version, installation fails and preserves the installed tool. `latest` excludes prereleases. A mirror may lag PyPI, so its latest available release may differ.
@@ -161,11 +161,11 @@ powercontext setup codex --ref "powercontext-v$(powercontext --version)"
 
 ### Choose a version
 
-To pin a release, for example PowerContext 1.6.4, keep the package and Agent integration on the same version: package `1.6.4` and Git tag `powercontext-v1.6.4`.
+To pin a release, for example PowerContext 1.6.5, keep the package and Agent integration on the same version: package `1.6.5` and Git tag `powercontext-v1.6.5`.
 
 ```bash
-uv tool install --force "powercontext[cli,server]==1.6.4"
-powercontext setup codex --ref powercontext-v1.6.4
+uv tool install --force "powercontext[cli,server]==1.6.5"
+powercontext setup codex --ref powercontext-v1.6.5
 ```
 
 Check the [capability matrix](../integrations/capabilities.md) for host support and maintenance status. Capabilities marked `experimental` remain experimental in this release.
@@ -178,10 +178,10 @@ You need Python 3.11 or newer, Git, and [`uv`](https://docs.astral.sh/uv/) on ma
 uv tool install --upgrade --force "powercontext[cli,server]"
 ```
 
-For a source installation of a pinned release, for example PowerContext 1.6.4:
+For a source installation of a pinned release, for example PowerContext 1.6.5:
 
 ```bash
-uv tool install --force "powercontext[cli,server] @ git+https://github.com/oceanbase/powercontext.git@powercontext-v1.6.4"
+uv tool install --force "powercontext[cli,server] @ git+https://github.com/oceanbase/powercontext.git@powercontext-v1.6.5"
 ```
 
 For a machine that only connects to a remote Server, the `cli` extra includes `setup`, `doctor`, and remote content commands. Add `server` to run a local Server or use the `service` commands. If a command provider has a missing dependency, the CLI reports the provider and missing module so the installation can be repaired.
@@ -239,7 +239,7 @@ This minimal launch does not enable model-backed extraction or vector search. To
 Embedded seekDB is available on Linux and macOS when a compatible `pylibseekdb` wheel is available. Windows does not support this embedded backend. Install or replace the tool with the optional seekDB extra:
 
 ```bash
-uv tool install --force "powercontext[cli,server,seekdb]==1.6.4"
+uv tool install --force "powercontext[cli,server,seekdb]==1.6.5"
 ```
 
 When switching from SQLite, remove `POWERCONTEXT_SERVER_DATABASE_URL` from the Server process environment. An explicit SQLAlchemy database URL is not valid for seekDB. Then select the backend and start the Server:
@@ -292,6 +292,8 @@ export POWERCONTEXT_SERVER_DATABASE_URL='mysql+aoceanbase://user%40tenant:encode
 
 Use the tenant account and the actual direct-connection or OBProxy endpoint and port. Percent-encode reserved characters in the URL username and password; for example, `user@tenant` becomes `user%40tenant`. The URL requires the `mysql+aoceanbase` driver, an explicit port, and `charset=utf8mb4`.
 
+PowerContext configures its managed OceanBase sessions to use OceanBase's default `READ COMMITTED` transaction isolation level, even if the tenant default was changed to `REPEATABLE READ`; callers attaching a custom SQLAlchemy engine must likewise keep session isolation at `READ COMMITTED`. `READ COMMITTED` lets concurrent writes wait on row locks rather than aborting with OceanBase snapshot-isolation serialization errors (`6235`), while read operations that need a multi-statement snapshot automatically open a one-transaction consistent snapshot without losing read consistency.
+
 The example omits the database name and therefore selects `powercontext`. To select a custom database, put its name in the URL path, for example `/team_context?charset=utf8mb4`. Existing URLs with an explicit database continue to select that database. Select the database only in the URL path; `db` and `database` query parameters are rejected. Database identifiers support 1–64 BMP characters, excluding control characters, slash, backslash, dot, backticks, leading/trailing whitespace, and system database names; names are never silently trimmed or renamed by PowerContext. The server's identifier case rules still apply. Names containing backticks are rejected during configuration validation, before connecting or creating a database. Choose a name such as `powercontext`, `team_context`, or a Chinese name without backticks.
 
 Python SDK initialization first connects to the selected database. If it is usable, no database-creation privileges are required. Only a confirmed unknown-database error triggers an instance/tenant connection and `CREATE DATABASE IF NOT EXISTS`, followed by a new connection to the selected database and application-table initialization. Authentication and network errors do not trigger creation or fallback. If access is denied without proving whether the database exists, the error asks an administrator to check both existence and privileges.
@@ -339,6 +341,10 @@ Keep existing deployments on their working version until their source version an
 
 The support declaration is checked against the release matrix and installed-artifact acceptance; see [Preparing a release](../../development/releasing.md). Domain-specific [Processing](../operate/artifact-processing-migration.md) and [Atomic Memory](../operate/atomic-memory-migration.md) maintenance guides do not establish full Server readiness.
 
+Stop all older Server and Worker nodes before starting any upgraded node. Access control now tracks policy changes per Scope. Older nodes can miss a revoked grant. After upgrading, request the first page of `/v1/access/resources/list` again without the old cursor.
+
+PowerContext sets `READ COMMITTED` on managed OceanBase and seekDB sessions. If you supply a custom SQLAlchemy engine, configure the same isolation level before upgrading. Access policy writes fail at other isolation levels.
+
 Review the [Dream coordinated upgrade requirements](../workflows/review-dream-revisions.md#coordinated-upgrade) before upgrading an existing database. The unified Candidate routes replace `/v1/artifact-candidates/*` with `/v1/candidates/*` without aliases, and Dream Clients require contract 2. Existing Dream storage needs an explicit migration after unfinished runs have drained. [Full Server migration](../operate/database-migrations.md) requires `state=ready` and `server_ready=true`; partial Artifact or Atomic Memory verification cannot replace it. Do not bypass the migration gate.
 
 Server builds with [context reuse and final admission](../operate/context-protection.md) always include
@@ -355,18 +361,17 @@ that never use sharing.** The 1.6.4 Python SDK raises `InvalidResponseError` whe
 or resolving a Scope. This can interrupt recall and capture in integrations. Desktop 1.6.4 also rejects
 unknown Scope fields.
 
-When upgrading the Server to a build that returns channel scores from
-`POST /v1/atomic-memory/search`, upgrade the Python SDK to a matching release or Git ref
-before resuming calls to `search_atomic_memory()`. The 1.6.4 SDK rejects the new response
-fields with `InvalidResponseError`. The updated SDK can read responses from a 1.6.4
-Server when the request omits `min_similarity`. Older Servers reject that request
-field with HTTP 422.
+By default, `POST /v1/atomic-memory/search` keeps the response shape that the 1.6.4 Python SDK
+expects. To request `fusion`, `reranked`, and `hits[].scores`, use a Server and SDK that support
+`include_scores` and set it to `true`. When connecting to a 1.6.4 Server, omit both `include_scores`
+and `min_similarity`. The new SDK omits them when unset. Sending either field, even
+`include_scores: false`, causes the 1.6.4 Server to return HTTP 422.
 
-To install 1.6.4 in a separate environment for a fresh deployment:
+To install 1.6.5 in a separate environment for a fresh deployment:
 
 ```bash
 uv venv /path/to/powercontext-preview
-uv pip install --python /path/to/powercontext-preview/bin/python "powercontext[cli,server]==1.6.4"
+uv pip install --python /path/to/powercontext-preview/bin/python "powercontext[cli,server]==1.6.5"
 ```
 
 To install another Git ref in the separate environment:
@@ -382,7 +387,7 @@ Use the matching ref for clients and Agent integrations connected to the fresh d
 An application that imports the async Client SDK should add it to that application's environment:
 
 ```bash
-uv add "powercontext[client]==1.6.4"
+uv add "powercontext[client]==1.6.5"
 ```
 
 Use `builtin` for in-process Python composition, `server` for the service, `client` for the Python SDK, or `cli` for the Server-backed command line. An extra that is only present in the isolated `uv tool` environment is not importable by an unrelated Python project.

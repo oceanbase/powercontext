@@ -16,7 +16,7 @@ openapi: 3.0.3
 info:
   title: PowerContext API
   description: Remote PowerContext transport. Runtime behavior is reported by /v1/capabilities.
-  version: 1.6.4
+  version: 1.6.5
 x-powercontext-feature-contracts:
   connection.identity: {major: 1, minor: 0}
   access.principal: {major: 1, minor: 0}
@@ -6845,6 +6845,12 @@ components:
           minimum: 1
           maximum: 100
           default: 20
+        include_scores:
+          type: boolean
+          default: false
+          description: >-
+            Return fusion, reranked, and per-hit channel scores. By default the response
+            omits these fields. The hit order, score, and matched_by are unchanged.
         min_similarity:
           type: number
           minimum: 0

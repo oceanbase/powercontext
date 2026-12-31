@@ -61,7 +61,7 @@ def _verify_request(host="codex"):
 
 
 @contextmanager
-def _service(*, redirect=False, on_request=None):
+def _service(*, redirect=False, on_request=None, mcp_status=200, mcp_body=None, stream=False):
     requests = []
 
     class Handler(BaseHTTPRequestHandler):
@@ -74,6 +74,24 @@ def _service(*, redirect=False, on_request=None):
                 self.send_header("Location", "/unexpected")
             self.end_headers()
             self.wfile.write(b'{"status":"ok","detail":"secret"}')
+
+        def do_POST(self):
+            request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            requests.append((self.path, request["method"], self.headers.get("Authorization")))
+            self.send_response(mcp_status)
+            if mcp_status == 307:
+                self.send_header("Location", "/unexpected")
+            self.send_header("Content-Type", "text/event-stream" if stream else "application/json")
+            self.end_headers()
+            result = {
+                "protocolVersion": "2025-03-26",
+                "serverInfo": {"name": "secret", "version": "1"},
+                "capabilities": {},
+            }
+            body = mcp_body or json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}).encode()
+            if stream:
+                body = b"event: message\r\ndata: " + body + b"\r\n\r\n"
+            self.wfile.write(body)
 
     with HTTPServer(("127.0.0.1", 0), Handler) as server:
         thread = Thread(target=server.serve_forever)
@@ -193,15 +211,20 @@ for line in sys.stdin:
         result = _launch(home, protocol.canonical(request), CODEX_HOME=str(home / "alternate"))
         assert result["verification_status"] == ("failed" if redirect else "verified")
         assert result["diagnostic_code"] == ("server_unavailable" if redirect else None)
-        assert result["checks"][-2] == {"id": "mcp_tools", "code": "tools_discovered", "count": 3, "status": "ok"}
-        assert requests == ["/team-a/health/live"]
+        assert {"id": "mcp_tools", "code": "tools_discovered", "count": 3, "status": "ok"} in result["checks"]
+        if redirect:
+            assert requests == ["/team-a/health/live"]
+            assert not any(row["id"] == "mcp_access" for row in result["checks"])
+        else:
+            assert requests == ["/team-a/health/live", ("/team-a/mcp/", "initialize", None)]
+            assert result["checks"][-1] == {"id": "mcp_access", "code": "mcp_anonymous", "status": "ok"}
         assert not (home / "alternate").exists()
 
 
 @pytest.mark.parametrize("source", ["unbound", "literal", "env", "token", "helper"])
 def test_codex_probe_uses_only_the_native_credential_source(home, source):
     root = _codex(home, helper=source == "helper")
-    with _service() as (endpoint, _):
+    with _service(stream=True) as (endpoint, requests):
         config = next(root.rglob(".mcp.json"))
         entry = json.loads(config.read_bytes())["mcpServers"]["powercontext"]
         entry["url"] = endpoint + "/mcp/"
@@ -242,19 +265,28 @@ for line in sys.stdin:
         result = _launch(home, protocol.canonical(_verify_request()), **env)
         if source == "unbound":
             assert result["verification_status"] == "failed"
-            assert not any(check["code"] in {"tools_discovered", "credential_valid"} for check in result["checks"])
+            assert not any(check["code"] in {"tools_discovered", "mcp_authorized"} for check in result["checks"])
+            assert not requests
         else:
             assert result["verification_status"] == "verified"
             assert any(check["code"] == "tools_discovered" for check in result["checks"])
+            expected = "Bearer secret" if source == "helper" else "Bearer secret-native"
+            assert requests == ["/team-a/health/live", ("/team-a/mcp/", "initialize", expected)]
+            assert result["checks"][-1] == {"id": "mcp_access", "code": "mcp_authorized", "status": "ok"}
 
 
-def _installed_minimax(home: Path, endpoint: str) -> Path:
+def _installed_minimax(home: Path, endpoint: str, authorization: str | None = None) -> Path:
     root = _minimax(home)
     plugin = root / "plugins/powercontext"
     shutil.copytree(Path(__file__).parents[1] / "integrations/minimax/plugins/powercontext", plugin, dirs_exist_ok=True)
-    entry = {"type": "streamable-http", "url": endpoint + "/mcp"}
+    entry: dict[str, object] = {"type": "streamable-http", "url": endpoint + "/mcp"}
+    if authorization:
+        entry["headers"] = {"Authorization": authorization}
     _write(root / "mcp.json", {"mcpServers": {"powercontext": entry}})
     _write(plugin / "powercontext.mcp.json", {"schemaVersion": 1, "mcpServers": {"powercontext": entry}})
+    if authorization:
+        (root / "mcp.json").chmod(0o600)
+        (plugin / "powercontext.mcp.json").chmod(0o600)
     record = next((powercontext_data_dir() / "installations/minimax").glob("*.json"))
     files = {
         p.relative_to(plugin).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
@@ -265,26 +297,20 @@ def _installed_minimax(home: Path, endpoint: str) -> Path:
     return root
 
 
-@pytest.mark.parametrize("npm", [False, True])
-def test_minimax_wal_preserves_private_mcp_and_verifies_only_snapshot(home, npm):
-    with _service() as (endpoint, requests):
-        root = _installed_minimax(home, endpoint)
-        # Discovery already bound both paths. Unrelated saved client settings cannot invalidate this probe.
-        unrelated = home / "other-clients.json"
-        _write(unrelated, {"version": 2})
-        launcher = home / ".local/bin/mcode"
-        if npm:
-            package = home / ".local/lib/node_modules/@minimax-ai/code"
-            script = package / "cli.js"
-            _write(package / "package.json", {"name": "@minimax-ai/code", "version": "0.8.8"})
-            _write(script, "#!/usr/bin/env node\n")
-            script.chmod(0o700)
-            launcher.unlink()
-            launcher.symlink_to(script)
-            launcher = home / ".local/bin/node"
-        _write(
-            launcher,
-            f"""#!{sys.executable} -S
+def _snapshot_launcher(home: Path, root: Path, *, npm: bool = False) -> None:
+    launcher = home / ".local/bin/mcode"
+    if npm:
+        package = home / ".local/lib/node_modules/@minimax-ai/code"
+        script = package / "cli.js"
+        _write(package / "package.json", {"name": "@minimax-ai/code", "version": "0.8.8"})
+        _write(script, "#!/usr/bin/env node\n")
+        script.chmod(0o700)
+        launcher.unlink()
+        launcher.symlink_to(script)
+        launcher = home / ".local/bin/node"
+    _write(
+        launcher,
+        f"""#!{sys.executable} -S
 import json,os,pathlib,sys
 assert pathlib.Path(os.environ["MINIMAX_DATA_DIR"]).resolve() != pathlib.Path({str(root)!r})
 assert os.environ["PATH"] == ""
@@ -293,8 +319,49 @@ if {npm}:
 assert sys.argv[1:] == ["plugin", "list", "--marketplace", "local", "--json"]
 print(json.dumps({{"installed":[{{"name":"powercontext","marketplaceName":"local","installed":True,"enabled":True,"version":"0.2.0","capabilities":{{"skillCount":1,"mcpServerCount":1}}}}]}}))
 """,
-        )
-        launcher.chmod(0o700)
+    )
+    launcher.chmod(0o700)
+
+
+@pytest.mark.parametrize(
+    ("status", "body", "code"),
+    [
+        (200, None, "mcp_authorized"),
+        (401, b"secret", "mcp_unauthorized"),
+        (403, b"secret", "mcp_forbidden"),
+        (307, None, "mcp_unverified"),
+        (200, b'{"status":"ok"}', "mcp_unverified"),
+        (200, b'{"id":"wrong","jsonrpc":"2.0","result":{}}', "mcp_unverified"),
+        (200, b"x" * 65537, "mcp_unverified"),
+    ],
+)
+def test_minimax_checks_actual_access_even_when_snapshot_and_service_are_healthy(home, status, body, code):
+    with _service(mcp_status=status, mcp_body=body) as (endpoint, requests):
+        root = _installed_minimax(home, endpoint, "Bearer secret")
+        _snapshot_launcher(home, root)
+        request = _verify_request("minimax")
+        assert not requests
+        result = _launch(home, protocol.canonical(request))
+        assert requests == ["/team-a/health/live", ("/team-a/mcp/", "initialize", "Bearer secret")]
+        assert [row["code"] for row in result["checks"][-4:]] == [
+            "credential_configured",
+            "snapshot_verified",
+            "server_live",
+            code,
+        ]
+        accepted = code == "mcp_authorized"
+        assert result["verification_status"] == ("verified" if accepted else "failed")
+        assert result["diagnostic_code"] == (None if accepted else code)
+
+
+@pytest.mark.parametrize("npm", [False, True])
+def test_minimax_wal_preserves_private_mcp_and_checks_anonymous_access(home, npm):
+    with _service() as (endpoint, requests):
+        root = _installed_minimax(home, endpoint)
+        # Discovery already bound both paths. Unrelated saved client settings cannot invalidate this probe.
+        unrelated = home / "other-clients.json"
+        _write(unrelated, {"version": 2})
+        _snapshot_launcher(home, root, npm=npm)
         db = root / "v2/sqlite/runtime-state.sqlite"
         db.parent.mkdir(parents=True)
         with closing(sqlite3.connect(db)) as live:
@@ -309,8 +376,9 @@ print(json.dumps({{"installed":[{{"name":"powercontext","marketplaceName":"local
                 home, protocol.canonical(_verify_request("minimax")), POWERCONTEXT_CLIENT_CONFIG_FILE=str(unrelated)
             )
             assert result["verification_status"] == "verified"
-            assert result["checks"][-2] == {"id": "native_snapshot", "code": "snapshot_verified", "status": "ok"}
-            assert requests == ["/team-a/health/live"]
+            assert {"id": "native_snapshot", "code": "snapshot_verified", "status": "ok"} in result["checks"]
+            assert result["checks"][-1]["code"] == "mcp_anonymous"
+            assert requests == ["/team-a/health/live", ("/team-a/mcp/", "initialize", None)]
             assert {p: p.read_bytes() for p in root.rglob("*") if p.is_file()} == before
 
 

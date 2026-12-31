@@ -49,7 +49,7 @@ def _created_tables(path):
     }
 
 
-def previous_bundle(directory, embedding, *, through="s1401"):
+def previous_bundle(directory, embedding, *, through="s1401", gateway_state=False):
     current = server_bundle(embedding_profile=embedding)
     shutil.copytree(current.directory, directory, ignore=shutil.ignore_patterns("__pycache__"))
     manifest_path = directory / "manifest.json"
@@ -73,6 +73,7 @@ def previous_bundle(directory, embedding, *, through="s1401"):
         (directory / "versions" / f"{revision}.py").unlink(missing_ok=True)
         (directory / "mysql" / "versions" / f"{revision}.py").unlink(missing_ok=True)
         del manifest["sqlite_fingerprints"][revision]
+        manifest["gateway_state"]["sqlite_fingerprints"].pop(revision, None)
         del manifest["domain_readiness"][revision]
         manifest.get("mysql_wrappers", {}).pop(revision, None)
         manifest["domain_steps"] = [step for step in manifest["domain_steps"] if step["revision"] != revision]
@@ -80,7 +81,7 @@ def previous_bundle(directory, embedding, *, through="s1401"):
     for module in pruned_modules - {step["module"] for step in manifest["domain_steps"]}:
         (directory / module).unlink(missing_ok=True)
     manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
-    return MigrationBundle(directory, embedding_profile=embedding)
+    return MigrationBundle(directory, embedding_profile=embedding, gateway_state=gateway_state)
 
 
 def configuration(embedding):
