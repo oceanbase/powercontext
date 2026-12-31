@@ -1,0 +1,27 @@
+tests/native/test_personal_service_lifecycle.py
+  s_0775e71aa8f89c::t_4e79f4ffd16636 180-181
+tests/release_upgrades/test_full_server.py
+  s_0775e71aa8f89c::t_269e0208af72c8 707-708,710,786-787
+  s_0775e71aa8f89c::t_47657e4a131d93 705-706,709,711-713,772,779-785
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.8.3",
+  "base_commit_sha": "8d1eeed7e0293cabb2ee002179532552e0a9d3e7",
+  "prompts": {},
+  "sessions": {
+    "s_0775e71aa8f89c": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26b80-94c1-7f13-9eb9-d9bee8841fb6",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Frey <110882560+Zxf-xufeng@users.noreply.github.com>"
+    }
+  },
+  "trace_turns": {
+    "t_269e0208af72c8": 27,
+    "t_47657e4a131d93": 27,
+    "t_4e79f4ffd16636": 26
+  }
+}
