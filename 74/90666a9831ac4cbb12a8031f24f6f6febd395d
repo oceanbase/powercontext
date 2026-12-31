@@ -1,0 +1,28 @@
+src/powercontext/service/controller.py
+  s_0775e71aa8f89c::t_cc2d5962d1cee3 469-474,482-493,1136,1139-1158
+  s_0775e71aa8f89c::t_93d5ebf545ae5c 1159
+tests/test_service_maintenance.py
+  s_0775e71aa8f89c::t_d04cff200fb7c6 505-517,519-523
+  s_0775e71aa8f89c::t_dcc9219b185417 518
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.8.3",
+  "base_commit_sha": "7490666a9831ac4cbb12a8031f24f6f6febd395d",
+  "prompts": {},
+  "sessions": {
+    "s_0775e71aa8f89c": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26b80-94c1-7f13-9eb9-d9bee8841fb6",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Frey <110882560+Zxf-xufeng@users.noreply.github.com>"
+    }
+  },
+  "trace_turns": {
+    "t_cc2d5962d1cee3": 28,
+    "t_d04cff200fb7c6": 28,
+    "t_dcc9219b185417": 28
+  }
+}
