@@ -24,6 +24,7 @@ import {
 import {
   useCallback,
   useEffect,
+  useEffectEvent,
   useId,
   useLayoutEffect,
   useMemo,
@@ -277,7 +278,12 @@ const copy = {
     noNewRecords: "保存请求已完成，未创建新记忆",
     searchPrompt: "输入关键词搜索当前空间的记忆",
     searching: "正在搜索记忆…",
+    retrySearch: "重试搜索",
+    retryingSearch: "正在重试搜索…",
     reading: "正在读取记忆…",
+    retryMemoryRead: "重试读取记忆",
+    retryingMemoryRead: "正在重试读取记忆…",
+    revisionUnavailable: "该精确版本已不可用。Desktop 不会改为显示更新的版本。",
     saving: "正在保存…",
     saveUnknown: "保存结果未知。请关闭对话框，并在恢复区域核对原提交。",
     backToTop: "回到顶部",
@@ -397,13 +403,36 @@ const copy = {
     noNewRecords: "Save completed without creating a new memory",
     searchPrompt: "Enter a keyword to search this space",
     searching: "Searching memories…",
+    retrySearch: "Retry search",
+    retryingSearch: "Retrying search…",
     reading: "Reading memory…",
+    retryMemoryRead: "Retry memory read",
+    retryingMemoryRead: "Retrying memory read…",
+    revisionUnavailable:
+      "This exact revision is no longer available. Desktop does not show a later revision instead.",
     saving: "Saving…",
     saveUnknown:
       "The save outcome is unknown. Close this dialog and review the original submission in the recovery section.",
     backToTop: "Back to top",
   },
 } as const;
+
+const RETRYABLE_READ_ERRORS = new Set([
+  "timeout",
+  "network",
+  "server",
+  "busy",
+  "runtime_not_ready",
+  "authentication_unavailable",
+]);
+
+// Navigation can remount Memories without changing the native generation.
+const readDenialHandlers = new Map<number, (error: unknown) => void>();
+
+function isRetryableReadError(error: unknown) {
+  const code = connectionErrorCode(error);
+  return code !== null && RETRYABLE_READ_ERRORS.has(code);
+}
 
 function formatDate(value: string, language: Language) {
   return new Intl.DateTimeFormat(language === "zh" ? "zh-CN" : "en-US", {
@@ -1072,9 +1101,17 @@ export function MemoryWorkspaceContent({
   // Search errors belong to their query. This is the feedback for a detail read.
   const [readAccessError, setReadAccessError] = useState<unknown>(null);
   const [searchRetry, setSearchRetry] = useState(0);
+  const [detailRetry, setDetailRetry] = useState(0);
   // Responses started before access was denied cannot restore private results.
   const readAccessVersion = useRef(0);
   const searchVersion = useRef(0);
+  const searchRetryRef = useRef<{ removed: Set<string> } | null>(null);
+  const detailRetryRef = useRef<string | null>(null);
+  const failureAttempt = useRef(0);
+  const retryFocus = useRef<"search" | "detail" | null>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const searchRetryButtonRef = useRef<HTMLButtonElement>(null);
+  const detailRetryButtonRef = useRef<HTMLButtonElement>(null);
 
   function refreshSearchAfterMutation() {
     // Invalidate immediately, including a response racing React effect cleanup.
@@ -1086,13 +1123,6 @@ export function MemoryWorkspaceContent({
     itemId: string;
     entry: AtomicMemoryDetail;
   } | null>(null);
-  const mountedRef = useRef(true);
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
   const capabilitiesUnavailable =
     report?.discovery?.operations.list_atomic_memories?.reason ===
       "capabilities_unavailable" ||
@@ -1143,9 +1173,12 @@ export function MemoryWorkspaceContent({
     term: string;
     items: NativeMemoryItem[];
     error?: unknown;
+    attempt?: number;
+    retrying?: boolean;
   }>();
   const [detail, setDetail] = useState<
-    { id: string; entry: AtomicMemoryDetail } | { id: string; error: unknown }
+    | { id: string; entry: AtomicMemoryDetail }
+    | { id: string; error: unknown; attempt?: number; retrying?: boolean }
   >();
   const [savedItems, setSavedItems] = useState<NativeMemoryItem[]>([]);
   const [savedSelection, setSavedSelection] = useState<NativeMemoryItem>();
@@ -1196,14 +1229,16 @@ export function MemoryWorkspaceContent({
     isCompactLayout,
   );
 
-  const clearPrivateResults = useCallback(() => {
+  const clearPrivateResults = useCallback((accessError: unknown = null) => {
     readAccessVersion.current++;
+    searchRetryRef.current = null;
+    detailRetryRef.current = null;
     preloadedDetailRef.current = null;
     setSavedItems([]);
     setSavedSelection(undefined);
     setInventoryReload((current) => current + 1);
     setSearch(undefined);
-    setReadAccessError(null);
+    setReadAccessError(accessError);
     setDetail(undefined);
     setSelectedId(null);
     setDetailsExpanded(false);
@@ -1214,6 +1249,21 @@ export function MemoryWorkspaceContent({
     setEditUnknownOutcome(false);
     setForgetFeedback(new Map());
   }, []);
+
+  const mountedRef = useRef(true);
+  useLayoutEffect(() => {
+    mountedRef.current = true;
+    if (generation !== undefined) {
+      readDenialHandlers.set(generation, (error) => {
+        clearPrivateResults(error);
+        setReadAccessDenied(true);
+      });
+    }
+    return () => {
+      mountedRef.current = false;
+      if (generation !== undefined) readDenialHandlers.delete(generation);
+    };
+  }, [clearPrivateResults, generation]);
 
   const refreshAfterFailure = useCallback(
     (error: unknown, current = true) => {
@@ -1252,7 +1302,9 @@ export function MemoryWorkspaceContent({
     (error: unknown, current: boolean) => {
       const code = connectionErrorCode(error);
       const denied = code === "forbidden" || code === "unauthorized";
-      if (denied) {
+      if (denied && !mountedRef.current && generation !== undefined) {
+        readDenialHandlers.get(generation)?.(error);
+      } else if (denied) {
         clearPrivateResults();
         setReadAccessDenied(true);
         // A superseded read can invalidate an in-flight search. Start it again
@@ -1262,8 +1314,9 @@ export function MemoryWorkspaceContent({
       refreshAfterFailure(error, current);
       return denied;
     },
-    [clearPrivateResults, refreshAfterFailure],
+    [clearPrivateResults, generation, refreshAfterFailure],
   );
+  const onReadFailure = useEffectEvent(refreshAfterReadFailure);
 
   useEffect(() => {
     if (
@@ -1275,7 +1328,9 @@ export function MemoryWorkspaceContent({
       return;
     let current = true;
     const version = searchVersion.current;
-    const timer = window.setTimeout(() => {
+    const retry = searchRetryRef.current;
+    const runSearch = () => {
+      if (version !== searchVersion.current) return;
       const access = readAccessVersion.current;
       void desktopApi.search(generation, searchTerm).then(
         ({ hits }) => {
@@ -1284,11 +1339,17 @@ export function MemoryWorkspaceContent({
             access === readAccessVersion.current &&
             version === searchVersion.current
           ) {
+            searchRetryRef.current = null;
             setReadAccessDenied(false);
             setReadAccessError(null);
+            const results = retry?.removed.size
+              ? hits.filter(
+                  (hit) => !retry.removed.has(hit.artifact.artifact_id),
+                )
+              : hits;
             setSearch({
               term: searchTerm,
-              items: hits.map((hit) =>
+              items: results.map((hit) =>
                 nativeMemoryItem(hit.artifact, hit.text, "active"),
               ),
             });
@@ -1299,23 +1360,37 @@ export function MemoryWorkspaceContent({
           // A superseded denial still revokes cached access, but must not
           // replace a fresh query with an obsolete error.
           const latest = current && version === searchVersion.current;
-          refreshAfterReadFailure(error, latest);
-          if (latest) setSearch({ term: searchTerm, items: [], error });
+          onReadFailure(error, latest);
+          if (latest) {
+            searchRetryRef.current = null;
+            setSearch({
+              term: searchTerm,
+              items: [],
+              error,
+              attempt: ++failureAttempt.current,
+            });
+          }
         },
       );
-    }, 250);
+    };
+    let timer: number | undefined;
+    if (retry) runSearch();
+    else timer = window.setTimeout(runSearch, 250);
     return () => {
       current = false;
       window.clearTimeout(timer);
     };
-  }, [
-    canSearch,
-    generation,
-    readAccessError,
-    refreshAfterReadFailure,
-    searchRetry,
-    searchTerm,
-  ]);
+  }, [canSearch, generation, readAccessError, searchRetry, searchTerm]);
+
+  function retrySearch() {
+    if (!search || searchRetryRef.current || detailRetryRef.current) return;
+    searchVersion.current++;
+    searchRetryRef.current = { removed: new Set() };
+    retryFocus.current =
+      document.activeElement === searchRetryButtonRef.current ? "search" : null;
+    setSearch({ ...search, retrying: true });
+    setSearchRetry((attempt) => attempt + 1);
+  }
 
   const onInventoryFailure = useCallback(
     (error: unknown) => {
@@ -1468,6 +1543,8 @@ export function MemoryWorkspaceContent({
     canRead && selectedReference && detail?.id === selectedId
       ? detail
       : undefined;
+  const detailRetrying =
+    currentDetail && "error" in currentDetail && currentDetail.retrying;
   const detailOpen = !!selected;
   const standaloneDetails = detailOpen && (compactLayout || detailsExpanded);
   const splitScroll = detailsExpanded && !compactLayout;
@@ -1507,6 +1584,23 @@ export function MemoryWorkspaceContent({
   }, [detailOpen]);
 
   useLayoutEffect(() => {
+    const target = retryFocus.current;
+    if (!target) return;
+    const pending =
+      target === "search"
+        ? search?.retrying
+        : !!detail && "error" in detail && detail.retrying;
+    if (pending) return;
+    retryFocus.current = null;
+    const focused = document.activeElement;
+    if (focused && focused !== document.body) return;
+    (target === "search"
+      ? (searchRetryButtonRef.current ?? searchInputRef.current)
+      : (detailRetryButtonRef.current ?? detailHeadingRef.current)
+    )?.focus({ preventScroll: true });
+  }, [search, detail]);
+
+  useLayoutEffect(() => {
     for (const region of [detailBodyRef, detailMainRef, detailPropertiesRef]) {
       if (region.current) region.current.scrollTop = 0;
     }
@@ -1521,6 +1615,7 @@ export function MemoryWorkspaceContent({
       selectedRevision === undefined ||
       !selectedId
     ) {
+      detailRetryRef.current = null;
       setDetail(undefined);
       return;
     }
@@ -1530,7 +1625,10 @@ export function MemoryWorkspaceContent({
       setDetail({ id: selectedId, entry: preloaded });
       return;
     }
-    setDetail(undefined);
+    if (detailRetryRef.current !== selectedId) {
+      detailRetryRef.current = null;
+      setDetail(undefined);
+    }
     let current = true;
     const access = readAccessVersion.current;
     void desktopApi
@@ -1541,14 +1639,23 @@ export function MemoryWorkspaceContent({
       })
       .then(
         (entry) => {
-          if (current && access === readAccessVersion.current)
+          if (current && access === readAccessVersion.current) {
+            detailRetryRef.current = null;
             setDetail({ id: selectedId, entry });
+          }
         },
         (error: unknown) => {
           if (access !== readAccessVersion.current) return;
-          if (current) setDetail({ id: selectedId, error });
+          if (current) {
+            detailRetryRef.current = null;
+            setDetail({
+              id: selectedId,
+              error,
+              attempt: ++failureAttempt.current,
+            });
+          }
           if (
-            refreshAfterReadFailure(error, current) &&
+            onReadFailure(error, current) &&
             (current || !searchTermRef.current)
           )
             setReadAccessError(error);
@@ -1559,13 +1666,31 @@ export function MemoryWorkspaceContent({
     };
   }, [
     canRead,
+    detailRetry,
     generation,
-    refreshAfterReadFailure,
     selectedArtifact,
     selectedFamily,
     selectedId,
     selectedRevision,
   ]);
+
+  function retryDetail() {
+    if (
+      !currentDetail ||
+      !("error" in currentDetail) ||
+      detailRetryRef.current ||
+      searchRetryRef.current
+    )
+      return;
+    // Search and detail share a native cancellation channel. Supersede any
+    // background search before starting the exact read.
+    searchVersion.current++;
+    detailRetryRef.current = currentDetail.id;
+    retryFocus.current =
+      document.activeElement === detailRetryButtonRef.current ? "detail" : null;
+    setDetail({ ...currentDetail, retrying: true });
+    setDetailRetry((attempt) => attempt + 1);
+  }
 
   useEffect(() => {
     if (selectedId && !selected) {
@@ -1715,7 +1840,9 @@ export function MemoryWorkspaceContent({
   }
 
   function removeNativeItem(artifactId: string) {
-    refreshSearchAfterMutation();
+    // A retry may still return a hit from before Forget completed.
+    if (searchRetryRef.current) searchRetryRef.current.removed.add(artifactId);
+    else if (!detailRetryRef.current) refreshSearchAfterMutation();
     const currentSelection = selectedNativeRef.current;
     if (canList) {
       if (currentSelection?.reference.artifact_id !== artifactId)
@@ -1988,6 +2115,13 @@ export function MemoryWorkspaceContent({
 
   function updateQuery(value: string) {
     if (value.trim() !== searchTerm) {
+      searchVersion.current++;
+      searchRetryRef.current = null;
+      if (detailRetryRef.current) {
+        setSelectedId(null);
+        setDetailsExpanded(false);
+      }
+      retryFocus.current = null;
       setSavedSelection(undefined);
       setSearch(undefined);
       setReadAccessError(null);
@@ -2059,8 +2193,7 @@ export function MemoryWorkspaceContent({
           );
           const item = canRead ? recorded[0] : undefined;
           selectedTriggerRef.current = null;
-          setQuery("");
-          setSearch(undefined);
+          updateQuery("");
           setLifecycle(null);
           setSelectedId(item?.id ?? null);
           if (canList) {
@@ -2167,6 +2300,7 @@ export function MemoryWorkspaceContent({
               <Search />
             </InputIcon>
             <Input
+              ref={searchInputRef}
               adornment="leading"
               disabled={!canSearch}
               value={query}
@@ -2304,7 +2438,27 @@ export function MemoryWorkspaceContent({
             searchTerm &&
             search?.term === searchTerm &&
             search.error ? (
-            <ErrorFeedback error={search.error} language={language} />
+            <ErrorFeedback
+              key={search.attempt ?? 0}
+              error={search.error}
+              language={language}
+              action={
+                canSearch && isRetryableReadError(search.error) ? (
+                  <Button
+                    ref={searchRetryButtonRef}
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={detailRetrying}
+                    aria-busy={search.retrying}
+                    aria-disabled={search.retrying}
+                    onClick={retrySearch}
+                  >
+                    {search.retrying ? t.retryingSearch : t.retrySearch}
+                  </Button>
+                ) : undefined
+              }
+            />
           ) : native &&
             searchTerm &&
             canSearch &&
@@ -2547,9 +2701,32 @@ export function MemoryWorkspaceContent({
                     <h4>{t.memoryContent}</h4>
                     {currentDetail && "error" in currentDetail ? (
                       <ErrorFeedback
+                        key={currentDetail.attempt ?? 0}
                         error={currentDetail.error}
                         language={language}
-                      />
+                        action={
+                          canRead &&
+                          isRetryableReadError(currentDetail.error) ? (
+                            <Button
+                              ref={detailRetryButtonRef}
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              disabled={search?.retrying}
+                              aria-busy={currentDetail.retrying}
+                              aria-disabled={currentDetail.retrying}
+                              onClick={retryDetail}
+                            >
+                              {currentDetail.retrying
+                                ? t.retryingMemoryRead
+                                : t.retryMemoryRead}
+                            </Button>
+                          ) : undefined
+                        }
+                      >
+                        {connectionErrorCode(currentDetail.error) ===
+                          "not_found" && <p>{t.revisionUnavailable}</p>}
+                      </ErrorFeedback>
                     ) : native ? (
                       <PageFeedback compact kind="loading" title={t.reading} />
                     ) : (
