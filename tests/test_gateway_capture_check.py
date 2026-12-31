@@ -541,6 +541,79 @@ def test_secrets_are_redacted_in_normal_error_and_debug_output(
     for secret in fake_secrets:
         assert secret not in combined_broken
 
+    # Case D: Matching non-proxy Gateway route with userinfo credentials in generation_base_url
+    matching_userinfo_res = check_gateway_capture_loop(
+        environment={
+            "POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL": "openai-chat:gpt-4o-mini",
+            "POWERCONTEXT_SERVER_INFERENCE_GENERATION_BASE_URL": f"http://user:{fake_secrets[6]}@127.0.0.1:18080/gateway/v1",
+            "POWERCONTEXT_SERVER_INFERENCE_GENERATION_HEADERS": json.dumps({
+                "Authorization": f"Bearer {fake_secrets[0]}"
+            }),
+        },
+        gateway_endpoint=GATEWAY_URL,
+        gateway_capture="on",
+        debug=True,
+    )
+    assert matching_userinfo_res.finding == "potential_feedback_loop"
+    assert matching_userinfo_res.details.generation_endpoint == GATEWAY_URL
+    combined_matching = matching_userinfo_res.format_text() + "\n" + matching_userinfo_res.format_json()
+    assert fake_secrets[6] not in combined_matching
+    assert fake_secrets[0] not in combined_matching
+    assert "Authorization" not in combined_matching
+
+
+def test_file_authoritative_mode_ignores_host_proxy_env(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    _clear_proxy_env(monkeypatch)
+    monkeypatch.setenv("HTTPS_PROXY", "http://hostproxy:secret@127.0.0.1:8888")
+    env_file = tmp_path / "direct.env"
+    env_file.write_text(
+        "POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL=openai-chat:gpt-4o-mini\n"
+        f"POWERCONTEXT_SERVER_INFERENCE_GENERATION_BASE_URL={UPSTREAM_URL}\n",
+        encoding="utf-8",
+    )
+
+    file_only = check_gateway_capture_loop(
+        env_file=env_file,
+        process_environment_overrides=False,
+        gateway_endpoint=GATEWAY_URL,
+        gateway_capture="on",
+        direct_route_verified=True,
+    )
+    assert file_only.finding == "ruled_out"
+    assert file_only.details.proxy_detected is False
+
+    with_process_env = check_gateway_capture_loop(
+        env_file=env_file,
+        process_environment_overrides=True,
+        gateway_endpoint=GATEWAY_URL,
+        gateway_capture="on",
+        direct_route_verified=True,
+    )
+    assert with_process_env.finding == "insufficient_information"
+    assert with_process_env.details.proxy_detected is True
+    assert with_process_env.details.route_status == "unresolved_proxy"
+
+
+def test_valid_internal_marker_consistent_with_proxy_detected(monkeypatch: pytest.MonkeyPatch) -> None:
+    _clear_proxy_env(monkeypatch)
+    proxy_with_internal = check_gateway_capture_loop(
+        environment={
+            "POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL": "openai-chat:gpt-4o-mini",
+            "POWERCONTEXT_SERVER_INFERENCE_GENERATION_BASE_URL": UPSTREAM_URL,
+            "POWERCONTEXT_SERVER_INFERENCE_GENERATION_HEADERS": json.dumps({"X-PowerContext-Turn": "Internal"}),
+            "HTTPS_PROXY": "http://127.0.0.1:8888",
+        },
+        gateway_endpoint=GATEWAY_URL,
+        gateway_capture="on",
+    )
+    assert proxy_with_internal.finding == "ruled_out"
+    assert proxy_with_internal.details.proxy_detected is True
+    assert proxy_with_internal.details.turn_header_status == "valid_internal"
+    _assert_text_and_json_parity(proxy_with_internal)
+
 
 def test_offline_no_network_calls_made(monkeypatch: pytest.MonkeyPatch) -> None:
     _clear_proxy_env(monkeypatch)

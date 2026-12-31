@@ -29,7 +29,7 @@ from urllib.parse import urlsplit
 
 from pydantic import SecretStr, ValidationError
 
-from powercontext.env_file import EnvironmentFileError
+from powercontext.env_file import EnvironmentFileError, read_environment_file
 from powercontext.server.configuration import ServerConfigurationError, server_settings_context
 
 Finding = Literal[
@@ -454,6 +454,14 @@ def _evaluate_non_matching_route(
             details=details,
             debug_info=debug_info,
         )
+    if turn_header_status == "valid_internal":
+        return GatewayCaptureCheckResult(
+            finding="ruled_out",
+            reason="For the checked background Topic Memory generation route, a valid X-PowerContext-Turn: internal marker is configured, ruling out this Gateway capture path even if the route reaches the Gateway.",
+            next_step="No change is required for the checked background generation route. Keep X-PowerContext-Turn: internal limited to Core's background generation route and never mark ordinary user traffic as internal.",
+            details=details,
+            debug_info=debug_info,
+        )
     if proxy_detected:
         return GatewayCaptureCheckResult(
             finding="insufficient_information",
@@ -467,14 +475,6 @@ def _evaluate_non_matching_route(
             finding="ruled_out",
             reason="For the checked background Topic Memory generation route, the operator verified a direct route that bypasses the supplied Gateway, ruling out this capture path.",
             next_step="No change is required for the checked background generation route as long as DNS, reverse proxies, and network routing continue to bypass the Gateway.",
-            details=details,
-            debug_info=debug_info,
-        )
-    if turn_header_status == "valid_internal":
-        return GatewayCaptureCheckResult(
-            finding="ruled_out",
-            reason="For the checked background Topic Memory generation route, a valid X-PowerContext-Turn: internal marker is configured, ruling out this Gateway capture path even if the route reaches the Gateway.",
-            next_step="No change is required for the checked background generation route. Keep X-PowerContext-Turn: internal limited to Core's background generation route and never mark ordinary user traffic as internal.",
             details=details,
             debug_info=debug_info,
         )
@@ -514,6 +514,19 @@ def _resolve_generation_url(
     if fallback_url is not None:
         return fallback_url, "provider_env_base_url"
     return None, "none"
+
+
+def _effective_runtime_env(
+    *,
+    env_file: Path | None,
+    environment: Mapping[str, str] | None,
+    process_environment_overrides: bool,
+) -> Mapping[str, str]:
+    if environment is not None:
+        return environment
+    if env_file is not None and not process_environment_overrides:
+        return read_environment_file(env_file)
+    return dict(os.environ)
 
 
 def check_gateway_capture_loop(
@@ -590,7 +603,11 @@ def check_gateway_capture_loop(
             environment=environment,
             process_environment_overrides=process_environment_overrides,
         ) as settings:
-            effective_env: Mapping[str, str] = environment if environment is not None else dict(os.environ)
+            effective_env = _effective_runtime_env(
+                env_file=env_file,
+                environment=environment,
+                process_environment_overrides=process_environment_overrides,
+            )
             generation_model = settings.inference.generation_model
             generation_base_url = settings.inference.generation_base_url
             turn_header_status = _evaluate_turn_header(settings.inference.generation_headers)
