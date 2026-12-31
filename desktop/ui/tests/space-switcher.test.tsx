@@ -867,3 +867,168 @@ test("ignores late rejections from older queries and handles runtime forbidden w
     screen.getByRole("menuitem", { name: "Select space by ID" }),
   ).toBeTruthy();
 });
+
+test("keeps loaded items on transient load-more failure and offers Retry when clearing back to empty query fails", async () => {
+  const activeSpace = makeScope("scope-default", "Default Space");
+  const firstMatch = makeScope("scope-rel-1", "Release One");
+  const secondMatch = makeScope("scope-rel-2", "Release Two");
+  const state = makeConnectedState({
+    generation: 1,
+    scope: activeSpace,
+  });
+
+  vi.mocked(desktopApi.scopes)
+    // 1. Initial normal list succeeds (no next_cursor)
+    .mockResolvedValueOnce({ items: [activeSpace], next_cursor: null })
+    // 2. Search "Release" page 1 succeeds with next_cursor
+    .mockResolvedValueOnce({ items: [firstMatch], next_cursor: "rel-page-2" })
+    // 3. Load more for "Release" fails transiently
+    .mockRejectedValueOnce({ code: "network" })
+    // 4. Retry load more succeeds
+    .mockResolvedValueOnce({ items: [secondMatch], next_cursor: null })
+    // 5. Search "Broken" fails
+    .mockRejectedValueOnce({ code: "network" })
+    // 6. Clicking Clear ("") also fails transiently -> Retry must still appear!
+    .mockRejectedValueOnce({ code: "network" })
+    // 7. Clicking Retry for "" succeeds
+    .mockResolvedValueOnce({
+      items: [activeSpace, firstMatch],
+      next_cursor: null,
+    });
+
+  const user = userEvent.setup();
+  render(
+    <TopBar
+      state={state}
+      language="en"
+      onManageConnections={vi.fn()}
+      onSelectScope={vi.fn().mockResolvedValue(undefined)}
+    />,
+  );
+
+  await user.click(
+    screen.getByRole("button", { name: "Current memory space: Default Space" }),
+  );
+  const input = await screen.findByRole("textbox", {
+    name: "Search memory spaces by name",
+  });
+
+  // Search "Release", load more fails transiently while preserving page 1 results.
+  await user.type(input, "Release");
+  expect(
+    await screen.findByRole("menuitemradio", { name: /Release One/ }),
+  ).toBeTruthy();
+  await user.click(screen.getByRole("menuitem", { name: "Load more spaces" }));
+  expect(await screen.findByText("Unable to reach the Server.")).toBeTruthy();
+  expect(
+    screen.getByRole("menuitemradio", { name: /Release One/ }),
+  ).toBeTruthy();
+
+  // Retry via "Load more spaces" loads page 2 without closing or losing page 1.
+  await user.click(screen.getByRole("menuitem", { name: "Load more spaces" }));
+  expect(
+    await screen.findByRole("menuitemradio", { name: /Release Two/ }),
+  ).toBeTruthy();
+  expect(
+    screen.getByRole("menuitemradio", { name: /Release One/ }),
+  ).toBeTruthy();
+
+  // Search "Broken" fails, then clicking Clear ("") also fails -> Retry must be offered.
+  await user.clear(input);
+  await user.type(input, "Broken");
+  expect(await screen.findByText("Unable to reach the Server.")).toBeTruthy();
+  await user.click(screen.getByRole("button", { name: "Clear space search" }));
+  expect(await screen.findByText("Unable to reach the Server.")).toBeTruthy();
+  const retry = screen.getByRole("menuitem", { name: "Retry" });
+  await user.click(retry);
+  expect(
+    await screen.findByRole("menuitemradio", { name: /Release One/ }),
+  ).toBeTruthy();
+  expect(screen.queryByText("Unable to reach the Server.")).toBeNull();
+});
+
+test("preserves in-flight pagination on whitespace input, avoids redundant fetch on type-then-backspace within debounce, and only cancels genuinely in-flight requests", async () => {
+  const activeSpace = makeScope("scope-default", "Default Space");
+  const pageTwoSpace = makeScope("scope-page-2", "Page Two Space");
+  const state = makeConnectedState({
+    generation: 1,
+    scope: activeSpace,
+  });
+
+  let resolvePageTwo!: (page: ScopePage) => void;
+  const pageTwoPromise = new Promise<ScopePage>((resolve) => {
+    resolvePageTwo = resolve;
+  });
+
+  vi.mocked(desktopApi.scopes)
+    .mockResolvedValueOnce({ items: [activeSpace], next_cursor: "page-2" })
+    .mockReturnValueOnce(pageTwoPromise);
+
+  const onSelectScope = vi.fn().mockResolvedValue(undefined);
+  const user = userEvent.setup();
+  const { unmount } = render(
+    <TopBar
+      state={state}
+      language="en"
+      onManageConnections={vi.fn()}
+      onSelectScope={onSelectScope}
+    />,
+  );
+
+  await user.click(
+    screen.getByRole("button", { name: "Current memory space: Default Space" }),
+  );
+  const input = await screen.findByRole("textbox", {
+    name: "Search memory spaces by name",
+  });
+  // Settled initial fetch did not cancel anything.
+  expect(desktopApi.cancelScopes).not.toHaveBeenCalled();
+
+  // Start page-2 pagination, then type whitespace while it is in flight.
+  await user.click(screen.getByRole("menuitem", { name: "Load more spaces" }));
+  expect(desktopApi.scopes).toHaveBeenCalledWith(1, "", "page-2");
+  await user.type(input, "   ");
+  expect(desktopApi.cancelScopes).not.toHaveBeenCalled();
+  expect(desktopApi.scopes).toHaveBeenCalledTimes(2);
+
+  // Page 2 still resolves cleanly and appends.
+  await act(async () => {
+    resolvePageTwo({ items: [pageTwoSpace], next_cursor: null });
+  });
+  expect(
+    await screen.findByRole("menuitemradio", { name: /Page Two Space/ }),
+  ).toBeTruthy();
+
+  // Type a character and immediately backspace within the 150ms debounce window:
+  // no extra fetch, no cancellation, and existing page remains intact.
+  await user.clear(input);
+  await user.type(input, "x{Backspace}");
+  await new Promise((resolve) => setTimeout(resolve, 220));
+  expect(desktopApi.scopes).toHaveBeenCalledTimes(2);
+  expect(desktopApi.cancelScopes).not.toHaveBeenCalled();
+  expect(
+    screen.getByRole("menuitemradio", { name: /Page Two Space/ }),
+  ).toBeTruthy();
+
+  // Unmounting after all requests have settled must NOT call cancelScopes.
+  unmount();
+  expect(desktopApi.cancelScopes).not.toHaveBeenCalled();
+
+  // Unmounting while a request IS genuinely in flight calls cancelScopes once.
+  vi.mocked(desktopApi.scopes).mockReturnValueOnce(new Promise(() => {}));
+  const second = render(
+    <TopBar
+      state={state}
+      language="en"
+      onManageConnections={vi.fn()}
+      onSelectScope={onSelectScope}
+    />,
+  );
+  await user.click(
+    screen.getByRole("button", { name: "Current memory space: Default Space" }),
+  );
+  await waitFor(() => expect(desktopApi.scopes).toHaveBeenCalledTimes(3));
+  second.unmount();
+  expect(desktopApi.cancelScopes).toHaveBeenCalledTimes(1);
+  expect(desktopApi.cancelScopes).toHaveBeenCalledWith(1);
+});

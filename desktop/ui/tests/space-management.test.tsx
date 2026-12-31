@@ -35,6 +35,7 @@ vi.mock("../src/shared/ipc", () => ({
     createScope: vi.fn(),
     updateScope: vi.fn(),
     scopes: vi.fn(async () => ({ items: [], next_cursor: null })),
+    cancelScopes: vi.fn(async () => undefined),
     stats: vi.fn(),
     cancelStats: vi.fn(async () => undefined),
     remember: vi.fn(),

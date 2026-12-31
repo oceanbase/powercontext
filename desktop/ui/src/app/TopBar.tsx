@@ -276,6 +276,9 @@ export function TopBar({
                       !scopeSearchInput.current.disabled
                     ) {
                       autoFocusScopeSearch.current = false;
+                      // DropdownMenuContent omits onOpenAutoFocus/onEntryFocus;
+                      // preventDefault cancels Radix RovingFocusGroup's composed
+                      // onFocus entry handler so keyboard open stays on the input.
                       event.preventDefault();
                       if (event.target !== scopeSearchInput.current) {
                         scopeSearchInput.current.focus();
@@ -297,7 +300,6 @@ export function TopBar({
                   <ScopeMenu
                     key={`${active.connectionId}:${active.generation}`}
                     active={active.scope}
-                    connectionId={active.connectionId}
                     generation={active.generation}
                     canList={canListSpaces}
                     open={open === "scope"}
@@ -492,7 +494,6 @@ function getFocusableMenuItems(container: HTMLElement | null): HTMLElement[] {
 
 function ScopeMenu({
   active,
-  connectionId,
   generation,
   canList,
   open,
@@ -511,7 +512,6 @@ function ScopeMenu({
   onRename,
 }: {
   active: ScopeDescriptor | null;
-  connectionId: string;
   generation: number;
   canList: boolean;
   open: boolean;
@@ -531,6 +531,7 @@ function ScopeMenu({
 }) {
   const t = messages[language];
   const [searchInput, setSearchInput] = useState("");
+  const [committedInput, setCommittedInput] = useState("");
   const [request, setRequest] = useState<ScopeListRequest>({
     query: "",
     cursor: null,
@@ -544,8 +545,6 @@ function ScopeMenu({
 
   const debounceTimerRef = useRef<number | null>(null);
   const requestSeqRef = useRef(0);
-  const contextRef = useRef({ connectionId, generation });
-  contextRef.current = { connectionId, generation };
 
   function cancelPendingDebounce() {
     if (debounceTimerRef.current !== null) {
@@ -560,6 +559,7 @@ function ScopeMenu({
     nextRestarting = false,
   ) {
     cancelPendingDebounce();
+    requestSeqRef.current += 1;
     setRestarting(nextRestarting);
     setError(null);
     setPending(true);
@@ -574,31 +574,21 @@ function ScopeMenu({
     return () => {
       cancelPendingDebounce();
       requestSeqRef.current += 1;
-      void desktopApi
-        .cancelScopes?.(contextRef.current.generation)
-        ?.catch?.(() => undefined);
     };
   }, []);
 
   useEffect(() => {
     if (!open || !canList || preview || listForbidden) return;
     const seq = ++requestSeqRef.current;
-    const requestGeneration = generation;
-    const requestConnectionId = connectionId;
     const { query, cursor } = request;
     let current = true;
+    let settled = false;
     setError(null);
     setPending(true);
-    void desktopApi.scopes(requestGeneration, query, cursor).then(
+    void desktopApi.scopes(generation, query, cursor).then(
       (next) => {
-        if (
-          !current ||
-          seq !== requestSeqRef.current ||
-          contextRef.current.generation !== requestGeneration ||
-          contextRef.current.connectionId !== requestConnectionId
-        ) {
-          return;
-        }
+        settled = true;
+        if (!current || seq !== requestSeqRef.current) return;
         setPage((previous) => {
           const items =
             cursor && previous && previous.query === query
@@ -614,14 +604,8 @@ function ScopeMenu({
         setPending(false);
       },
       (reason: unknown) => {
-        if (
-          !current ||
-          seq !== requestSeqRef.current ||
-          contextRef.current.generation !== requestGeneration ||
-          contextRef.current.connectionId !== requestConnectionId
-        ) {
-          return;
-        }
+        settled = true;
+        if (!current || seq !== requestSeqRef.current) return;
         if (connectionErrorCode(reason) === "forbidden") {
           setListForbidden(true);
         }
@@ -632,34 +616,26 @@ function ScopeMenu({
     );
     return () => {
       current = false;
+      if (!settled) {
+        void desktopApi.cancelScopes(generation).catch(() => undefined);
+      }
     };
-  }, [
-    canList,
-    connectionId,
-    generation,
-    listForbidden,
-    onState,
-    open,
-    preview,
-    request,
-  ]);
+  }, [canList, generation, listForbidden, onState, open, preview, request]);
 
-  const activeQuery = searchInput.trim();
+  const activeQuery = committedInput.trim();
   const isSearching = activeQuery.length > 0;
   const hasCurrentPage = page !== undefined && page.query === activeQuery;
   const isDebouncing = activeQuery !== request.query;
+  const visibleError = isDebouncing ? null : error;
   const isPermissionError =
-    listForbidden || connectionErrorCode(error) === "forbidden";
-  const isCursorExpired = connectionErrorCode(error) === "cursor_expired";
+    listForbidden || connectionErrorCode(visibleError) === "forbidden";
+  const isCursorExpired =
+    connectionErrorCode(visibleError) === "cursor_expired";
   const showRestart = !isPermissionError && (isCursorExpired || restarting);
   const nextCursor = hasCurrentPage ? page.nextCursor : null;
   const showLoadMore = !isPermissionError && !showRestart && !!nextCursor;
   const showRetry =
-    !isPermissionError &&
-    !showRestart &&
-    !showLoadMore &&
-    error != null &&
-    !hasCurrentPage;
+    !isPermissionError && !showRestart && !showLoadMore && visibleError != null;
   const paginationPending = pending && (request.cursor !== null || restarting);
 
   const serverScopes = preview
@@ -695,7 +671,7 @@ function ScopeMenu({
     canList &&
     open &&
     !isPermissionError &&
-    error == null &&
+    visibleError == null &&
     (pending || isDebouncing) &&
     !hasCurrentPage;
   const showEmpty =
@@ -703,7 +679,7 @@ function ScopeMenu({
     canList &&
     open &&
     !isPermissionError &&
-    error == null &&
+    visibleError == null &&
     !pending &&
     !isDebouncing &&
     hasCurrentPage &&
@@ -713,18 +689,17 @@ function ScopeMenu({
 
   function handleSearchChange(nextValue: string) {
     setSearchInput(nextValue);
+    if (composingRef.current) return;
+    setCommittedInput(nextValue);
     if (!canList || preview || listForbidden) return;
     const normalized = nextValue.trim();
     cancelPendingDebounce();
-    if (normalized === request.query && !pending && error == null) {
+    if (normalized === request.query) {
       return;
     }
-    requestSeqRef.current += 1;
-    setRestarting(false);
-    setError(null);
-    setPending(true);
     debounceTimerRef.current = window.setTimeout(() => {
       debounceTimerRef.current = null;
+      setRestarting(false);
       setRequest((prev) => ({
         query: normalized,
         cursor: null,
@@ -735,8 +710,8 @@ function ScopeMenu({
 
   function clearSearch() {
     setSearchInput("");
+    setCommittedInput("");
     if (canList && !preview && !listForbidden) {
-      requestSeqRef.current += 1;
       dispatchRequest("", null, false);
     }
     searchInputRef.current?.focus();
@@ -752,13 +727,21 @@ function ScopeMenu({
   function handleSearchKeyDown(event: KeyboardEvent<HTMLInputElement>) {
     if (
       event.nativeEvent.isComposing ||
+      event.nativeEvent.keyCode === 229 ||
       event.key === "Process" ||
       composingRef.current
     ) {
       event.stopPropagation();
       return;
     }
-    if (event.key === "Escape" || event.key === "Tab") {
+    if (event.key === "Escape") {
+      return;
+    }
+    if (event.key === "Tab") {
+      if (!event.shiftKey && searchInput.length > 0 && !listForbidden) {
+        // Stop Radix MenuContent from swallowing Tab so the clear button stays reachable.
+        event.stopPropagation();
+      }
       return;
     }
     if (event.key === "ArrowDown") {
@@ -781,7 +764,7 @@ function ScopeMenu({
         dispatchRequest(activeQuery, null, false);
         return;
       }
-      if (!pending && error == null && hasCurrentPage) {
+      if (!pending && visibleError == null && hasCurrentPage) {
         if (choices.length === 1) {
           onSelect(choices[0].scope_id);
           onClose();
@@ -795,7 +778,13 @@ function ScopeMenu({
   }
 
   function handleClearButtonKeyDown(event: KeyboardEvent<HTMLButtonElement>) {
-    if (event.key === "Escape" || event.key === "Tab") return;
+    if (event.key === "Escape") return;
+    if (event.key === "Tab") {
+      if (event.shiftKey) {
+        event.stopPropagation();
+      }
+      return;
+    }
     if (event.key === "ArrowDown") {
       event.preventDefault();
       event.stopPropagation();
@@ -901,12 +890,12 @@ function ScopeMenu({
             {t.scopeListPermissionUnavailable}
           </div>
         )}
-        {error != null && (
+        {visibleError != null && (
           <DropdownMenuItem
             disabled
             className="scope-menu-status scope-menu-error"
           >
-            {connectionError(error, language)}
+            {connectionError(visibleError, language)}
           </DropdownMenuItem>
         )}
         {showLoading && (

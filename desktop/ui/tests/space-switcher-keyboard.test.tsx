@@ -242,17 +242,25 @@ test("leaves Arrow, Enter, and Escape keys to the IME during composition in real
   });
   await waitFor(() => expect(document.activeElement).toBe(input));
 
-  // Simulate IME composition: Escape, ArrowDown, and Enter must NOT close the menu or steal focus.
+  // Simulate IME composition pausing longer than the debounce window:
+  // pre-edit changes, Escape, ArrowDown, Enter, and WKWebView keyCode 229 must
+  // not close the menu, steal focus, or issue pre-edit server queries.
+  const callsBeforeCompose = vi.mocked(desktopApi.scopes).mock.calls.length;
   fireEvent.compositionStart(input);
+  fireEvent.change(input, { target: { value: "fabu" } });
   fireEvent.keyDown(input, { key: "ArrowDown" });
   fireEvent.keyDown(input, { key: "Escape" });
-  fireEvent.keyDown(input, { key: "Enter" });
+  fireEvent.keyDown(input, { key: "Enter", keyCode: 229 });
+  await new Promise((resolve) => setTimeout(resolve, 220));
 
   expect(document.activeElement).toBe(input);
   expect(screen.getByRole("textbox", { name: "按名称搜索记忆空间" })).toBe(
     input,
   );
   expect(onSelectScope).not.toHaveBeenCalled();
+  expect(vi.mocked(desktopApi.scopes).mock.calls.length).toBe(
+    callsBeforeCompose,
+  );
 
   fireEvent.change(input, { target: { value: "发布" } });
   fireEvent.compositionEnd(input, { data: "发布" });
@@ -321,4 +329,49 @@ test("flushes search on Enter instead of selecting stale results and cancels cle
   );
   expect(onSelectScope).not.toHaveBeenCalled();
   expect(document.activeElement).toBe(trigger);
+});
+
+test("supports Tab between search input and clear button in real Radix menu", async () => {
+  const defaultSpace = makeScope("scope-default", "Default Space");
+  const target = makeScope("scope-release", "Release Assistant");
+  const state = makeState(defaultSpace);
+
+  vi.mocked(desktopApi.scopes).mockImplementation(async (_gen, query) => {
+    if (query.trim().toLowerCase().includes("release")) {
+      return { items: [target], next_cursor: null };
+    }
+    return { items: [defaultSpace, target], next_cursor: null };
+  });
+
+  const user = userEvent.setup();
+  render(
+    <TopBar
+      state={state}
+      language="en"
+      onManageConnections={vi.fn()}
+      onSelectScope={vi.fn().mockResolvedValue(undefined)}
+    />,
+  );
+
+  const trigger = screen.getByRole("button", {
+    name: "Current memory space: Default Space",
+  });
+  trigger.focus();
+  await user.keyboard("{Enter}");
+  const input = await screen.findByRole<HTMLInputElement>("textbox", {
+    name: "Search memory spaces by name",
+  });
+  await waitFor(() => expect(document.activeElement).toBe(input));
+
+  await user.type(input, "Release");
+  const clearBtn = screen.getByRole("button", { name: "Clear space search" });
+  await user.tab();
+  expect(document.activeElement).toBe(clearBtn);
+  await user.tab({ shift: true });
+  expect(document.activeElement).toBe(input);
+  await user.tab();
+  expect(document.activeElement).toBe(clearBtn);
+  await user.keyboard("{Enter}");
+  await waitFor(() => expect(input.value).toBe(""));
+  expect(document.activeElement).toBe(input);
 });
