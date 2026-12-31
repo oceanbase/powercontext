@@ -728,9 +728,11 @@ keep the copy with the database backup. SQLite stores this directory beside the 
 SQLite's `--backup auto` omits this directory. The upgrade updates the live evidence with new
 revision checksums that the previous Server can reject with `checksum_conflict`.
 
-To roll back, stop all writers and restore the database and its matching pre-upgrade evidence to their original
-paths. Run `powercontext server db-migrate verify` with the previous Server version and the same evidence
-directory. Resume writes only after verification succeeds. The backup excludes writes made after it was taken.
+To roll back, stop all writers. For SQLite, move the current database file away together with any `-wal` and `-shm`
+files next to it. A crash can leave them behind, and SQLite would apply their contents to the restored file. Restore the
+database and its matching pre-upgrade evidence to their original paths. Run `powercontext server db-migrate verify` with
+the previous Server version and the same evidence directory. Resume writes only after verification succeeds. The backup
+excludes writes made after it was taken.
 
 | Policy | Behavior | Options |
 | --- | --- | --- |

@@ -6,7 +6,7 @@ With PowerContext v1.6.5, you can enable vector search for existing memories and
 
 ### Vector search for existing memories
 
-- On a single managed Server, configure embeddings and run db-migrate offline to prepare storage. After restart, the Server fills in missing vectors for Atomic Memory and Topic Memory while reads, full-text search and writes continue. Interrupted work resumes from the last committed batch. Changing or disabling an existing embedding profile and running multiple Server replicas are outside this workflow. ([#3287](https://github.com/oceanbase/powercontext/pull/3287))
+- On a single managed Server, configure embeddings and run db-migrate offline to prepare storage. After restart, the Server fills in missing vectors for Atomic Memory and Topic Memory while reads, full-text search and writes continue. Interrupted work resumes from the last committed batch. If you also add your first Generation model, enable embeddings first. Then add the Generation model and run db-migrate with --bundle processing. Changing or disabling an existing embedding profile and running multiple Server replicas are outside this workflow. ([#3287](https://github.com/oceanbase/powercontext/pull/3287))
 
 - Check each memory type with GET /v1/capabilities?include_vector_backfill=true. Until that type passes verification, automatic recall uses full-text search and explicit vector or hybrid requests return HTTP 503 with vector_not_ready. Vector recall starts automatically once verification passes. ([#3287](https://github.com/oceanbase/powercontext/pull/3287))
 
@@ -56,7 +56,7 @@ With PowerContext v1.6.5, you can enable vector search for existing memories and
 
 ### Upgrading
 
-- Upgrade Server, Gateway, SDK, CLI and integrations together. The managed schema advances from v1_6_4 to v1_6_5 on SQLite, seekDB and OceanBase. The new Dream history and access relationship indexes require an offline migration even if vector search and Gateway state are disabled. The migration adds backfill and Gateway state tables only for the corresponding enabled features. ([#2885](https://github.com/oceanbase/powercontext/pull/2885), [#3435](https://github.com/oceanbase/powercontext/pull/3435), [#3287](https://github.com/oceanbase/powercontext/pull/3287), [#3454](https://github.com/oceanbase/powercontext/pull/3454))
+- Upgrade Server, Gateway, SDK, CLI and integrations together. The managed schema advances from v1_6_4 to v1_6_5 on SQLite, seekDB and OceanBase. The new Dream history and access relationship indexes require an offline migration even if vector search and Gateway state are disabled. The migration adds backfill and Gateway state tables only for the corresponding enabled features. To use Session Epochs, set POWERCONTEXT_SERVER_GATEWAY_STATE_TOKEN before you run plan and apply, or before the Server creates a new database. db-migrate cannot add the Gateway state tables later. If you set the token on a v1_6_5 database without them, the Server stops at startup with incompatible_schema until you remove the token. ([#2885](https://github.com/oceanbase/powercontext/pull/2885), [#3435](https://github.com/oceanbase/powercontext/pull/3435), [#3287](https://github.com/oceanbase/powercontext/pull/3287), [#3454](https://github.com/oceanbase/powercontext/pull/3454))
 
 - Stop all older Server and Worker nodes before starting any upgraded node. Access control now tracks policy changes per Scope. Older nodes can miss a revoked grant. After upgrading, request the first page of /v1/access/resources/list again without the old cursor. ([#3440](https://github.com/oceanbase/powercontext/pull/3440))
 
@@ -74,7 +74,7 @@ With PowerContext v1.6.5, you can enable vector search for existing memories and
 
 - If you use the knowledge-base plugin, pause image imports and let queued and running image jobs finish before upgrading to Pillow 13. Back up the plugin database and snapshot directory. If an import fails because its parser profile changed, align the Server and Worker environments and retry with a new idempotency key. Published images remain available. ([#3475](https://github.com/oceanbase/powercontext/pull/3475))
 
-- For an eligible database, stop all writers and back up the database and its maintenance evidence together. SQLite’s --backup auto omits the adjacent .pc-migration-state directory or configured --evidence-dir, so save it separately. Run powercontext server db-migrate offline in plan, apply and verify order before restarting. To roll back, restore both backups together and verify with the previous Server.
+- For an eligible database, stop all writers and back up the database and its maintenance evidence together. SQLite’s --backup auto omits the adjacent .pc-migration-state directory or configured --evidence-dir, so save it separately. Run powercontext server db-migrate offline in plan, apply and verify order before restarting. To roll back, stop the Server. For SQLite, move the current database away together with any -wal and -shm files next to it. Then restore both backups to their original paths and verify with the previous Server.
 
 - The offline Processing configuration switch now supports databases with vectors. Use the original embedding profile to preserve searchability. A missing or mismatched profile stops the switch before it writes a plan. ([#3205](https://github.com/oceanbase/powercontext/pull/3205))
 
@@ -96,7 +96,7 @@ PowerContext v1.6.5 支持为已有记忆开启向量检索。Server 在后台�
 
 ### 为已有记忆开启向量检索
 
-- 单实例受管 Server 首次启用向量检索时，先配置嵌入模型，再离线执行 db-migrate 准备存储。重启后，Server 会在后台为原子记忆和主题记忆补齐缺失的向量，期间可以正常读写和全文检索。中断后重启会从上次提交的进度继续。此流程不支持更换或停用已有嵌入配置，也不支持多个 Server 副本。 ([#3287](https://github.com/oceanbase/powercontext/pull/3287))
+- 单实例受管 Server 首次启用向量检索时，先配置嵌入模型，再离线执行 db-migrate 准备存储。重启后，Server 会在后台为原子记忆和主题记忆补齐缺失的向量，期间可以正常读写和全文检索。中断后重启会从上次提交的进度继续。如果还要首次配置生成模型，请先启用嵌入模型，再配置生成模型并执行 db-migrate --bundle processing。此流程不支持更换或停用已有嵌入配置，也不支持多个 Server 副本。 ([#3287](https://github.com/oceanbase/powercontext/pull/3287))
 
 - 通过 GET /v1/capabilities?include_vector_backfill=true 查看各类记忆的补算状态。某类记忆通过校验前，自动召回会对该类记忆使用全文检索，显式指定 vector 或 hybrid 则返回 HTTP 503 和 vector_not_ready。校验通过后自动开启向量召回。 ([#3287](https://github.com/oceanbase/powercontext/pull/3287))
 
@@ -146,7 +146,7 @@ PowerContext v1.6.5 支持为已有记忆开启向量检索。Server 在后台�
 
 ### 升级说明
 
-- 请一并升级 Server、Gateway、SDK、CLI 和集成。SQLite、seekDB 和 OceanBase 的受管数据库结构从 v1_6_4 升至 v1_6_5。所有已有受管数据库都需离线迁移，以添加 Dream 历史和权限关系索引。仅当启用向量检索或 Gateway 状态管理时，迁移才会创建对应的向量补算表或 Gateway 状态表。 ([#2885](https://github.com/oceanbase/powercontext/pull/2885), [#3435](https://github.com/oceanbase/powercontext/pull/3435), [#3287](https://github.com/oceanbase/powercontext/pull/3287), [#3454](https://github.com/oceanbase/powercontext/pull/3454))
+- 请一并升级 Server、Gateway、SDK、CLI 和集成。SQLite、seekDB 和 OceanBase 的受管数据库结构从 v1_6_4 升至 v1_6_5。所有已有受管数据库都需离线迁移，以添加 Dream 历史和权限关系索引。仅当启用向量检索或 Gateway 状态管理时，迁移才会创建对应的向量补算表或 Gateway 状态表。如需使用 Session Epoch，请在执行 plan 和 apply 之前，或 Server 新建数据库之前设置 POWERCONTEXT_SERVER_GATEWAY_STATE_TOKEN。之后 db-migrate 无法补建 Gateway 状态表。如果 v1_6_5 数据库没有这些表却设置了该令牌，Server 会在启动时报 incompatible_schema 并退出，移除令牌后可重新启动。 ([#2885](https://github.com/oceanbase/powercontext/pull/2885), [#3435](https://github.com/oceanbase/powercontext/pull/3435), [#3287](https://github.com/oceanbase/powercontext/pull/3287), [#3454](https://github.com/oceanbase/powercontext/pull/3454))
 
 - 启动任何新版节点前，先停止所有旧版 Server 和 Worker。权限变更现在按记忆空间（Scope）记录，旧节点可能无法及时识别已撤销的权限。升级后调用 /v1/access/resources/list 时，请丢弃旧游标，从第一页重新查询。 ([#3440](https://github.com/oceanbase/powercontext/pull/3440))
 
@@ -164,7 +164,7 @@ PowerContext v1.6.5 支持为已有记忆开启向量检索。Server 在后台�
 
 - 使用知识库插件时，请在升级至 Pillow 13 前暂停图片导入，等待排队中和处理中的图片任务完成，并备份插件数据库和快照目录。若导入因解析配置变化而失败，请统一 Server 和 Worker 环境，再用新的幂等键重试。已发布的图片仍可使用。 ([#3475](https://github.com/oceanbase/powercontext/pull/3475))
 
-- 对于符合升级条件的数据库，请停止所有写入，同时备份数据库和维护证据。SQLite 的 --backup auto 不含证据目录，请单独备份数据库旁以 .pc-migration-state 结尾的目录或指定的 --evidence-dir。离线依次执行 powercontext server db-migrate 的 plan、apply 和 verify，验证通过后再重启。回滚时需成对恢复两份备份，再用旧版 Server 验证。
+- 对于符合升级条件的数据库，请停止所有写入，同时备份数据库和维护证据。SQLite 的 --backup auto 不含证据目录，请单独备份数据库旁以 .pc-migration-state 结尾的目录或指定的 --evidence-dir。离线依次执行 powercontext server db-migrate 的 plan、apply 和 verify，验证通过后再重启。回滚时先停止 Server。使用 SQLite 时，将当前数据库文件连同旁边的 -wal 和 -shm 文件一起移走。然后把两份备份恢复到各自的原路径，再用旧版 Server 验证。
 
 - 已有向量的数据库现可离线切换 Processing 配置。请沿用原嵌入配置，以便继续检索已有向量。配置缺失或不匹配时，切换操作会在写入计划前停止。 ([#3205](https://github.com/oceanbase/powercontext/pull/3205))
 
