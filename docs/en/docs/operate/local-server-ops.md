@@ -50,6 +50,18 @@ and a fresh `request_id`. Verification rechecks the target, runs an isolated nat
 Server liveness. On `instance_changed`, refresh discovery before retrying. Check `verification_status`
 (`verified` or `failed`) and the individual `checks` even when the operation succeeded.
 
+The `authorization` check reports local configuration (`credential_configured` or `no_credential`) or a local validation error. After `server_live`, Ops rechecks the instance and sends one MCP `initialize` request to the same service, preserving its path prefix and using the credential selected by the host. The request uses no proxy and follows no redirects. It calls no tools. If liveness fails, the `mcp_access` check is omitted.
+
+| `mcp_access` code | Meaning |
+| --- | --- |
+| `mcp_authorized` | The service accepted initialization with the configured credential. |
+| `mcp_anonymous` | The service accepted initialization without a credential. |
+| `mcp_unauthorized` | Authentication failed (401). |
+| `mcp_forbidden` | Access was denied (403). |
+| `mcp_unverified` | Initialization could not be confirmed, for example after a redirect or an invalid reply. |
+
+Only the first two results pass this check. Successful initialization does not prove access to a particular scope or tool.
+
 On POSIX, the verifier handles SIGINT even when its launcher ignored or blocked it. Cancelling a check
 unwinds the probe and cleans up its process group. Server lifecycle commands retain their own cancellation
 protocol. A successful check provides no evidence of a memory save or lookup.
