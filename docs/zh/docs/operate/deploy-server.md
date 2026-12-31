@@ -180,6 +180,50 @@ PC_GATEWAY_UPSTREAM_PROFILE=approved-qwen \
 - 独立路由中，符合条件的 Codex 流式 Responses 请求默认使用上游 WebSocket，客户端无需调整。Gateway 沿用现有线程或会话标识，按已知任务延续服务端路由状态，仅在完整历史匹配时发送增量。受管请求和前缀抽取沿用 HTTP。网络拒绝升级时，Gateway 可在发送模型消息前改用 HTTP。设置 `PC_GATEWAY_CODEX_WEBSOCKET=off` 可直接使用 HTTP。在[网关证据](gateway-evidence.md)中分别对比 `request_body_bytes` 与模型返回的缓存读取量。
 - 请勿在未设置递归隔离边界时，将 Core 内部模型生成流量导回自动召回或采集对话的 Gateway。
 
+### 离线检查 Gateway 采集
+
+独立部署 Gateway 前，可以检查后台生成 Topic Memory 的请求是否可能被采集为新的 Source，写回触发生成的 Scope。
+请在 Core 的部署环境中运行检查。命令只读取指定文件，不修改文件、不启动服务、不打开数据库，也不发送模型请求。
+
+本地演示时，将以下模拟配置单独保存为 `core.env`。
+
+```dotenv
+POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL=openai-chat:demo
+POWERCONTEXT_SERVER_INFERENCE_GENERATION_BASE_URL=https://gateway.example/gateway/v1/
+```
+
+提供 Gateway 的**模型基础 URL**，保留 API 前缀，去掉凭据和操作后缀（`/chat/completions` 或 `/responses`）。
+根据 Gateway 实际生效的 `PC_GATEWAY_SEDIMENT` 设置传入 `--capture on` 或 `--capture off`。
+尚未核实时可以省略此项或传入 `unknown`。命令不会探测 Gateway。
+
+```bash
+powercontext config check-gateway-loop --env-file core.env \
+  --gateway-base-url https://gateway.example/gateway/v1 --capture on
+```
+
+示例返回 `potential feedback loop`（退出码 1）。请核实请求指定的 Scope 或 `PC_GATEWAY_DEFAULT_SCOPE`
+是否指向触发生成的 Scope。仅凭配置无法确认循环已经发生。
+
+| 退出码 | 结论 | 对当前后台路由的含义 |
+| --- | --- | --- |
+| 0 | `capture path ruled out` | 有效的内部标记、明确关闭采集或已独立核实的直连路由可以排除这一条采集路径。 |
+| 1 | `potential feedback loop` | 模型基础 URL 匹配，采集已开启且缺少回合标记。 |
+| 2 | `input error` | 请检查文件或输入参数。已确定经过 Gateway 时，即使关闭采集，`true` 等无效标记仍会触发 HTTP 400。 |
+| 3 | `insufficient information` | 请根据报告核实模型端点、代理转发路径或采集设置。 |
+
+比较时忽略末尾斜杠。仅凭 URL 不同无法确认直连。只有独立核实后台请求及其代理均绕过此 Gateway 后，
+才可使用 `--verified-direct`。端点相同时该参数会引发冲突。仅对后台生成请求检查
+`POWERCONTEXT_SERVER_INFERENCE_GENERATION_HEADERS` 中是否有且只有一个值为 `internal` 的
+`X-PowerContext-Turn`。ASCII 字母不区分大小写，`Internal` 也有效。普通用户流量应保持无标记。
+
+Core 加载器默认以指定文件中的 `POWERCONTEXT_SERVER_*` 为准。扁平设置会覆盖
+`POWERCONTEXT_SERVER_INFERENCE` JSON 对象中的同名字段。添加 `--process-env-overrides`
+可复现前台 `server run` 的优先级。使用 OpenAI Chat Completions 或 Responses 时还要核对服务商环境变量。
+未配置生成基础 URL 时会使用 `OPENAI_BASE_URL`，`OPENAI_CUSTOM_HEADERS` 也可以提供回合标记。
+
+追加 `--json` 可获取相同的 `finding`、`reason` 和 `next_step`。`--debug` 将加载模式写入标准错误。
+两种格式均不输出 URL、请求头内容或原始配置。
+
 ### 启动确认与独立模型调用
 
 Gateway 启动时读取 `/v1/capabilities`。Core 的访问控制和推理保护均为 `disabled` 时，`context_protection.check_versions` 会包含 `powercontext.gateway-independent.v1`。使用本地上游的兼容路由据此直接调用模型，无需额外开关。强制目标绑定、需要访问授权、其他保护配置及旧 Core 保留两阶段检查。单凭 `enforcing=false` 无法启用独立调用。

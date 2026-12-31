@@ -75,6 +75,8 @@ powercontext config validate --env-file .env
 
 `config show` 会脱敏隐藏已识别凭据。`config validate` 接受最小 Server 环境文件；配置了推理模型或相关 Runtime 功能时，还会校验 Runtime 组装且不输出机密。
 
+独立部署 Gateway 时，可在启动前[离线检查 Gateway 采集](../operate/deploy-server.md#离线检查-gateway-采集)，评估后台生成 Topic Memory 的路由。
+
 ## 3. 使用同一份配置启动
 
 ```bash

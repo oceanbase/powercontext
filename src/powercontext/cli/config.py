@@ -36,6 +36,7 @@ from urllib.parse import urlsplit
 import typer
 from pydantic import ValidationError
 
+from powercontext.cli.gateway_loop import check_gateway_loop
 from powercontext.env_file import EnvironmentFileError, parse_environment
 from powercontext.server.inference_notice import write_inference_capability_notice
 
@@ -451,6 +452,9 @@ def validate_command(
     except (ConfigError, EnvironmentFileError, OSError, UnicodeError, ValidationError) as error:
         _fail(str(error))
     typer.echo(f"Configuration is valid: {env_file.resolve()}")
+
+
+app.command("check-gateway-loop")(check_gateway_loop)
 
 
 def _print_summary(configuration: GeneratedConfiguration) -> None:
