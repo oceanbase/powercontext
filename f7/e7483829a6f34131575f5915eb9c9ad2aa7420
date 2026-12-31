@@ -1,0 +1,210 @@
+docs/en/docs/get-started/install-and-run.md
+  s_0775e71aa8f89c::t_7e73f27f33b2cc 295-296
+docs/zh/development/desktop-interface.md
+  s_0775e71aa8f89c::t_7e73f27f33b2cc 144-146,153-157
+  s_0775e71aa8f89c::t_7183a32e1547c0 158
+.github/ci-paths.toml
+  s_0775e71aa8f89c::t_7e73f27f33b2cc 72,192,271-272,318-320,465-498
+desktop/ui/tests/agent-connections.test.tsx
+  s_0775e71aa8f89c::t_7e73f27f33b2cc 157-159,199-209,214-216,218-224
+docs/zh/docs/get-started/install-and-run.md
+  s_0775e71aa8f89c::t_7e73f27f33b2cc 300
+src/powercontext/cli/minimax.py
+  s_0775e71aa8f89c::t_7e73f27f33b2cc 30,33,39-50,76-79,81-95,128,214-245,264,266,271,462-494,497,502-529
+src/powercontext/ops/__main__.py
+  s_0775e71aa8f89c::t_7e73f27f33b2cc 20-21,38-62,66,75,80-88,90-96,98-100,102,105,113
+desktop/src-tauri/src/ops_bridge/agent_verify.rs
+  s_0775e71aa8f89c::t_7e73f27f33b2cc 1-309
+tests/test_access_control.py
+  s_0775e71aa8f89c::t_7e73f27f33b2cc 59,486-540
+  s_0775e71aa8f89c::t_f672f95c4ee29f 541-544
+src/powercontext/builtin/authz/repository.py
+  s_0775e71aa8f89c::t_7e73f27f33b2cc 20,49-50,80,227-228,236-253,396-398,400-401,430-444,509,644-645,695,714-719,724,764-780,782-783,790,819-830,867-878,939-950,1086-1107,1109-1116,1118-1131,1133-1150,1153-1158,1161-1163,1165-1169,1171-1182,1184-1204,1206
+docs/en/development/desktop-interface.md
+  s_0775e71aa8f89c::t_7e73f27f33b2cc 149-151,158-162
+  s_0775e71aa8f89c::t_99b0d1f1570723 163
+tests/test_client_transport_policy.py
+  s_0775e71aa8f89c::t_7e73f27f33b2cc 26,50-57
+  s_0775e71aa8f89c::t_db9c11c7a26e66 58-59
+docs/zh/rfcs/1396_handoff_access_control.md
+  s_0775e71aa8f89c::t_7e73f27f33b2cc 633
+desktop/ui/src/app/ServiceAgentWorkspace.tsx
+  s_0775e71aa8f89c::t_7e73f27f33b2cc 42,204-208,553,581,785-792,794-796,798-802,804,807,810-814,817-844,851-852,855,859-860,868,1086,1737,1739-1749
+src/powercontext/__init__.py
+  s_0775e71aa8f89c::t_7e73f27f33b2cc 17-75,132-157
+desktop/ui/src/app/App.tsx
+  s_0775e71aa8f89c::t_7e73f27f33b2cc 64-65,256,1506-1515,1594
+desktop/src-tauri/src/ops_bridge/tests.rs
+  s_0775e71aa8f89c::t_7e73f27f33b2cc 61-79,81-82,101-107,137-138,189-214,1280-1282,1765-2154
+src/powercontext/ops/runtime.py
+  s_0775e71aa8f89c::t_7e73f27f33b2cc 146
+desktop/src-tauri/tests/ipc.rs
+  s_0775e71aa8f89c::t_7e73f27f33b2cc 345-347,351-353,392-406,409-419,475-487
+src/powercontext/cli/authorization.py
+  s_0775e71aa8f89c::t_7e73f27f33b2cc 24,28-29,31,150-219,224,386-393
+docs/zh/development/ci-scope.md
+  s_0775e71aa8f89c::t_7e73f27f33b2cc 141-146,153,192,202,206-207,225
+src/powercontext/builtin/runtime/atomic_memory_processing.py
+  s_0775e71aa8f89c::t_7e73f27f33b2cc 29,1272,1274
+.github/workflows/master.yml
+  s_0775e71aa8f89c::t_7e73f27f33b2cc 188,1867,1878,1907,1918
+release/upgrade-support.json
+  s_0775e71aa8f89c::t_7e73f27f33b2cc 6-7
+desktop/ui/tests/agent-usage.test.tsx
+  s_0775e71aa8f89c::t_7e73f27f33b2cc 1-243
+scripts/ci_managed_resource_matrix.py
+  s_0775e71aa8f89c::t_7e73f27f33b2cc 27,41-42,51-59,65-67
+desktop/ui/src/app/Overview.tsx
+  s_0775e71aa8f89c::t_7e73f27f33b2cc 231-232,235,1814,1818-1827
+desktop/ui/src/app/useAgentUsage.ts
+  s_0775e71aa8f89c::t_7e73f27f33b2cc 1-212
+desktop/ui/src/app/useAgentDiscovery.ts
+  s_0775e71aa8f89c::t_7e73f27f33b2cc 1-124
+tests/test_cli_minimax.py
+  s_0775e71aa8f89c::t_7e73f27f33b2cc 70,155-171
+  s_0775e71aa8f89c::t_c26a2de80014c4 172-173
+desktop/ui/tests/overview-state.test.tsx
+  s_0775e71aa8f89c::t_7e73f27f33b2cc 241,250
+desktop/src-tauri/capabilities/main.json
+  s_0775e71aa8f89c::t_7e73f27f33b2cc 144-146
+.github/workflows/ci-changes.yml
+  s_0775e71aa8f89c::t_7e73f27f33b2cc 14-16,34
+desktop/ui/src/app/DiscoveredAgents.tsx
+  s_0775e71aa8f89c::t_7e73f27f33b2cc 1-241
+desktop/src-tauri/build.rs
+  s_0775e71aa8f89c::t_7e73f27f33b2cc 39-41
+tests/test_ci_changes.py
+  s_0775e71aa8f89c::t_7e73f27f33b2cc 184-189,860-950
+desktop/src-tauri/src/ops_bridge/process.rs
+  s_0775e71aa8f89c::t_7e73f27f33b2cc 17,35,57-72,92,183-188,192-209
+desktop/src-tauri/src/ops_bridge/wire.rs
+  s_0775e71aa8f89c::t_7e73f27f33b2cc 17,94-260,743,818-820
+desktop/ui/src/shared/ops.ts
+  s_0775e71aa8f89c::t_7e73f27f33b2cc 20-23,50,57-62
+docs/en/development/ci-scope.md
+  s_0775e71aa8f89c::t_7e73f27f33b2cc 137-142,149,188,198,202-203,221
+src/powercontext/cli/minimax_config.py
+  s_0775e71aa8f89c::t_7e73f27f33b2cc 1-80
+src/powercontext/ops/agent_verify.py
+  s_0775e71aa8f89c::t_7e73f27f33b2cc 1-173
+docs/en/development/desktop-product-resources.md
+  s_0775e71aa8f89c::t_7e73f27f33b2cc 48-49,52
+src/powercontext/transport.py
+  s_0775e71aa8f89c::t_7e73f27f33b2cc 30-57,115
+tests/test_ops.py
+  s_0775e71aa8f89c::t_7e73f27f33b2cc 122-124
+.github/workflows/native-service.yml
+  s_0775e71aa8f89c::t_7e73f27f33b2cc 10-14,97-101
+docs/en/rfcs/3331-verified-agent-installations.md
+  s_0775e71aa8f89c::t_7e73f27f33b2cc 1-138
+src/powercontext/builtin/authz/worker.py
+  s_0775e71aa8f89c::t_7e73f27f33b2cc 75,82-86,89
+e2e/bub/tests/test_bub_transport_trust.py
+  s_0775e71aa8f89c::t_7e73f27f33b2cc 32,44-47
+  s_0775e71aa8f89c::t_a96469f36c0a43 48-49
+src/powercontext/cli/system.py
+  s_0775e71aa8f89c::t_7e73f27f33b2cc 25,47-48,453,455,544,555-557,974,976,1021-1049,1051-1092,1103-1107,1110,1112,1131,1135,1141-1172,1829-1837
+scripts/ci_changes.py
+  s_0775e71aa8f89c::t_7e73f27f33b2cc 91-109,283-289,294,299,301-302,357-361,363-365
+docs/zh/docs/operate/local-server-ops.md
+  s_0775e71aa8f89c::t_7e73f27f33b2cc 14-49,93
+.github/workflows/desktop.yml
+  s_0775e71aa8f89c::t_7e73f27f33b2cc 10-14,149-151
+src/powercontext/cli/installation.py
+  s_0775e71aa8f89c::t_7e73f27f33b2cc 35-41
+src/powercontext/builtin/authz/service.py
+  s_0775e71aa8f89c::t_7e73f27f33b2cc 180,185-191,464-469,559,566-569,573-587,775-776,788,794-798,800,803-805,1246,1308
+desktop/ui/tests/agent-health.test.tsx
+  s_0775e71aa8f89c::t_7e73f27f33b2cc 1-173
+desktop/ui/tests/ops.test.tsx
+  s_0775e71aa8f89c::t_7e73f27f33b2cc 31,64
+desktop/src-tauri/src/lib.rs
+  s_0775e71aa8f89c::t_7e73f27f33b2cc 70-72
+docs/zh/development/desktop-product-resources.md
+  s_0775e71aa8f89c::t_7e73f27f33b2cc 48-49,52
+src/powercontext/ops/agent_files.py
+  s_0775e71aa8f89c::t_7e73f27f33b2cc 1-130
+src/powercontext/ops/agent_hosts.py
+  s_0775e71aa8f89c::t_7e73f27f33b2cc 1-551
+.github/workflows/managed-resource-candidates.yml
+  s_0775e71aa8f89c::t_7e73f27f33b2cc 10-14,62
+tests/test_agent_probes.py
+  s_0775e71aa8f89c::t_7e73f27f33b2cc 1-197
+desktop/ui/src/app/AgentHealthDialog.tsx
+  s_0775e71aa8f89c::t_7e73f27f33b2cc 1-287
+src/powercontext/ops/protocol.py
+  s_0775e71aa8f89c::t_7e73f27f33b2cc 25-26,114-150,165-173,177-178
+.github/workflows/installation.yml
+  s_0775e71aa8f89c::t_7e73f27f33b2cc 10-14,38,41,84,95,102-113
+desktop/ui/src/generated/ipc.ts
+  s_0775e71aa8f89c::t_7e73f27f33b2cc 27-46
+tests/test_client.py
+  s_0775e71aa8f89c::t_7e73f27f33b2cc 17-18,1093-1106
+desktop/SECURITY.md
+  s_0775e71aa8f89c::t_7e73f27f33b2cc 55,70-75,86
+tests/test_scoped_policy_revision.py
+  s_0775e71aa8f89c::t_7e73f27f33b2cc 1-637
+desktop/src-tauri/src/ops_bridge/trust.rs
+  s_0775e71aa8f89c::t_7e73f27f33b2cc 26-30,238,255-259,274-275,292,298,305-334,627,630,649-795
+tests/test_ops_agents.py
+  s_0775e71aa8f89c::t_7e73f27f33b2cc 1-960
+desktop/src-tauri/examples/export_ipc.rs
+  s_0775e71aa8f89c::t_7e73f27f33b2cc 69-87
+src/powercontext/builtin/persistence/seekdb/profile.py
+  s_0775e71aa8f89c::t_7e73f27f33b2cc 392
+tests/builtin/persistence/test_oceanbase_profile.py
+  s_0775e71aa8f89c::t_7e73f27f33b2cc 209
+desktop/src-tauri/src/ops_bridge/agents.rs
+  s_0775e71aa8f89c::t_7e73f27f33b2cc 1-268
+docs/en/docs/operate/local-server-ops.md
+  s_0775e71aa8f89c::t_7e73f27f33b2cc 19-56,104
+src/powercontext/cli/probe_process.py
+  s_0775e71aa8f89c::t_7e73f27f33b2cc 1-189
+src/powercontext/builtin/persistence/oceanbase/profile.py
+  s_0775e71aa8f89c::t_7e73f27f33b2cc 279
+desktop/src-tauri/src/commands.rs
+  s_0775e71aa8f89c::t_7e73f27f33b2cc 432-471
+desktop/src-tauri/src/ops_bridge/types.rs
+  s_0775e71aa8f89c::t_7e73f27f33b2cc 184-185,198-203,206-207
+desktop/ui/tests/agent-discovery.test.tsx
+  s_0775e71aa8f89c::t_7e73f27f33b2cc 1-406
+src/powercontext/client/transport_policy.py
+  s_0775e71aa8f89c::t_7e73f27f33b2cc 24,28-29
+tests/test_ci_pipeline.py
+  s_0775e71aa8f89c::t_7e73f27f33b2cc 349,351,354,362-373,376,386-388,391-395,609-670
+tests/test_ops_agent_verify.py
+  s_0775e71aa8f89c::t_7e73f27f33b2cc 1-421
+tests/test_system_cli.py
+  s_0775e71aa8f89c::t_7e73f27f33b2cc 28,432-434,468-470,474,476,512-514,517,519,696-698,741-746,841-846,889-894,936-941,983-988,1448
+docs/en/rfcs/1396_handoff_access_control.md
+  s_0775e71aa8f89c::t_7e73f27f33b2cc 683
+desktop/ui/src/app/AgentConnections.tsx
+  s_0775e71aa8f89c::t_7e73f27f33b2cc 48,57-61,168-170,191-192,255-260,267-268
+src/powercontext/ops/agents.py
+  s_0775e71aa8f89c::t_7e73f27f33b2cc 1-303
+tests/builtin/persistence/test_seekdb_profile.py
+  s_0775e71aa8f89c::t_7e73f27f33b2cc 170
+desktop/src-tauri/src/ops_bridge.rs
+  s_0775e71aa8f89c::t_7e73f27f33b2cc 17,39-42,91-92,107,112,116-124,146-147,173-177,188,193,1230
+docs/zh/rfcs/3331-verified-agent-installations.md
+  s_0775e71aa8f89c::t_7e73f27f33b2cc 1-138
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.8.3",
+  "base_commit_sha": "f7e7483829a6f34131575f5915eb9c9ad2aa7420",
+  "prompts": {},
+  "sessions": {
+    "s_0775e71aa8f89c": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26b80-94c1-7f13-9eb9-d9bee8841fb6",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Frey <110882560+Zxf-xufeng@users.noreply.github.com>"
+    }
+  },
+  "trace_turns": {
+    "t_7e73f27f33b2cc": 28
+  }
+}
