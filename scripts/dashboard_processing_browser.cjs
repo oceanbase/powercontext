@@ -255,6 +255,112 @@ async function main() {
     assert.equal(await page.locator('body').evaluate(node => node.style.overflow), '');
     await page.unroute(fragment);
 
+    // Track a fixed batch end on the Atomic Memory panel with controlled readings.
+    await open();
+    const tracking = page.locator('[data-processing-tracking]');
+    const trackButton = root.locator('[data-processing-track]');
+    const trackingReading = async () => ({
+      target: await page.locator('[data-processing-track-target]').innerText(),
+      cursor: await page.locator('[data-processing-track-cursor]').innerText(),
+      head: await page.locator('[data-processing-track-head]').innerText(),
+      status: await page.locator('[data-processing-track-status]').innerText(),
+      stale: await page.locator('[data-processing-track-stale]').isVisible(),
+    });
+    let trackedReadings = [];
+    await page.route(fragment, async route => {
+      const item = trackedReadings.shift();
+      const response = await route.fetch();
+      if (!item) { await route.fulfill({response}); return; }
+      if (item.status) { await route.fulfill({status: item.status, body: ''}); return; }
+      let body = (await response.text()).replace(/ data-(?:cursor|head)="\d+"/g, '');
+      if (!item.missing) {
+        body = body
+          .replace('data-processing-snapshot', `data-processing-snapshot data-cursor="${item.cursor}" data-head="${item.head}"`)
+          .replace(/Consumed through \d+; input head is \d+\./, `Consumed through ${item.cursor}; input head is ${item.head}.`);
+      }
+      if (item.delay) await new Promise(resolve => setTimeout(resolve, item.delay));
+      await route.fulfill({response, body});
+    });
+
+    assert.equal(await tracking.isVisible(), false);
+    trackedReadings = [{cursor: 40, head: 60}];
+    await refresh();
+    assert.equal(await trackButton.isVisible(), true);
+    await trackButton.click();
+    assert.deepEqual(await trackingReading(), {
+      target: '60', cursor: '40', head: '60',
+      status: 'Processing has not reached the end of the tracked batch.', stale: false,
+    });
+    // Newer inputs grow the head; the target stays at the head captured when tracking started.
+    trackedReadings = [{cursor: 50, head: 70}];
+    await refresh();
+    assert.deepEqual(await trackingReading(), {
+      target: '60', cursor: '50', head: '70',
+      status: 'Processing has not reached the end of the tracked batch.', stale: false,
+    });
+    trackedReadings = [{cursor: 60, head: 70}];
+    await refresh();
+    assert.deepEqual(await trackingReading(), {
+      target: '60', cursor: '60', head: '70',
+      status: 'The original batch is complete. Newer inputs have arrived.', stale: false,
+    });
+    // Reset re-baselines the target to the most recent valid head.
+    await root.locator('[data-processing-track-reset]').click();
+    assert.deepEqual(await trackingReading(), {
+      target: '70', cursor: '60', head: '70',
+      status: 'Processing has not reached the end of the tracked batch.', stale: false,
+    });
+    // A failed refresh retains the readings as the last known result and cannot complete the batch.
+    trackedReadings = [{status: 503}];
+    await refresh();
+    assert((await root.locator('[data-processing-feedback]').innerText()).includes('previous observation'));
+    assert.deepEqual(await trackingReading(), {
+      target: '70', cursor: '60', head: '70',
+      status: 'Processing has not reached the end of the tracked batch.', stale: true,
+    });
+    // Missing progress keeps the same guarantee and disables a new start.
+    trackedReadings = [{missing: true}];
+    await refresh();
+    assert.deepEqual(await trackingReading(), {
+      target: '70', cursor: '60', head: '70',
+      status: 'Processing has not reached the end of the tracked batch.', stale: true,
+    });
+    assert.equal(await trackButton.isVisible(), false);
+    // Recovery never moves the target automatically.
+    trackedReadings = [{cursor: 75, head: 80}];
+    await refresh();
+    assert.deepEqual(await trackingReading(), {
+      target: '70', cursor: '75', head: '80',
+      status: 'The original batch is complete. Newer inputs have arrived.', stale: false,
+    });
+    // Cancel restores the ordinary panel; a late response cannot restart canceled tracking.
+    trackedReadings = [{cursor: 90, head: 95, delay: 800}];
+    await root.locator('[data-processing-refresh]').click();
+    await root.locator('[data-processing-track-cancel]').click();
+    assert.equal(await tracking.isVisible(), false);
+    await settled();
+    assert.equal(await tracking.isVisible(), false);
+    assert.equal(await trackButton.isVisible(), true);
+    assert((await snapshot.innerText()).includes('Consumed through 90; input head is 95.'));
+
+    // Switching Scope clears the target; switching back does not restore it.
+    trackedReadings = [{cursor: 40, head: 60}];
+    await refresh();
+    await trackButton.click();
+    assert.equal(await tracking.isVisible(), true);
+    await pickScope(other);
+    await page.waitForURL(url => url.searchParams.get('scope') === other);
+    await settled();
+    assert.equal(await page.locator('[data-processing-snapshot]').getAttribute('data-scope'), other);
+    assert.equal(await tracking.isVisible(), false);
+    await pickScope(scope);
+    await page.waitForURL(url => url.searchParams.get('scope') === scope);
+    await settled();
+    assert.equal(await tracking.isVisible(), false);
+    assert.equal(await trackButton.isVisible(), true);
+    assert.deepEqual(trackedReadings, []);
+    await page.unroute(fragment);
+
     await open('methods');
     const methods = '**/dashboard/methods?*';
     await page.route(methods, route => route.abort('failed'));
@@ -299,7 +405,7 @@ async function main() {
     assert.equal(await page.locator('[data-processing-drawer][aria-modal]').count(), 0);
     assert.equal(await page.locator('.offcanvas-backdrop').count(), 0);
     assert.deepEqual(errors, []);
-    console.log('Processing status browser acceptance passed: families, themes, mobile, focus, errors, expiry, Scope races, tabs and history.');
+    console.log('Processing status browser acceptance passed: families, themes, mobile, focus, errors, batch tracking, expiry, Scope races, tabs and history.');
   } finally {
     await browser.close();
   }

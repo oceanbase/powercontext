@@ -174,6 +174,113 @@ def test_retained_block_preserves_its_reason_and_window(tmp_path, stored_code, p
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize(
+    ("page", "params", "offers_tracking"),
+    [
+        ("notes", {}, True),
+        ("topics", {}, False),
+        ("methods", {"kind": "experience"}, False),
+        ("methods", {"kind": "skill"}, False),
+        ("profile", {}, False),
+        ("handoff", {}, False),
+        ("prompts", {}, False),
+    ],
+)
+def test_batch_tracking_controls_belong_to_the_atomic_memory_panel(dashboard, page, params, offers_tracking):
+    scope = create_scope(dashboard, "Batch tracking scope")["scope_id"]
+    response = dashboard.get(f"/dashboard/{page}", params={"scope": scope, "lang": "en", **params})
+    assert response.status_code == 200, response.text
+    for marker in (
+        "data-processing-track",
+        "data-processing-tracking",
+        "data-processing-track-reset",
+        "data-processing-track-cancel",
+    ):
+        assert (marker in response.text) is offers_tracking
+
+
+@pytest.mark.parametrize(
+    ("lang", "expected"),
+    [
+        (
+            "en",
+            [
+                "data-processing-track disabled>Track up to here</button>",
+                "Tracked batch",
+                "Current cursor: ",
+                "Tracked target: ",
+                "Latest input position: ",
+                'data-pending="Processing has not reached the end of the tracked batch."',
+                'data-complete="The original batch is complete."',
+                'data-newer="Newer inputs have arrived."',
+                "(last known result)",
+                ">Reset</button>",
+                ">Cancel</button>",
+            ],
+        ),
+        (
+            "zh",
+            [
+                "data-processing-track disabled>跟踪到当前位置</button>",
+                "跟踪批次",
+                "当前消费位置",
+                "跟踪目标位置",
+                "最新输入位置",
+                'data-pending="尚未处理到跟踪批次的末尾。"',
+                'data-complete="原始批次已处理完成。"',
+                'data-newer="已有更新的输入到达。"',
+                "最近一次已知结果",
+                ">重置</button>",
+                ">取消</button>",
+            ],
+        ),
+    ],
+)
+def test_batch_tracking_copy_localizes(dashboard, lang, expected):
+    scope = create_scope(dashboard, f"Localized tracking {lang}")["scope_id"]
+    response = dashboard.get("/dashboard/notes", params={"scope": scope, "lang": lang})
+    assert response.status_code == 200, response.text
+    for fragment in expected:
+        assert fragment in response.text
+
+
+def test_status_fragment_publishes_positions_only_for_available_progress(tmp_path):
+    async def scenario():
+        async with _runtime(tmp_path) as (runtime, scopes):
+            scope, inconsistent = scopes
+            await runtime.sources.for_scope(scope).capture(
+                CaptureSource(source_id="one", content="Imported conversation", metadata={})
+            )
+            async with runtime.primary_database.transaction() as connection:
+                await SourceCursorRepository().save(
+                    connection,
+                    inconsistent,
+                    FAMILY_BINDINGS["memory"],
+                    SourceCursor(sequence=5),
+                    expected_generation=None,
+                )
+            app = create_app(application=runtime)
+            app.include_router(router, prefix="/dashboard")
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+                pending = await client.get(
+                    "/dashboard/artifact-processing-status",
+                    params={"scope": scope, "family": "atomic-memory", "lang": "en"},
+                )
+                assert pending.status_code == 200, pending.text
+                assert 'data-cursor="0"' in pending.text and 'data-head="1"' in pending.text
+                for other, family in [(inconsistent, "atomic-memory"), (scope, "skill")]:
+                    without_positions = await client.get(
+                        "/dashboard/artifact-processing-status",
+                        params={"scope": other, "family": family, "lang": "en"},
+                    )
+                    assert without_positions.status_code == 200, without_positions.text
+                    assert "data-processing-snapshot" in without_positions.text
+                    assert "data-cursor=" not in without_positions.text
+                    assert "data-head=" not in without_positions.text
+
+    asyncio.run(scenario())
+
+
 def test_unsupported_family_explains_missing_evidence(dashboard):
     scope = create_scope(dashboard, "Unsupported family")["scope_id"]
     response = dashboard.get(
