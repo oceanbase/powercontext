@@ -42,7 +42,15 @@ With PowerContext v1.6.5, you can enable vector search for existing memories and
 
 - On OceanBase, set background.queue in Helm to database or redis to share work across background Pods. With the default memory queue, only the active supervisor runs Workers. The scheduler batches task discovery and queue reads. With POWERCONTEXT_SERVER_RUNTIME_WORKER_REUSE=true on Linux, eligible Workers can process up to 128 assignments each, up from eight. ([#3403](https://github.com/oceanbase/powercontext/pull/3403), [#3439](https://github.com/oceanbase/powercontext/pull/3439))
 
+- While a model generates an Experience or Skill candidate or derives a Skill from an external Skill, the same Scope can continue to capture Sources. ([#3544](https://github.com/oceanbase/powercontext/pull/3544))
+
 - When a Task Outcome backlog exceeds the model’s request budget, Experience generation processes the entries that fit and continues on the next run. The Dashboard shows recent Dream runs, candidate decisions and how they relate to a selected Artifact revision. ([#3523](https://github.com/oceanbase/powercontext/pull/3523), [#2885](https://github.com/oceanbase/powercontext/pull/2885))
+
+- Repeating a Tag approval with the same version returns the saved result. If the candidate was rejected, approval reports that rejection even if the evidence has changed. ([#3342](https://github.com/oceanbase/powercontext/pull/3342))
+
+- For Scopes with assigned deployment guidance, the Dashboard opens an empty editor when you start a custom Profile prompt. Switch back to Auto to restore the assigned guidance. ([#3289](https://github.com/oceanbase/powercontext/pull/3289))
+
+- Changing the configuration of an installed Server service preserves the observability directory set at installation. ([#3513](https://github.com/oceanbase/powercontext/pull/3513))
 
 - Concurrent access changes on SQLite avoid spurious HTTP 409 conflicts. Repeated requests to create, replace or revoke the same binding recheck the saved result after acquiring the lock. ([#3518](https://github.com/oceanbase/powercontext/pull/3518))
 
@@ -57,6 +65,10 @@ With PowerContext v1.6.5, you can enable vector search for existing memories and
 - The default search_atomic_memory() response remains compatible with the 1.6.4 Python SDK. To request fusion, reranked and hits[].scores, upgrade both the Server and SDK and set include_scores to true. When querying a 1.6.4 Server, omit include_scores and min_similarity. Sending either field, even include_scores set to false, returns HTTP 422. ([#3433](https://github.com/oceanbase/powercontext/pull/3433), [#3619](https://github.com/oceanbase/powercontext/pull/3619))
 
 - Check upgrade support for your source version, backend and configuration. Databases retaining legacy Artifact plugin registrations or data, or Source write plugin registrations, still have no in-place upgrade path. Local SQLite and embedded seekDB migrations require a filesystem that supports native file locks. ([#3475](https://github.com/oceanbase/powercontext/pull/3475))
+
+- In Bub, POWERCONTEXT_BUB_BASE_URL (alias POWERCONTEXT_BUB_SERVER_URL) and POWERCONTEXT_BUB_ALLOW_INSECURE_HTTP now override file settings. When switching Servers, set POWERCONTEXT_BUB_API_TOKEN for the new Server too. Otherwise Bub can send the token from the file to the new address. HTTP consent from the file applies only to the address in that file. ([#3490](https://github.com/oceanbase/powercontext/pull/3490))
+
+- After upgrading the Hermes plugin, check POWERCONTEXT_HERMES_BASE_URL, POWERCONTEXT_HERMES_SERVER_URL and POWERCONTEXT_HERMES_ENDPOINT. The first nonempty value in that order overrides the address in the configuration file. CLI diagnostics use the aliases only if the installed plugin supports them. ([#3488](https://github.com/oceanbase/powercontext/pull/3488), [#3500](https://github.com/oceanbase/powercontext/pull/3500))
 
 - Check DSH patch settings before restarting the plugin. Use unquoted true or false for switches such as promptRecall. Invalid patch values or boolean environment variables prevent the plugin from starting. The invalid config log identifies the setting. ([#3225](https://github.com/oceanbase/powercontext/pull/3225))
 
@@ -120,7 +132,15 @@ PowerContext v1.6.5 支持为已有记忆开启向量检索。Server 在后台�
 
 - 使用 OceanBase 时，将 Helm 的 background.queue 设为 database 或 redis，可让多个后台 Pod 分担任务。使用默认的 memory 队列时，仅活跃的 Supervisor 运行 Worker。调度器会批量发现任务和读取队列。在 Linux 上开启 POWERCONTEXT_SERVER_RUNTIME_WORKER_REUSE=true 后，符合条件的 Worker 进程可处理的任务数上限从 8 个增至 128 个。 ([#3403](https://github.com/oceanbase/powercontext/pull/3403), [#3439](https://github.com/oceanbase/powercontext/pull/3439))
 
+- 模型生成经验候选、生成技能候选或从外部技能派生新技能时，同一记忆空间仍可采集 Source。 ([#3544](https://github.com/oceanbase/powercontext/pull/3544))
+
 - 积压的任务结果超出单次模型请求预算时，经验生成会先处理能放入请求的部分，下次运行时继续。Dashboard 可查看近期 Dream 运行记录、候选审核结果，以及这些记录与选中制品版本的关系。 ([#3523](https://github.com/oceanbase/powercontext/pull/3523), [#2885](https://github.com/oceanbase/powercontext/pull/2885))
+
+- 使用相同版本号重复批准标签候选时，系统会返回上次的批准结果。若候选已被拒绝，即使证据发生变化，系统也会提示该候选已被拒绝。 ([#3342](https://github.com/oceanbase/powercontext/pull/3342))
+
+- 对于已绑定部署提示词的记忆空间，在 Dashboard 中开始自定义画像提示词时，编辑框保持空白。切回自动模式即可恢复绑定的提示词。 ([#3289](https://github.com/oceanbase/powercontext/pull/3289))
+
+- 更改已安装的 Server 服务配置时，系统会保留安装时指定的可观测性目录。 ([#3513](https://github.com/oceanbase/powercontext/pull/3513))
 
 - 修复了 SQLite 上并发修改权限时误报 HTTP 409 的问题。重复创建、替换或撤销同一绑定时，系统会在取得锁后再次检查幂等请求的已保存结果。 ([#3518](https://github.com/oceanbase/powercontext/pull/3518))
 
@@ -135,6 +155,10 @@ PowerContext v1.6.5 支持为已有记忆开启向量检索。Server 在后台�
 - search_atomic_memory() 默认返回 1.6.4 Python SDK 可解析的结果。如需 fusion、reranked 和 hits[].scores，请升级 Server 和 SDK，并将 include_scores 设为 true。查询 1.6.4 Server 时，请省略 include_scores 和 min_similarity，显式传入任一字段都会返回 HTTP 422，包括将 include_scores 设为 false。 ([#3433](https://github.com/oceanbase/powercontext/pull/3433), [#3619](https://github.com/oceanbase/powercontext/pull/3619))
 
 - 请先核对源版本、数据库后端和配置是否支持升级。数据库若仍有旧版 Artifact 插件注册记录或数据，或有 Source 写入插件注册记录，仍无法原地升级。本地 SQLite 和嵌入式 seekDB 迁移要求文件系统支持原生文件锁。 ([#3475](https://github.com/oceanbase/powercontext/pull/3475))
+
+- Bub 现在优先使用 POWERCONTEXT_BUB_BASE_URL（别名 POWERCONTEXT_BUB_SERVER_URL）和 POWERCONTEXT_BUB_ALLOW_INSECURE_HTTP，再读取配置文件。切换 Server 时，请同时为新 Server 设置 POWERCONTEXT_BUB_API_TOKEN，否则 Bub 可能把文件中的令牌发往新地址。文件中的明文 HTTP 许可仅对该文件中的地址有效。 ([#3490](https://github.com/oceanbase/powercontext/pull/3490))
+
+- 升级 Hermes 插件后，请依次检查 POWERCONTEXT_HERMES_BASE_URL、POWERCONTEXT_HERMES_SERVER_URL 和 POWERCONTEXT_HERMES_ENDPOINT。插件会用第一个非空值覆盖配置文件中的地址。仅当已安装的插件支持后两个别名时，CLI 诊断才会使用它们。 ([#3488](https://github.com/oceanbase/powercontext/pull/3488), [#3500](https://github.com/oceanbase/powercontext/pull/3500))
 
 - 重启 DSH 插件前，请检查 patch 配置。promptRecall 等开关应使用不带引号的 true 或 false。若 patch 配置值或布尔环境变量无效，插件将无法启动，可通过 invalid config 日志定位问题。 ([#3225](https://github.com/oceanbase/powercontext/pull/3225))
 
