@@ -36,13 +36,17 @@ function bestEffortCase(id: string): { input: Record<string, any>; expected: Rec
 }
 
 type ProviderHeaders = Map<string, Record<string, string>>
+type Command = (args: string, context: Record<string, unknown>) => Promise<void>
 
 /** Installs the extension; `providers` receives the headers it registers per Pi provider. */
-function installExtension(providers: ProviderHeaders = new Map()): Map<string, Handler> {
+function installExtension(
+  providers: ProviderHeaders = new Map(),
+  commands = new Map<string, Command>(),
+): Map<string, Handler> {
   const handlers = new Map<string, Handler>()
   powercontextPi({
     on: (event: string, handler: Handler) => handlers.set(event, handler),
-    registerCommand: vi.fn(),
+    registerCommand: (name: string, command: { handler: Command }) => commands.set(name, command.handler),
     registerTool: vi.fn(),
     // Like Pi, a registration's headers replace those of an earlier registration of the same provider.
     registerProvider: (name: string, config: { headers?: Record<string, string> }) => {
@@ -50,6 +54,23 @@ function installExtension(providers: ProviderHeaders = new Map()): Map<string, H
     },
   } as never)
   return handlers
+}
+
+function captureSession() {
+  const commands = new Map<string, Command>()
+  const handlers = installExtension(undefined, commands)
+  const context = {
+    cwd: '/workspace/repo',
+    hasUI: true,
+    ui: { notify: vi.fn(), confirm: vi.fn() },
+    sessionManager: { getSessionId: vi.fn(() => 'session-42'), getBranch: () => [] },
+  }
+  return {
+    context,
+    pc: (args: string) => commands.get('pc')!(args, context),
+    prompt: (prompt: string) => handlers.get('before_agent_start')!({ prompt, systemPrompt: 'Base' }, context),
+    emit: (event: string) => handlers.get(event)!({}, context),
+  }
 }
 
 /** Pi starts a request's headers from the configured headers of the request model's provider. */
@@ -689,6 +710,95 @@ describe('PowerContext Pi extension', () => {
     expect(vector.expected.host_continues).toBe(true)
   })
 
+  it('decides capture at turn start and never backfills paused prompts during recall or flush', async () => {
+    vi.stubEnv('POWERCONTEXT_PI_CAPTURE_PROMPTS', 'true')
+    const captured: string[] = []
+    const flushed: number[] = []
+    vi.stubGlobal('fetch', scopeAwareFetch(async (url, init) => {
+      if (url.endsWith('/v1/context/prepare')) {
+        return Response.json({
+          schema: 'powercontext.prepared-context.v1', status: 'ready', content: 'Prior', content_bytes: 5,
+        })
+      }
+      if (url.endsWith('/v1/sources/content')) {
+        captured.push(JSON.parse(String(init?.body)).content)
+        return Response.json({ position: captured.length }, { status: 202 })
+      }
+      if (url.endsWith('/v1/memory/flush')) {
+        flushed.push(captured.length)
+        return Response.json(flushProgress(captured.length))
+      }
+      throw new Error(`unexpected request: ${url}`)
+    }))
+    const { pc, prompt, emit } = captureSession()
+    const wednesday = 'We normally release on Wednesday'
+    const friday = 'Friday is confirmed for the release'
+
+    // Change the setting while each turn is still waiting for its Scope and recall.
+    const first = prompt(wednesday)
+    await pc('capture pause')
+    await first
+    await emit('session_before_compact')
+    expect(captured).toEqual([wednesday])
+    await pc('capture status')
+    const paused = prompt('What if we moved to Thursday?')
+    await pc('capture resume')
+    expect(await paused).toMatchObject({ systemPrompt: expect.stringContaining('Prior') })
+    await emit('session_before_compact')
+    await prompt(friday)
+    await emit('agent_end')
+    await emit('session_before_compact')
+    await emit('session_shutdown')
+
+    expect(captured).toEqual([wednesday, friday])
+    expect(flushed).toEqual([1, 2])
+  })
+
+  it('keeps search and interactive save confirmation available while paused', async () => {
+    const fetch = scopeAwareFetch(async () => Response.json({ items: [] }))
+    vi.stubGlobal('fetch', fetch)
+    const { pc, context } = captureSession()
+    context.ui.confirm.mockResolvedValueOnce(false).mockResolvedValueOnce(true)
+    await pc('capture pause')
+    await pc('')
+    expect(context.ui.notify).toHaveBeenLastCalledWith(expect.stringMatching(/scope=project:demo.*paused.*\/pc capture/s), 'info')
+    await pc('search release')
+    await pc('remember declined')
+    await pc('remember approved')
+    expect(context.ui.confirm).toHaveBeenCalledTimes(2)
+    const bodies = (path: string) => fetch.mock.calls
+      .filter(([url]) => url.endsWith(path))
+      .map(([, init]) => JSON.parse(String(init?.body)))
+    expect(bodies('/v1/memory/search')).toEqual([expect.objectContaining({ query: 'release' })])
+    expect(bodies('/v1/memory/remember')).toEqual([expect.objectContaining({ text: 'approved' })])
+    await pc('capture status')
+    expect(context.ui.notify).toHaveBeenLastCalledWith(expect.stringContaining('paused'), 'info')
+  })
+
+  it('limits a pause to the current session and plugin runtime', async () => {
+    vi.stubEnv('POWERCONTEXT_PI_PROMPT_RECALL', 'false')
+    const fetch = scopeAwareFetch(async () => Response.json({ position: 1 }, { status: 202 }))
+    vi.stubGlobal('fetch', fetch)
+    const { context, pc, prompt, emit } = captureSession()
+    await pc('capture pause')
+    await emit('session_before_switch')
+    // A switch can be cancelled. Until it succeeds the same session is still paused.
+    await prompt('still paused')
+    expect(fetch).not.toHaveBeenCalled()
+
+    const restarted = captureSession()
+    await restarted.pc('capture status')
+    expect(restarted.context.ui.notify).toHaveBeenCalledWith(expect.stringContaining('active'), 'info')
+    context.sessionManager.getSessionId.mockReturnValue('session-43')
+    await pc('capture status')
+    expect(context.ui.notify).toHaveBeenLastCalledWith(expect.stringContaining('active'), 'info')
+    await prompt('new session')
+    const capture = fetch.mock.calls.find(([url]) => url.endsWith('/v1/sources/content'))
+    expect(JSON.parse(String(capture?.[1]?.body))).toMatchObject({
+      content: 'new session', metadata: { session_id: 'session-43' },
+    })
+  })
+
   it('does not persist a prompt when capture is disabled', async () => {
     vi.stubEnv('POWERCONTEXT_PI_CAPTURE_PROMPTS', 'false')
     const fetch = scopeAwareFetch(async () => new Response(JSON.stringify({
@@ -698,18 +808,14 @@ describe('PowerContext Pi extension', () => {
       content_bytes: 0,
     })))
     vi.stubGlobal('fetch', fetch)
-    const beforeAgentStart = installExtension().get('before_agent_start')
-
-    await expect(beforeAgentStart?.({
-      prompt: 'continue implementation',
-      systemPrompt: 'Base instructions',
-    }, {
-      cwd: '/workspace/repo',
-      sessionManager: {
-        getSessionId: () => 'session-42',
-        getBranch: () => [],
-      },
-    })).resolves.toEqual({ systemPrompt: `Base instructions\n\n${GUIDANCE}` })
+    const { pc, prompt, context } = captureSession()
+    await pc('capture pause')
+    await pc('capture resume')
+    await pc('capture status')
+    expect(context.ui.notify).toHaveBeenLastCalledWith(
+      expect.stringMatching(/disabled by configuration.*POWERCONTEXT_PI_CAPTURE_PROMPTS=false/), 'info',
+    )
+    await expect(prompt('continue implementation')).resolves.toEqual({ systemPrompt: `Base\n\n${GUIDANCE}` })
 
     expect(fetch.mock.calls.some(([url]) => url === 'http://127.0.0.1:8000/v1/sources/content')).toBe(false)
   })

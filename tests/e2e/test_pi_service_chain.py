@@ -254,6 +254,33 @@ def test_pi_prompt_is_recalled_in_a_later_pi_session(pi_stack: PiStack) -> None:
     assert 0 <= sent.find("PowerContext host-supplied context.") < sent.find(prepared["content"])
 
 
+def test_pi_capture_pause_skips_only_paused_inputs_even_after_compaction(pi_stack: PiStack) -> None:
+    wednesday = "We normally release on Wednesday"
+    thursday = "What if we moved to Thursday?"
+    friday = "Friday is confirmed for the release"
+    host = pi_stack.open()
+    try:
+        host.prompt(wednesday)
+        host.request("prompt", message="/pc capture pause")
+        host.request("prompt", message="/pc capture status")
+        host.prompt(thursday)
+        host.request("prompt", message="/pc capture resume")
+        host.prompt(friday)
+        assert host.request("compact")["summary"]
+    finally:
+        host.close()
+
+    # Check the wire as well as stored Sources: deterministic IDs could otherwise hide duplicate submissions.
+    requests = pi_stack.wire.arrivals
+    assert [r["request"]["query"] for r in requests if r["path"] == "/v1/context/prepare"] == [
+        wednesday,
+        thursday,
+        friday,
+    ]
+    assert [r["request"]["content"] for r in requests if r["path"] == "/v1/sources/content"] == [wednesday, friday]
+    assert sorted(pi_stack.sources()) == sorted([wednesday, friday])
+
+
 def test_pi_compaction_checkpoints_a_pending_prompt_source(pi_stack: PiStack) -> None:
     with _pending_prompt(pi_stack) as host:
         pi_stack.outage.mode = "off"

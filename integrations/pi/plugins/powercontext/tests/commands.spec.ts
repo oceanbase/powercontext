@@ -19,6 +19,8 @@ import { handlePcCommand } from '../src/commands.ts'
 import { PowerContextClient } from '../src/client.ts'
 import type { PluginRuntime } from '../src/recall.ts'
 
+const sessionManager = { getSessionId: () => 'session-42' }
+
 function runtime(fetch: typeof globalThis.fetch, resolveScope = async () => 'scope:demo'): PluginRuntime {
   return {
     client: new PowerContextClient({
@@ -49,6 +51,44 @@ afterEach(() => {
 })
 
 describe('/pc command', () => {
+  it('controls automatic user input capture offline and rejects invalid actions without changing it', async () => {
+    const fetch = vi.fn().mockRejectedValue(new Error('offline'))
+    const resolveScope = vi.fn().mockRejectedValue(new Error('offline'))
+    const active = runtime(fetch, resolveScope)
+    const notify = vi.fn()
+    const context = {
+      cwd: '/workspace/repo',
+      sessionManager,
+      hasUI: true,
+      ui: { confirm: vi.fn(), notify },
+    }
+    const run = (args: string) => handlePcCommand(args, active, context)
+
+    await run('help')
+    expect(notify).toHaveBeenLastCalledWith(expect.stringMatching(/\/pc capture .*pause.*resume.*status/), 'info')
+    expect(notify.mock.lastCall?.[0]).toMatch(/Pi plugin.*user input.*session.*host history.*model requests.*Gateway/is)
+    await run('capture status')
+    expect(notify).toHaveBeenLastCalledWith(expect.stringContaining('active'), 'info')
+    await run('capture pause')
+    await run('capture pause')
+    for (const invalid of ['capture', 'capture stop', 'capture resume now', 'capture status extra']) {
+      await run(invalid)
+      expect(notify).toHaveBeenLastCalledWith(expect.stringMatching(/Usage: \/pc capture .*pause.*resume.*status/), 'error')
+    }
+    await run('capture status')
+    await run('capture status')
+    expect(notify).toHaveBeenLastCalledWith(expect.stringContaining('paused'), 'info')
+    await run('capture resume')
+    await run('capture resume')
+    await run('capture pause later')
+    expect(notify).toHaveBeenLastCalledWith(expect.stringContaining('Usage: /pc capture'), 'error')
+    await run('capture status')
+    expect(notify).toHaveBeenLastCalledWith(expect.stringContaining('active'), 'info')
+    expect(notify.mock.lastCall?.[0]).toMatch(/Pi plugin.*user input.*host history.*model requests.*Gateway/is)
+    expect(resolveScope).not.toHaveBeenCalled()
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
   it('dispatches query commands with the current Scope and reports results', async () => {
     const requests: Array<{ url: URL; body: unknown }> = []
     const notifications: Array<{ message: string; level: 'info' | 'error' }> = []
@@ -63,6 +103,7 @@ describe('/pc command', () => {
     }
     const context = {
       cwd: '/workspace/repo',
+      sessionManager,
       hasUI: true,
       ui: {
         confirm: async () => true,
@@ -94,6 +135,7 @@ describe('/pc command', () => {
     const fetch = vi.fn(async () => new Response(JSON.stringify({ entry: { text: 'remembered' } })))
     const context = {
       cwd: '/workspace/repo',
+      sessionManager,
       hasUI: false,
       ui: {
         confirm: async () => true,
@@ -116,6 +158,7 @@ describe('/pc command', () => {
     const notifications: Array<{ message: string; level: 'info' | 'error' }> = []
     const context = {
       cwd: '/workspace/repo',
+      sessionManager,
       hasUI: true,
       ui: {
         confirm: async () => true,
@@ -138,6 +181,7 @@ describe('/pc command', () => {
     const notifications: Array<{ message: string; level: 'info' | 'error' }> = []
     const context = {
       cwd: '/workspace/repo',
+      sessionManager,
       hasUI: true,
       ui: {
         confirm: async () => true,
@@ -162,7 +206,7 @@ it.each([undefined, { version: { major: 2, minor: 0 } }])('Pi Doctor rejects inc
   const messages: string[] = []
   const fetch = async (url: string | URL | Request) => Response.json(new URL(String(url)).pathname === '/v1/server-info'
     ? { feature_contracts: { 'memory.explicit': memory } } : { status: 'ok' })
-  await handlePcCommand('doctor', runtime(fetch), { cwd: '/workspace/repo', hasUI: true,
+  await handlePcCommand('doctor', runtime(fetch), { cwd: '/workspace/repo', sessionManager, hasUI: true,
     ui: { notify: message => messages.push(message), confirm: async () => true } })
   expect(JSON.parse(messages[0])).toMatchObject({ ok: false, memory: {
     code: 'memory_protocol_mismatch', recovery: expect.stringContaining('powercontext setup pi'),

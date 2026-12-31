@@ -24,6 +24,14 @@ the gateway's `X-PowerContext-Scope-ID` header cannot carry its ID, the package 
 `X-PowerContext-Turn: internal` and sends no Scope or conversation header, so the gateway neither recalls nor captures
 the turn, rather than doing so in its default Scope.
 
+`/pc capture pause` pauses only the Pi plugin's automatic capture of user input for this session.
+`/pc capture status` reports the local state offline. `/pc capture resume` restores the configured default for future
+turns and cannot override `POWERCONTEXT_PI_CAPTURE_PROMPTS=false`. A new session, a session switch, or a restart
+restores that default too. The plugin decides before recall starts. Earlier turns can finish saving, but inputs
+submitted while paused are never queued or backfilled on resume, flush, or compaction. Enabled recall still sends
+a query derived from the input to the Server. `/pc search` and confirmed `/pc remember` saves still work. Pi history,
+model requests, and independent Gateway capture follow their own settings.
+
 Pi's public `session_before_compact` event performs a best-effort checkpoint for accepted prompt Sources. A Source
 position remains pending until a complete flush response reports `current_cursor` at or beyond it. The package
 retries cursor lag or `remaining_work` within `POWERCONTEXT_PI_FLUSH_MAX_CALLS`. Each lifecycle boundary has its own

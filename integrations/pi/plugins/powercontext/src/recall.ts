@@ -26,11 +26,18 @@ import { boundedRecallQuery } from './recall-query.ts'
 export interface PluginRuntime {
   client: PowerContextClient
   config: ResolvedConfig
+  /** Pi creates a fresh runtime when it replaces the session. */
+  pausedCaptureSessionId?: string
   resolveScope: (cwd: string) => Promise<string>
   recordCapture?: (scopeId: string, position: number) => void
   flushPending?: (lifecycleEvent: string, signal?: AbortSignal) => Promise<PendingFlushResult>
   diagnostic?: (event: string, error: unknown, extra?: Record<string, unknown>) => void
   observe?: (event: DiagnosticEvent) => void
+}
+
+export function promptCaptureState(runtime: PluginRuntime, sessionId: string): 'disabled' | 'paused' | 'active' {
+  if (!runtime.config.capturePrompts) return 'disabled'
+  return runtime.pausedCaptureSessionId === sessionId ? 'paused' : 'active'
 }
 
 export interface BeforeAgentStartInput {
@@ -63,8 +70,10 @@ export function formatUntrustedContext(content: string): string {
 
 export async function recallBeforeAgentStart(input: BeforeAgentStartInput): Promise<{ systemPrompt: string } | undefined> {
   const prompt = input.prompt.trim()
-  const { promptRecall, capturePrompts } = input.runtime.config
-  if (!prompt || (!promptRecall && !capturePrompts)) return undefined
+  const { promptRecall } = input.runtime.config
+  // A pause or resume during Scope resolution or recall only affects subsequent turns.
+  const shouldCapture = promptCaptureState(input.runtime, input.sessionId) === 'active'
+  if (!prompt || (!promptRecall && !shouldCapture)) return undefined
 
   let scopeId: string
   try {
@@ -115,6 +124,9 @@ export async function recallBeforeAgentStart(input: BeforeAgentStartInput): Prom
       }
     }
 
+    const recalled = content ? { systemPrompt: `${input.systemPrompt}\n\n${formatUntrustedContext(content)}` } : undefined
+    if (!shouldCapture) return recalled
+
     const position = await captureUserPrompt({
       client: input.runtime.client,
       config: input.runtime.config,
@@ -131,7 +143,7 @@ export async function recallBeforeAgentStart(input: BeforeAgentStartInput): Prom
       input.runtime.recordCapture?.(scopeId, position)
     }
 
-    return content ? { systemPrompt: `${input.systemPrompt}\n\n${formatUntrustedContext(content)}` } : undefined
+    return recalled
   } catch {
     return undefined
   }
