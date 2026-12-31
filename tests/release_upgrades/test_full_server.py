@@ -94,6 +94,7 @@ def objects(value):
 def model_gateway():
     stages = []
     embeddings = []
+    non_probe_embeddings = []
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, format, *args):  # noqa: A002 -- stdlib signature
@@ -109,6 +110,9 @@ def model_gateway():
                 if isinstance(inputs, str):
                     inputs = [inputs]
                 embeddings.append(dimension)
+                # Keep the full request log for schema capture. Only an exact readiness probe is exempt.
+                if inputs != ["PowerContext readiness probe"]:
+                    non_probe_embeddings.append(dimension)
                 response = json.dumps({
                     "object": "list",
                     "model": body["model"],
@@ -193,7 +197,12 @@ def model_gateway():
     thread = threading.Thread(target=gateway.serve_forever, daemon=True)
     thread.start()
     try:
-        yield {"url": f"http://127.0.0.1:{gateway.server_port}/v1", "stages": stages, "embeddings": embeddings}
+        yield {
+            "url": f"http://127.0.0.1:{gateway.server_port}/v1",
+            "stages": stages,
+            "embeddings": embeddings,
+            "non_probe_embeddings": non_probe_embeddings,
+        }
     finally:
         gateway.shutdown()
         gateway.server_close()
@@ -713,7 +722,7 @@ def sqlite_supervisor_term(case):
 
 @pytest.fixture(scope="session")
 def migrated(case, historical, rejected_legacy_commands):
-    embedding_requests = len(case["model"]["embeddings"])
+    embedding_requests = len(case["model"]["non_probe_embeddings"])
     environment = environment_for(case)
     env_file = case["work"] / "deployment.env"
     env_file.write_text(
@@ -798,7 +807,7 @@ def migrated(case, historical, rejected_legacy_commands):
     }
     if case["vector_dimension"]:
         assert result["schema"]["vectors"] == historical["schema"]["vectors"]
-        assert len(case["model"]["embeddings"]) == embedding_requests, "Maintenance must not re-embed history"
+        assert len(case["model"]["non_probe_embeddings"]) == embedding_requests, "Maintenance must not re-embed history"
     return result
 
 
