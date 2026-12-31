@@ -91,7 +91,9 @@ To change a saved remote address, choose **Edit connection** from the same menu.
 
 On **Home** or **Memories**, open the space picker next to the service name in the top bar. Type a continuous part of a name in **Search by space name**. For example, `ase Ass` finds `Release Assistant` even when the space is beyond the first 50 entries. The service searches titles across pages. **Load more spaces** continues the same search. Clearing the field returns to the first page of the unfiltered list.
 
-Compare the IDs under matching names. Use `↑` and `↓` to highlight a space, then press `Enter` to open it. The check mark identifies the current space. Press `Esc` to close the picker without switching. Use `Tab` to reach actions such as **Retry** if a request fails. If listing is unavailable, **Select space by ID** still works when the service allows exact lookup. Enter the full ID of a space you can access.
+Compare the IDs under matching names. Use `↑` and `↓` to highlight a space, then press `Enter` to open it. **Load more spaces** highlights the first added result. If you move the highlight while results are loading, it stays with the ID you chose. The check mark identifies the current space. Press `Esc` to close the picker without switching.
+
+If the initial search fails, use `Tab` to reach **Retry**. If Desktop reports an interrupted connection after you close the picker, choose **Retry read** to return to your space. If listing is unavailable, **Select space by ID** still works when the service allows exact lookup. Enter the full ID of a space you can access.
 
 ## Save, search, edit, forget, and read a memory
 

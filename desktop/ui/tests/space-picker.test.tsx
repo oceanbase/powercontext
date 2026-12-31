@@ -132,6 +132,68 @@ test("paging uses the current title only, merges by ID, and resets the cursor on
   expect(onSelectScope).not.toHaveBeenCalled();
 });
 
+test.each([
+  { page: "ends with the pinned space", items: [west, original], first: west },
+  {
+    page: "contains only the pinned space",
+    items: [original],
+    first: original,
+  },
+  { page: "overlaps the previous page", items: [east, west], first: west },
+])(
+  "Load more highlights the first appended ID when the page $page",
+  async ({ items, first }) => {
+    vi.spyOn(desktopApi, "scopes")
+      .mockResolvedValueOnce({ items: [east], next_cursor: "more" })
+      .mockResolvedValueOnce({ items });
+    const { user, input } = await openPicker();
+    await user.tab();
+    await user.keyboard("{Enter}");
+    const option = screen.getByRole("option", {
+      name: `${first.title} ${first.scope_id}`,
+    });
+    expect(document.activeElement).toBe(input);
+    expect(input.getAttribute("aria-activedescendant")).toBe(option.id);
+  },
+);
+
+test("loading the pinned space keeps the keyboard highlight on the same ID", async () => {
+  const more = deferredPage();
+  vi.spyOn(desktopApi, "scopes")
+    .mockResolvedValueOnce({ items: [east, west], next_cursor: "more" })
+    .mockReturnValueOnce(more.promise);
+  const { user, input, onSelectScope } = await openPicker();
+  await user.tab();
+  await user.keyboard("{Enter}{ArrowUp}{ArrowUp}");
+  const highlighted = () => input.getAttribute("aria-activedescendant");
+  const target = screen.getByRole("option", { name: /east/ });
+  expect(highlighted()).toBe(target.id);
+
+  await act(async () => more.resolve({ items: [original] }));
+  expect(highlighted()).toBe(target.id);
+  await user.keyboard("{Enter}");
+  expect(onSelectScope).toHaveBeenCalledExactlyOnceWith(1, east.scope_id);
+});
+
+test("clearing a search keeps the highlighted current space when the first page arrives", async () => {
+  const browse = deferredPage();
+  vi.spyOn(desktopApi, "scopes")
+    .mockResolvedValueOnce({ items: [east, original] })
+    .mockResolvedValueOnce({ items: [east] })
+    .mockReturnValueOnce(browse.promise);
+  const { user, input, onSelectScope } = await openPicker();
+  await user.keyboard("Release");
+  await screen.findByText("Showing 1");
+  await user.clear(input);
+  await user.keyboard("{ArrowDown}");
+  await act(async () => browse.resolve({ items: [east, original] }));
+  expect(input.getAttribute("aria-activedescendant")).toBe(
+    screen.getByRole("option", { selected: true }).id,
+  );
+  await user.keyboard("{Enter}");
+  expect(onSelectScope).not.toHaveBeenCalled();
+});
+
 test.each(["result", "failure"])(
   "ignores a late %s from the previous connection",
   async (outcome) => {

@@ -1583,6 +1583,56 @@ test("keyboard title search opens the correct same-name space beyond the first 5
   await waitFor(() => expect(document.activeElement).toBe(trigger));
 });
 
+test.each(["list request", "state refresh"])(
+  "shows connection recovery after Escape during the space picker's %s",
+  async (pending) => {
+    globalThis.localStorage.setItem("desktop-language", "en");
+    const connected = connectedMemoryState();
+    const active = connected.active!;
+    active.report.supportedOperations.push("get_stats", "list_scopes");
+    vi.mocked(desktopApi.state).mockResolvedValue(connected);
+    vi.mocked(desktopApi.stats).mockResolvedValue(
+      homeStatistics(active.scope!.scope_id),
+    );
+    let failList!: () => void;
+    vi.mocked(desktopApi.scopes).mockImplementationOnce(
+      () =>
+        new Promise<ScopePage>((_, reject) => {
+          failList = () => reject({ code: "network" });
+        }),
+    );
+    const refresh = deferredState();
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findByText("12");
+    await user.click(
+      screen.getByRole("button", { name: /Current memory space/ }),
+    );
+    await screen.findByText("Finding spaces…");
+    vi.mocked(desktopApi.state).mockReturnValueOnce(refresh.promise);
+    if (pending === "state refresh") {
+      await act(async () => failList());
+      await screen.findByText("Unable to reach the Server.");
+    }
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("listbox")).toBeNull();
+    if (pending === "list request") await act(async () => failList());
+    await act(async () =>
+      refresh.resolve({
+        ...connected,
+        generation: active.generation + 1,
+        active: null,
+        reports: [],
+        retryGeneration: active.generation,
+      }),
+    );
+    expect(screen.getByRole("button", { name: "Retry read" })).toBeTruthy();
+    expect(screen.queryByText("12")).toBeNull();
+    expect(screen.queryByText("Unable to reach the Server.")).toBeNull();
+    expect(desktopApi.selectScope).not.toHaveBeenCalled();
+  },
+);
+
 test("keeps a pending space page when Load More is clicked twice", async () => {
   globalThis.localStorage.setItem("desktop-language", "en");
   const connected = connectedMemoryState();

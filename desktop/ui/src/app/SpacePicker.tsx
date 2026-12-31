@@ -108,7 +108,9 @@ export function SpacePicker({
   const listId = useId();
   const input = useRef<HTMLInputElement>(null);
   const highlighted = useRef<HTMLLIElement>(null);
-  const [index, setIndex] = useState(-1);
+  const [highlight, setHighlight] = useState<
+    { scopeId: string } | { pageStart: number }
+  >();
   const [composing, setComposing] = useState(false);
   const [request, setRequest] = useState<SpaceRequest>({
     text: "",
@@ -139,15 +141,18 @@ export function SpacePicker({
           }));
         },
         (reason: unknown) => {
-          if (!current) return;
-          setResults((previous) => ({
-            ...previous,
-            loading: false,
-            error: reason,
-          }));
+          if (current) {
+            setResults((previous) => ({
+              ...previous,
+              loading: false,
+              error: reason,
+            }));
+          }
           if (onState) {
+            // Native identity checks can retire the connection after Escape.
             void refreshConnectionState((next) => {
-              if (current) onState(next);
+              if (current || (!next.active && next.generation > generation))
+                onState(next);
             });
           }
         },
@@ -181,6 +186,13 @@ export function SpacePicker({
     !spaces.some((scope) => scope.scope_id === active.scope_id)
       ? [active, ...spaces]
       : spaces;
+  // The pinned row can move when a page arrives. Resolve both the first
+  // appended result and any keyboard override by ID in the displayed list.
+  const highlightId =
+    highlight && "pageStart" in highlight
+      ? spaces[highlight.pageStart]?.scope_id
+      : highlight?.scopeId;
+  const index = choices.findIndex((scope) => scope.scope_id === highlightId);
   const choice = showList ? choices[index] : undefined;
 
   useEffect(() => {
@@ -188,16 +200,21 @@ export function SpacePicker({
   }, [index, choice]);
 
   function search(text: string) {
-    setIndex(-1);
+    setHighlight(undefined);
     setResults({ loading: true });
     setRequest({ text, cursor: null, debounce: true });
+  }
+
+  function highlightAt(position: number) {
+    const scope = choices[position];
+    if (scope) setHighlight({ scopeId: scope.scope_id });
   }
 
   function loadPage() {
     if (pending) return;
     const cursor = restart ? null : (nextCursor ?? null);
     input.current?.focus();
-    setIndex(cursor ? choices.length : -1);
+    setHighlight(cursor ? { pageStart: spaces.length } : undefined);
     setResults({ page, loading: true });
     setRequest({ text: request.text, cursor });
   }
@@ -245,17 +262,17 @@ export function SpacePicker({
               onChange={(event) => search(event.target.value)}
               onCompositionStart={() => setComposing(true)}
               onCompositionEnd={() => setComposing(false)}
-              onBlur={() => setIndex(-1)}
+              onBlur={() => setHighlight(undefined)}
               onKeyDown={(event) => {
                 if (!showList || composing || event.nativeEvent.isComposing)
                   return;
                 const last = choices.length - 1;
                 if (event.key === "ArrowDown") {
                   event.preventDefault();
-                  setIndex(Math.min(index + 1, last));
+                  highlightAt(Math.min(index + 1, last));
                 } else if (event.key === "ArrowUp") {
                   event.preventDefault();
-                  setIndex(index < 0 ? last : Math.max(index - 1, 0));
+                  highlightAt(index < 0 ? last : Math.max(index - 1, 0));
                 } else if (event.key === "Enter" && choice) {
                   event.preventDefault();
                   onSelect(choice.scope_id);
