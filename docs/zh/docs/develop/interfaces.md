@@ -282,3 +282,37 @@ Proposal 包含名称、发现描述、instructions、validation 及精确 Sourc
 
 - **Readiness 状态码**：所有检查通过时 `/health/ready` 返回 HTTP `200 ready`；必选检查通过但已配置的推理检查失败或本地 Artifact Processing Supervisor 降级时返回 HTTP `200 degraded`；Runtime、数据库或已启用的认证/访问控制提供方不可用时返回 HTTP `503 not_ready`。数据库和推理检查使用 `ready`、`unavailable`、`timeout` 或 `misconfigured`；刻意不绑定 Runtime 时，`runtime` 检查返回 `not_ready`。
 - **临时上下文准备**：`POST /v1/context/prepare` 及对应 Python Client 方法返回有界的临时 `PreparedContext`（schema 为 `powercontext.prepared-context.v1`）。Runtime 召回 active Memory 与 approved Experience head 并统一控制总输出预算，Experience 条目内携带精确 Artifact 引用。该操作不提供 MCP 工具。
+
+### 离线测量 MCP 工具目录
+
+在源码仓库根目录将本地目录导出到私有临时文件。此步骤使用仓库中进程内运行的 MCP 辅助函数，并启用 Handoff 报告。
+如需测量其他部署，请保存该部署的完整 `tools/list` 响应。根据 `result.nextCursor` 逐页读取，
+将所有页面合并为一个 `result.tools` 数组，读完后移除游标。每个工具都需要唯一的名称和对象类型的输入模式。
+
+```bash
+catalog=$(mktemp)
+uv run --locked python - "$catalog" <<'PY'
+import json
+import sys
+from pathlib import Path
+from scripts.mcp_catalog import server_mcp_tools
+
+tools = [t.model_dump(mode="json", by_alias=True, exclude_none=True) for t in server_mcp_tools()]
+response = {"jsonrpc": "2.0", "id": 1, "result": {"tools": tools}}
+Path(sys.argv[1]).write_text(json.dumps(response, ensure_ascii=False), encoding="utf-8")
+PY
+```
+
+使用 Python 3.11 或更高版本生成报告。报告只读取文件，无需凭据或网络连接，导出文件和在线工具均保持不变。
+每个 `--exclude` 指定一个精确名称。重复名称只计算一次，未知名称单独列出。
+
+```bash
+python3 scripts/mcp_catalog_report.py "$catalog"
+python3 scripts/mcp_catalog_report.py "$catalog" --exclude get_handoff_report --exclude query_code --json
+```
+
+报告列出字节数最大的十个工具定义，计量时包含所有字段，大小相同的按名称排序。完整数组与保留数组分别用 Python 的
+`json.dumps` 序列化，参数为 `ensure_ascii=False` 和 `separators=(",", ":")`，再计算 UTF-8 字节数。
+总量包含方括号和逗号，因此空数组也占两个字节。报告只显示名称和测量结果。请妥善保管导出文件，并在用完后删除。
+Token 数按每个 Token 四字节估算，向上取整。实际用量受宿主加载方式、格式和分词方法影响。
+预览结果无法证明模型实际用量或费用节省。

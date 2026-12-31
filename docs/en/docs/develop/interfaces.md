@@ -355,3 +355,40 @@ unavailable.
 the Runtime recalls active Memory and approved Experience heads, owns their shared selection and total output budget,
 and intentionally does not project the operation as an MCP tool. The public schema remains
 `powercontext.prepared-context.v1`; Experience items carry an exact Artifact reference inside the prepared content.
+
+### Measure an MCP catalog offline
+
+From a source checkout, export a local catalog to a private temporary file. This step uses the repository's
+in-process MCP helper with Handoff reporting enabled. To measure another deployment, save its complete
+`tools/list` response instead. Follow every `result.nextCursor`, combine the pages into one `result.tools`
+array and omit the cursor once finished. Each tool needs a unique name and an object input schema.
+
+```bash
+catalog=$(mktemp)
+uv run --locked python - "$catalog" <<'PY'
+import json
+import sys
+from pathlib import Path
+from scripts.mcp_catalog import server_mcp_tools
+
+tools = [t.model_dump(mode="json", by_alias=True, exclude_none=True) for t in server_mcp_tools()]
+response = {"jsonrpc": "2.0", "id": 1, "result": {"tools": tools}}
+Path(sys.argv[1]).write_text(json.dumps(response, ensure_ascii=False), encoding="utf-8")
+PY
+```
+
+Run the report with Python 3.11 or later. It reads only the file, needs no credentials or network access, and
+leaves the export and live tools unchanged. Repeat `--exclude` for exact names. Repeated names count once.
+Unknown exclusions appear separately.
+
+```bash
+python3 scripts/mcp_catalog_report.py "$catalog"
+python3 scripts/mcp_catalog_report.py "$catalog" --exclude get_handoff_report --exclude query_code --json
+```
+
+The ten largest definitions include all fields in their byte counts. Ties sort by name. Totals measure the
+UTF-8 encoding of the complete and retained arrays using Python's `json.dumps` with `ensure_ascii=False` and
+`separators=(",", ":")`. Each array includes brackets and commas, so even an empty array takes two bytes.
+The report prints names and measurements only. Treat the export itself as private and remove it when finished.
+Token estimates use four bytes per token rounded up. Host loading, formatting and tokenization affect actual usage.
+The preview cannot establish model usage or billing savings.
