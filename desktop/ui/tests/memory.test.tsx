@@ -570,6 +570,242 @@ test.each([
   },
 );
 
+const releaseHit = {
+  artifact: { family: "atomic-memory", artifact_id: "checklist", revision: 3 },
+  text: "Deployment checklist",
+  score: 1,
+  matched_by: ["text"],
+};
+
+function readWorkspace(state = connectedState, language: "zh" | "en" = "en") {
+  return (
+    <TooltipProvider>
+      <MemoryWorkspace state={state} language={language} />
+    </TooltipProvider>
+  );
+}
+
+test("retries a timed out search by keyboard, then shows another failure and an empty result", async () => {
+  const user = userEvent.setup();
+  const search = vi
+    .spyOn(desktopApi, "search")
+    .mockRejectedValueOnce({ code: "timeout" })
+    .mockRejectedValueOnce({ code: "network" })
+    .mockResolvedValueOnce({ hits: [] });
+  render(readWorkspace());
+  const input = screen.getByRole<HTMLInputElement>("textbox", {
+    name: "Search memories",
+  });
+  fireEvent.change(input, { target: { value: " release " } });
+  const retry = await screen.findByRole("button", { name: "Retry" });
+  retry.focus();
+  await user.keyboard("{Enter}{Enter}{Enter}");
+  expect(screen.getByText("Searching memories…")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+  expect(await screen.findByText("Unable to reach the Server.")).toBeTruthy();
+  expect(search).toHaveBeenCalledTimes(2);
+  await user.click(screen.getByRole("button", { name: "Retry" }));
+  expect(
+    await screen.findByText("No memories match these conditions"),
+  ).toBeTruthy();
+  expect(search.mock.calls).toEqual([
+    [1, "release"],
+    [1, "release"],
+    [1, "release"],
+  ]);
+  expect(input.value).toBe(" release ");
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+test("retries the selected revision in Chinese after a newer revision is published", async () => {
+  const user = userEvent.setup();
+  const search = vi
+    .spyOn(desktopApi, "search")
+    .mockRejectedValueOnce({ code: "timeout" })
+    .mockResolvedValueOnce({ hits: [releaseHit] });
+  let resolve!: (value: AtomicMemoryDetail) => void;
+  const detail = vi
+    .spyOn(desktopApi, "atomicEntry")
+    .mockRejectedValueOnce({ code: "timeout" })
+    .mockReturnValueOnce(
+      new Promise((done) => {
+        resolve = done;
+      }),
+    );
+  render(readWorkspace(connectedState, "zh"));
+  fireEvent.change(screen.getByRole("textbox", { name: "搜索记忆" }), {
+    target: { value: "release" },
+  });
+  await user.click(await screen.findByRole("button", { name: "重试" }));
+  const row = await screen.findByRole("button", { name: releaseHit.text });
+  await user.click(row);
+  // 模拟下一次搜索已能读到新版。重试详情不应重搜或切换到新版。
+  search.mockResolvedValue({
+    hits: [
+      { ...releaseHit, artifact: { ...releaseHit.artifact, revision: 4 } },
+    ],
+  });
+  const retry = await screen.findByRole("button", { name: "重试" });
+  retry.focus();
+  await user.keyboard("  ");
+  fireEvent.click(retry);
+  expect(screen.getByText("正在读取记忆…")).toBeTruthy();
+  expect(row.getAttribute("data-selected")).toBe("true");
+  expect(detail.mock.calls).toEqual([
+    [1, releaseHit.artifact],
+    [1, releaseHit.artifact],
+  ]);
+  await act(async () =>
+    resolve({
+      artifact: releaseHit.artifact,
+      kind: "fact",
+      text: "Python 3.11",
+      source_refs: [],
+    }),
+  );
+  expect(screen.getByText("Python 3.11")).toBeTruthy();
+  expect(search).toHaveBeenCalledTimes(2);
+  expect(invoke).not.toHaveBeenCalled();
+});
+
+test.each(["not_found", "forbidden"] as const)(
+  "handles %s on a detail retry without falling back to a different revision",
+  async (code) => {
+    vi.useFakeTimers();
+    vi.spyOn(desktopApi, "search").mockResolvedValue({ hits: [releaseHit] });
+    const read = vi
+      .spyOn(desktopApi, "atomicEntry")
+      .mockRejectedValueOnce({ code: "timeout" })
+      .mockRejectedValueOnce({ code: "server" })
+      .mockRejectedValueOnce({ code });
+    render(readWorkspace());
+    fireEvent.change(screen.getByRole("textbox", { name: "Search memories" }), {
+      target: { value: "release" },
+    });
+    await act(() => vi.advanceTimersByTimeAsync(250));
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: releaseHit.text }));
+    });
+    for (const message of [
+      "The request timed out.",
+      "The Server cannot complete this request right now.",
+    ]) {
+      expect(screen.getByText(message)).toBeTruthy();
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+      });
+    }
+    if (code === "not_found") {
+      expect(screen.getByText("Revision 3 is unavailable.")).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+      expect(
+        screen.getByRole("button", { name: releaseHit.text }),
+      ).toBeTruthy();
+    } else {
+      expect(
+        screen.getByText("This identity cannot perform this operation."),
+      ).toBeTruthy();
+      expect(screen.queryByText(releaseHit.text)).toBeNull();
+    }
+    expect(read).toHaveBeenCalledTimes(3);
+    expect(read).toHaveBeenLastCalledWith(1, releaseHit.artifact);
+  },
+);
+
+test.each(["query", "scope", "connection"] as const)(
+  "ignores a late search retry after changing the %s",
+  async (change) => {
+    vi.useFakeTimers();
+    let finish!: (result: MemorySearchResponse) => void;
+    vi.spyOn(desktopApi, "search")
+      .mockRejectedValueOnce({ code: "timeout" })
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+      )
+      .mockResolvedValueOnce({ hits: [{ ...releaseHit, text: "New result" }] });
+    const view = render(readWorkspace());
+    const input = screen.getByRole("textbox", { name: "Search memories" });
+    fireEvent.change(input, { target: { value: "release" } });
+    await act(() => vi.advanceTimersByTimeAsync(250));
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await act(() => vi.advanceTimersByTimeAsync(250));
+    if (change !== "query") {
+      const active = connectedState.active!;
+      view.rerender(
+        readWorkspace({
+          ...connectedState,
+          generation: 2,
+          active: {
+            ...active,
+            generation: 2,
+            connectionId:
+              change === "connection" ? "connection-b" : active.connectionId,
+            scope:
+              change === "scope"
+                ? { ...active.scope!, scope_id: "scope-b" }
+                : active.scope,
+          },
+        }),
+      );
+    }
+    fireEvent.change(screen.getByRole("textbox", { name: "Search memories" }), {
+      target: { value: change === "query" ? "second" : "release" },
+    });
+    await act(() => vi.advanceTimersByTimeAsync(250));
+    await act(async () => finish({ hits: [releaseHit] }));
+    expect(screen.getByText("New result")).toBeTruthy();
+    expect(screen.queryByText(releaseHit.text)).toBeNull();
+  },
+);
+
+test("ignores a late detail retry after selecting another memory", async () => {
+  vi.useFakeTimers();
+  const next = {
+    ...releaseHit,
+    artifact: { ...releaseHit.artifact, artifact_id: "next" },
+    text: "Second result",
+  };
+  vi.spyOn(desktopApi, "search").mockResolvedValueOnce({
+    hits: [releaseHit, next],
+  });
+  let finish!: (value: AtomicMemoryDetail) => void;
+  const entry = {
+    artifact: releaseHit.artifact,
+    text: "Old detail",
+    kind: "fact",
+    source_refs: [],
+  };
+  vi.spyOn(desktopApi, "atomicEntry")
+    .mockRejectedValueOnce({ code: "timeout" })
+    .mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    )
+    .mockResolvedValueOnce({
+      ...entry,
+      artifact: next.artifact,
+      text: "Current detail",
+    });
+  render(readWorkspace());
+  fireEvent.change(screen.getByRole("textbox", { name: "Search memories" }), {
+    target: { value: "release" },
+  });
+  await act(() => vi.advanceTimersByTimeAsync(250));
+  const select = async (name: string) =>
+    act(async () => {
+      fireEvent.click(screen.getByRole("button", { name }));
+    });
+  await select(releaseHit.text);
+  await select("Retry");
+  await select(next.text);
+  await act(async () => finish(entry));
+  expect(screen.getByText("Current detail")).toBeTruthy();
+  expect(screen.queryByText("Old detail")).toBeNull();
+});
+
 test("waits for fresh results when a cleared keyword is entered again", async () => {
   vi.useFakeTimers();
   let respond!: (result: MemorySearchResponse) => void;
