@@ -270,17 +270,30 @@ class RelationalTagService:
             if not query.include_inactive:
                 statement = statement.where(heads.c.lifecycle_state == "active")
             rows = (await connection.execute(statement)).all()
+            page_rows = rows[: query.limit]
             artifacts: dict[tuple[str, str], Artifact[Any]] = {}
-            for row in rows[: query.limit]:
+            refs_by_repo: dict[Any, list[ArtifactRef]] = {}
+            seen_heads: set[tuple[str, str]] = set()
+            targets: list[ArtifactTagTarget] = []
+            for row in page_rows:
+                family, _target_type, artifact_id, _target_id = (str(value) for value in row[:4])
+                targets.append(ArtifactTagTarget(family=cast(Any, family), artifact_id=artifact_id))
+                head_key = (family, artifact_id)
+                if head_key not in seen_heads:
+                    seen_heads.add(head_key)
+                    repo = self._repository(family)
+                    refs_by_repo.setdefault(repo, []).append(
+                        ArtifactRef(family=family, artifact_id=artifact_id, revision=int(row[4]))
+                    )
+            for repo, refs in refs_by_repo.items():
+                for artifact in await repo.get_many(connection, scope_id, refs):
+                    artifacts[(artifact.family, artifact.artifact_id)] = artifact
+            tag_sets = await self._read_many(connection, scope_id, targets)
+            for row, target in zip(page_rows, targets, strict=True):
                 key = tuple(str(value) for value in row[:4])
                 family, _target_type, artifact_id, _target_id = key
-                target = ArtifactTagTarget(family=cast(Any, family), artifact_id=artifact_id)
-                head_key = (family, artifact_id)
-                if head_key not in artifacts:
-                    ref = ArtifactRef(family=family, artifact_id=artifact_id, revision=int(row[4]))
-                    artifacts[head_key] = await self._repository(family).get(connection, scope_id, ref)
-                reference = artifacts[head_key].as_ref()
-                labels = await self._read(connection, scope_id, target)
+                reference = artifacts[(family, artifact_id)].as_ref()
+                labels = tag_sets[(target.family, target.artifact_id, target.type, target.artifact_id)]
                 items.append(TaggedTarget(**labels.model_dump(), reference=reference))
                 keys.append(key)
         cursor = self._encode_cursor(keys[-1], binding) if len(rows) > query.limit else None
@@ -294,6 +307,32 @@ class RelationalTagService:
             statement = statement.with_for_update()
         labels = await connection.scalars(statement)
         return tag_set(scope_id, target, tuple(labels))
+
+    async def _read_many(
+        self, connection: AsyncConnection, scope_id: str, targets: list[ArtifactTagTarget]
+    ) -> dict[tuple[str, str, str, str], ArtifactTagSet]:
+        if not targets:
+            return {}
+        unique_targets: dict[tuple[str, str, str, str], ArtifactTagTarget] = {}
+        for target in targets:
+            key = (target.family, target.artifact_id, target.type, target.artifact_id)
+            unique_targets.setdefault(key, target)
+        keys = tuple(unique_targets)
+        labels_by_key: dict[tuple[str, str, str, str], list[str]] = {key: [] for key in keys}
+        table = ARTIFACT_TAGS_TABLE
+        identity = tuple_(table.c.family, table.c.artifact_id, table.c.target_type, table.c.target_id)
+        # Four bind values per target key; 200 keys stay safely below SQLite's 999-variable limit.
+        for offset in range(0, len(keys), 200):
+            chunk = keys[offset : offset + 200]
+            tag_rows = await connection.execute(
+                select(table.c.family, table.c.artifact_id, table.c.target_type, table.c.target_id, table.c.tag).where(
+                    table.c.scope_id == scope_id,
+                    identity.in_(chunk),
+                )
+            )
+            for family, artifact_id, target_type, target_id, label in tag_rows:
+                labels_by_key[(str(family), str(artifact_id), str(target_type), str(target_id))].append(str(label))
+        return {key: tag_set(scope_id, target, tuple(labels_by_key[key])) for key, target in unique_targets.items()}
 
     def _repository(self, family: str) -> Any:
         from powercontext.builtin.plugins.families import is_plugin_family, plugin_artifact_repository

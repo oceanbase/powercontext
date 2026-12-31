@@ -20,14 +20,20 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Annotated, ClassVar, Literal, TypeAlias
 
-from pydantic import BaseModel, Field, StrictInt, field_validator, model_validator
+from pydantic import BaseModel, Field, PrivateAttr, StrictInt, field_validator, model_validator
 from typing_extensions import override
 
 from powercontext.artifacts import Artifact, ArtifactDraft, ArtifactRef
 from powercontext.artifacts.fusion import FusionSelection
 from powercontext.artifacts.search import ArtifactSearchMatch, ArtifactSearchQuery, ChannelScore
 from powercontext.builtin.artifacts.memory import EmbeddingProfile, MemoryQueryEmbedding
-from powercontext.builtin.artifacts.search import AdmissionCounts, AdmissionFloor, EmptyFilters, LexicalSearchAdmission
+from powercontext.builtin.artifacts.search import (
+    AdmissionCounts,
+    AdmissionFloor,
+    EmptyFilters,
+    LexicalSearchAdmission,
+    analyze_text,
+)
 from powercontext.builtin.inference import EmbeddingVector
 
 MAX_TOPIC_MEMORY_TITLE_LENGTH = 512
@@ -130,6 +136,16 @@ class TopicMemoryProjection(BaseModel):
     topic_embedding: EmbeddingVector | None = None
     chunk_embeddings: tuple[EmbeddingVector, ...] = ()
     embedding_profile: EmbeddingProfile | None = None
+    _chunk_searchable_texts: tuple[str, ...] | None = PrivateAttr(default=None)
+
+    def chunk_searchable_texts(self) -> tuple[str, ...]:
+        """Return Analyzer v1 searchable text for each chunk, cached per projection instance."""
+
+        cached = self._chunk_searchable_texts
+        if cached is None:
+            cached = tuple(analyze_text(chunk.text) for chunk in self.chunks)
+            self._chunk_searchable_texts = cached
+        return cached
 
     @model_validator(mode="after")
     def validate_projection(self):

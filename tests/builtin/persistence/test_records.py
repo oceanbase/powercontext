@@ -454,19 +454,13 @@ def test_tag_query_filters_inactive_heads_before_bounded_materialization(
                 )
 
             loaded: list[ArtifactRef] = []
-            original_get = ArtifactRepository.get
+            original_get_many = ArtifactRepository.get_many
 
-            async def track_get(repository, connection, scope_id, ref, /, *, for_update=False):
-                loaded.append(ref)
-                return await original_get(
-                    repository,
-                    connection,
-                    scope_id,
-                    ref,
-                    for_update=for_update,
-                )
+            async def track_get_many(repository, connection, scope_id, refs, /):
+                loaded.extend(refs)
+                return await original_get_many(repository, connection, scope_id, refs)
 
-            monkeypatch.setattr(ArtifactRepository, "get", track_get)
+            monkeypatch.setattr(ArtifactRepository, "get_many", track_get_many)
             first = await records.query_tags(
                 "scope",
                 TagQuery(tags=("bootstrap-context",), limit=32),

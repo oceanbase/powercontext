@@ -24,6 +24,7 @@ from datetime import UTC, datetime
 from hashlib import sha256
 from typing import Any, Literal, cast
 
+import orjson
 import rfc8785
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import SchemaError
@@ -113,17 +114,29 @@ def _source_validator(manifest: SourceDefinitionManifest) -> Any:
     return validator
 
 
-class _StoredSourcePayload(BaseModel):
+class _StoredSourceHeader(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     encoding: Literal["powercontext-source-v1"]
     representation: Literal["native", "observation"]
-    value: dict[str, JsonValue]
     # Server-owned header permits historical reads without adapter code. Never hash it.
     source: Source | None = None
     source_keys: dict[str, str] | None = None
     # Server write metadata; excluded from Source identity and material digests.
     saved_at: datetime | None = None
+
+
+class _StoredSourcePayload(_StoredSourceHeader):
+    value: dict[str, JsonValue]
+
+
+def _fast_json_bytes(value: Mapping[str, JsonValue]) -> bytes:
+    """Serialize an already validated JSON object rapidly for read-path decoding."""
+
+    try:
+        return orjson.dumps(value)
+    except TypeError:
+        return rfc8785.dumps(value)
 
 
 class StoredSource(BaseModel):
@@ -145,8 +158,8 @@ class StoredSource(BaseModel):
 class _PreparedSource:
     source: Source
     ref: SourceRef
+    representation: Literal["native", "observation"]
     material: dict[str, JsonValue]
-    payload: bytes
 
 
 @dataclass(frozen=True, slots=True)
@@ -222,7 +235,7 @@ class SourceRepository:
         prepared = tuple(self._encode(source, saved_at=saved_at) for source in sources)
 
         position = await _lock_journal_head(connection, scope_id)
-        existing = await self._existing_many(connection, scope_id, tuple(item.ref for item in prepared))
+        existing = await self._existing_many_with_meta(connection, scope_id, tuple(item.ref for item in prepared))
         results: list[tuple[StoredSource, bool]] = []
         new_rows = []
         new_sources: list[_PreparedSource] = []
@@ -230,8 +243,9 @@ class SourceRepository:
         for item in prepared:
             source, ref = item.source, item.ref
             key = (ref.source_type, ref.source_id)
-            stored = existing.get(key)
-            if stored is not None:
+            existing_entry = existing.get(key)
+            if existing_entry is not None:
+                stored, has_native_header = existing_entry
                 if (
                     isinstance(source, ContentSource)
                     and source.handoff_receipt
@@ -242,25 +256,32 @@ class SourceRepository:
                     stored = StoredSource(
                         ref=ref, value=source, journal_position=stored.journal_position, saved_at=stored.saved_at
                     )
-                    existing[key] = stored
+                    existing[key] = (stored, True)
                     upgrades[key] = _dump_source(
                         source, item.material, representation="native", name=ref.source_type, saved_at=stored.saved_at
                     )
                 elif stored.value != source:
                     raise StoredPayloadConflictError("source", (scope_id, ref))
-                else:
+                elif not has_native_header:
                     await self._retain_native_header(connection, scope_id, ref, source)
+                    existing[key] = (stored, True)
                 results.append((stored, False))
                 continue
             position += 1
             stored = StoredSource(ref=ref, value=source, journal_position=position, saved_at=saved_at)
-            existing[key] = stored
+            existing[key] = (stored, True)
             new_sources.append(item)
             new_rows.append({
                 "scope_id": scope_id,
                 "source_type": ref.source_type,
                 "source_id": ref.source_id,
-                "payload": item.payload,
+                "payload": _dump_source(
+                    source,
+                    item.material,
+                    representation=item.representation,
+                    name=ref.source_type,
+                    saved_at=saved_at,
+                ),
                 "journal_position": position,
             })
             results.append((stored, True))
@@ -292,6 +313,7 @@ class SourceRepository:
         return tuple(results)
 
     def _encode(self, source: Source, *, saved_at: datetime) -> _PreparedSource:
+        del saved_at
         if isinstance(source, SourceObservation):
             ref = SourceRef(source_type=source.source_type, source_id=source.name)
             representation: Literal["native", "observation"] = "observation"
@@ -303,8 +325,9 @@ class SourceRepository:
             material = source.model_dump(mode="json", by_alias=True)
         except (TypeError, ValueError) as error:
             raise InvalidStoredPayloadError("source", ref.source_type, "value is not JSON serializable") from error
-        payload = _dump_source(source, material, representation=representation, name=ref.source_type, saved_at=saved_at)
-        return _PreparedSource(source, ref, material, payload)
+        if representation == "native":
+            _validate_native_identity_keys(source, material, name=ref.source_type)
+        return _PreparedSource(source, ref, representation, material)
 
     async def get(
         self,
@@ -354,8 +377,18 @@ class SourceRepository:
     async def _existing_many(
         self, connection: AsyncConnection, scope_id: str, refs: Sequence[SourceRef]
     ) -> dict[tuple[str, str], StoredSource]:
+        return {
+            key: stored
+            for key, (stored, _has_native_header) in (
+                await self._existing_many_with_meta(connection, scope_id, refs)
+            ).items()
+        }
+
+    async def _existing_many_with_meta(
+        self, connection: AsyncConnection, scope_id: str, refs: Sequence[SourceRef]
+    ) -> dict[tuple[str, str], tuple[StoredSource, bool]]:
         keys = tuple(dict.fromkeys((ref.source_type, ref.source_id) for ref in refs))
-        decoded: dict[tuple[str, str], StoredSource] = {}
+        decoded: dict[tuple[str, str], tuple[StoredSource, bool]] = {}
         for offset in range(0, len(keys), _SOURCE_LOOKUP_KEYS_PER_STATEMENT):
             rows = (
                 (
@@ -372,11 +405,11 @@ class SourceRepository:
             )
             for row in rows:
                 try:
-                    stored = self.decode_source(row)
+                    stored, has_native_header = self._decode_source_with_meta(row)
                 except RepositoryNotFoundError:
                     ref = SourceRef(source_type=str(row["source_type"]), source_id=str(row["source_id"]))
                     raise RepositoryNotFoundError("source", (scope_id, ref)) from None
-                decoded[(stored.ref.source_type, stored.ref.source_id)] = stored
+                decoded[(stored.ref.source_type, stored.ref.source_id)] = (stored, has_native_header)
         return decoded
 
     async def preload(
@@ -883,7 +916,7 @@ class SourceRepository:
         statement = select(SOURCES_TABLE).where(*predicates).order_by(SOURCES_TABLE.c.journal_position)
         if limit is not None:
             statement = statement.limit(limit)
-        async with connection.stream(statement.execution_options(yield_per=1)) as result:
+        async with connection.stream(statement.execution_options(yield_per=32)) as result:
             async for row in result.mappings():
                 yield self.decode_source(row)
 
@@ -967,31 +1000,60 @@ class SourceRepository:
     def decode_source(self, row: Mapping[Any, Any], /) -> StoredSource:
         """Decode and validate one stored Source using the registered adapter contract."""
 
+        return self._decode_source_with_meta(row)[0]
+
+    def _decode_source_with_meta(self, row: Mapping[Any, Any], /) -> tuple[StoredSource, bool]:
         source_type = str(row["source_type"])
         source_id = str(row["source_id"])
         payload = stored_bytes(row["payload"], column="payload")
         saved_at = None
+        has_native_header = False
+        parsed_envelope = self._parse_envelope_header(source_type, payload)
+        if parsed_envelope is None:
+            source, decoded = self._decode_legacy_payload(source_type, payload)
+        else:
+            header, value = parsed_envelope
+            source, decoded = self._decode_envelope_parts(source_type, header, value)
+            saved_at = header.saved_at
+            has_native_header = header.source is not None
+        indexed = SourceRef(source_type=source_type, source_id=source_id)
+        if indexed != decoded:
+            raise IdentityMismatchError("source", indexed, decoded)
+        return (
+            StoredSource(
+                ref=indexed,
+                value=source,
+                journal_position=int(row["journal_position"]),
+                saved_at=saved_at,
+            ),
+            has_native_header,
+        )
+
+    @staticmethod
+    def _parse_envelope_header(
+        source_type: str,
+        payload: bytes,
+    ) -> tuple[_StoredSourceHeader, dict[str, JsonValue]] | None:
         try:
-            envelope = load_model(
-                _StoredSourcePayload,
-                payload,
+            raw = orjson.loads(payload)
+        except orjson.JSONDecodeError:
+            return None
+        if not isinstance(raw, dict):
+            return None
+        value = raw.get("value")
+        if not isinstance(value, dict):
+            return None
+        meta = {key: item for key, item in raw.items() if key != "value"}
+        try:
+            header = load_model(
+                _StoredSourceHeader,
+                _fast_json_bytes(meta),
                 kind="source-envelope",
                 name=source_type,
             )
         except InvalidStoredPayloadError:
-            source, decoded = self._decode_legacy_payload(source_type, payload)
-        else:
-            source, decoded = self._decode_envelope(source_type, envelope)
-            saved_at = envelope.saved_at
-        indexed = SourceRef(source_type=source_type, source_id=source_id)
-        if indexed != decoded:
-            raise IdentityMismatchError("source", indexed, decoded)
-        return StoredSource(
-            ref=indexed,
-            value=source,
-            journal_position=int(row["journal_position"]),
-            saved_at=saved_at,
-        )
+            return None
+        return header, cast(dict[str, JsonValue], value)
 
     async def _retain_native_header(
         self, connection: AsyncConnection, scope_id: str, ref: SourceRef, source: Source
@@ -1039,31 +1101,36 @@ class SourceRepository:
         source_type: str,
         envelope: _StoredSourcePayload,
     ) -> tuple[Source, SourceRef]:
-        payload = rfc8785.dumps(envelope.value)
-        if envelope.representation == "observation":
+        return self._decode_envelope_parts(source_type, envelope, envelope.value)
+
+    def _decode_envelope_parts(
+        self,
+        source_type: str,
+        header: _StoredSourceHeader,
+        value: dict[str, JsonValue],
+    ) -> tuple[Source, SourceRef]:
+        if header.representation == "observation":
             source = load_model(
                 SourceObservation,
-                payload,
+                _fast_json_bytes(value),
                 kind="projected-source",
                 name=source_type,
             )
             return source, SourceRef(source_type=source.source_type, source_id=source.name)
 
         definition = self._definition_by_name(source_type)
-        material = _normalize_native_material(definition.source_class, envelope.value)
-        if material is not envelope.value:
-            payload = rfc8785.dumps(material)
+        material = _normalize_native_material(definition.source_class, value)
         source = load_model(
             definition.source_class,
-            payload,
+            _fast_json_bytes(material),
             kind="source",
             name=source_type,
         )
         self._registry.definition_for_source(source)
-        if envelope.source is not None:
+        if header.source is not None:
             for key in ("name", "definition_version", "materialization"):
-                if getattr(envelope.source, key) != getattr(source, key):
-                    raise IdentityMismatchError("source-envelope", envelope.source, _source_header(source))
+                if getattr(header.source, key) != getattr(source, key):
+                    raise IdentityMismatchError("source-envelope", header.source, _source_header(source))
         return source, SourceRef(source_type=definition.name, source_id=source.name)
 
     def _decode_legacy_payload(self, source_type: str, payload: bytes) -> tuple[Source, SourceRef]:
@@ -1084,7 +1151,7 @@ class SourceRepository:
                 raise InvalidStoredPayloadError("source", source_type, "payload is not JSON") from error
             source = load_model(
                 definition.source_class,
-                rfc8785.dumps(_normalize_native_material(definition.source_class, material)),
+                _fast_json_bytes(_normalize_native_material(definition.source_class, material)),
                 kind="source",
                 name=source_type,
             )
@@ -1220,6 +1287,14 @@ def _normalize_native_material(source_class: type[Source], material: dict[str, J
     return normalized
 
 
+def _validate_native_identity_keys(source: Source, material: Mapping[str, JsonValue], *, name: str) -> None:
+    for key, alias in _source_keys(source).items():
+        if alias not in material:
+            raise InvalidStoredPayloadError("source", name, f"serialized native identity omits {key!r}")
+        if material[alias] != getattr(source, key):
+            raise InvalidStoredPayloadError("source", name, f"serialized native identity changes {key!r}")
+
+
 def _dump_source(
     source: Source,
     material: dict[str, JsonValue],
@@ -1238,11 +1313,7 @@ def _dump_source(
             source_keys=None if representation == "observation" else _source_keys(source),
         )
         if envelope.source_keys is not None:
-            for key, alias in envelope.source_keys.items():
-                if alias not in envelope.value:
-                    raise InvalidStoredPayloadError("source", name, f"serialized native identity omits {key!r}")
-                if envelope.value[alias] != getattr(source, key):
-                    raise InvalidStoredPayloadError("source", name, f"serialized native identity changes {key!r}")
+            _validate_native_identity_keys(source, envelope.value, name=name)
         return rfc8785.dumps(envelope.model_dump(mode="json", exclude_none=True))
     except (TypeError, ValueError) as error:
         raise InvalidStoredPayloadError("source", name, "value is not JSON serializable") from error

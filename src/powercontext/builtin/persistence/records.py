@@ -25,7 +25,7 @@ from uuid import uuid4
 
 import rfc8785
 from pydantic import JsonValue, TypeAdapter, ValidationError
-from sqlalchemy import func, select
+from sqlalchemy import func, select, union
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from powercontext.artifacts import Artifact, ArtifactRef, StableHandle
@@ -828,11 +828,23 @@ class RelationalRecordService:
         expected_cursor = {"version": 1, "endpoint": "list_scopes", "order": "scope_id:asc"}
         after = self._cursor_after_text(cursor, expected_cursor)
         async with self._database.transaction() as connection:
-            source_scopes = (await connection.execute(select(SOURCE_JOURNAL_HEADS_TABLE.c.scope_id))).scalars()
-            artifact_scopes = (await connection.execute(select(ARTIFACTS_TABLE.c.scope_id).distinct())).scalars()
-            scope_ids = sorted({str(value) for value in (*source_scopes, *artifact_scopes) if str(value) > after})
+            source_scopes = select(SOURCE_JOURNAL_HEADS_TABLE.c.scope_id.label("scope_id")).where(
+                SOURCE_JOURNAL_HEADS_TABLE.c.scope_id > after
+            )
+            artifact_scopes = select(ARTIFACTS_TABLE.c.scope_id.label("scope_id")).where(
+                ARTIFACTS_TABLE.c.scope_id > after
+            )
+            scope_union = union(source_scopes, artifact_scopes).subquery()
+            scope_ids = [
+                str(value)
+                for value in (
+                    await connection.execute(
+                        select(scope_union.c.scope_id).order_by(scope_union.c.scope_id).limit(limit + 1)
+                    )
+                ).scalars()
+            ]
             selected = scope_ids[:limit]
-            summaries = tuple([await _scope_summary(connection, scope_id) for scope_id in selected])
+            summaries = await _scope_summaries(connection, selected)
         next_cursor = None
         if len(scope_ids) > limit and selected:
             next_cursor = self._encode_cursor(expected_cursor, selected[-1])
@@ -871,35 +883,53 @@ class RelationalRecordService:
             raise BaseValueNotFoundError("source", (scope_id, ref)) from error
 
 
-async def _scope_summary(connection: AsyncConnection, scope_id: str) -> ScopeSummary:
-    source_types = (
-        await connection.execute(
-            select(SOURCES_TABLE.c.source_type)
-            .where(SOURCES_TABLE.c.scope_id == scope_id)
-            .distinct()
-            .order_by(SOURCES_TABLE.c.source_type)
+async def _scope_summaries(connection: AsyncConnection, scope_ids: Sequence[str]) -> tuple[ScopeSummary, ...]:
+    if not scope_ids:
+        return ()
+    source_types_by_scope: dict[str, list[str]] = {scope_id: [] for scope_id in scope_ids}
+    source_counts: dict[str, int] = dict.fromkeys(scope_ids, 0)
+    artifact_families_by_scope: dict[str, list[str]] = {scope_id: [] for scope_id in scope_ids}
+    artifact_counts: dict[str, int] = dict.fromkeys(scope_ids, 0)
+    # Chunk IN clauses safely below SQLite's 999-variable limit.
+    for offset in range(0, len(scope_ids), 500):
+        chunk = scope_ids[offset : offset + 500]
+        source_rows = await connection.execute(
+            select(
+                SOURCES_TABLE.c.scope_id,
+                SOURCES_TABLE.c.source_type,
+                func.count().label("source_count"),
+            )
+            .where(SOURCES_TABLE.c.scope_id.in_(chunk))
+            .group_by(SOURCES_TABLE.c.scope_id, SOURCES_TABLE.c.source_type)
+            .order_by(SOURCES_TABLE.c.scope_id, SOURCES_TABLE.c.source_type)
         )
-    ).scalars()
-    artifact_families = (
-        await connection.execute(
-            select(ARTIFACT_HEADS_TABLE.c.family)
-            .where(ARTIFACT_HEADS_TABLE.c.scope_id == scope_id)
-            .distinct()
-            .order_by(ARTIFACT_HEADS_TABLE.c.family)
+        for scope_id, source_type, count in source_rows:
+            sid = str(scope_id)
+            source_types_by_scope[sid].append(str(source_type))
+            source_counts[sid] += int(count)
+        artifact_rows = await connection.execute(
+            select(
+                ARTIFACT_HEADS_TABLE.c.scope_id,
+                ARTIFACT_HEADS_TABLE.c.family,
+                func.count().label("artifact_count"),
+            )
+            .where(ARTIFACT_HEADS_TABLE.c.scope_id.in_(chunk))
+            .group_by(ARTIFACT_HEADS_TABLE.c.scope_id, ARTIFACT_HEADS_TABLE.c.family)
+            .order_by(ARTIFACT_HEADS_TABLE.c.scope_id, ARTIFACT_HEADS_TABLE.c.family)
         )
-    ).scalars()
-    source_count = await connection.scalar(
-        select(func.count()).select_from(SOURCES_TABLE).where(SOURCES_TABLE.c.scope_id == scope_id)
-    )
-    artifact_count = await connection.scalar(
-        select(func.count()).select_from(ARTIFACT_HEADS_TABLE).where(ARTIFACT_HEADS_TABLE.c.scope_id == scope_id)
-    )
-    return ScopeSummary(
-        scope_id=scope_id,
-        source_types=tuple(str(value) for value in source_types),
-        artifact_families=tuple(str(value) for value in artifact_families),
-        source_count=int(source_count or 0),
-        artifact_count=int(artifact_count or 0),
+        for scope_id, family, count in artifact_rows:
+            sid = str(scope_id)
+            artifact_families_by_scope[sid].append(str(family))
+            artifact_counts[sid] += int(count)
+    return tuple(
+        ScopeSummary(
+            scope_id=scope_id,
+            source_types=tuple(source_types_by_scope[scope_id]),
+            artifact_families=tuple(artifact_families_by_scope[scope_id]),
+            source_count=source_counts[scope_id],
+            artifact_count=artifact_counts[scope_id],
+        )
+        for scope_id in scope_ids
     )
 
 
