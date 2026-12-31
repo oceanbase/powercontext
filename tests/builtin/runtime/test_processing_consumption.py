@@ -924,6 +924,12 @@ def test_shared_queue_stops_inflight_discovery_before_handing_off(tmp_path, end)
                     assert stopped.is_set()
                 if end == "replacement":
                     await _wait(lambda: supervisor.family_status["memory"]["completed"] == 1)
+                    # A scan that read the request before acknowledgement can still enqueue a stale hint.
+                    # Wait for that scan to finish before treating an empty queue as drained.
+                    acknowledged = supervisor.family_status["memory"]["last_acknowledgement_timestamp_seconds"]
+                    await _wait(
+                        lambda: supervisor.family_status["memory"]["discovered_timestamp_seconds"] > acknowledged
+                    )
                     async with asyncio.timeout(5):
                         while await queue.size(BINDING) != 0:  # noqa: ASYNC110 - drain any overlapping discovery hint
                             await asyncio.sleep(0.005)
