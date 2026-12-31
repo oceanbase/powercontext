@@ -23,7 +23,7 @@ import {
   unavailableResult,
   type ToolResult,
 } from './invoke.ts'
-import { promptCaptureState, type PluginRuntime } from './recall.ts'
+import { pausePromptCapture, promptCaptureState, resumePromptCapture, type PluginRuntime } from './recall.ts'
 
 const CAPTURE_USAGE = '/pc capture <pause|resume|status>'
 const CAPTURE_SCOPE = "These commands control only the Pi plugin's automatic capture of user input in this session. "
@@ -79,8 +79,8 @@ export async function handlePcCommand(
       return
     }
     const sessionId = context.sessionManager.getSessionId()
-    if (action === 'pause') runtime.pausedCaptureSessionId = sessionId
-    if (action === 'resume' && runtime.pausedCaptureSessionId === sessionId) delete runtime.pausedCaptureSessionId
+    if (action === 'pause') pausePromptCapture(sessionId)
+    if (action === 'resume') resumePromptCapture(sessionId)
     report(context, captureStatus(runtime, sessionId))
     return
   }

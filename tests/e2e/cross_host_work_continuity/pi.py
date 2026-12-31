@@ -27,18 +27,28 @@ from uuid import uuid4
 
 
 class PiHost:
-    def __init__(self, node: str, cli: Path, plugin: Path, workspace: Path, environment: dict[str, str]) -> None:
+    def __init__(
+        self,
+        node: str,
+        cli: Path,
+        plugin: Path,
+        workspace: Path,
+        environment: dict[str, str],
+        *,
+        persist_session: bool = False,
+    ) -> None:
         self.messages: queue.Queue[dict[str, Any] | None] = queue.Queue()
         self.events: list[dict[str, Any]] = []
         self.confirmations: list[str] = []
         self.allowed = {"create_work_contract", "capture_content_source", "handoff_current_work", "commit_handoff"}
+        session_args = [] if persist_session else ["--no-session"]
         self.process = subprocess.Popen(
             [
                 node,
                 str(cli),
                 "--mode",
                 "rpc",
-                "--no-session",
+                *session_args,
                 "--no-extensions",
                 "--no-skills",
                 "--no-prompt-templates",

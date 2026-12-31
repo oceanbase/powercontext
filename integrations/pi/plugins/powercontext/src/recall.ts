@@ -26,8 +26,6 @@ import { boundedRecallQuery } from './recall-query.ts'
 export interface PluginRuntime {
   client: PowerContextClient
   config: ResolvedConfig
-  /** Pi creates a fresh runtime when it replaces the session. */
-  pausedCaptureSessionId?: string
   resolveScope: (cwd: string) => Promise<string>
   recordCapture?: (scopeId: string, position: number) => void
   flushPending?: (lifecycleEvent: string, signal?: AbortSignal) => Promise<PendingFlushResult>
@@ -35,9 +33,33 @@ export interface PluginRuntime {
   observe?: (event: DiagnosticEvent) => void
 }
 
-export function promptCaptureState(runtime: PluginRuntime, sessionId: string): 'disabled' | 'paused' | 'active' {
+// Pi recreates the plugin runtime on new_session/switch_session and can re-import extension modules with
+// moduleCache: false, so process-scoped pause state lives on globalThis under a shared symbol.
+const PAUSED_CAPTURE_SESSIONS_KEY = Symbol.for('powercontext.pi.pausedCaptureSessionIds')
+
+function pausedCaptureSessions(): Set<string> {
+  const store = globalThis as Record<PropertyKey, unknown>
+  if (!(store[PAUSED_CAPTURE_SESSIONS_KEY] instanceof Set)) {
+    store[PAUSED_CAPTURE_SESSIONS_KEY] = new Set<string>()
+  }
+  return store[PAUSED_CAPTURE_SESSIONS_KEY] as Set<string>
+}
+
+export function pausePromptCapture(value: string): void {
+  pausedCaptureSessions().add(sessionId(value))
+}
+
+export function resumePromptCapture(value: string): void {
+  pausedCaptureSessions().delete(sessionId(value))
+}
+
+export function resetPausedPromptCaptures(): void {
+  pausedCaptureSessions().clear()
+}
+
+export function promptCaptureState(runtime: PluginRuntime, value: string): 'disabled' | 'paused' | 'active' {
   if (!runtime.config.capturePrompts) return 'disabled'
-  return runtime.pausedCaptureSessionId === sessionId ? 'paused' : 'active'
+  return pausedCaptureSessions().has(sessionId(value)) ? 'paused' : 'active'
 }
 
 export interface BeforeAgentStartInput {

@@ -89,8 +89,8 @@ The Pi plugin automatically captures eligible user input by default. These comma
 
 The plugin decides at the start of each turn, before recall. Earlier inputs can finish saving and flushing.
 Inputs submitted while paused are never queued or saved later, even after resume, flush, or compaction.
-Repeating pause or resume has no additional effect. Starting or switching sessions or restarting Pi restores the
-configured default.
+Repeating pause or resume has no additional effect. Each paused session stays paused if you switch away and back
+within the same Pi process, while new sessions and a Pi restart start at the configured default.
 
 These commands affect only the Pi plugin's automatic capture of user input. When enabled, automatic recall still
 sends a query derived from the input to the Server. `/pc search` and confirmed saves with `/pc remember` still

@@ -96,9 +96,16 @@ class PiStack:
     scope_id: str
     diagnostics: Path
 
-    def open(self, **settings: str) -> PiHost:
+    def open(self, *, persist_session: bool = False, **settings: str) -> PiHost:
         """Start a Pi process, which is also a new Pi session."""
-        return PiHost(self.node, PI_CLI, PI_PLUGIN, self.workspace, {**self.environment, **settings})
+        return PiHost(
+            self.node,
+            PI_CLI,
+            PI_PLUGIN,
+            self.workspace,
+            {**self.environment, **settings},
+            persist_session=persist_session,
+        )
 
     def memories(self) -> dict[str, dict[str, Any]]:
         response = self.server.post("/v1/memory/entries/list", json={"scope_id": self.scope_id})
@@ -279,6 +286,60 @@ def test_pi_capture_pause_skips_only_paused_inputs_even_after_compaction(pi_stac
     ]
     assert [r["request"]["content"] for r in requests if r["path"] == "/v1/sources/content"] == [wednesday, friday]
     assert sorted(pi_stack.sources()) == sorted([wednesday, friday])
+
+
+def test_pi_capture_pause_persists_across_session_switch_in_same_process(pi_stack: PiStack) -> None:
+    session_a_initial = "Session A initial prompt before pause"
+    session_b_prompt = "Session B prompt at configured default"
+    session_a_paused = "Session A prompt after switching back while paused"
+    host = pi_stack.open(persist_session=True)
+    try:
+        # Save session A on disk so switch_session can reopen its original session file.
+        host.prompt(session_a_initial)
+        state_a = host.request("get_state")
+        session_a_id = state_a["sessionId"]
+        session_a_file = state_a["sessionFile"]
+        assert session_a_id
+        assert session_a_file
+
+        host.request("prompt", message="/pc capture pause")
+
+        # Start a new session B in the same Pi process: B starts active at its configured default.
+        assert host.request("new_session") == {"cancelled": False}
+        state_b = host.request("get_state")
+        assert state_b["sessionId"] != session_a_id
+        before_b_status = len(host.events)
+        host.request("prompt", message="/pc capture status")
+        b_notices = [
+            e.get("message", "")
+            for e in host.events[before_b_status:]
+            if e.get("type") == "extension_ui_request" and e.get("method") == "notify"
+        ]
+        assert any("active" in msg for msg in b_notices), f"expected active status on new session, got {b_notices}"
+        host.prompt(session_b_prompt)
+
+        # Switch back to session A's saved file in the same Pi process: A must remain paused.
+        assert host.request("switch_session", sessionPath=session_a_file) == {"cancelled": False}
+        state_a_returned = host.request("get_state")
+        assert state_a_returned["sessionId"] == session_a_id
+        before_a_status = len(host.events)
+        host.request("prompt", message="/pc capture status")
+        a_notices = [
+            e.get("message", "")
+            for e in host.events[before_a_status:]
+            if e.get("type") == "extension_ui_request" and e.get("method") == "notify"
+        ]
+        assert any("paused" in msg for msg in a_notices), f"expected paused status after switch back, got {a_notices}"
+        host.prompt(session_a_paused)
+    finally:
+        host.close()
+
+    requests = pi_stack.wire.arrivals
+    assert [r["request"]["content"] for r in requests if r["path"] == "/v1/sources/content"] == [
+        session_a_initial,
+        session_b_prompt,
+    ]
+    assert sorted(pi_stack.sources()) == sorted([session_a_initial, session_b_prompt])
 
 
 def test_pi_compaction_checkpoints_a_pending_prompt_source(pi_stack: PiStack) -> None:

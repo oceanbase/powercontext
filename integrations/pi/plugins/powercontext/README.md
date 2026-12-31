@@ -26,8 +26,9 @@ the turn, rather than doing so in its default Scope.
 
 `/pc capture pause` pauses only the Pi plugin's automatic capture of user input for this session.
 `/pc capture status` reports the local state offline. `/pc capture resume` restores the configured default for future
-turns and cannot override `POWERCONTEXT_PI_CAPTURE_PROMPTS=false`. A new session, a session switch, or a restart
-restores that default too. The plugin decides before recall starts. Earlier turns can finish saving, but inputs
+turns and cannot override `POWERCONTEXT_PI_CAPTURE_PROMPTS=false`. A paused session keeps its pause across session
+switches within the same Pi process; a new session or a restart starts at the configured default. The plugin decides
+before recall starts. Earlier turns can finish saving, but inputs
 submitted while paused are never queued or backfilled on resume, flush, or compaction. Enabled recall still sends
 a query derived from the input to the Server. `/pc search` and confirmed `/pc remember` saves still work. Pi history,
 model requests, and independent Gateway capture follow their own settings.

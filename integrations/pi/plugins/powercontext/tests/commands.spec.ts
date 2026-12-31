@@ -17,7 +17,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { handlePcCommand } from '../src/commands.ts'
 import { PowerContextClient } from '../src/client.ts'
-import type { PluginRuntime } from '../src/recall.ts'
+import { resetPausedPromptCaptures, type PluginRuntime } from '../src/recall.ts'
 
 const sessionManager = { getSessionId: () => 'session-42' }
 
@@ -47,6 +47,7 @@ function runtime(fetch: typeof globalThis.fetch, resolveScope = async () => 'sco
 }
 
 afterEach(() => {
+  resetPausedPromptCaptures()
   vi.restoreAllMocks()
 })
 
@@ -87,6 +88,47 @@ describe('/pc command', () => {
     expect(notify.mock.lastCall?.[0]).toMatch(/Pi plugin.*user input.*host history.*model requests.*Gateway/is)
     expect(resolveScope).not.toHaveBeenCalled()
     expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it('retains paused sessions across runtimes and resumes only the current session', async () => {
+    const fetch = vi.fn().mockRejectedValue(new Error('offline'))
+    const resolveScope = vi.fn().mockRejectedValue(new Error('offline'))
+    const sessionContext = (id: string) => {
+      const notify = vi.fn()
+      return {
+        notify,
+        context: {
+          cwd: '/workspace/repo',
+          sessionManager: { getSessionId: () => id },
+          hasUI: true,
+          ui: { confirm: vi.fn(), notify },
+        },
+      }
+    }
+
+    const sessionA = sessionContext('session-a')
+    await handlePcCommand('capture pause', runtime(fetch, resolveScope), sessionA.context)
+    expect(sessionA.notify).toHaveBeenLastCalledWith(expect.stringContaining('paused'), 'info')
+
+    const sessionC = sessionContext('session-c')
+    await handlePcCommand('capture pause', runtime(fetch, resolveScope), sessionC.context)
+    expect(sessionC.notify).toHaveBeenLastCalledWith(expect.stringContaining('paused'), 'info')
+
+    // A new session starts active on a fresh runtime.
+    const sessionB = sessionContext('session-b')
+    await handlePcCommand('capture status', runtime(fetch, resolveScope), sessionB.context)
+    expect(sessionB.notify).toHaveBeenLastCalledWith(expect.stringContaining('active'), 'info')
+
+    // Returning to session A on a fresh runtime preserves its paused state; resuming A leaves C paused.
+    const returnedA = sessionContext('session-a')
+    await handlePcCommand('capture status', runtime(fetch, resolveScope), returnedA.context)
+    expect(returnedA.notify).toHaveBeenLastCalledWith(expect.stringContaining('paused'), 'info')
+    await handlePcCommand('capture resume', runtime(fetch, resolveScope), returnedA.context)
+    expect(returnedA.notify).toHaveBeenLastCalledWith(expect.stringContaining('active'), 'info')
+
+    const returnedC = sessionContext('session-c')
+    await handlePcCommand('capture status', runtime(fetch, resolveScope), returnedC.context)
+    expect(returnedC.notify).toHaveBeenLastCalledWith(expect.stringContaining('paused'), 'info')
   })
 
   it('dispatches query commands with the current Scope and reports results', async () => {

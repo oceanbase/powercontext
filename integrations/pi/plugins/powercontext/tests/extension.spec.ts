@@ -22,6 +22,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import powercontextPi from '../extensions/powercontext.ts'
 import { configurationWarning } from '../src/config-notice.ts'
 import { GUIDANCE } from '../src/guidance.ts'
+import { resetPausedPromptCaptures } from '../src/recall.ts'
 
 type Handler = (event: Record<string, unknown>, context: Record<string, unknown>) => Promise<unknown>
 
@@ -56,14 +57,20 @@ function installExtension(
   return handlers
 }
 
-function captureSession() {
+function captureSession(sessionId = 'session-42', extension: typeof powercontextPi = powercontextPi) {
   const commands = new Map<string, Command>()
-  const handlers = installExtension(undefined, commands)
+  const handlers = new Map<string, Handler>()
+  extension({
+    on: (event: string, handler: Handler) => handlers.set(event, handler),
+    registerCommand: (name: string, command: { handler: Command }) => commands.set(name, command.handler),
+    registerTool: vi.fn(),
+    registerProvider: vi.fn(),
+  } as never)
   const context = {
     cwd: '/workspace/repo',
     hasUI: true,
     ui: { notify: vi.fn(), confirm: vi.fn() },
-    sessionManager: { getSessionId: vi.fn(() => 'session-42'), getBranch: () => [] },
+    sessionManager: { getSessionId: vi.fn(() => sessionId), getBranch: () => [] },
   }
   return {
     context,
@@ -109,6 +116,7 @@ function flushProgress(currentCursor: number, remainingWork = false): Record<str
 }
 
 afterEach(() => {
+  resetPausedPromptCaptures()
   vi.unstubAllEnvs()
   vi.unstubAllGlobals()
 })
@@ -775,28 +783,63 @@ describe('PowerContext Pi extension', () => {
     expect(context.ui.notify).toHaveBeenLastCalledWith(expect.stringContaining('paused'), 'info')
   })
 
-  it('limits a pause to the current session and plugin runtime', async () => {
+  it('retains paused sessions across fresh runtimes and module reloads while new sessions start at defaults', async () => {
     vi.stubEnv('POWERCONTEXT_PI_PROMPT_RECALL', 'false')
-    const fetch = scopeAwareFetch(async () => Response.json({ position: 1 }, { status: 202 }))
-    vi.stubGlobal('fetch', fetch)
-    const { context, pc, prompt, emit } = captureSession()
-    await pc('capture pause')
-    await emit('session_before_switch')
-    // A switch can be cancelled. Until it succeeds the same session is still paused.
-    await prompt('still paused')
-    expect(fetch).not.toHaveBeenCalled()
-
-    const restarted = captureSession()
-    await restarted.pc('capture status')
-    expect(restarted.context.ui.notify).toHaveBeenCalledWith(expect.stringContaining('active'), 'info')
-    context.sessionManager.getSessionId.mockReturnValue('session-43')
-    await pc('capture status')
-    expect(context.ui.notify).toHaveBeenLastCalledWith(expect.stringContaining('active'), 'info')
-    await prompt('new session')
-    const capture = fetch.mock.calls.find(([url]) => url.endsWith('/v1/sources/content'))
-    expect(JSON.parse(String(capture?.[1]?.body))).toMatchObject({
-      content: 'new session', metadata: { session_id: 'session-43' },
+    const captured: Array<{ content: string; sessionId: string }> = []
+    const fetch = scopeAwareFetch(async (url, init) => {
+      if (url.endsWith('/v1/sources/content')) {
+        const body = JSON.parse(String(init?.body)) as { content: string; metadata: { session_id: string } }
+        captured.push({ content: body.content, sessionId: body.metadata.session_id })
+        return Response.json({ position: captured.length }, { status: 202 })
+      }
+      throw new Error(`unexpected request: ${url}`)
     })
+    vi.stubGlobal('fetch', fetch)
+
+    // Pause session A; a cancelled switch leaves session A paused.
+    const sessionA = captureSession('session-a')
+    await sessionA.pc('capture pause')
+    await sessionA.emit('session_before_switch')
+    await sessionA.prompt('still paused on A')
+    expect(captured).toEqual([])
+
+    // Simulate new_session: brand-new runtime with session B starts active at its configured default.
+    const sessionB = captureSession('session-b')
+    await sessionB.pc('capture status')
+    expect(sessionB.context.ui.notify).toHaveBeenLastCalledWith(expect.stringContaining('active'), 'info')
+    await sessionB.prompt('captured on B')
+    expect(captured).toEqual([{ content: 'captured on B', sessionId: 'session-b' }])
+
+    // Pause another session C in the same process.
+    const sessionC = captureSession('session-c')
+    await sessionC.pc('capture pause')
+
+    // Simulate switch_session back to A with a brand-new runtime (and even a re-imported extension module).
+    vi.resetModules()
+    const reloaded = (await import('../extensions/powercontext.ts')).default
+    const returnedA = captureSession('session-a', reloaded)
+    await returnedA.pc('capture status')
+    expect(returnedA.context.ui.notify).toHaveBeenLastCalledWith(expect.stringContaining('paused'), 'info')
+    await returnedA.prompt('still paused after switch back to A')
+    expect(captured).toEqual([{ content: 'captured on B', sessionId: 'session-b' }])
+
+    // Resuming session A only resumes A; session C stays paused.
+    await returnedA.pc('capture resume')
+    expect(returnedA.context.ui.notify).toHaveBeenLastCalledWith(expect.stringContaining('active'), 'info')
+    await returnedA.prompt('captured on A after resume')
+    expect(captured).toEqual([
+      { content: 'captured on B', sessionId: 'session-b' },
+      { content: 'captured on A after resume', sessionId: 'session-a' },
+    ])
+
+    const returnedC = captureSession('session-c', reloaded)
+    await returnedC.pc('capture status')
+    expect(returnedC.context.ui.notify).toHaveBeenLastCalledWith(expect.stringContaining('paused'), 'info')
+    await returnedC.prompt('still paused on C')
+    expect(captured).toEqual([
+      { content: 'captured on B', sessionId: 'session-b' },
+      { content: 'captured on A after resume', sessionId: 'session-a' },
+    ])
   })
 
   it('does not persist a prompt when capture is disabled', async () => {
