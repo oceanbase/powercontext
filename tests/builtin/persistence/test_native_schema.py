@@ -133,7 +133,7 @@ def test_local_index_name_cannot_satisfy_a_pending_change():
 
 
 @pytest.mark.skipif(os.environ.get("POWERCONTEXT_TEST_MIGRATION_SEEKDB") != "1", reason="real seekdb probe not enabled")
-def test_reviewed_initialization_and_interrupted_seed(short_tmp_path: Path):
+def test_seekdb_reviewed_initialization_and_interrupted_seed(short_tmp_path: Path):
     database = SeekDBConfig(path=short_tmp_path / "fresh")
     runner = deployment_runner(ServerSettings(database=database))
     assert isinstance(runner, MySQLMigrationRunner)
@@ -170,7 +170,7 @@ def test_reviewed_initialization_and_interrupted_seed(short_tmp_path: Path):
 
 
 @pytest.mark.skipif(os.environ.get("POWERCONTEXT_TEST_MIGRATION_SEEKDB") != "1", reason="real seekdb probe not enabled")
-def test_released_topic_vectors_and_indexes_are_annotated_in_place(short_tmp_path: Path):
+def test_seekdb_released_topic_vectors_and_indexes_are_annotated_in_place(short_tmp_path: Path):
     from powercontext.builtin.artifacts.memory import EmbeddingProfile
     from powercontext.builtin.persistence.migrations.connections import MaintenanceConnections
     from powercontext.builtin.persistence.migrations.mysql_native import initialization_sql, upgrade_operations
@@ -324,7 +324,7 @@ def test_same_registered_addition_preserves_reviewed_columns_and_refuses_name_co
 
 
 @pytest.mark.skipif(os.environ.get("POWERCONTEXT_TEST_MIGRATION_SEEKDB") != "1", reason="real seekdb probe not enabled")
-def test_external_ddl_accepts_only_the_authorized_step(short_tmp_path: Path):
+def test_seekdb_external_ddl_accepts_only_the_authorized_step(short_tmp_path: Path):
     runner = deployment_runner(ServerSettings(database=SeekDBConfig(path=short_tmp_path / "external")))
     assert isinstance(runner, MySQLMigrationRunner)
     plan = runner.plan()
