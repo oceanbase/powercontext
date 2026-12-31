@@ -65,6 +65,7 @@ EXIT_CODES: dict[Finding, int] = {
 _CAPTURE_TRUE_VALUES = frozenset({"on", "enabled", "true"})
 _CAPTURE_FALSE_VALUES = frozenset({"off", "disabled", "false"})
 _CAPTURE_UNKNOWN_VALUES = frozenset({"unknown"})
+_OPENAI_SDK_PROVIDERS = frozenset({"openai", "openai-chat", "openai-responses"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -189,6 +190,31 @@ def _is_valid_gateway_header_id(value: str) -> bool:
     return all(0x21 <= ord(ch) <= 0x7E for ch in value)
 
 
+def _model_provider_prefix(model_name: str) -> str:
+    return model_name.split(":", 1)[0].lower() if ":" in model_name else ""
+
+
+def _parse_openai_custom_headers(raw_value: str) -> dict[str, SecretStr]:
+    """Parse ``OPENAI_CUSTOM_HEADERS`` using the pinned OpenAI SDK rules.
+
+    Matches ``openai.lib._client_auth`` line splitting and ``_merge_headers``
+    case-insensitive last-write-wins semantics while wrapping values in
+    ``SecretStr`` so raw header contents never leak into diagnostics.
+    """
+
+    merged: dict[str, tuple[str, SecretStr]] = {}
+    for line in raw_value.split("\n"):
+        colon = line.find(":")
+        if colon < 0:
+            continue
+        name = line[:colon].strip()
+        if not name:
+            continue
+        value = line[colon + 1 :].strip()
+        merged[name.lower()] = (name, SecretStr(value))
+    return dict(merged.values())
+
+
 def _evaluate_turn_header(headers: Mapping[str, SecretStr]) -> TurnHeaderStatus:
     """Match Gateway's ``internal_turn`` validation without exposing header values."""
 
@@ -207,13 +233,74 @@ def _evaluate_turn_header(headers: Mapping[str, SecretStr]) -> TurnHeaderStatus:
     return "invalid"
 
 
-def _extract_no_proxy_host(entry: str) -> str:
+def _evaluate_effective_turn_header(
+    generation_model: str | None,
+    explicit_headers: Mapping[str, SecretStr],
+    effective_env: Mapping[str, str],
+) -> TurnHeaderStatus:
+    """Evaluate the effective turn marker, respecting explicit header precedence."""
+
+    explicit_status = _evaluate_turn_header(explicit_headers)
+    if explicit_status != "absent":
+        return explicit_status
+    if generation_model is not None and _model_provider_prefix(generation_model) in _OPENAI_SDK_PROVIDERS:
+        raw_custom_headers = effective_env.get("OPENAI_CUSTOM_HEADERS")
+        if raw_custom_headers is not None:
+            return _evaluate_turn_header(_parse_openai_custom_headers(raw_custom_headers))
+    return "absent"
+
+
+def _parse_no_proxy_port(raw_port: str) -> int | None:
+    if not raw_port.isascii() or not raw_port.isdigit():
+        return None
+    port = int(raw_port)
+    if 1 <= port <= 65535:
+        return port
+    return None
+
+
+def _extract_bracketed_no_proxy_rule(entry: str) -> tuple[str | None, str, int | None] | None:
+    bracket_end = entry.find("]")
+    if bracket_end == -1:
+        return None
+    host = entry[1:bracket_end]
+    rest = entry[bracket_end + 1 :]
+    if not rest:
+        return None, host, None
+    if rest.startswith(":"):
+        port = _parse_no_proxy_port(rest[1:])
+        return (None, host, port) if port is not None else None
+    if rest.startswith("/"):
+        return None, f"{host}{rest}", None
+    return None
+
+
+def _extract_no_proxy_rule(entry: str) -> tuple[str | None, str, int | None] | None:
+    """Return ``(scheme, host_or_cidr, port)`` for a NO_PROXY entry, or ``None`` if invalid."""
+
+    if "://" in entry:
+        try:
+            parsed = urlsplit(entry)
+            port = parsed.port
+        except ValueError:
+            return None
+        scheme = parsed.scheme.lower()
+        host = parsed.hostname
+        if not host:
+            return None
+        return (None if scheme == "all" else scheme), host.lower(), port
+
     if entry.startswith("["):
-        bracket_end = entry.find("]")
-        return entry[1:bracket_end] if bracket_end != -1 else entry
+        return _extract_bracketed_no_proxy_rule(entry)
+
     if entry.count(":") == 1 and "/" not in entry:
-        return entry.split(":", 1)[0]
-    return entry
+        host, raw_port = entry.split(":", 1)
+        if not host:
+            return None
+        port = _parse_no_proxy_port(raw_port)
+        return (None, host, port) if port is not None else None
+
+    return None, entry, None
 
 
 def _matches_cidr(host_ip: ipaddress.IPv4Address | ipaddress.IPv6Address | None, entry_host: str) -> bool:
@@ -225,7 +312,13 @@ def _matches_cidr(host_ip: ipaddress.IPv4Address | ipaddress.IPv6Address | None,
         return False
 
 
-def _host_matches_no_proxy(hostname: str, no_proxy_value: str) -> bool:
+def _host_matches_no_proxy(
+    hostname: str,
+    no_proxy_value: str,
+    *,
+    scheme: str | None = None,
+    port: int | None = None,
+) -> bool:
     """Purely offline NO_PROXY check without DNS lookups."""
 
     host_lower = hostname.lower().rstrip(".")
@@ -240,7 +333,14 @@ def _host_matches_no_proxy(hostname: str, no_proxy_value: str) -> bool:
             continue
         if entry == "*":
             return True
-        entry_host = _extract_no_proxy_host(entry)
+        rule = _extract_no_proxy_rule(entry)
+        if rule is None:
+            continue
+        entry_scheme, entry_host, entry_port = rule
+        if entry_scheme is not None and entry_scheme != scheme:
+            continue
+        if entry_port is not None and entry_port != port:
+            continue
         if _matches_cidr(host_ip, entry_host):
             return True
         entry_clean = entry_host.lstrip(".").rstrip(".")
@@ -257,10 +357,17 @@ def _detect_proxy_env_vars(
 
     scheme: str | None = None
     hostname: str | None = None
+    port: int | None = None
     if target_url is not None:
         parsed = urlsplit(target_url)
         scheme = parsed.scheme.lower()
         hostname = parsed.hostname
+        if parsed.port is not None:
+            port = parsed.port
+        elif scheme == "http":
+            port = 80
+        elif scheme == "https":
+            port = 443
 
     if scheme == "http":
         candidate_names = ("HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy")
@@ -274,14 +381,14 @@ def _detect_proxy_env_vars(
         return False, ()
 
     no_proxy = env.get("NO_PROXY") or env.get("no_proxy") or ""
-    if hostname and no_proxy and _host_matches_no_proxy(hostname, no_proxy):
+    if hostname and no_proxy and _host_matches_no_proxy(hostname, no_proxy, scheme=scheme, port=port):
         return False, present
     return True, present
 
 
 def _provider_fallback_base_url(model_name: str, env: Mapping[str, str]) -> str | None:
-    prefix = model_name.split(":", 1)[0].lower() if ":" in model_name else ""
-    if prefix in {"openai", "openai-chat", "openai-responses"}:
+    prefix = _model_provider_prefix(model_name)
+    if prefix in _OPENAI_SDK_PROVIDERS:
         value = env.get("OPENAI_BASE_URL", "").strip()
         return value or None
     if prefix == "anthropic":
@@ -610,7 +717,11 @@ def check_gateway_capture_loop(
             )
             generation_model = settings.inference.generation_model
             generation_base_url = settings.inference.generation_base_url
-            turn_header_status = _evaluate_turn_header(settings.inference.generation_headers)
+            turn_header_status = _evaluate_effective_turn_header(
+                generation_model,
+                settings.inference.generation_headers,
+                effective_env,
+            )
     except ServerConfigurationError as error:
         return GatewayCaptureCheckResult(
             finding="invalid_configuration",

@@ -52,6 +52,7 @@ def _clear_proxy_env(monkeypatch: pytest.MonkeyPatch) -> None:
         "NO_PROXY",
         "no_proxy",
         "OPENAI_BASE_URL",
+        "OPENAI_CUSTOM_HEADERS",
         "ANTHROPIC_BASE_URL",
     ):
         monkeypatch.delenv(name, raising=False)
@@ -308,6 +309,194 @@ def test_unresolved_proxy_route_from_env_and_flag(monkeypatch: pytest.MonkeyPatc
     assert flag_result.finding == "insufficient_information"
     assert flag_result.details.route_status == "unresolved_proxy"
     _assert_text_and_json_parity(flag_result)
+
+
+def test_no_proxy_port_exception_applies_only_to_matching_port(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    _clear_proxy_env(monkeypatch)
+    other_gateway = "http://127.0.0.1:19090/gateway/v1"
+
+    # Port 18080 does NOT match NO_PROXY=localhost:18081 -> proxy still applies.
+    env_18080 = tmp_path / "port_18080.env"
+    env_18080.write_text(
+        "POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL=openai-chat:gpt-4o-mini\n"
+        "POWERCONTEXT_SERVER_INFERENCE_GENERATION_BASE_URL=http://localhost:18080/v1\n"
+        "HTTP_PROXY=http://127.0.0.1:18888\n"
+        "NO_PROXY=localhost:18081\n",
+        encoding="utf-8",
+    )
+    res_18080 = check_gateway_capture_loop(
+        env_file=env_18080,
+        gateway_endpoint=other_gateway,
+        gateway_capture="on",
+        direct_route_verified=True,
+    )
+    assert res_18080.finding == "insufficient_information"
+    assert res_18080.exit_code == 3
+    assert res_18080.details.proxy_detected is True
+    assert res_18080.details.route_status == "unresolved_proxy"
+    _assert_text_and_json_parity(res_18080)
+
+    # Port 18081 DOES match NO_PROXY=localhost:18081 -> proxy is bypassed.
+    env_18081 = tmp_path / "port_18081.env"
+    env_18081.write_text(
+        "POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL=openai-chat:gpt-4o-mini\n"
+        "POWERCONTEXT_SERVER_INFERENCE_GENERATION_BASE_URL=http://localhost:18081/v1\n"
+        "HTTP_PROXY=http://127.0.0.1:18888\n"
+        "NO_PROXY=localhost:18081\n",
+        encoding="utf-8",
+    )
+    res_18081 = check_gateway_capture_loop(
+        env_file=env_18081,
+        gateway_endpoint=other_gateway,
+        gateway_capture="on",
+        direct_route_verified=True,
+    )
+    assert res_18081.finding == "ruled_out"
+    assert res_18081.exit_code == 0
+    assert res_18081.details.proxy_detected is False
+    assert res_18081.details.route_status == "verified_direct"
+    _assert_text_and_json_parity(res_18081)
+
+    # Default port matching: :80 matches http without explicit port, :443 does not.
+    http_default_bypassed = check_gateway_capture_loop(
+        environment={
+            "POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL": "openai-chat:gpt-4o-mini",
+            "POWERCONTEXT_SERVER_INFERENCE_GENERATION_BASE_URL": "http://localhost/v1",
+            "HTTP_PROXY": "http://127.0.0.1:18888",
+            "NO_PROXY": "localhost:80",
+        },
+        gateway_endpoint=other_gateway,
+        gateway_capture="on",
+        direct_route_verified=True,
+    )
+    assert http_default_bypassed.finding == "ruled_out"
+    assert http_default_bypassed.details.proxy_detected is False
+
+    http_wrong_default_port = check_gateway_capture_loop(
+        environment={
+            "POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL": "openai-chat:gpt-4o-mini",
+            "POWERCONTEXT_SERVER_INFERENCE_GENERATION_BASE_URL": "http://localhost/v1",
+            "HTTP_PROXY": "http://127.0.0.1:18888",
+            "NO_PROXY": "localhost:443",
+        },
+        gateway_endpoint=other_gateway,
+        gateway_capture="on",
+        direct_route_verified=True,
+    )
+    assert http_wrong_default_port.finding == "insufficient_information"
+    assert http_wrong_default_port.details.proxy_detected is True
+
+
+def test_openai_custom_headers_turn_marker_and_precedence(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    _clear_proxy_env(monkeypatch)
+
+    # 1. Valid Internal marker in OPENAI_CUSTOM_HEADERS via core.env rules out the path.
+    valid_env = tmp_path / "openai_custom_valid.env"
+    valid_env.write_text(
+        "POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL=openai-chat:gpt-4o-mini\n"
+        f"POWERCONTEXT_SERVER_INFERENCE_GENERATION_BASE_URL={GATEWAY_URL}\n"
+        "OPENAI_CUSTOM_HEADERS='X-PowerContext-Turn: Internal'\n",
+        encoding="utf-8",
+    )
+    valid_res = check_gateway_capture_loop(
+        env_file=valid_env,
+        gateway_endpoint=GATEWAY_URL,
+        gateway_capture="on",
+    )
+    assert valid_res.finding == "ruled_out"
+    assert valid_res.exit_code == 0
+    assert valid_res.details.route_status == "matches_gateway"
+    assert valid_res.details.turn_header_status == "valid_internal"
+    _assert_text_and_json_parity(valid_res)
+
+    # 2. Invalid turn marker value ('true') in OPENAI_CUSTOM_HEADERS reports invalid_configuration.
+    invalid_env = tmp_path / "openai_custom_invalid.env"
+    invalid_env.write_text(
+        "POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL=openai-chat:gpt-4o-mini\n"
+        f"POWERCONTEXT_SERVER_INFERENCE_GENERATION_BASE_URL={GATEWAY_URL}\n"
+        "OPENAI_CUSTOM_HEADERS='X-PowerContext-Turn: true'\n",
+        encoding="utf-8",
+    )
+    invalid_res = check_gateway_capture_loop(
+        env_file=invalid_env,
+        gateway_endpoint=GATEWAY_URL,
+        gateway_capture="on",
+    )
+    assert invalid_res.finding == "invalid_configuration"
+    assert invalid_res.exit_code == 2
+    assert invalid_res.details.route_status == "matches_gateway"
+    assert invalid_res.details.turn_header_status == "invalid"
+    assert "400" in invalid_res.reason
+    _assert_text_and_json_parity(invalid_res)
+
+    # 3. Explicit generation_headers take precedence over OPENAI_CUSTOM_HEADERS (both directions, case-insensitive).
+    explicit_invalid_wins = check_gateway_capture_loop(
+        environment={
+            "POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL": "openai-chat:gpt-4o-mini",
+            "POWERCONTEXT_SERVER_INFERENCE_GENERATION_BASE_URL": GATEWAY_URL,
+            "OPENAI_CUSTOM_HEADERS": "X-PowerContext-Turn: Internal",
+            "POWERCONTEXT_SERVER_INFERENCE_GENERATION_HEADERS": json.dumps({"x-powercontext-turn": "true"}),
+        },
+        gateway_endpoint=GATEWAY_URL,
+        gateway_capture="on",
+    )
+    assert explicit_invalid_wins.finding == "invalid_configuration"
+    assert explicit_invalid_wins.exit_code == 2
+    assert explicit_invalid_wins.details.turn_header_status == "invalid"
+
+    explicit_valid_wins = check_gateway_capture_loop(
+        environment={
+            "POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL": "openai-chat:gpt-4o-mini",
+            "POWERCONTEXT_SERVER_INFERENCE_GENERATION_BASE_URL": GATEWAY_URL,
+            "OPENAI_CUSTOM_HEADERS": "X-PowerContext-Turn: true",
+            "POWERCONTEXT_SERVER_INFERENCE_GENERATION_HEADERS": json.dumps({"x-powercontext-turn": "internal"}),
+        },
+        gateway_endpoint=GATEWAY_URL,
+        gateway_capture="on",
+    )
+    assert explicit_valid_wins.finding == "ruled_out"
+    assert explicit_valid_wins.exit_code == 0
+    assert explicit_valid_wins.details.turn_header_status == "valid_internal"
+
+    # 4. Non-OpenAI provider ignores OPENAI_CUSTOM_HEADERS.
+    anthropic_res = check_gateway_capture_loop(
+        environment={
+            "POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL": "anthropic:claude-3-5-haiku-latest",
+            "POWERCONTEXT_SERVER_INFERENCE_GENERATION_BASE_URL": GATEWAY_URL,
+            "OPENAI_CUSTOM_HEADERS": "X-PowerContext-Turn: Internal",
+        },
+        gateway_endpoint=GATEWAY_URL,
+        gateway_capture="on",
+    )
+    assert anthropic_res.finding == "potential_feedback_loop"
+    assert anthropic_res.details.turn_header_status == "absent"
+
+    # 5. Header names and values from OPENAI_CUSTOM_HEADERS never leak into text, JSON, or debug output.
+    fake_bearer_value = "FAKE_OPENAI_CUSTOM_HEADER_VALUE_777111"
+    fake_turn_value = "FAKE_CUSTOM_TURN_VALUE_888222"
+    redacted_res = check_gateway_capture_loop(
+        environment={
+            "POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL": "openai-chat:gpt-4o-mini",
+            "POWERCONTEXT_SERVER_INFERENCE_GENERATION_BASE_URL": GATEWAY_URL,
+            "OPENAI_CUSTOM_HEADERS": f"Authorization: Bearer {fake_bearer_value}\nX-PowerContext-Turn: {fake_turn_value}",
+        },
+        gateway_endpoint=GATEWAY_URL,
+        gateway_capture="on",
+        debug=True,
+    )
+    assert redacted_res.finding == "invalid_configuration"
+    assert redacted_res.details.turn_header_status == "invalid"
+    combined = redacted_res.format_text() + "\n" + redacted_res.format_json()
+    assert fake_bearer_value not in combined
+    assert fake_turn_value not in combined
+    assert "Authorization" not in combined
+    assert "OPENAI_CUSTOM_HEADERS" not in combined
 
 
 def test_missing_capture_or_endpoint_returns_insufficient_information(monkeypatch: pytest.MonkeyPatch) -> None:
