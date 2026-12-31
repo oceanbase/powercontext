@@ -23,6 +23,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
 from threading import Event
+from unittest.mock import Mock
 
 import pytest
 from alembic import command
@@ -482,15 +483,26 @@ def test_concurrent_operation_timeout_never_stops_or_replaces_the_owner(
     assert not adapter.events and owner.maintenance_path.exists() == starting
 
 
-def test_start_finishes_an_interrupted_controller_without_dispatching_again(tmp_path):
+@pytest.mark.parametrize("already_waiting", [False, True])
+def test_start_finishes_an_interrupted_controller_without_dispatching_again(tmp_path, already_waiting):
     controller, adapter = _installed(tmp_path, current=True)
     controller._write_maintenance_record({"phase": "manual_stopped"})
-    assert controller.start().ok
-    assert not any(action.startswith("start:") for action in adapter.events)
+    if already_waiting:
+        waiting = Event()
+        waiter = ServiceController(adapter, probe=_manager_probe(adapter), readiness_probe=_manager_probe(adapter))
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            with controller.mutation():
+                result = pool.submit(waiter.start, on_wait=waiting.set)
+                assert waiting.wait(5)
+            # The first controller exited without removing its marker. The managed process is still live.
+            assert result.result(timeout=5).ok
+    else:
+        assert controller.start().ok
+    assert adapter.events == ["resume"]
     assert not controller.maintenance_path.exists()
 
 
-@pytest.mark.parametrize("outcome", ["ready", "exited", "unready"])
+@pytest.mark.parametrize("outcome", ["ready", "closed_pipe", "exited", "unready"])
 def test_start_waits_for_the_original_job_before_readiness(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, outcome: str
 ) -> None:
@@ -523,6 +535,13 @@ def test_start_waits_for_the_original_job_before_readiness(
     )
     monkeypatch.setattr(service_cli, "ServiceController", lambda: controller)
     adapter.events.clear()
+    if outcome == "closed_pipe":
+        notice = Mock(side_effect=BrokenPipeError)
+        assert controller.start(on_wait=notice).ok
+        notice.assert_called_once_with()
+        assert clock >= 210 and "stop" not in adapter.events
+        assert not controller.maintenance_path.exists()
+        return
     result = CliRunner().invoke(service_cli.app, ["start"])
     assert result.output.count("powercontext server db-migrate status") == 1
     assert "For embedded seekDB, run it only after the engine stops" in result.output

@@ -447,6 +447,53 @@ def test_managed_readiness_matches_the_current_listener(tmp_path, monkeypatch, c
                 controller.start()
 
 
+@pytest.mark.parametrize("phase", [None, "database_ready", "start_failed"])
+def test_start_observes_a_running_migration_before_the_listener_opens(tmp_path, phase, monkeypatch):
+    owner, adapter = _installed(tmp_path, current=True)
+    definition = adapter.definition
+    assert definition is not None
+    data_dir = Path(definition.data_dir)
+    listener = ProbeResult(ProbeState.UNREACHABLE, "starting")
+
+    def probe(_endpoint):
+        return listener
+
+    def finish(_delay):
+        nonlocal listener
+        notify = ready_notification()
+        assert notify is not None
+        listener = ProbeResult(ProbeState.LIVE, "ready", notify())
+
+    controller = ServiceController(adapter, probe=probe, readiness_probe=probe, sleep=finish)
+    if phase is not None:
+        controller._write_maintenance_record({"phase": phase})
+    with (
+        server_settings_context(data_dir=data_dir) as settings,
+        managed_startup(definition.endpoint, data_dir, settings.database, service_identifier=adapter.identifier),
+    ):
+        report_startup("applying", applying="000")
+        status = controller.status()
+        assert status.startup and status.startup["phase"] == "applying"
+        assert "db-migrate status" in (status.recovery_action or "")
+        if phase is None:
+            # A long step on login can outlive progress freshness and the first waiter's lock timeout.
+            monkeypatch.setattr("powercontext.service.startup_progress._STALE_SECONDS", -1)
+            stale = controller.status().startup
+            assert stale and stale["phase"] == "unknown"
+            mutation = controller.mutation
+            monkeypatch.setattr(controller, "mutation", lambda *, timeout=0: mutation(timeout=timeout))
+            monkeypatch.setattr("powercontext.service.controller._START_GRACE_SECONDS", 0)
+            with owner.mutation(), pytest.raises(ServiceError, match="still waiting for the original operation"):
+                controller.start()
+        with patch.object(controller, "_sleep", side_effect=KeyboardInterrupt), pytest.raises(KeyboardInterrupt):
+            controller.start()
+        assert not adapter.events
+        assert controller.maintenance_path.exists() == (phase is not None)
+        assert controller.start().ok
+    assert adapter.events == ([] if phase is None else ["resume"])
+    assert not controller.maintenance_path.exists()
+
+
 @pytest.mark.parametrize("restart", [False, True])
 def test_waiter_confirms_the_listener_after_the_owner_finishes(tmp_path, monkeypatch, restart):
     owner, adapter = _installed(tmp_path, running=restart, current=True)

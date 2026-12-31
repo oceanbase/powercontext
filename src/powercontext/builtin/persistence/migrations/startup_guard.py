@@ -16,7 +16,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import asyncio
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager, suppress
 from time import monotonic
 from typing import TypeVar
 
@@ -144,44 +146,71 @@ def _acquire(guard: Connection, work: Connection) -> Callable[[], None]:
     return verify
 
 
+def _rollback(connection: Connection, failure: BaseException | None, *, commit_hook: bool = False) -> None:
+    if connection.closed or connection.invalidated:
+        return
+    try:
+        if isinstance(failure, asyncio.CancelledError):
+            # After timeout, avoid waiting for either a rollback or a graceful
+            # QUIT. The dedicated aiomysql driver closes its socket locally.
+            raw = connection.connection.driver_connection
+            if raw is not None:
+                raw.close()
+            connection.invalidate()
+        else:
+            (connection.connection if commit_hook else connection).rollback()
+    except Exception:
+        with suppress(Exception):
+            connection.invalidate()
+        if failure is None:
+            raise
+        failure.add_note("Could not confirm startup session cleanup.")
+
+
+@contextmanager
+def _release_on_exit(connection: Connection) -> Iterator[None]:
+    try:
+        yield
+    except BaseException as error:
+        _rollback(connection, error)
+        raise
+    else:
+        _rollback(connection, None)
+
+
 def guarded_startup(guard: Connection, work: Connection, operation: Callable[[Callable[[], None]], _T]) -> _T:
     """Bind the guard to the entire chain and stop dispatch on lost ownership.
 
     This cannot cancel requests already dispatched on the work connection.
     Deciding whether an interrupted DDL is safe to replay belongs to the runner.
     """
-    try:
-        verify = _acquire(guard, work)
 
-        def before_statement(_conn, _cursor, statement, _parameters, _context, _many):
-            if not statement.lstrip().upper().startswith(("SELECT ", "SHOW ")):
-                verify()
-
-        def before_commit(conn: Connection) -> None:
-            try:
-                verify()
-            except BaseException:
-                # SQLAlchemy deactivates the transaction if a commit hook
-                # raises. Roll back the driver here while W is still pinned.
-                if not conn.invalidated and not conn.closed:
-                    conn.connection.rollback()
-                raise
-
-        event.listen(work, "before_cursor_execute", before_statement)
-        event.listen(work, "commit", before_commit)
-        try:
-            result = operation(verify)
+    def before_statement(_conn, _cursor, statement, _parameters, _context, _many):
+        if not statement.lstrip().upper().startswith(("SELECT ", "SHOW ")):
             verify()
-            return result
-        finally:
-            event.remove(work, "before_cursor_execute", before_statement)
-            event.remove(work, "commit", before_commit)
+
+    def before_commit(conn: Connection) -> None:
+        try:
+            verify()
+        except BaseException as error:
+            # SQLAlchemy deactivates the transaction if a commit hook
+            # raises. Roll back the driver here while W is still pinned.
+            _rollback(conn, error, commit_hook=True)
+            raise
+
+    try:
+        with _release_on_exit(guard), _release_on_exit(work):
+            verify = _acquire(guard, work)
+            event.listen(work, "before_cursor_execute", before_statement)
+            event.listen(work, "commit", before_commit)
+            try:
+                result = operation(verify)
+                verify()
+                return result
+            finally:
+                event.remove(work, "before_cursor_execute", before_statement)
+                event.remove(work, "commit", before_commit)
     except SQLAlchemyError as error:
         if storage := migration_storage_error(error):
             raise storage from error
         raise MigrationError("recovery_required", "Cannot confirm the startup transaction or its result.") from error
-    finally:
-        try:
-            work.rollback()
-        finally:
-            guard.rollback()

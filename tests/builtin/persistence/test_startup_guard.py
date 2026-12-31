@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -170,6 +171,57 @@ def test_lost_guard_transaction_stops_work_even_on_live_session(sessions, stage:
     with pytest.raises(MigrationError, match="migration_lock_lost"):
         guarded_startup(guard, work, upgrade)
     assert work.exec_driver_sql("SELECT version_num FROM pc_schema_revision").scalar_one() == "first"
+
+
+def test_commit_preserves_lost_lock_when_work_connection_also_died(sessions):
+    guard, work = sessions
+
+    def upgrade(_verify):
+        work.exec_driver_sql("UPDATE pc_schema_revision SET version_num = 'second'")
+        guard.connection.driver_connection.rollback()
+        work.connection.driver_connection.close()
+        work.commit()
+
+    with pytest.raises(MigrationError, match="migration_lock_lost"):
+        guarded_startup(guard, work, upgrade)
+    assert work.invalidated
+    assert not guard.in_transaction()
+
+
+@pytest.mark.parametrize("interrupted", [True, False])
+def test_guard_release_error_only_fails_an_otherwise_successful_startup(sessions, interrupted):
+    guard, work = sessions
+
+    def upgrade(_verify):
+        @event.listens_for(guard, "rollback")
+        def disconnected(_connection):
+            raise OperationalError("ROLLBACK", None, MySQLError(2013, "private driver details"))
+
+        if interrupted:
+            lock_revision(work, "wrong")
+
+    expected = "schema_changed" if interrupted else "storage_connection_unavailable"
+    with pytest.raises(MigrationError, match=expected) as caught:
+        guarded_startup(guard, work, upgrade)
+    assert "private driver details" not in str(caught.value)
+    assert guard.invalidated
+
+
+def test_cancelled_startup_discards_both_sessions_without_another_round_trip(sessions, monkeypatch):
+    guard, work = sessions
+
+    def upgrade(_verify):
+        lock_revision(work, "first")
+
+        def stalled(_connection):
+            pytest.fail("The startup deadline already expired. A new rollback could wait indefinitely.")
+
+        monkeypatch.setattr(guard.dialect, "do_rollback", stalled)
+        raise asyncio.CancelledError
+
+    with pytest.raises(asyncio.CancelledError):
+        guarded_startup(guard, work, upgrade)
+    assert guard.invalidated and work.invalidated
 
 
 @pytest.mark.parametrize(
