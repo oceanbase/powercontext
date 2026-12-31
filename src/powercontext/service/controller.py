@@ -466,13 +466,30 @@ class ServiceController:
         loaded = self._require_running_definition(definition)
         progress = StartupProgress.observe(self._adapter, definition, launch=False, emit=on_progress)
         if _startup_pending(record, progress, loaded.pid):
-            self._wait_until_ready(definition, progress, wait_for_startup=True, on_wait=on_wait)
+            try:
+                self._wait_until_ready(definition, progress, wait_for_startup=True, on_wait=on_wait)
+            except ServiceError as error:
+                if record is not None and self._same_start_job(loaded):
+                    self._cleanup_failed_start(definition, progress, error)
+                raise
         else:
             self._confirm_ready(definition, progress=progress)
         if record is not None:
             self._adapter.resume()
             self.maintenance_path.unlink(missing_ok=True)
         return self.status()
+
+    def _same_start_job(self, original: ManagerRegistration) -> bool:
+        # The native manager can replace the job while the controller waits.
+        try:
+            current = self._adapter.loaded_registration()
+            return (
+                current.state is ManagerOwnershipState.OWNED
+                and current.definition == original.definition == self._adapter.inspect().definition
+                and current.pid in (original.pid, 0)  # systemd and launchd report zero after exit.
+            )
+        except (OSError, ServiceError):
+            return False
 
     def _start_locked(
         self, *, restart: bool, on_wait: Callable[[], None] | None, on_progress: Callable[[str], None] | None
@@ -1116,26 +1133,29 @@ class ServiceController:
             self._adapter.start(reload_definition=False)
             self._wait_until_ready(definition, progress, wait_for_startup=wait_for_startup, on_wait=on_wait)
         except BaseException as error:
-            # Restore the guard even on Ctrl+C during startup verification, then
-            # stop independently: failure to restore protection must not skip
-            # stopping the process. Preserve the original failure and diagnostics.
-            if progress is not None:
-                progress.poll()
-            try:
-                self._adapter.suspend(self.maintenance_path)
-            except BaseException as suspend_error:
-                error.add_note(
-                    "automatic activation suppression could not be confirmed: "
-                    f"{type(suspend_error).__name__}: {suspend_error}"
-                )
-            try:
-                self._adapter.stop()
-                self._require_stopped(definition)
-            except BaseException as stop_error:
-                error.add_note(
-                    f"stopping the managed service could not be confirmed: {type(stop_error).__name__}: {stop_error}"
-                )
+            self._cleanup_failed_start(definition, progress, error)
             raise
+
+    def _cleanup_failed_start(
+        self, definition: ServiceDefinition, progress: StartupProgress | None, error: BaseException
+    ) -> None:
+        # Stop independently of suspension and preserve the original failure.
+        if progress is not None:
+            progress.poll()
+        try:
+            self._adapter.suspend(self.maintenance_path)
+        except BaseException as suspend_error:
+            error.add_note(
+                "automatic activation suppression could not be confirmed: "
+                f"{type(suspend_error).__name__}: {suspend_error}"
+            )
+        try:
+            self._adapter.stop()
+            self._require_stopped(definition)
+        except BaseException as stop_error:
+            error.add_note(
+                f"stopping the managed service could not be confirmed: {type(stop_error).__name__}: {stop_error}"
+            )
 
     def _wait_until_ready(
         self,

@@ -502,6 +502,25 @@ def test_start_finishes_an_interrupted_controller_without_dispatching_again(tmp_
     assert not controller.maintenance_path.exists()
 
 
+@pytest.mark.parametrize("outcome", ["unready", "replaced", "login"])
+def test_only_a_failed_guarded_start_is_cleaned_up_by_the_waiter(tmp_path, outcome):
+    owner, adapter = _installed(tmp_path, current=True)
+    if outcome != "login":
+        owner._write_maintenance_record({"phase": "manual_stopped"})
+    adapter.manager_registration_override = replace(adapter.loaded_registration(), pid=123)
+
+    def readiness(_endpoint):
+        if outcome == "replaced":
+            adapter.manager_registration_override = replace(adapter.loaded_registration(), pid=456)
+        return ProbeResult(ProbeState.CONFLICT, "readiness failed")
+
+    waiter = ServiceController(adapter, probe=_manager_probe(adapter), readiness_probe=readiness)
+    with pytest.raises(ServiceError, match=r"readiness|not ready"):
+        waiter.start()
+    assert adapter.events == (["suspend", "stop"] if outcome == "unready" else [])
+    assert waiter.maintenance_path.exists() == (outcome != "login")
+
+
 @pytest.mark.parametrize("outcome", ["ready", "closed_pipe", "exited", "unready"])
 def test_start_waits_for_the_original_job_before_readiness(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, outcome: str
