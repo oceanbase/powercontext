@@ -12,12 +12,18 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Inspect the Server's public MCP tool catalog without executing domain operations."""
+"""Inspect and export the Server's public MCP tool catalog without executing domain operations."""
 
 from __future__ import annotations
 
+import argparse
 import asyncio
+import json
+import sys
+from collections.abc import Sequence
 from functools import lru_cache
+from pathlib import Path
+from typing import Any
 
 from fastmcp import Client
 from mcp.types import Tool
@@ -35,3 +41,49 @@ def server_mcp_tools() -> tuple[Tool, ...]:
             return tuple(await client.list_tools())
 
     return asyncio.run(inspect())
+
+
+def export_tools_list_response(*, handoff_report_enabled: bool = False) -> dict[str, Any]:
+    """Build a complete JSON-RPC tools/list response matching the Server's MCP wire format."""
+
+    async def inspect() -> list[dict[str, Any]]:
+        async with Client(create_mcp_server(create_app(handoff_report_enabled=handoff_report_enabled))) as client:
+            tools = await client.list_tools()
+            return [tool.model_dump(mode="json", by_alias=True, exclude_none=True) for tool in tools]
+
+    return {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": {
+            "tools": asyncio.run(inspect()),
+        },
+    }
+
+
+def _main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Export a complete local PowerContext MCP tools/list JSON response without executing domain operations."
+    )
+    parser.add_argument(
+        "--output",
+        type=Path,
+        default=None,
+        help="Write the exported JSON response to this file instead of stdout.",
+    )
+    parser.add_argument(
+        "--handoff-report-enabled",
+        action="store_true",
+        help="Include opt-in Handoff reporting tools (get_handoff_report) in the exported catalog.",
+    )
+    args = parser.parse_args(argv)
+    payload = export_tools_list_response(handoff_report_enabled=args.handoff_report_enabled)
+    serialized = json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
+    if args.output is None:
+        sys.stdout.write(serialized)
+    else:
+        args.output.write_text(serialized, encoding="utf-8")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(_main())
