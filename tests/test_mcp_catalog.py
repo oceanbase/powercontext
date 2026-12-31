@@ -1,0 +1,372 @@
+# Copyright (c) 2026 OceanBase.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Behavior tests for MCP tool catalog export and offline size/exclusion reporting."""
+
+from __future__ import annotations
+
+import copy
+import json
+import math
+import re
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+import pytest
+from mcp_catalog import (
+    CatalogValidationError,
+    analyze_catalog,
+    build_export_payload,
+    compact_json_bytes,
+    format_report_json,
+    format_report_text,
+    main,
+    parse_tools_list_json,
+    server_mcp_tools,
+)
+
+SCRIPT_PATH = Path(__file__).resolve().parents[1] / "scripts" / "mcp_catalog.py"
+
+
+def _independent_compact_utf8(value: Any) -> bytes:
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+
+
+def _two_tool_unicode_payload() -> dict[str, Any]:
+    return {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": {
+            "tools": [
+                {
+                    "name": "search_知识",
+                    "description": "检索项目上下文与历史记忆 — café 🚀",
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": {"query": {"type": "string", "description": "查询词"}},
+                        "required": ["query"],
+                    },
+                    "outputSchema": {
+                        "type": "object",
+                        "properties": {"hits": {"type": "array"}},
+                    },
+                    "annotations": {"readOnlyHint": True},
+                    "_meta": {"source": "custom-field-counted-in-bytes"},
+                },
+                {
+                    "name": "ping_tool",
+                    "description": "Simple ASCII health check.",
+                    "inputSchema": {"type": "object", "properties": {}},
+                },
+            ]
+        },
+    }
+
+
+def test_two_tool_unicode_catalog_matches_independent_serialization() -> None:
+    payload = _two_tool_unicode_payload()
+    tools = parse_tools_list_json(json.dumps(payload, ensure_ascii=False, indent=2))
+    original_snapshot = copy.deepcopy(tools)
+
+    report = analyze_catalog(tools, exclude_names=["search_知识"])
+
+    # Original list and tool dicts are never mutated.
+    assert tools == original_snapshot
+
+    expected_all = _independent_compact_utf8(payload["result"]["tools"])
+    expected_t0 = _independent_compact_utf8(payload["result"]["tools"][0])
+    expected_t1 = _independent_compact_utf8(payload["result"]["tools"][1])
+    expected_retained = _independent_compact_utf8([payload["result"]["tools"][1]])
+
+    # Confirm UTF-8 byte length differs from both character length and ASCII-escaped length.
+    compact_text = json.dumps(payload["result"]["tools"], ensure_ascii=False, separators=(",", ":"))
+    ascii_escaped = json.dumps(payload["result"]["tools"], ensure_ascii=True, separators=(",", ":")).encode("utf-8")
+    assert len(expected_all) > len(compact_text)
+    assert len(expected_all) != len(ascii_escaped)
+
+    assert report.catalog.tool_count == 2
+    assert report.catalog.compact_array_bytes == len(expected_all)
+    assert report.catalog.estimated_tokens == math.ceil(len(expected_all) / 4)
+
+    assert [entry.name for entry in report.top_tools] == ["search_知识", "ping_tool"]
+    assert [entry.bytes for entry in report.top_tools] == [len(expected_t0), len(expected_t1)]
+
+    preview = report.exclusion_preview
+    assert preview.removed_names == ["search_知识"]
+    assert preview.retained_names == ["ping_tool"]
+    assert preview.unknown_names == []
+    assert preview.duplicate_exclusions == []
+    assert preview.original_tool_count == 2
+    assert preview.removed_tool_count == 1
+    assert preview.retained_tool_count == 1
+    assert preview.original_bytes == len(expected_all)
+    assert preview.retained_bytes == len(expected_retained)
+    # Removing one of two tools also removes the separating comma.
+    assert preview.bytes_saved == len(expected_t0) + 1
+    assert preview.bytes_saved == len(expected_all) - len(expected_retained)
+    assert preview.reduction_percent == round((preview.bytes_saved / len(expected_all)) * 100, 2)
+
+
+def test_exclusions_cover_none_unknown_duplicates_and_all_removed() -> None:
+    payload = _two_tool_unicode_payload()
+    tools = parse_tools_list_json(json.dumps(payload, ensure_ascii=False))
+    expected_all_bytes = len(_independent_compact_utf8(payload["result"]["tools"]))
+
+    # No exclusions
+    none_report = analyze_catalog(tools)
+    assert none_report.exclusion_preview.removed_names == []
+    assert none_report.exclusion_preview.retained_names == ["search_知识", "ping_tool"]
+    assert none_report.exclusion_preview.retained_bytes == expected_all_bytes
+    assert none_report.exclusion_preview.bytes_saved == 0
+    assert none_report.exclusion_preview.reduction_percent == 0.0
+
+    # Unknown and repeated exclusions (counted once)
+    mixed_report = analyze_catalog(
+        tools,
+        exclude_names=["ping_tool", "missing_a", "ping_tool", "missing_a", "missing_b"],
+    )
+    mixed = mixed_report.exclusion_preview
+    assert mixed.requested_names == ["ping_tool", "missing_a", "missing_b"]
+    assert mixed.removed_names == ["ping_tool"]
+    assert mixed.retained_names == ["search_知识"]
+    assert mixed.unknown_names == ["missing_a", "missing_b"]
+    assert mixed.duplicate_exclusions == ["ping_tool", "missing_a"]
+    assert mixed.removed_tool_count == 1
+    assert mixed.retained_tool_count == 1
+
+    # Remove every tool -> compact empty array [] occupies exactly 2 bytes
+    all_removed = analyze_catalog(tools, exclude_names=["search_知识", "ping_tool"])
+    empty_preview = all_removed.exclusion_preview
+    assert empty_preview.removed_names == ["search_知识", "ping_tool"]
+    assert empty_preview.retained_names == []
+    assert empty_preview.removed_tool_count == 2
+    assert empty_preview.retained_tool_count == 0
+    assert empty_preview.retained_bytes == 2
+    assert empty_preview.bytes_saved == expected_all_bytes - 2
+    assert empty_preview.reduction_percent == round(((expected_all_bytes - 2) / expected_all_bytes) * 100, 2)
+
+
+def test_empty_catalog_is_supported_with_two_byte_array() -> None:
+    payload = {"jsonrpc": "2.0", "id": 1, "result": {"tools": [], "nextCursor": None}}
+    tools = parse_tools_list_json(json.dumps(payload))
+    report = analyze_catalog(tools, exclude_names=["nonexistent"])
+
+    assert report.catalog.tool_count == 0
+    assert report.catalog.compact_array_bytes == 2
+    assert report.top_tools == []
+    assert report.exclusion_preview.original_bytes == 2
+    assert report.exclusion_preview.retained_bytes == 2
+    assert report.exclusion_preview.bytes_saved == 0
+    assert report.exclusion_preview.reduction_percent == 0.0
+    assert report.exclusion_preview.unknown_names == ["nonexistent"]
+
+
+def test_top_ten_ranking_uses_stable_name_tie_break_and_includes_all_fields() -> None:
+    # 12 tools: 10 equal-sized tools inserted out of alphabetical order, plus 1 larger via extra field and 1 smaller.
+    equal_tools = [{"name": f"tool_{suffix}", "description": "same"} for suffix in reversed("abcdefghij")]
+    extra_field_tool = {
+        "name": "tool_extra",
+        "description": "same",
+        "annotations": {"readOnlyHint": True, "openWorldHint": False},
+        "customExtra": {"nested": [1, 2, 3, 4, 5]},
+    }
+    small_tool = {"name": "a_tiny"}
+    tools = [*equal_tools, extra_field_tool, small_tool]
+
+    report = analyze_catalog(tools)
+    assert len(report.top_tools) == 10
+    assert report.top_tools[0].name == "tool_extra"
+    assert report.top_tools[0].bytes == len(compact_json_bytes(extra_field_tool))
+    # Remaining 9 slots are the alphabetically first 9 of the 10 tied tools (tool_a..tool_i).
+    assert [entry.name for entry in report.top_tools[1:]] == [f"tool_{ch}" for ch in "abcdefghi"]
+
+
+@pytest.mark.parametrize(
+    ("raw_input", "expected_fragment"),
+    [
+        ("{not valid json", "Invalid JSON"),
+        ('{"result": {"tools": [{"name": "a", "score": NaN}]}}', "Invalid JSON constant"),
+        ("[]", "top-level JSON object"),
+        ('{"jsonrpc": "2.0", "id": 1, "error": {"code": -32000, "message": "secret_err"}}', "error response"),
+        ('{"jsonrpc": "2.0", "id": 1}', "Missing or invalid 'result'"),
+        ('{"result": {"tools": "not-a-list"}}', "Missing or invalid 'result.tools'"),
+        ('{"result": {"tools": [], "nextCursor": "page-2"}}', "Incomplete paginated"),
+        ('{"result": {"tools": [], "nextCursor": ""}}', "Incomplete paginated"),
+        ('{"result": {"tools": [], "nextCursor": 123}}', "Incomplete paginated"),
+        ('{"result": {"tools": ["bad"]}}', "must be a JSON object"),
+        ('{"result": {"tools": [{"description": "missing name"}]}}', "non-empty string 'name'"),
+        ('{"result": {"tools": [{"name": "   "}]}}', "non-empty string 'name'"),
+        ('{"result": {"tools": [{"name": "dup"}, {"name": "dup"}]}}', "Duplicate tool name(s) in result.tools: dup"),
+    ],
+)
+def test_validation_rejects_malformed_paginated_and_duplicate_inputs(raw_input: str, expected_fragment: str) -> None:
+    with pytest.raises(CatalogValidationError, match=re.escape(expected_fragment)) as exc_info:
+        parse_tools_list_json(raw_input)
+    assert "secret_err" not in str(exc_info.value)
+
+
+def test_text_and_json_outputs_match_and_redact_descriptions_and_schemas() -> None:
+    description_marker = "CONFIDENTIAL_DESCRIPTION_MARKER_9911"
+    schema_marker = "CONFIDENTIAL_SCHEMA_BODY_MARKER_8822"
+    meta_marker = "CONFIDENTIAL_META_MARKER_7733"
+    payload = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": {
+            "tools": [
+                {
+                    "name": "tool_one",
+                    "description": description_marker,
+                    "inputSchema": {"type": "object", "properties": {schema_marker: {"type": "string"}}},
+                    "_meta": {"tag": meta_marker},
+                },
+                {
+                    "name": "tool_two",
+                    "description": "another body that must stay hidden",
+                    "inputSchema": {"type": "object"},
+                },
+            ]
+        },
+    }
+    tools = parse_tools_list_json(json.dumps(payload))
+    report = analyze_catalog(tools, exclude_names=["tool_one", "tool_one", "ghost"])
+
+    rendered_json = format_report_json(report)
+    rendered_text = format_report_text(report)
+    parsed = json.loads(rendered_json)
+
+    # Privacy/redaction: neither output leaks descriptions, schema bodies, or extra field content.
+    for forbidden in (description_marker, schema_marker, meta_marker, "another body that must stay hidden"):
+        assert forbidden not in rendered_json
+        assert forbidden not in rendered_text
+
+    # Token estimate assumptions and non-billing caveat appear in both outputs.
+    for output in (rendered_json, rendered_text):
+        assert "utf8_bytes_div_4_ceil" in output
+        assert "ceil(compact_utf8_bytes / 4)" in output
+        assert "not measured model usage or billing savings" in output
+        assert "host tool loading" in output
+
+    # Key measurements and lists match between JSON and text.
+    preview = parsed["exclusion_preview"]
+    assert f"Tool count: {parsed['catalog']['tool_count']}" in rendered_text
+    assert f"Compact tools array: {parsed['catalog']['compact_array_bytes']:,} UTF-8 bytes" in rendered_text
+    assert f"Estimated tokens: {parsed['catalog']['estimated_tokens']:,}" in rendered_text
+    assert (
+        f"Compact tools array: {preview['original_bytes']:,} -> {preview['retained_bytes']:,} UTF-8 bytes "
+        f"(saved {preview['bytes_saved']:,} bytes, {preview['reduction_percent']:.2f}%)"
+    ) in rendered_text
+    assert "Removed tools (1): tool_one" in rendered_text
+    assert "Retained tools (1): tool_two" in rendered_text
+    assert "Unknown exclusions (1): ghost" in rendered_text
+    assert "Repeated exclusions counted once (1): tool_one" in rendered_text
+
+
+def test_cli_report_runs_offline_with_stdlib_only_leaves_file_unchanged(tmp_path: Path) -> None:
+    payload = _two_tool_unicode_payload()
+    input_file = tmp_path / "catalog.json"
+    raw_content = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
+    input_file.write_text(raw_content, encoding="utf-8")
+    before_bytes = input_file.read_bytes()
+
+    exclude_file = tmp_path / "exclude.txt"
+    exclude_file.write_text("# comment line\n\n  ping_tool  \nunknown_tool\n", encoding="utf-8")
+
+    # Run with -I (isolated mode) so third-party / project packages are unreachable.
+    completed = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            str(SCRIPT_PATH),
+            "report",
+            str(input_file),
+            "--exclude-file",
+            str(exclude_file),
+            "--exclude",
+            "ping_tool",
+            "--json",
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+    )
+    assert completed.returncode == 0, completed.stderr
+    assert completed.stderr == ""
+    data = json.loads(completed.stdout)
+    assert data["catalog"]["tool_count"] == 2
+    assert data["exclusion_preview"]["removed_names"] == ["ping_tool"]
+    assert data["exclusion_preview"]["retained_names"] == ["search_知识"]
+    assert data["exclusion_preview"]["unknown_names"] == ["unknown_tool"]
+    assert data["exclusion_preview"]["duplicate_exclusions"] == ["ping_tool"]
+    # Input file is completely untouched.
+    assert input_file.read_bytes() == before_bytes
+
+    # Also verify stdin ('-') works in isolated stdlib-only mode.
+    stdin_run = subprocess.run(
+        [sys.executable, "-I", str(SCRIPT_PATH), "report", "-", "--json"],
+        input=raw_content,
+        check=False,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+    )
+    assert stdin_run.returncode == 0, stdin_run.stderr
+    assert json.loads(stdin_run.stdout)["catalog"]["tool_count"] == 2
+
+
+def test_cli_report_returns_exit_code_2_for_missing_or_invalid_files(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    missing = tmp_path / "does-not-exist.json"
+    assert main(["report", str(missing)]) == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "Failed to read catalog file" in captured.err
+
+    bad_utf8 = tmp_path / "bad.json"
+    bad_utf8.write_bytes(b"\xff\xfe\x00")
+    assert main(["report", str(bad_utf8)]) == 2
+    captured = capsys.readouterr()
+    assert "Failed to decode catalog file" in captured.err
+
+
+def test_export_and_report_roundtrip_on_real_powercontext_catalog(tmp_path: Path) -> None:
+    full_export = tmp_path / "full-catalog.json"
+    assert main(["export", "--output", str(full_export)]) == 0
+    full_payload = json.loads(full_export.read_text(encoding="utf-8"))
+    full_tools = full_payload["result"]["tools"]
+    assert len(full_tools) == len(server_mcp_tools())
+    assert any(tool["name"] == "get_handoff_report" for tool in full_tools)
+
+    # Default Server without opt-in get_handoff_report has one fewer tool.
+    no_report_payload = build_export_payload(handoff_report_enabled=False)
+    no_report_names = {tool["name"] for tool in no_report_payload["result"]["tools"]}
+    assert "get_handoff_report" not in no_report_names
+    assert len(no_report_names) == len(full_tools) - 1
+
+    # Independently serialize the exported catalog before and after excluding its largest tool.
+    baseline_report = analyze_catalog(full_tools)
+    largest_name = baseline_report.top_tools[0].name
+    expected_before = len(_independent_compact_utf8(full_tools))
+    expected_after = len(_independent_compact_utf8([t for t in full_tools if t["name"] != largest_name]))
+
+    preview_report = analyze_catalog(full_tools, exclude_names=[largest_name])
+    assert preview_report.catalog.tool_count == len(full_tools)
+    assert preview_report.catalog.compact_array_bytes == expected_before
+    assert preview_report.exclusion_preview.retained_tool_count == len(full_tools) - 1
+    assert preview_report.exclusion_preview.retained_bytes == expected_after
+    assert preview_report.exclusion_preview.bytes_saved == expected_before - expected_after
