@@ -89,6 +89,9 @@ def test_first_generation_migration_survives_managed_restart(tmp_path, monkeypat
     )
     env_file.write_text(proposal)
     runner = CliRunner()
+    # Until the switch commits, the stored null still wins over the proposed model and endpoint.
+    verified = runner.invoke(cli, ["server", "db-migrate", "verify", "--env-file", str(env_file)])
+    assert verified.exit_code == 0, verified.output
     plan = runner.invoke(cli, [*command, "--action", "plan"])
     assert plan.exit_code == 0, plan.output
     plan_id = json.loads(plan.output)["plan_id"]
@@ -115,6 +118,11 @@ def test_first_generation_migration_survives_managed_restart(tmp_path, monkeypat
     assert runner.invoke(cli, [*command, "--action", "verify"]).exit_code == 0
 
     # The original deployment file supplies neither the new model nor its endpoint.
+    for action in ("verify", "plan"):
+        result = runner.invoke(cli, ["server", "db-migrate", action, "--env-file", str(env_file)])
+        assert result.exit_code == 0, result.output
+        assert json.loads(result.output)["state"] == "ready"
+
     with (
         server_settings_context(env_file=env_file, managed=True) as settings,
         TestClient(create_server_app(settings=settings), headers=headers) as client,
@@ -168,6 +176,8 @@ def test_generation_and_processing_rollback_together_and_survive_mode_switch(man
     switch = deployment_runner(switched(settings).model_copy(update={"inference": stale}), bundle="processing")
     switch.apply(plan_id=switch.plan().plan_id, accepted=True, maintenance_confirmed=True)
     assert switch.verify().state == "ready"
+    with pytest.raises(MigrationError, match="incompatible_processing_configuration"):
+        deployment_runner(settings).verify()
     inference = asyncio.run(_load_inference(switched(settings)))
     assert inference.generation_model == "openai:gpt-4.1-mini"
     assert inference.generation_base_url is None

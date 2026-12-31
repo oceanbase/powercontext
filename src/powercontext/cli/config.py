@@ -424,15 +424,18 @@ _FILE_NOTICE = (
 
 
 def _live_configuration(
-    *, filters: Mapping[str, str | None] | None = None, changes: list[dict[str, object]] | None = None
+    context: typer.Context,
+    *,
+    filters: Mapping[str, str | None] | None = None,
+    changes: list[dict[str, object]] | None = None,
 ) -> None:
+    from powercontext.client.cli import client_options
     from powercontext.client.client import PowerContextClient
     from powercontext.client.errors import ClientError
-    from powercontext.client.settings import ClientSettings
     from powercontext.http._generated.models import GetConfigRequest, UpdateConfigRequest
 
     async def execute() -> str:
-        settings = ClientSettings()
+        settings = client_options(context)
         async with PowerContextClient(
             settings.server_url,
             token=settings.api_token.get_secret_value() if settings.api_token else None,
@@ -457,6 +460,7 @@ def _live_configuration(
 
 @app.command("set")
 def set_command(
+    context: typer.Context,
     name: Annotated[str | None, typer.Argument(help="Managed parameter name.")] = None,
     value: Annotated[str | None, typer.Argument(help="JSON value or a plain string.")] = None,
     config_id: Annotated[
@@ -482,11 +486,12 @@ def set_command(
         except ValueError:
             parsed = value
         items = [{"name": name, "value": parsed, **({"config_id": config_id} if config_id is not None else {})}]
-    _live_configuration(changes=items)
+    _live_configuration(context, changes=items)
 
 
 @app.command("show")
 def show_command(
+    context: typer.Context,
     env_file: Annotated[Path, typer.Option(help="Environment file to inspect.")] = Path(".env"),
     live: Annotated[bool, typer.Option("--live", help="Read saved settings from the Server.")] = False,
     name: Annotated[str | None, typer.Option()] = None,
@@ -497,7 +502,7 @@ def show_command(
     """Print file assignments with credentials redacted, or fetch saved settings."""
     filters = {"name": name, "section": section, "level": level, "config_id": config_id}
     if live:
-        _live_configuration(filters=filters)
+        _live_configuration(context, filters=filters)
         return
     if any(value is not None for value in filters.values()):
         _fail("Configuration filters require --live.")

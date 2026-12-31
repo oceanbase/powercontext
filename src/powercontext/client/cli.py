@@ -556,7 +556,7 @@ def create_scope(
         external_references=[_external_reference(value) for value in external_reference or []],
     )
     asyncio.run(_execute(context, lambda client: client.create_scope(request)))
-    if not _options(context).json_output:
+    if not client_options(context).json_output:
         typer.echo("Next: put this ID into the matching client SCOPE_ID environment variable.")
 
 
@@ -1446,7 +1446,7 @@ async def _create_remote_skill_target(
     agent_kind: RemoteAgentKind,
     name: str,
 ) -> None:
-    options = _options(context)
+    options = client_options(context)
     token = None if options.api_token is None else options.api_token.get_secret_value()
     try:
         async with PowerContextClient(
@@ -1607,7 +1607,7 @@ async def _enroll_remote_skill_target(
 ) -> None:
     # Enrollment applies its own endpoint-bound consent check below before it
     # sends an enrollment code or creates a Receiver configuration.
-    options = _options(context, allow_insecure_http=True)
+    options = client_options(context, allow_insecure_http=True)
     try:
         insecure_http = require_remote_skill_server_url(
             options.server_url,
@@ -1735,7 +1735,7 @@ async def _sync_remote_skills(context: typer.Context, config_file: Path) -> None
     except (OSError, ValueError, RuntimeError) as error:
         typer.echo(f"Cannot sync remote Skills: {error}", err=True)
         raise typer.Exit(code=2) from error
-    json_output = _options(context).json_output
+    json_output = client_options(context).json_output
     if json_output:
         typer.echo(
             json.dumps(
@@ -1888,7 +1888,7 @@ def _read_receiver_config(path: Path) -> RemoteSkillReceiverConfig:
     return RemoteSkillReceiverConfig.model_validate(value)
 
 
-def _options(context: typer.Context, *, allow_insecure_http: bool | None = None) -> _ClientOptions:
+def client_options(context: typer.Context, *, allow_insecure_http: bool | None = None) -> _ClientOptions:
     overrides = context.meta.get("powercontext.client.overrides", _ClientOverrides())
     if allow_insecure_http is None:
         allow_insecure_http = overrides.allow_insecure_http
@@ -1951,7 +1951,7 @@ async def _import_sessions(
     checkpoint_file: Path | None,
     dry_run: bool,
 ) -> None:
-    options = _options(context)
+    options = client_options(context)
     try:
         token = None if options.api_token is None else options.api_token.get_secret_value()
         async with PowerContextClient(
@@ -1980,7 +1980,7 @@ async def _import_sessions(
 
 
 async def _execute(context: typer.Context, operation: _ClientOperation) -> None:
-    options = _options(context)
+    options = client_options(context)
     try:
         token = None if options.api_token is None else options.api_token.get_secret_value()
         async with PowerContextClient(
@@ -2132,7 +2132,7 @@ async def _export_managed_skill(
     target: SkillExportTarget,
     destination: Path,
 ) -> None:
-    options = _options(context)
+    options = client_options(context)
     try:
         token = None if options.api_token is None else options.api_token.get_secret_value()
         async with PowerContextClient(
@@ -2525,4 +2525,4 @@ def register_commands(cli: typer.Typer) -> set[str]:
     }
 
 
-__all__ = ["configure_client", "register_commands"]
+__all__ = ["client_options", "configure_client", "register_commands"]

@@ -1071,6 +1071,7 @@ async def _run_background_async(settings: ServerSettings, tracing: Any) -> None:
                         config,
                         instrumentation=tracing.instrumentation,
                         configuration=(lambda: managed.manager.current.values) if managed else None,
+                        refresh_configuration=managed.manager.refresh if managed else None,
                         tracing=tracing,
                         worker_security=worker_security,
                         model_usage_observer=None if metrics is None else metrics.observe_model_usage,

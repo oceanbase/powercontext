@@ -15,6 +15,7 @@
 """Local admission regressions; native split-role acceptance lives in test_background_metrics."""
 
 import asyncio
+from contextlib import asynccontextmanager, nullcontext
 
 import httpx
 import pytest
@@ -26,8 +27,13 @@ from powercontext.builtin.persistence.migrations.connections import MaintenanceC
 from powercontext.builtin.persistence.migrations.deployment import deployment_runner
 from powercontext.builtin.persistence.migrations.models import MigrationError
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
+from powercontext.builtin.runtime.config import InferenceConfig, RuntimeConfig
+from powercontext.http._generated.models import UpdateConfigRequest
 from powercontext.server import cli
+from powercontext.server.config_manager import ConfigManager
+from powercontext.server.configuration_management import write_configuration
 from powercontext.server.factory import create_server_app
+from powercontext.server.managed_configuration import open_configuration
 from powercontext.server.settings import McpConfig, ServerSettings
 from powercontext.server.tracing import ServerTracing
 
@@ -67,6 +73,40 @@ def test_background_cli_rejects_uninitialized_remote_storage_before_business_wri
     assert isinstance(result.exception, MigrationError), result.output
     assert result.exception.code == "migration_required"
     assert path.read_bytes() == before
+
+
+def test_background_leader_refreshes_a_schedule_disabled_during_startup(tmp_path, monkeypatch):
+    settings = ServerSettings(
+        database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'managed.db'}"),
+        runtime=RuntimeConfig(artifact_processing_families=("memory",), memory_schedule_seconds=1),
+        inference=InferenceConfig(generation_model="test"),
+    )
+    open_runtime = cli.open_builtin_runtime
+
+    @asynccontextmanager
+    async def edit_before_takeover(config, **kwargs):
+        assert config.runtime.memory_schedule_seconds == 1
+        async with open_configuration(settings) as admin:
+            assert admin is not None
+            request = UpdateConfigRequest.model_validate({
+                "items": [{"name": "memory_schedule_seconds", "value": None}]
+            })
+            await write_configuration(admin, request, "test-admin")
+        async with open_runtime(config, **kwargs) as runtime:
+            assert runtime.artifact_processing_supervisor is not None
+            memory = runtime.artifact_processing_supervisor.family_status["memory"]
+            assert memory["leader"]
+            assert not memory["automatic_processing_enabled"]
+            yield runtime
+
+    async def stop(app, configured, stopped):
+        stopped.set()
+
+    # Exercise the takeover before any periodic refresh, regardless of test speed.
+    monkeypatch.setattr(ConfigManager, "polling", lambda self: nullcontext())
+    monkeypatch.setattr(cli, "open_builtin_runtime", edit_before_takeover)
+    monkeypatch.setattr("powercontext.server.background_metrics.serve_background_metrics", stop)
+    asyncio.run(cli._run_background_async(settings, ServerTracing.context_only(role="background")))
 
 
 def test_managed_storage_remains_usable_by_background_runner_and_api(tmp_path, monkeypatch):

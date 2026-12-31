@@ -73,6 +73,22 @@ def test_authenticated_edits_survive_a_real_restart_with_stale_environment(tmp_p
             )
 
 
+def test_explicit_processing_families_cannot_lose_generation(tmp_path, monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "local-test")
+    env = {
+        **_env(tmp_path),
+        "POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_FAMILIES": '["memory"]',
+        "POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL": "openai:gpt-4.1-mini",
+    }
+    with (
+        server_settings_context(environment=env, data_dir=tmp_path, managed=True) as settings,
+        TestClient(create_server_app(settings=settings), headers={"Authorization": "Bearer local-test"}) as client,
+    ):
+        result = client.put("/v1/config", json={"items": [{"name": "generation_model", "value": None}]})
+        assert result.status_code in {400, 422}
+        assert client.get("/v1/config?name=generation_model").json()["items"][0]["value"] == "openai:gpt-4.1-mini"
+
+
 def test_anonymous_management_requires_local_listener_and_local_peer(tmp_path):
     env = {k: v for k, v in _env(tmp_path).items() if "_AUTH_" not in k}
     with server_settings_context(environment=env, data_dir=tmp_path, managed=True) as settings:

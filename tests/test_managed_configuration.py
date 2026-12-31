@@ -360,6 +360,32 @@ def test_manager_drives_request_and_task_inputs_from_one_generation(tmp_path):
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize(
+    ("flag", "model"),
+    [("memory_rerank_enabled", "rerank_model"), ("decision_assistance_enabled", "decision_model")],
+)
+def test_model_dependencies_checked_before_initialization_and_save(tmp_path, flag, model):
+    from powercontext.builtin.runtime.composition import BuiltinConfigurationError
+
+    async def scenario():
+        async with _open(tmp_path / "models.db") as (database, env):
+            with pytest.raises(BuiltinConfigurationError):
+                await bind_configuration(database, {**env, f"POWERCONTEXT_SERVER_RUNTIME_{flag.upper()}": "true"})
+            async with database.transaction() as connection:
+                assert not await read_heads(connection, "default")
+
+            process = await bind_configuration(database, env)
+            with pytest.raises(ValueError):
+                await _update(process, {flag: True})
+            assert (await _read(process))[flag] is False
+            await _update(process, {flag: True, model: "openai:gpt-4.1-mini"})
+            with pytest.raises(ValueError):
+                await _update(process, {model: None})
+            assert (await _read(process))[model] == "openai:gpt-4.1-mini"
+
+    asyncio.run(scenario())
+
+
 def test_unavailable_schedules_cannot_poison_startup_or_later_restarts(tmp_path):
     from powercontext.builtin.runtime.composition import BuiltinConfigurationError
 

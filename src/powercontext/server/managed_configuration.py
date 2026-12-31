@@ -98,13 +98,18 @@ async def _admit(
 ) -> tuple[frozenset[str], dict[str, Any]]:
     from powercontext.builtin.persistence.migrations.deployment import configured_embedding_profile
     from powercontext.builtin.persistence.migrations.vector_profile import require_matching_embedding_profile
-    from powercontext.builtin.runtime.composition import validate_processing_schedules
+    from powercontext.builtin.runtime.composition import validate_configured_models, validate_processing_schedules
 
     if initializing or injected is not None:
         require_matching_embedding_profile(profile, injected or configured_embedding_profile(settings))
     config = BuiltinConfig(database=settings.database, runtime=settings.runtime, inference=settings.inference)
     expected = canonical_processing_manifest(config)
     validate_processing_schedules(config, set(expected["capabilities"]))
+    if initializing:
+        validate_configured_models(
+            config,
+            require_generation=bool(expected["capabilities"]) and config.runtime.artifact_processing_role != "api",
+        )
     await assert_processing_schema_ready(connection, expected)
     capabilities = frozenset(expected["capabilities"])
     if not initializing:

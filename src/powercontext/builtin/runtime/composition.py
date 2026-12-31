@@ -2503,14 +2503,19 @@ async def preflight_builtin_runtime(
             raise BuiltinConfigurationError("scheduled-pipeline")
         if config.runtime.experience_schedule_seconds is not None and config.inference.generation_model is None:
             raise BuiltinConfigurationError("scheduled-experience-pipeline")
-        if config.runtime.memory_rerank_enabled and (
-            config.inference.generation_model is None and config.inference.rerank_model is None
-        ):
-            raise BuiltinConfigurationError("memory-reranker")
-        if config.runtime.decision_assistance_enabled and (
-            config.inference.generation_model is None and config.inference.decision_model is None
-        ):
-            raise BuiltinConfigurationError("decision-model")
+        validate_configured_models(config)
+
+
+def validate_configured_models(config: BuiltinConfig, *, require_generation: bool = False) -> None:
+    """Check model presence for built-in resources without constructing providers."""
+    if config.inference.generation_model is not None:
+        return
+    if config.runtime.memory_rerank_enabled and config.inference.rerank_model is None:
+        raise BuiltinConfigurationError("memory-reranker")
+    if config.runtime.decision_assistance_enabled and config.inference.decision_model is None:
+        raise BuiltinConfigurationError("decision-model")
+    if require_generation:
+        raise BuiltinConfigurationError("artifact-processing-families")
 
 
 def _validate_generation_endpoint(

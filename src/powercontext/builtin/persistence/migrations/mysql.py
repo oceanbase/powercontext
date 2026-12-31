@@ -216,6 +216,7 @@ class MySQLMigrationRunner:
         *,
         evidence_directory: Path,
         configuration: Mapping[str, Any] | None = None,
+        resolve_processing: Callable[[Connection], dict[str, Any]] | None = None,
         backup_factory: BackupFactory | None = None,
         source_bundles: tuple[MigrationBundle, ...] = (),
         embedding_factory=None,
@@ -231,24 +232,27 @@ class MySQLMigrationRunner:
         embedded_code = self.configuration.get("embedded_code_enabled", False)
         if embedded_code and connections.config.kind != "seekdb":
             raise MigrationError("unsupported_upgrade_configuration", "Embedded Code storage requires seekDB.")
-        self.configuration_digest = digest(self.configuration)
-        if connections.config.kind == "oceanbase":
-            if (
-                connections.lock_coordination != "single-host"
-                or connections.evidence_directory != self.evidence_directory
-            ):
-                raise MigrationError(
-                    "coordination_required",
-                    "Use single-host coordination and the same evidence directory for this runner.",
-                )
-            self.configuration_digest = digest({
+        self._resolve_processing = resolve_processing
+        if connections.config.kind == "oceanbase" and (
+            connections.lock_coordination != "single-host" or connections.evidence_directory != self.evidence_directory
+        ):
+            raise MigrationError(
+                "coordination_required",
+                "Use single-host coordination and the same evidence directory for this runner.",
+            )
+        self.backup_factory = backup_factory or _fork_provider
+        self._load_bundle(bundle)
+
+    @property
+    def configuration_digest(self) -> str:
+        if self.connections.config.kind == "oceanbase":
+            return digest({
                 "configuration": self.configuration,
                 "coordination": "single-host",
                 "host": socket.gethostname(),
                 "evidence_directory": str(self.evidence_directory),
             })
-        self.backup_factory = backup_factory or _fork_provider
-        self._load_bundle(bundle)
+        return digest(self.configuration)
 
     @property
     def _domain_configuration(self):
@@ -729,6 +733,12 @@ class MySQLMigrationRunner:
             # Diagnose configuration drift first, but leave partial DDL/domain
             # recovery to its original evidence: its declaration may be unseeded.
             self.bundle.vector_profile.verify_declaration(connection, required=False)
+        if (
+            self._resolve_processing is not None
+            and connection is not None
+            and "pc_config_parameters" in inventory["tables"]
+        ):
+            self.configuration["processing_manifest"] = self._resolve_processing(connection)
         self._validate_evidence(evidence)
         backend = identity.product
         if (

@@ -25,7 +25,7 @@ import json
 import os
 import sqlite3
 import stat
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Literal, Self
@@ -152,6 +152,7 @@ class SQLiteMigrationRunner:
         bundle: MigrationBundle,
         *,
         configuration: Mapping[str, Any] | None = None,
+        resolve_processing: Callable[[Connection], dict[str, Any]] | None = None,
         backup_provider: BackupProvider | None = None,
         evidence_directory: Path | None = None,
         source_bundles: tuple[MigrationBundle, ...] = (),
@@ -161,7 +162,7 @@ class SQLiteMigrationRunner:
         self.bundle = bundle
         self.sources = MigrationSources(bundle, source_bundles)
         self.configuration = json.loads(json.dumps(configuration or {}))
-        self.configuration_digest = digest(self.configuration)
+        self._resolve_processing = resolve_processing
         self.backup_provider = backup_provider or SQLiteBackupProvider(self.database)
         directory = evidence_directory or self.database.with_name(self.database.name + ".pc-migration-state")
         self.evidence_path = directory.expanduser().resolve() / "maintenance.json"
@@ -169,6 +170,10 @@ class SQLiteMigrationRunner:
         self.embedding_factory = embedding_factory
         self.inspected_inode: tuple[int, int] | None = None
         self._vector_target: MigrationBundle | None = None
+
+    @property
+    def configuration_digest(self) -> str:
+        return digest(self.configuration)
 
     @property
     def _domain_configuration(self):
@@ -464,6 +469,8 @@ class SQLiteMigrationRunner:
             sqlite_inventory(connection, exclude=_CONTROL_NAMES | frozenset(self.bundle.retained_objects))
         )
         if initialized:
+            if self._resolve_processing is not None and any(row[1] == "pc_config_parameters" for row in inventory):
+                self.configuration["processing_manifest"] = self._resolve_processing(connection)
             self._verify_schema(connection, revision)
             if (self.bundle.pending(revision) or self._vector_target is not None) and evidence is None:
                 raise MigrationError(

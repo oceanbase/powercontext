@@ -159,12 +159,19 @@ async def _check_addresses(connection: AsyncConnection, shared: Mapping[str, Any
                 raise ValueError("Clear all independent service addresses before removing the model")  # noqa: TRY003
 
 
-def _check_processing(settings: ServerSettings, available: set[str]) -> None:
+def _check_processing(settings: ServerSettings, available: set[str], *, had_generation: bool) -> None:
+    from powercontext.builtin.runtime.composition import BuiltinConfigurationError, validate_configured_models
     from powercontext.builtin.runtime.processing_registry import processing_capabilities
 
     config = BuiltinConfig(database=settings.database, runtime=settings.runtime, inference=settings.inference)
     if set(processing_capabilities(config)) != available:
         raise ValueError("Changing processing capabilities requires maintenance")  # noqa: TRY003
+    # API-only deployments can declare families without a model, but an API edit
+    # must not remove the shared model used by existing background workers.
+    try:
+        validate_configured_models(config, require_generation=bool(available) and had_generation)
+    except BuiltinConfigurationError as error:
+        raise ValueError(str(error)) from error
     _validate_schedules(config, available)
 
 
@@ -199,9 +206,12 @@ async def save_changes(
             if len(versions) != 2 or not WRITABLE.keys() <= records.keys():
                 raise ValueError("Unknown or incomplete instance configuration")  # noqa: TRY003
             local = grouped.get(target, {})
-            validated = resolve_settings(deployment, {**writable_inputs(records), **shared, **local})
+            current = writable_inputs(records)
+            validated = resolve_settings(deployment, {**current, **shared, **local})
             if processing_families is not None and target == targets[0]:
-                _check_processing(validated, processing_families)
+                _check_processing(
+                    validated, processing_families, had_generation=current["generation_model"] is not None
+                )
             for level, key in (("global", ""), ("server", target)):
                 if not key and target != targets[0]:
                     continue
