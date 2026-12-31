@@ -88,12 +88,14 @@ RULES = tomllib.loads((ROOT / ".github/ci-paths.toml").read_text(encoding="utf-8
         (["evaluation/agent_tool_recovery/run.py"], {"evaluation"}),
         (["evaluation/zcode_guidance/pin.py"], {"evaluation", "zcode"}),
         (["tests/e2e/test_kimi_code_host.py"], {"tests", "kimi"}),
+        (["integrations/alma/src/main.ts"], {"tests", "alma"}),
+        (["tests/e2e/test_alma.py"], {"tests", "alma"}),
         (["integrations/cindy/src/worker.ts"], {"tests", "cindy"}),
         (["tests/e2e/test_cindy_hooks_chain.py"], {"tests", "cindy"}),
         (["tests/e2e/cindy_hook_host.mjs"], {"tests", "cindy"}),
-        (["integrations/dsh/plugins/powercontext/src/client.ts"], {"tests", "dsh", "cindy"}),
-        (["integrations/dsh/plugins/powercontext/pnpm-lock.yaml"], {"tests", "dsh", "cindy"}),
-        (["scripts/generate_js_operations.py"], {"tests", "dsh", "cindy"}),
+        (["integrations/dsh/plugins/powercontext/src/client.ts"], {"tests", "dsh", "cindy", "alma"}),
+        (["integrations/dsh/plugins/powercontext/pnpm-lock.yaml"], {"tests", "dsh", "cindy", "alma"}),
+        (["scripts/generate_js_operations.py"], {"tests", "dsh", "cindy", "alma"}),
         (["tests/builtin/persistence/test_mysql_schema.py"], {"tests", "database", "upgrade", "candidate_replay"}),
         (["tests/native/test_personal_service_lifecycle.py"], {"tests", "native"}),
         (["e2e/bub/compose.yaml"], {"harness", "oceanbase_acceptance"}),
@@ -126,11 +128,11 @@ RULES = tomllib.loads((ROOT / ".github/ci-paths.toml").read_text(encoding="utf-8
         (["scripts/sync_dsh_plugin_tree.py"], {"tests", "dsh"}),
         (
             ["scripts/generate_integration_lifecycle.py"],
-            {"tests", "hermes", "dsh", "cindy", "pi", "opencode", "openclaw", "zcode", "kimi"},
+            {"tests", "hermes", "dsh", "cindy", "alma", "pi", "opencode", "openclaw", "zcode", "kimi"},
         ),
         (
             ["integrations/lifecycle/transport.ts"],
-            {"tests", "dsh", "cindy", "pi", "opencode", "openclaw", "zcode", "kimi"},
+            {"tests", "dsh", "cindy", "alma", "pi", "opencode", "openclaw", "zcode", "kimi"},
         ),
         (["desktop/ui/src/app/App.tsx"], {"desktop"}),
         (["release/upgrade-support.json"], {"upgrade", "isolated_installations"}),
@@ -155,7 +157,7 @@ RULES = tomllib.loads((ROOT / ".github/ci-paths.toml").read_text(encoding="utf-8
         (["tests/test_ops_resources.py"], {"tests", "managed_resources"}),
         (
             [".github/actions/cache-pnpm/action.yml"],
-            {"tests", "desktop", "website", "dsh", "cindy", "pi", "opencode", "openclaw", "zcode"},
+            {"tests", "desktop", "website", "dsh", "cindy", "alma", "pi", "opencode", "openclaw", "zcode"},
         ),
         ([".github/workflows/native-service.yml"], {"native"}),
         ([".github/workflows/kimi-code-acceptance.yml"], {"kimi"}),
@@ -181,6 +183,12 @@ RULES = tomllib.loads((ROOT / ".github/ci-paths.toml").read_text(encoding="utf-8
         (["tests/test_database_migration_cli.py"], {"tests", "database", "upgrade"}),
         ([".github/workflows/skill-guidance.yml"], {"skill_guidance"}),
         ([".licenserc.yaml"], set()),
+        ([".gitignore"], set()),
+        ([".gitattributes"], set()),
+        ([".dockerignore"], {"script_installation"}),
+        (["tests/test_service_flow_observability.py"], {"tests", "observability"}),
+        (["scripts/prepare_desktop_product.py"], {"tests", "desktop"}),
+        (["scripts/prepare_managed_resources.py"], {"tests", "desktop", "managed_resources"}),
         (["integrations/bub/src/powercontext_bub/__init__.py"], {"tests", "harness", "bub"}),
         (["e2e/bub/uv.lock"], {"harness", "bub"}),
         (
@@ -232,7 +240,7 @@ def test_shared_or_unclassified_changes_run_every_suite(path: str) -> None:
     [
         (
             "src/powercontext/builtin/authz/owner_recovery.py",
-            {"tests", "isolated_installations", "pi", "claude_code"},
+            {"tests", "isolated_installations", "alma", "pi", "claude_code"},
             {
                 "desktop",
                 "managed_resources",
@@ -282,6 +290,7 @@ def test_shared_or_unclassified_changes_run_every_suite(path: str) -> None:
             "uv.lock",
             {
                 "tests",
+                "alma",
                 "windows_portability",
                 "isolated_installations",
                 "script_installation",
@@ -299,6 +308,7 @@ def test_shared_or_unclassified_changes_run_every_suite(path: str) -> None:
             "pyproject.toml",
             {
                 "tests",
+                "alma",
                 "windows_portability",
                 "isolated_installations",
                 "script_installation",
@@ -453,10 +463,12 @@ def test_guidance_cli_keeps_only_required_checks(repository, event, extra_paths,
 @pytest.mark.parametrize(
     ("path", "required_jobs"),
     [
+        ("integrations/alma/manifest.json", {"alma-package"}),
+        ("openapi/powercontext.yaml", {"alma-package", "cindy-package"}),
         ("scripts/run_atomic_memory_clean_migration.py", {"upgrade-acceptance"}),
         (
             ".github/actions/cache-pnpm/action.yml",
-            {"tests", "cindy-package", "zcode-acceptance"},
+            {"tests", "cindy-package", "alma-package", "zcode-acceptance"},
         ),
         ("deploy/helm/powercontext/values.yaml", {"helm"}),
         ("plugins/knowledge-base/pc_knowledge_base/content.py", {"knowledge-base"}),
@@ -486,11 +498,11 @@ def test_changed_shared_input_requires_its_consumers_in_result_gate(repository, 
         ("tests/e2e/cross_host_work_continuity/pi.py", {"tests", "zcode", "pi"}),
         (
             "tests/e2e/zcode_acceptance/protocol.py",
-            {"tests", "zcode", "pi", "opencode", "openclaw", "codex", "bub", "claude_code", "kimi"},
+            {"tests", "zcode", "pi", "opencode", "openclaw", "codex", "bub", "claude_code", "kimi", "alma"},
         ),
         (
             "tests/e2e/zcode_acceptance/runner.py",
-            {"tests", "zcode", "pi", "opencode", "openclaw", "codex", "bub", "claude_code", "kimi"},
+            {"tests", "zcode", "pi", "opencode", "openclaw", "codex", "bub", "claude_code", "kimi", "alma"},
         ),
         ("tests/e2e/test_pi_service_chain.py", {"tests", "pi"}),
         ("tests/e2e/test_opencode_service_chain.py", {"tests", "opencode"}),
@@ -851,3 +863,94 @@ def test_check_ownership_cli_reports_unclassified_tracked_files(repository: Path
     assert "brand-new-top-dir/module.py" in failed.stderr
     assert "docs/en/development/ci-scope.md#ownership-and-comparison-baseline" in failed.stderr
     assert "full CI scope" in failed.stderr
+
+
+@pytest.mark.parametrize(
+    ("paths", "expected_macos"),
+    [
+        (["src/powercontext/server/settings.py"], set()),
+        (["src/powercontext/builtin/persistence/mysql.py"], set()),
+        (["src/powercontext/cli/system.py"], set()),
+        (["openapi/powercontext.yaml"], set()),
+        (["pyproject.toml", "uv.lock"], set()),
+        (["Makefile"], set()),
+        (["tests/conftest.py"], set()),
+        (["release/upgrade-support.json"], set()),
+        (["docker/Dockerfile", ".dockerignore"], set()),
+        (["website/public/install.ps1"], set()),
+        (["scripts/desktop_linux_package.py"], set()),
+        (["tests/test_service_flow_observability.py"], set()),
+        (["desktop/ui/src/app/App.tsx"], {"desktop"}),
+        (["src/powercontext/ops/resources.py"], {"desktop", "managed_resources"}),
+        (["src/powercontext/ops/cli.py"], {"managed_resources"}),
+        (["src/powercontext/service/adapters/launchd.py"], {"managed_resources", "native"}),
+        (["src/powercontext_service_bootstrap/__main__.py"], {"native"}),
+        (["src/powercontext/paths.py"], {"native"}),
+        (["src/powercontext/env_file.py"], {"native"}),
+        (["scripts/prepare_managed_resources.py"], {"desktop", "managed_resources"}),
+        (["scripts/produce_managed_resources.py"], {"managed_resources"}),
+        (["tests/native/test_personal_service_lifecycle.py"], {"native"}),
+        (["website/public/install.sh"], {"script_installation"}),
+        (["tests/native/test_installation.py"], {"script_installation"}),
+        ([".github/actions/setup-python-env/action.yml"], {"native", "script_installation"}),
+        (["new-component/code.py"], set(RULES["macos"])),
+        ([".github/workflows/new-workflow.yml"], set(RULES["macos"])),
+    ],
+)
+def test_macos_pr_selection_gates_only_direct_native_inputs_and_unclassified_paths(
+    paths: list[str], expected_macos: set[str]
+) -> None:
+    macos = ci_changes.select_macos_suites(paths, RULES)
+    assert {suite for suite, enabled in macos.items() if enabled} == expected_macos
+
+
+def test_service_bootstrap_only_change_selects_native_and_macos_launchagent() -> None:
+    paths = ["src/powercontext_service_bootstrap/__main__.py"]
+    assert select_suites(paths, RULES)["native"] is True
+    assert ci_changes.select_macos_suites(paths, RULES)["native"] is True
+
+
+def test_every_macos_trigger_pattern_belongs_to_its_parent_suite() -> None:
+    for suite, patterns in RULES["macos"].items():
+        assert suite in RULES["suites"]
+        for pattern in patterns:
+            sample = pattern.replace("/**", "/sample.py").replace("*", "sample")
+            assert not ci_changes.unclassified_paths([sample], RULES), (suite, pattern)
+            assert select_suites([sample], RULES)[suite], (suite, pattern)
+            assert ci_changes.select_macos_suites([sample], RULES)[suite], (suite, pattern)
+
+
+def test_selector_cli_defers_hosted_macos_on_shared_delivery_pr_and_enables_full_modes(
+    repository: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    base = git(repository, "rev-parse", "HEAD")
+    head = commit(repository, "src/powercontext/cli/system.py")
+
+    for event in ("pull_request", "push"):
+        selected = run_selector(repository, event, base, head)
+        outputs = dict(line.split("=", 1) for line in (repository / "outputs.txt").read_text().splitlines())
+        macos = json.loads(outputs["macos"])
+        required = set(json.loads(outputs["required-jobs"]))
+        assert all(selected[suite] for suite in RULES["macos"])
+        assert {
+            "desktop-validation",
+            "managed-resource-candidates",
+            "script-installation",
+            "native-service",
+        } <= required
+        assert macos == dict.fromkeys(RULES["macos"], False)
+        summary = (repository / "summary.md").read_text(encoding="utf-8")
+        for suite in RULES["macos"]:
+            assert f"| {suite} | yes | deferred |" in summary
+
+    for event, base_arg, full in (
+        ("pull_request", "", False),
+        ("schedule", base, False),
+        ("workflow_dispatch", base, False),
+        ("pull_request", base, True),
+    ):
+        monkeypatch.setenv("CI_FULL_VALIDATION", str(full).lower())
+        (repository / "summary.md").unlink(missing_ok=True)
+        run_selector(repository, event, base_arg, head)
+        outputs = dict(line.split("=", 1) for line in (repository / "outputs.txt").read_text().splitlines())
+        assert json.loads(outputs["macos"]) == dict.fromkeys(RULES["macos"], True)
