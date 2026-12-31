@@ -51,8 +51,11 @@ export interface SessionCaptureControl {
   resume(sessionId: string, onTerminalInput?: ExtensionUIContext['onTerminalInput']): CaptureTransition
 }
 
+// Pi rebuilds the extension on new_session and switch_session within one process, so a pause outlives the controller
+// instance that recorded it and applies again when the user switches back to that session.
+const paused = new Set<string>()
+
 export function createSessionCaptureControl(configured: boolean): SessionCaptureControl {
-  const paused = new Set<string>()
   const dispatch = new AsyncLocalStorage<{ sessionId: string; paused: boolean }>()
   const resuming = new Set<string>()
   const compacting = new Set<string>()

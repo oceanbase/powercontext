@@ -1798,4 +1798,36 @@ describe('PowerContext Pi session capture pause and resume', () => {
     expect(fetch).not.toHaveBeenCalled()
     expect(notifications.at(-1)?.message).toContain('POWERCONTEXT_PI_CAPTURE_PROMPTS disables automatic prompt capture globally')
   })
+
+  it('keeps a paused session paused after Pi rebuilds the extension for new_session and switch_session', async () => {
+    vi.stubEnv('POWERCONTEXT_PI_SCOPE_ID', 'project:demo')
+    vi.stubEnv('POWERCONTEXT_PI_PROMPT_RECALL', 'false')
+    const capturedPrompts: string[] = []
+    vi.stubGlobal('fetch', captureFetch(capturedPrompts))
+    const a = createSessionContext('session-switch-a')
+    const b = createSessionContext('session-switch-b')
+    const turn = (session: ReturnType<typeof mountExtension>, context: Record<string, unknown>, prompt: string) =>
+      session.handlers.get('before_agent_start')!({ prompt, systemPrompt: 'Base' }, context)
+
+    const first = mountExtension()
+    await first.commands.get('pc')!.handler('capture pause', a.context)
+    await first.handlers.get('session_shutdown')?.({}, a.context)
+
+    const created = mountExtension()
+    await created.commands.get('pc')!.handler('capture status', b.context)
+    expect(b.notifications.at(-1)?.message).toContain('capture=active (session=resumed, global=enabled)')
+    await turn(created, b.context, 'New session B prompt')
+    await created.handlers.get('session_shutdown')?.({}, b.context)
+
+    const switched = mountExtension()
+    const pc = switched.commands.get('pc')!.handler
+    await pc('capture status', a.context)
+    expect(a.notifications.at(-1)?.message).toContain('capture=paused (session=paused, global=enabled)')
+    await turn(switched, a.context, 'Session A prompt after switching back')
+    expect(capturedPrompts).toEqual(['New session B prompt'])
+
+    await pc('capture resume', a.context)
+    await turn(switched, a.context, 'Session A prompt after resume')
+    expect(capturedPrompts).toEqual(['New session B prompt', 'Session A prompt after resume'])
+  })
 })
