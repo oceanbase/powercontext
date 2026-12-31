@@ -273,11 +273,10 @@ class _FakeTokenizer:
 
 
 def test_embedding_downloads_pinned_repo_validates_dimension_and_token_limits(tmp_path, monkeypatch):
-    pytest.importorskip("fastembed")
-    import fastembed
-    import fastembed.text.onnx_embedding as onnx_embedding
-    import huggingface_hub
-    import tokenizers
+    fastembed = pytest.importorskip("fastembed")
+    onnx_embedding = pytest.importorskip("fastembed.text.onnx_embedding")
+    huggingface_hub = pytest.importorskip("huggingface_hub")
+    tokenizers = pytest.importorskip("tokenizers")
 
     spec = PINNED_MODELS[_EN_MODEL]
     downloaded_calls: list[tuple[str, str, str, list[str]]] = []
