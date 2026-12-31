@@ -521,6 +521,22 @@ main {
 .menu-separator {
   margin: var(--pc-space-1-5) var(--pc-space-1);
 }
+/* Keep the space name search visible while the space list scrolls. */
+.scope-search {
+  position: sticky;
+  top: calc(-1 * var(--pc-space-1));
+  z-index: var(--pc-z-index-sticky);
+  margin: calc(-1 * var(--pc-space-1)) calc(-1 * var(--pc-space-1))
+    var(--pc-space-1);
+  padding: var(--pc-space-1);
+  background: var(--color-popover);
+}
+/* Hovering does not move focus while the space search is focused (see
+   TopBar), so show the pointer highlight here with the same background. */
+.context-menu:has(.scope-search input:focus)
+  [role^="menuitem"]:not([data-disabled]):hover {
+  background-color: var(--color-accent);
+}
 
 /* ---------- Scheme A dashboard ---------- */
 .usage-dashboard {
