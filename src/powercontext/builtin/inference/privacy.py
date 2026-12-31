@@ -104,8 +104,8 @@ class InferenceProtectionConfig(BaseModel):
     forbidden_values: tuple[SecretStr, ...] = Field(default=(), repr=False, max_length=256)
     forbidden_patterns: tuple[Literal["email", "private_key", "api_token"], ...] = ()
     targets: dict[str, UpstreamProfile] = Field(default_factory=dict, max_length=64)
-    max_payload_bytes: int = Field(default=1_048_576, ge=256, le=8_388_608)
-    max_response_bytes: int = Field(default=1_048_576, ge=256, le=8_388_608)
+    max_payload_bytes: int = Field(default=16_777_216, ge=256, le=16_777_216)
+    max_response_bytes: int = Field(default=16_777_216, ge=256, le=16_777_216)
     max_json_depth: int = Field(default=64, ge=1, le=128)
     response_timeout_seconds: float = Field(default=60, gt=0, le=600, allow_inf_nan=False)
     max_concurrent_responses: int = Field(default=16, ge=1, le=256)
@@ -350,6 +350,15 @@ class PrivacyPolicy:
             return self.decision("before_send", "withhold", "json_duplicate_key")
         return self.decision("before_send", "allow", "content_checked")
 
+    def request_exceeds_window(self, profile: UpstreamProfile, body_bytes: int) -> bool:
+        """Reject a decisive byte bound before parsing. The final check also counts output and decoded strings."""
+        return (
+            self.enforcing
+            and profile.context_window_tokens is not None
+            and profile.validated_utf8_token_bound
+            and body_bytes + profile.protocol_token_reserve > profile.context_window_tokens
+        )
+
     def inspect_json(  # noqa: C901 - every branch returns a distinct admission failure
         self,
         body: bytes | ModelJsonDocument,
@@ -375,6 +384,8 @@ class PrivacyPolicy:
             document = ModelJsonDocument(document.body, self.config.max_json_depth)
         if len(document.body) > limit:
             return self.decision(phase, "withhold", "payload_too_large")
+        if phase == "before_send" and self.request_exceeds_window(profile, len(document.body)):
+            return self.decision(phase, "withhold", "context_window_exceeded")
         if headers:
             normalized_headers = {key.lower(): value for key, value in headers.items()}
             if len(normalized_headers) != len(headers):

@@ -2137,7 +2137,7 @@ class ModelJsonPayload(BaseModel):
         StrictStr,
         Field(
             description="Complete raw UTF-8 JSON text. Duplicate keys and non-finite numbers are unsupported.",
-            max_length=1048576,
+            max_length=16777216,
             min_length=2,
         ),
     ]
@@ -2152,7 +2152,7 @@ class UpstreamResponsePayload(BaseModel):
         StrictStr,
         Field(
             description="Complete raw UTF-8 provider JSON or Responses SSE before conversion.",
-            max_length=1048576,
+            max_length=16777216,
             min_length=2,
         ),
     ]

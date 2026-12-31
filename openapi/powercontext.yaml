@@ -11013,7 +11013,7 @@ components:
         body:
           type: string
           minLength: 2
-          maxLength: 1048576
+          maxLength: 16777216
           description: Complete raw UTF-8 JSON text. Duplicate keys and non-finite numbers are unsupported.
     UpstreamResponsePayload:
       type: object
@@ -11024,7 +11024,7 @@ components:
         body:
           type: string
           minLength: 2
-          maxLength: 1048576
+          maxLength: 16777216
           description: Complete raw UTF-8 provider JSON or Responses SSE before conversion.
     ModelJsonTextLocation:
       type: object

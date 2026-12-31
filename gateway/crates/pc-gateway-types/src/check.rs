@@ -29,7 +29,7 @@ pub const CONTEXT_CHECK_SCHEMA: &str = "powercontext.context-check.v1";
 pub const CONTEXT_CHECK_COMPLETION: &str = "complete";
 /// Current Core v1 complete-body parser ceiling, in UTF-8 bytes, in either direction.
 /// Input capabilities can lower this; they do not declare an output allowance.
-pub const CONTEXT_CHECK_BODY_LIMIT: usize = 1_048_576;
+pub const CONTEXT_CHECK_BODY_LIMIT: usize = 16_777_216;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

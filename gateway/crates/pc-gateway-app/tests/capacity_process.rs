@@ -242,7 +242,9 @@ impl Gateway {
             .fallback(|uri: axum::http::Uri| async move { (StatusCode::FORBIDDEN, uri.to_string()) })
             .route("/sse", get(|| async { axum::response::Response::builder()
                 .header("content-type", "text/event-stream").body(Body::new(OpenSse(false))).unwrap() }))
-            .route("/provider", post(provider)).with_state(state.clone());
+            .route("/provider", post(provider))
+            .layer(axum::extract::DefaultBodyLimit::max(40 * 1024 * 1024))
+            .with_state(state.clone());
         let receiver = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let receiver_addr = receiver.local_addr().unwrap();
         let tcp_app = app.clone();
@@ -608,8 +610,8 @@ async fn combined_default_injects_headerless_history_and_diagnoses_missing_ident
 #[tokio::test]
 async fn increased_configuration_cannot_bypass_compatibility_ceiling() {
     let gateway = Gateway::start(
-        capabilities(json!(8 * 1024 * 1024)),
-        16 * 1024 * 1024,
+        capabilities(json!(2 * CONTEXT_CHECK_BODY_LIMIT)),
+        2 * CONTEXT_CHECK_BODY_LIMIT,
         false,
         false,
         false,
@@ -617,7 +619,7 @@ async fn increased_configuration_cannot_bypass_compatibility_ceiling() {
     )
     .await;
     // The middleware rejects Content-Length before reading a body. Read that
-    // response before uploading: a racing 1 MiB reqwest write can hit BrokenPipe
+    // response before uploading: a racing 16 MiB reqwest write can hit BrokenPipe
     // after the server has already returned the expected 413 and closed.
     let body = chat(&"x".repeat(CONTEXT_CHECK_BODY_LIMIT));
     let mut socket = TcpStream::connect(gateway.base.trim_start_matches("http://"))

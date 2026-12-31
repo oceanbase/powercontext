@@ -12519,7 +12519,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     },
                     "body": {
                         "type": "string",
-                        "maxLength": 1048576,
+                        "maxLength": 16777216,
                         "minLength": 2,
                         "description": "Complete "
                         "raw UTF-8 "
@@ -12542,7 +12542,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "content_type": {"type": "string", "maxLength": 1024, "minLength": 1, "pattern": "^[^\\r\\n]+$"},
                     "body": {
                         "type": "string",
-                        "maxLength": 1048576,
+                        "maxLength": 16777216,
                         "minLength": 2,
                         "description": "Complete raw UTF-8 provider JSON or Responses SSE before conversion.",
                     },

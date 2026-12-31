@@ -292,6 +292,10 @@ class ServerSettings(BaseSettings):
             if isinstance(runtime, RuntimeConfig) and "atomic_memory_processing_mode" not in runtime.model_fields_set:
                 # Preserve an omitted mode for environment overrides and the Gateway deployment default.
                 init_settings.init_kwargs["runtime"] = runtime.model_dump(exclude={"atomic_memory_processing_mode"})
+            http = init_settings.init_kwargs.get("http")
+            if isinstance(http, HttpConfig) and "max_request_body_bytes" not in http.model_fields_set:
+                # Preserve an omitted body limit so the default check envelope still applies.
+                init_settings.init_kwargs["http"] = http.model_dump(exclude={"max_request_body_bytes"})
         return super().settings_customise_sources(
             settings_cls, init_settings, env_settings, dotenv_settings, file_secret_settings
         )

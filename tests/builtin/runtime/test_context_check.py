@@ -411,6 +411,19 @@ async def test_multiple_retained_blocks_require_every_exact_ordered_utf8_locatio
 
 
 @pytest.mark.anyio
+async def test_default_context_budget_preserves_model_window_and_counts_utf8_bytes():
+    payload = _send().payload
+    limit = 16 * 1024 * 1024
+    padded = ModelJsonPayload(headers=payload.headers, body=payload.body.ljust(limit))
+    result = await _check(_send(payload=padded), BindingCodec())
+    # The complete body reaches policy, where the smaller model context window still applies.
+    assert result.decision == "withhold" and result.binding is None
+    oversized = ModelJsonPayload(headers=payload.headers, body=payload.body.replace("safe", "界" * (limit // 3)))
+    with pytest.raises(ContextCheckTooLargeError):
+        await _check(_send(payload=oversized), BindingCodec())
+
+
+@pytest.mark.anyio
 async def test_total_utf8_budget_is_enforced_before_policy():
     with pytest.raises(ContextCheckTooLargeError):
         await _check(_send("数据" * 90), BindingCodec(), config=_config(max_payload_bytes=256))
@@ -440,6 +453,15 @@ async def test_duplicate_fields_preserve_privacy_evidence_and_prevent_target_res
     for mode in ("enforcing", "disabled"):
         with pytest.raises(InvalidRuntimeRequestError, match="context-payload-invalid"):
             await _check(request, codec, config=_config(mode=mode), resolve_target=True)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("resolve_target", [False, True])
+async def test_over_window_request_is_withheld_before_parsing_or_target_resolution(resolve_target):
+    payload = ModelJsonPayload(headers={"content-type": "application/json"}, body="[" * 65_536)
+    result = await _check(_send(payload=payload), BindingCodec(), resolve_target=resolve_target)
+    assert result.decision == "withhold" and result.reason_codes == ("context_window_exceeded",)
+    assert result.binding is None and result.target_endpoint is None
 
 
 @pytest.mark.anyio

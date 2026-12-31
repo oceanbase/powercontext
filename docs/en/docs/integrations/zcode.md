@@ -545,7 +545,7 @@ Keep other rules already in the file. ZCode stores the API key in this file, so 
 API. ZCode always streams. On the Responses route, the gateway calls the model without streaming and replays the
 checked response to ZCode as a stream, so the turn completes and is captured.
 
-The gateway accepts a model request of at most 1 MiB, measured after it injects context and adds its cost guidance,
+The gateway accepts a model request of at most 16 MiB, measured after it injects context and adds its cost guidance,
 and configuration cannot raise this ceiling; see
 [Gateway byte capacity](../operate/deploy-server.md#gateway-byte-capacity). A request that arrives larger fails
 with HTTP 413, and one that grows past it through injection or cost guidance fails with HTTP 403
@@ -553,7 +553,7 @@ with HTTP 413, and one that grows past it through injection or cost guidance fai
 whole history on every request, so a long session reaches the ceiling unless ZCode compacts it first.
 ZCode 0.16.9 compacts when a session's tokens reach `contextWindow` minus 34000 (an output reserve of 21000 and a
 buffer of 13000), counted from the model's reported input tokens plus an estimate for newer messages. With the
-example's `128000`, ZCode compacts at about 94000 tokens, which stays well below 1 MiB at about four UTF-8 bytes per
+example's `128000`, ZCode compacts at about 94000 tokens, which stays well below 16 MiB at about four UTF-8 bytes per
 token plus JSON overhead. In the recorded runs, the first request with ZCode's 79 tools was about 195 KB, each tool
 step added about 1.3 KB, and the gateway added about 1.2 KB. The value is derived from ZCode's source and these
 sizes; a session near the ceiling was not run.

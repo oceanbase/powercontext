@@ -227,6 +227,42 @@ def test_public_bodyless_route_keeps_the_declared_body_limit() -> None:
     assert reads == 0
 
 
+@pytest.mark.parametrize("declared", [True, False])
+def test_explicit_request_limit_still_bounds_context_checks(declared: bool) -> None:
+    app = create_server_app(
+        settings=ServerSettings(http=HttpConfig(max_request_body_bytes=8), mcp=McpConfig(enabled=False))
+    )
+    headers = [(b"content-length", b"9")] if declared else []
+    output, reads = asyncio.run(_invoke(app, [b"x" * 9], headers=headers, path="/v1/context/check"))
+    assert output[0]["status"] == 413
+    assert reads == (0 if declared else 1)
+
+
+def test_typed_http_config_preserves_omitted_body_limit_for_context_checks() -> None:
+    over_16_mib = str(22 * 1024 * 1024).encode()
+
+    for http_config in (HttpConfig(port=8123), HttpConfig(uds=Path("/var/run/pc-http-limit-test.sock"))):
+        settings = ServerSettings(http=http_config, mcp=McpConfig(enabled=False))
+        assert "max_request_body_bytes" not in settings.http.model_fields_set
+        app = create_server_app(settings=settings)
+        output, _ = asyncio.run(
+            _invoke(app, [b"{}"], headers=[(b"content-length", over_16_mib)], path="/v1/context/check")
+        )
+        assert output[0]["status"] != 413
+
+    explicit = ServerSettings(
+        http=HttpConfig(port=8123, max_request_body_bytes=16 * 1024 * 1024),
+        mcp=McpConfig(enabled=False),
+    )
+    assert "max_request_body_bytes" in explicit.http.model_fields_set
+    explicit_app = create_server_app(settings=explicit)
+    output, reads = asyncio.run(
+        _invoke(explicit_app, headers=[(b"content-length", over_16_mib)], path="/v1/context/check")
+    )
+    assert output[0]["status"] == 413
+    assert reads == 0
+
+
 def test_dashboard_login_stops_reading_at_its_body_limit() -> None:
     app = create_server_app(
         settings=ServerSettings(dashboard=DashboardConfig(enabled=True), mcp=McpConfig(enabled=False))

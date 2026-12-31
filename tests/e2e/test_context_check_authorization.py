@@ -605,6 +605,40 @@ def test_current_authorization_and_identity_are_required_for_each_check(tmp_path
     asyncio.run(scenario())
 
 
+def test_default_server_accepts_escaped_check_envelopes_in_both_phases(tmp_path):
+    async def scenario():
+        async with _server(tmp_path, inference=_inference("disabled")) as (_, client, _):
+            scope_id = await _scope(client)
+            content = "a\n" * 4_200_000
+            request = _send(scope_id, content)
+            assert len(request["payload"]["body"].encode()) < 16 * 1024 * 1024
+            assert len(json.dumps(request).encode()) > 16 * 1024 * 1024
+            sent = await client.post("/v1/context/check", json=request)
+            assert sent.status_code == 200, sent.text[:300]
+            assert sent.json()["decision"] == "allow"
+            release = {
+                "scope_id": scope_id,
+                "phase": "before_release",
+                "target_profile": "model",
+                "request_binding": sent.json()["binding"],
+                "completion": "complete",
+                "payload": {
+                    "schema": "powercontext.model-json-payload.v1",
+                    "headers": {"content-type": "application/json"},
+                    "body": json.dumps({
+                        "model": "test",
+                        "choices": [{"message": {"role": "assistant", "content": content}, "finish_reason": "stop"}],
+                    }),
+                },
+            }
+            assert len(json.dumps(release).encode()) > 16 * 1024 * 1024
+            response = await client.post("/v1/context/check", json=release)
+            assert response.status_code == 200, response.text[:300]
+            assert response.json()["decision"] == "allow"
+
+    asyncio.run(scenario())
+
+
 def test_public_check_rejects_missing_bindings_and_blocks_without_reflecting_secrets(tmp_path):
     async def scenario():
         async with _server(tmp_path, inference=_inference()) as (_, client, _):

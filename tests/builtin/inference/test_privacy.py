@@ -251,6 +251,18 @@ def test_anthropic_tool_input_property_names_are_text_data_but_result_images_are
     assert rejected.decision == "withhold" and rejected.reason_codes == ("content_unsupported",)
 
 
+def test_enforcing_window_rejects_before_decoding_only_when_byte_bound_is_decisive() -> None:
+    policy = PrivacyPolicy(config(context_window_tokens=100, protocol_token_reserve=64))
+    for size, reason in ((36, "encoding_unsupported"), (37, "context_window_exceeded")):
+        decision = policy.inspect_json(b"\xff" * size, phase="before_send", target_profile="test")
+        assert decision.reason_codes == (reason,)
+    payload = body(SECRET)
+    decision = policy.inspect_json(payload, phase="before_send", target_profile="test")
+    assert decision.reason_codes == ("context_window_exceeded",)
+    release = policy.inspect_json(payload, phase="before_release", target_profile="test")
+    assert release.reason_codes == ("forbidden_content",)
+
+
 def test_destination_and_output_window_are_independent_of_secrets() -> None:
     policy = PrivacyPolicy(config(context_window_tokens=100, max_output_tokens=10, validated_utf8_token_bound=True))
     result = policy.inspect_json(body("clean", max_tokens=10), phase="before_send", target_profile="test")

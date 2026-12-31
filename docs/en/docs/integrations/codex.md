@@ -443,7 +443,7 @@ default. Set:
 
 The gateway reads these settings at startup. For its authentication and injection settings, see
 [Deploy the Server](../operate/deploy-server.md#gateway-authentication-boundaries). A model request body through the
-gateway is limited to at most 1 MiB, so a long thread can be refused before it is sent; see
+gateway is limited to at most 16 MiB, so a long thread can be refused before it is sent; see
 [Gateway byte capacity](../operate/deploy-server.md#gateway-byte-capacity).
 
 With recall off, prompt-time context comes only from the gateway, with two differences:
