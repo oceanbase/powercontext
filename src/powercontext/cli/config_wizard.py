@@ -56,6 +56,11 @@ SERVER = "POWERCONTEXT_SERVER_"
 RUNTIME = f"{SERVER}RUNTIME_"
 INFERENCE = f"{SERVER}INFERENCE_"
 CLIENT = "POWERCONTEXT_CLIENT_"
+_OPENCLAW_ENDPOINT_ENV_NAMES = (
+    "POWERCONTEXT_OPENCLAW_BASE_URL",
+    "POWERCONTEXT_OPENCLAW_SERVER_URL",
+    "POWERCONTEXT_OPENCLAW_ENDPOINT",
+)
 SUGGESTED_SERVER_PORT = 17429
 FEATURES = (
     ("memory", "Automatic Memory extraction", "后台 Memory 提取"),
@@ -1042,6 +1047,19 @@ def _context_assembly(state: Wizard) -> dict[str, object]:
     return {"sections": sections}
 
 
+def _openclaw_endpoint_updates(state: Wizard) -> dict[str, str]:
+    if "openclaw" not in state.agents:
+        return {}
+    address = state.agent_addresses["openclaw"]
+    updates: dict[str, str] = {}
+    if state.client.get(f"{CLIENT}SERVER_URL", address) != address:
+        updates["POWERCONTEXT_OPENCLAW_BASE_URL"] = address
+    for name in _OPENCLAW_ENDPOINT_ENV_NAMES:
+        if state.original.get(name) or os.environ.get(name):
+            updates[name] = address
+    return updates
+
+
 def _client_updates(state: Wizard) -> dict[str, str | None]:
     updates: dict[str, str | None] = {f"{CLIENT}API_TOKEN": None}
     for agent in state.agents:
@@ -1050,6 +1068,7 @@ def _client_updates(state: Wizard) -> dict[str, str | None]:
             if name := spec.environment_name(setting):
                 updates[name] = None
     updates.update(state.client)
+    updates.update(_openclaw_endpoint_updates(state))
     return updates
 
 
@@ -1586,7 +1605,10 @@ def _agent_installation_steps(state: Wizard) -> list[str]:
         if source.ref:
             command += f" --ref {shlex.quote(source.ref)}"
         if spec.setup_server_url:
-            command += f" --server-url {shlex.quote(state.agent_addresses[agent])}"
+            address = state.agent_addresses[agent]
+            command += f" --server-url {shlex.quote(address)}"
+            if state.client.get(f"{CLIENT}SERVER_URL", address) != address:
+                command = f"POWERCONTEXT_CLIENT_SERVER_URL={shlex.quote(address)} {command}"
         lines += [command, f"powercontext doctor {agent}"]
     lines += ["```", ""]
     if "openclaw" in state.agents:
