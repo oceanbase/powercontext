@@ -26,6 +26,15 @@ ESTIMATE = (
     "Token estimates assume four UTF-8 bytes per token, rounded up. "
     "Actual usage depends on host loading, formatting and tokenization."
 )
+OPTIONAL_TOOL_FIELDS = (
+    ("outputSchema", dict, "a JSON object"),
+    ("annotations", dict, "a JSON object"),
+    ("execution", dict, "a JSON object"),
+    ("_meta", dict, "a JSON object"),
+    ("icons", list, "an array"),
+    ("title", str, "a string"),
+    ("description", str, "a string"),
+)
 
 
 def _reject_constant(value: str) -> None:
@@ -70,10 +79,9 @@ def _validate_tools(tools: list[Any], parser: argparse.ArgumentParser) -> None:
         schema = tool.get("inputSchema")
         if not isinstance(schema, dict) or schema.get("type") != "object":
             parser.error(f"result.tools[{index}] needs an object inputSchema")
-        if "outputSchema" in tool and not isinstance(tool["outputSchema"], dict):
-            parser.error(f"result.tools[{index}].outputSchema must be a JSON object")
-        if "description" in tool and not isinstance(tool["description"], str):
-            parser.error(f"result.tools[{index}] needs a string description")
+        for field, expected_type, label in OPTIONAL_TOOL_FIELDS:
+            if field in tool and not isinstance(tool[field], expected_type):
+                parser.error(f"result.tools[{index}].{field} must be {label}")
 
 
 def _size(value: object) -> int:

@@ -35,8 +35,10 @@ def _run(path: Path, *args: str) -> subprocess.CompletedProcess[str]:
 
 def test_preview_counts_utf8_and_delimiters_without_disclosing_definitions(tmp_path: Path) -> None:
     first = (
-        '{"name":"检查","description":"仅本地","inputSchema":{"type":"object"},'
-        '"outputSchema":{"type":"object","properties":{"answer":{"type":"string"}}},"_meta":{"private":true}}'
+        '{"name":"检查","title":"内部标题","description":"仅本地","inputSchema":{"type":"object"},'
+        '"outputSchema":{"type":"object","properties":{"answer":{"type":"string"}}},'
+        '"annotations":{"readOnlyHint":true},"execution":{"taskSupport":"optional"},'
+        '"icons":[{"src":"https://example.com/icon.svg"}],"_meta":{"private":true},"x-extra":["扩展"]}'
     )
     second = '{"name":"read","inputSchema":{"type":"object","properties":{"hidden":{}}}}'
     tools = f"[{first},{second}]"
@@ -63,14 +65,26 @@ def test_preview_counts_utf8_and_delimiters_without_disclosing_definitions(tmp_p
         f"{before} bytes",
         f"{after} bytes",
         f"{before - after} bytes",
-        f"{data['reduction_percent']}%",
+        f"{data['reduction_percent']:.2f}%",
         data["estimate_method"],
         "检查",
         "read",
         "missing",
     ]:
         assert expected in human.stdout
-    for private in ("仅本地", "private", "hidden", "answer", "inputSchema", "outputSchema"):
+    for private in (
+        "仅本地",
+        "private",
+        "hidden",
+        "answer",
+        "inputSchema",
+        "outputSchema",
+        "内部标题",
+        "readOnlyHint",
+        "taskSupport",
+        "icon.svg",
+        "扩展",
+    ):
         assert private not in machine.stdout + machine.stderr + human.stdout + human.stderr
 
 
@@ -115,11 +129,6 @@ def test_top_ten_breaks_size_ties_by_name_and_counts_empty_brackets(tmp_path: Pa
         ('{"result":{"tools":["private"]}}', "name"),
         ('{"result":{"tools":[{"name":"private"}]}}', "inputSchema"),
         (
-            '{"result":{"tools":[{"name":"read","inputSchema":{"type":"object"}},'
-            '{"name":"private","inputSchema":{"type":"object"},"outputSchema":"object"}]}}',
-            "result.tools[1].outputSchema",
-        ),
-        (
             '{"result":{"tools":[{"name":"private","inputSchema":{"type":"object"},"outputSchema":null}]}}',
             "result.tools[0].outputSchema",
         ),
@@ -133,3 +142,32 @@ def test_invalid_export_fails_without_echoing_input(tmp_path: Path, document: st
     assert result.returncode != 0 and not result.stdout
     assert diagnostic in result.stderr
     assert "private" not in result.stderr and "Traceback" not in result.stderr
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("annotations", "discard"),
+        ("annotations", None),
+        ("outputSchema", "object"),
+        ("execution", "discard"),
+        ("_meta", ["discard"]),
+        ("icons", {"src": "discard"}),
+        ("title", ["discard"]),
+        ("description", {"text": "discard"}),
+    ],
+)
+def test_invalid_optional_field_identifies_the_tool_without_echoing_input(
+    tmp_path: Path, field: str, value: object
+) -> None:
+    tools = [
+        {"name": "read", "inputSchema": {"type": "object"}},
+        {"name": "private", "inputSchema": {"type": "object"}, field: value},
+    ]
+    path = tmp_path / "catalog.json"
+    path.write_text(json.dumps({"result": {"tools": tools}}))
+    for args in ((), ("--json", "--exclude", "private")):
+        result = _run(path, *args)
+        assert result.returncode == 2 and not result.stdout
+        assert f"result.tools[1].{field}" in result.stderr
+        assert "private" not in result.stderr and "discard" not in result.stderr and "Traceback" not in result.stderr

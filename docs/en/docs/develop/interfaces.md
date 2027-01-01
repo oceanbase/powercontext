@@ -362,7 +362,10 @@ From a source checkout, export a local catalog to a private temporary file. This
 in-process MCP helper with Handoff reporting enabled. To measure another deployment, save its complete
 `tools/list` response instead. Follow every `result.nextCursor`, combine the pages into one `result.tools`
 array and omit the cursor once finished. Each tool needs a unique name and an `inputSchema` with
-`"type": "object"`. The optional `outputSchema` must be a JSON object when present.
+`"type": "object"`. For optional fields, the report checks the top-level JSON type when the field is present.
+`outputSchema`, `annotations`, `execution` and `_meta` must be objects, `icons` must be an array, and
+`title` and `description` must be strings. A type error identifies the tool index and field without printing
+the value. The report counts extension fields as supplied.
 
 ```bash
 catalog=$(mktemp)
