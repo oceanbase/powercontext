@@ -307,9 +307,49 @@ Synchronous chunk edits also check the governance version at publication, so for
 
 `PATCH P/scopes/{s}/settings` accepts `{version,chunking:{max_chars,overlap,table_row_mode,max_chunks_per_doc}}` (partial updates preserve omitted chunking options; `table_row_mode` accepts `packed` or `per_row`, and `max_chunks_per_doc` accepts 100–20,000); existing documents change only after reprocessing.
 If reference links cannot fit within the chunk size, parsing fails without replacing the published document. Increase `max_chars` and retry the failed processing request.
-The deployment owns an independent, pinned `BAAI/bge-small-zh-v1.5` 512-dimensional embedding profile. It does not inherit core models.
-This release does not switch models online; a mismatched profile fails closed. Additional parsers can implement the internal parser
-contract and register extensions in `pc_knowledge_base/content.py` without adding another Artifact plugin.
+The deployment owns one pinned local embedding profile; see [Choose an embedding model](#choose-an-embedding-model).
+Additional parsers can implement the internal parser contract and register extensions in `pc_knowledge_base/content.py`
+without adding another Artifact plugin.
+
+### Choose an embedding model
+
+Each deployment embeds documents and queries with one local FastEmbed model. It does not inherit Server models or call
+remote providers. Set `POWERCONTEXT_KB_MODEL` to the same value in the Server and every Worker environment, then restart them:
+
+| `POWERCONTEXT_KB_MODEL` | Suited to | Hugging Face repository at pinned revision | Dimensions |
+| --- | --- | --- | --- |
+| Unset, empty or `BAAI/bge-small-zh-v1.5` | Chinese and mixed documents (default) | `Qdrant/bge-small-zh-v1.5` at `46fbe35fd4374a00fee7de77dfddaeb6dd6a2c59` | 512 |
+| `BAAI/bge-small-en-v1.5` | English documents | `Qdrant/bge-small-en-v1.5-onnx-Q` at `aa8f8b060edb00e03bfdd08813a2949946c8ba55` | 384 |
+
+The first embedding call downloads only `config.json`, `tokenizer.json`, `tokenizer_config.json`, `special_tokens_map.json` and
+`model_optimized.onnx` at the pinned revision into `$POWERCONTEXT_KB_DATA_DIR/models`, and checks each file against its pinned
+SHA-256 before loading it. A file with another digest is never loaded; remove that model snapshot from the cache and retry.
+For an offline deployment, copy a prepared `models` directory into the data directory. Documents and queries use the same
+unprefixed input. Input over the model's 512-token limit is rejected rather than truncated: an overlong query returns HTTP 422
+and an overlong chunk body fails its processing request. Only a chunk's synthetic path and heading prefix may be shortened.
+
+The embedding profile identifies the model, revision, dimensions, FastEmbed version and input rules. Leaving the variable unset
+or naming the default keeps the profile of earlier releases, so a populated index is reused without rebuilding. Any value not in
+the table stops plugin setup without using another model: the Server log lists the supported values, and plugin routes return
+HTTP 503.
+
+All knowledge bases in one plugin storage share its chunk and vector tables, so a deployment has exactly one profile, recorded
+when its first knowledge base is created. Start the additional model on fresh plugin storage: a new Server workspace with
+SQLite, or a SeekDB/OceanBase account whose `powercontext_plugin_knowledge_base` database no other deployment uses. Creating
+another knowledge base does not isolate a model. On populated storage, a different profile is rejected even when the dimensions
+match: search in every mode, settings, uploads, reprocessing, processing and knowledge-base creation return HTTP 409 with the
+stored and configured models. Existing vector columns and rows are never altered, rebuilt or migrated. Restoring the original
+`POWERCONTEXT_KB_MODEL` and FastEmbed release makes the original index usable again unchanged. Switching or migrating a
+populated index is not supported.
+
+The English configuration is tested with SQLite plugin storage and FastEmbed 0.9.1: two English manuals are indexed on fresh
+storage, the Server and Worker restart with the same setting, and vector, hybrid and full-text searches return the expected
+document and source. Full-text search makes no embedding call.
+
+```bash
+# Server and every Worker, on fresh plugin storage
+export POWERCONTEXT_KB_MODEL=BAAI/bge-small-en-v1.5
+```
 
 ## Read, edit and forget
 
@@ -405,6 +445,7 @@ together when backing up an instance.
 | The plugin is missing from the Dashboard | Confirm the knowledge-base extra is installed in the exact Server/Worker environment, `POWERCONTEXT_SERVER_PLUGINS_DIR` points at the parent directory containing `knowledge-base/plugin.py`, and the Server release contains the framework contracts above. Inspect `last_check_failure` in `GET /v1/plugins`; a new directory normally loads within two 60-second scans, and changing the environment requires a restart. |
 | The user cannot create a knowledge base | Knowledge-base creation and processing configuration require `server.admin`. In the single-identity Dashboard, the static token is that administrator. In a multi-user deployment, grant `server.admin` through its access provider or create the knowledge base with an authorized Principal. |
 | A Server-directory import is rejected | Check that the path is under one of the roots in `POWERCONTEXT_KB_IMPORT_ROOTS` (an empty or unset variable disables directory imports), that Server and Worker see the same local filesystem, that the file is not reached through a symlink or `..`, and that the request stays within the 100-file and 16 MiB limits. Use a browser upload when directory import is disabled. |
+| Knowledge-base requests return HTTP 409 after a model change | The stored index uses another embedding profile. Restore the original `POWERCONTEXT_KB_MODEL` and FastEmbed release in the Server and all Workers, or start the new model on fresh plugin storage. See [Choose an embedding model](#choose-an-embedding-model). |
 | An uploaded file produces no search results | Start with the selected knowledge base and the document's processing status. The selected Scope must contain the file, processing must reach `completed` with a published revision, and a forgotten or failed document is not searchable. Search `backup timestamp` in full-text mode; if the full-text query is empty, inspect the processing error and retry the import. |
 
 ## Validation
@@ -414,7 +455,8 @@ uv run --locked --extra knowledge-base pytest tests/knowledge_base tests/e2e/tes
 ```
 
 The default end-to-end test uses deterministic embeddings only in its temporary plugin copy; the installed plugin has no mock
-embedding fallback. Set `POWERCONTEXT_TEST_KB_MODELS` to a prepared local data directory to also run real embedding acceptance.
+embedding fallback. Set `POWERCONTEXT_TEST_KB_MODELS` to a prepared local data directory whose `models` directory holds both pinned models to also run
+real embedding acceptance.
 Set `POWERCONTEXT_TEST_KB_SQL` to an isolated OceanBase/SeekDB configuration for native projection tests, and
 `POWERCONTEXT_TEST_KB_SERVER_DATABASE` to an isolated core database configuration for the full Server/Worker workflow.
 

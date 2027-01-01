@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import struct
 import time
 from typing import Any
@@ -260,6 +261,8 @@ class Store:
         self.engine = storage.engine()
         self.backend = storage.backend
         self.dimension = dimension
+        # The native vector column's declared size, read at initialization; None on SQLite.
+        self.vector_column_dimension: int | None = None
         if self.backend == "sqlite":
             import sqlite_vec
 
@@ -348,6 +351,18 @@ class Store:
                         "WITH PARSER SPACE PARSER_PROPERTIES=(min_token_size=1)"
                     )
                 )
+                # Conditional DDL keeps an existing column unchanged. Record its size so a
+                # different configured model cannot write into it.
+                declared = (
+                    await c.execute(
+                        text(
+                            "SELECT DATA_TYPE, COLUMN_TYPE FROM information_schema.COLUMNS WHERE "
+                            "TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'kb_search' AND COLUMN_NAME = 'embedding'"
+                        )
+                    )
+                ).first()
+                size = re.search(r"VECTOR\s*\(\s*(\d+)\s*\)", " ".join(map(str, declared or ())), re.IGNORECASE)
+                self.vector_column_dimension = int(size.group(1)) if size else None
                 indexes = (await c.execute(text("SHOW INDEX FROM kb_search"))).mappings()
                 if any(row["Key_name"] == "kb_tokens" for row in indexes):
                     try:
@@ -513,6 +528,17 @@ class Store:
             dict(**keys, space_scope_id=space, version=1, value=value, created_at_ms=time.time_ns() // 1_000_000),
             keys,
         )
+
+    async def has_other_embedding_profile(self, profile):
+        """Whether a registered knowledge base uses an embedding profile other than ``profile``.
+
+        Only storage that predates the deployment profile record needs this scan, before its first new knowledge base.
+        """
+        statement = select(resources.c.value).where(
+            resources.c.resource_kind == "scope", resources.c.resource_key == "settings"
+        )
+        async with self.engine.connect() as c:
+            return any(value.get("embedding_profile") != profile for (value,) in await c.execute(statement))
 
     async def recent_requests(self, scope, limit=50):
         statement = (

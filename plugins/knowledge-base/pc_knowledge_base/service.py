@@ -148,6 +148,14 @@ class _RequestReads:
         self.get_for_scope = cache(lambda scope: reader(scope).get)
 
 
+# One record per plugin storage, outside every Scope's settings and processing requests.
+_DEPLOYMENT_EMBEDDING = ("deployment", "deployment", "embedding")
+_RESTORE_MODEL = (
+    "Restore the original POWERCONTEXT_KB_MODEL and FastEmbed release, or use fresh plugin storage for another model. "
+    "Online model switching is not supported"
+)
+
+
 def fail(message: str, status: int = 409) -> NoReturn:
     raise ApiError(status, "knowledge_base_error", message)
 
@@ -270,10 +278,36 @@ class KnowledgeBase:
             fail("Space changed; refresh before retrying")
         return await self.visible_space(key)
 
+    async def deployment_embedding(self):
+        """Pin the plugin storage to one embedding profile, rejecting a different configured model.
+
+        Knowledge bases share the chunk and native vector tables, so a new knowledge base cannot isolate another model.
+        """
+        configured = self.embedding.description
+        column = self.store.vector_column_dimension
+        if column is not None and column != self.embedding.dimension:
+            fail(
+                f"Plugin storage holds {column}-dimensional vectors, but POWERCONTEXT_KB_MODEL selects {configured}. "
+                f"{_RESTORE_MODEL}"
+            )
+        row = await self.store.resource(*_DEPLOYMENT_EMBEDDING)
+        if row is None:
+            # Storage from earlier releases has no record; its knowledge bases determine the profile.
+            if await self.store.has_other_embedding_profile(self.embedding.profile):
+                fail(f"Existing knowledge bases use a different embedding profile than {configured}. {_RESTORE_MODEL}")
+            value = {"embedding_profile": self.embedding.profile, "description": configured}
+            row = await self.store.add_resource(*_DEPLOYMENT_EMBEDDING, value)
+        if row["value"]["embedding_profile"] != self.embedding.profile:
+            fail(
+                f"Plugin storage uses {row['value']['description']}, but POWERCONTEXT_KB_MODEL selects {configured}. "
+                f"{_RESTORE_MODEL}"
+            )
+
     async def kb_create(self, request):
         await self.ctx.require("server.admin")
         body = request.body
         await self.visible_space(body.space_scope_id)
+        await self.deployment_embedding()
         key = identity("kb-create-v1", self.ctx.caller.principal_id, body.space_scope_id, body.idempotency_key)
         scope = await self.ctx.scopes.create(title=body.title, summary=body.summary, idempotency_key=key)
         value = {
@@ -302,7 +336,10 @@ class KnowledgeBase:
         if row is None:
             fail("Knowledge base is not registered", 404)
         if row["value"]["embedding_profile"] != self.embedding.profile:
-            fail("Embedding profile changed; restore the configured model. Online model switching is not supported")
+            fail(
+                "Embedding profile changed: this knowledge base was indexed with a different profile than "
+                f"{self.embedding.description}. {_RESTORE_MODEL}"
+            )
         return row
 
     async def settings_get(self, request):
@@ -1866,7 +1903,8 @@ async def setup(ctx):
     root = os.environ.get("POWERCONTEXT_KB_DATA_DIR")
     if not root:
         raise RuntimeError("Set POWERCONTEXT_KB_DATA_DIR to a shared local directory for Server and Workers")  # noqa: TRY003
-    embedding = Embedding(os.environ.get("POWERCONTEXT_KB_MODEL", "BAAI/bge-small-zh-v1.5"), str(Path(root) / "models"))
+    # Unset or empty selects the default model; any other value must name a pinned model.
+    embedding = Embedding(os.environ.get("POWERCONTEXT_KB_MODEL"), str(Path(root) / "models"))
     store = Store(ctx.storage, embedding.dimension)
     await store.initialize()
     roots = os.environ.get("POWERCONTEXT_KB_IMPORT_ROOTS", "").split(os.pathsep)

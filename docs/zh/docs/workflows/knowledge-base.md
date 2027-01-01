@@ -242,7 +242,27 @@ OCR 的 `parser_profile` 包含 Pillow 版本。变更版本前，暂停提交�
 
 - **查看与更新设置**：`GET P/scopes/{s}/settings`（要求 Scope `read`）返回归属、配置和版本号；`PATCH P/scopes/{s}/settings` 提交 `{version, chunking: {max_chars, overlap, table_row_mode, max_chunks_per_doc}}`（局部更新会保留未传入的分块字段，`table_row_mode` 支持 `packed` 或 `per_row`，`max_chunks_per_doc` 范围 100–20,000），已有文档在重解析后生效。
 - **分块过小报错**：若引用链接无法容纳在 `max_chars` 内，解析会失败且已发布文档不受影响；调大 `max_chars` 后重试失败请求即可。
-- **固定向量模型与格式扩展**：插件独立使用固定版本的 `BAAI/bge-small-zh-v1.5`（512 维），不继承核心模型，暂不支持在线切换模型（指纹不一致会拒绝处理）。如需支持新文件格式，可实现内部解析协议并在 `pc_knowledge_base/content.py` 注册扩展名。
+- **固定向量模型与格式扩展**：部署持有一个固定版本的本地向量配置，见[选择向量模型](#选择向量模型)。如需支持新文件格式，可实现内部解析协议并在 `pc_knowledge_base/content.py` 注册扩展名。
+
+### 选择向量模型
+
+每个部署使用一个本地 FastEmbed 模型为文档和查询生成向量，不继承 Server 模型，也不调用远端服务。在 Server 和所有 Worker 的环境中将 `POWERCONTEXT_KB_MODEL` 设为相同的值，然后重启：
+
+| `POWERCONTEXT_KB_MODEL` | 适用文档 | Hugging Face 仓库与固定 revision | 维度 |
+| --- | --- | --- | --- |
+| 未设置、空值或 `BAAI/bge-small-zh-v1.5` | 中文及中英混合文档（默认） | `Qdrant/bge-small-zh-v1.5`，revision `46fbe35fd4374a00fee7de77dfddaeb6dd6a2c59` | 512 |
+| `BAAI/bge-small-en-v1.5` | 英文文档 | `Qdrant/bge-small-en-v1.5-onnx-Q`，revision `aa8f8b060edb00e03bfdd08813a2949946c8ba55` | 384 |
+
+- **下载与校验**：首次向量调用只下载固定 revision 下的 `config.json`、`tokenizer.json`、`tokenizer_config.json`、`special_tokens_map.json` 和 `model_optimized.onnx` 到 `$POWERCONTEXT_KB_DATA_DIR/models`，加载前逐一核对固定的 SHA-256。摘要不符的文件不会被加载；从缓存中删除该模型快照后重试。离线部署可将准备好的 `models` 目录复制到数据目录。
+- **输入规则**：文档和查询使用相同的无前缀输入。超过模型 512 token 上限的输入会被拒绝而不是截断：过长查询返回 HTTP 422，过长的 chunk 正文使其处理请求失败；只有 chunk 的合成路径和标题前缀可以缩短。
+- **配置指纹**：向量配置指纹包含模型、revision、维度、FastEmbed 版本和输入规则。不设置该变量或显式指定默认模型时，指纹与此前版本一致，已有索引无需重建即可继续使用。表外的任何取值都会使插件启动失败，不会改用其他模型：Server 日志列出支持的取值，插件路由返回 HTTP 503。
+- **一个部署一个配置**：同一插件存储中的所有知识库共用 chunk 表和向量表，因此一个部署只有一个向量配置，在创建第一个知识库时记录。请在全新的插件存储上启用另一个模型：使用 SQLite 时换用新的 Server 工作区，使用 SeekDB／OceanBase 时使用其 `powercontext_plugin_knowledge_base` 数据库未被其他部署使用的账号。新建知识库不能隔离模型。在已有数据的存储上，配置指纹不同即被拒绝，即使维度相同：各模式检索、设置、上传、重解析、处理和新建知识库均返回 HTTP 409，并给出已存储和当前配置的模型。已有向量列和数据不会被修改、重建或迁移。恢复原来的 `POWERCONTEXT_KB_MODEL` 和 FastEmbed 版本后，原索引即可原样恢复使用。不支持切换或迁移已有数据的索引。
+- **已验证的英文配置**：在 SQLite 插件存储和 FastEmbed 0.9.1 上，于全新存储中索引两篇英文手册，以相同设置重启 Server 与 Worker 后，向量、混合和全文检索都返回预期的文档和来源；全文检索不调用向量模型。
+
+```bash
+# Server 和所有 Worker，使用全新的插件存储
+export POWERCONTEXT_KB_MODEL=BAAI/bge-small-en-v1.5
+```
 
 ## 读取、编辑与遗忘
 
@@ -323,6 +343,7 @@ OCR 的 `parser_profile` 包含 Pillow 版本。变更版本前，暂停提交�
 | Dashboard 中没有该插件 | 确认 knowledge-base extra 安装在 Server/Worker 实际使用的 Python 环境，`POWERCONTEXT_SERVER_PLUGINS_DIR` 指向包含 `knowledge-base/plugin.py` 的父目录，且 Server 版本包含上述框架契约。调用 `GET /v1/plugins` 查看 `last_check_failure`；新目录通常两个 60 秒扫描周期内加载，修改环境变量后需重启。 |
 | 用户无法创建知识库 | 创建知识库和修改处理配置需要 `server.admin`。单身份 Dashboard 的静态 token 即管理员；多用户部署需通过其访问控制提供方授予 `server.admin`，或以具备权限的主体创建。 |
 | Server 目录导入被拒绝 | 路径必须位于 `POWERCONTEXT_KB_IMPORT_ROOTS` 的某个根目录下（该变量为空或未设置时禁用目录导入），Server 与 Worker 必须看到同一本地文件系统，文件不能经符号链接或 `..` 访问，且请求不超过 100 个文件和 16 MiB 限制；目录导入禁用时改用浏览器上传。 |
+| 更换模型后知识库请求返回 HTTP 409 | 已存储的索引使用另一个向量配置。在 Server 和所有 Worker 中恢复原来的 `POWERCONTEXT_KB_MODEL` 和 FastEmbed 版本，或在全新的插件存储上启用新模型。见[选择向量模型](#选择向量模型)。 |
 | 上传文件后没有检索结果 | 先检查所选知识库和文档处理状态。所选 Scope 必须包含该文件，处理须达到 `completed` 并发布 revision；已遗忘或处理失败的文档不参与检索。用全文检索查询 `backup timestamp`；若全文查询为空，查看处理错误并重试导入。 |
 
 ## 验证
@@ -337,6 +358,6 @@ uv run --locked --extra knowledge-base pytest tests/knowledge_base tests/e2e/tes
 
 | 环境变量 | 用途 |
 | --- | --- |
-| `POWERCONTEXT_TEST_KB_MODELS` | 指向已准备模型的本地数据目录，启用真实向量模型验收 |
+| `POWERCONTEXT_TEST_KB_MODELS` | 指向本地数据目录，其 `models` 目录已准备好两个固定模型，启用真实向量模型验收 |
 | `POWERCONTEXT_TEST_KB_SQL` | 指定隔离的 OceanBase／SeekDB 配置，验证原生索引 |
 | `POWERCONTEXT_TEST_KB_SERVER_DATABASE` | 指定隔离的核心数据库配置，验证完整 Server／Worker 流程 |

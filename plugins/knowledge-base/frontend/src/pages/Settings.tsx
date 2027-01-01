@@ -82,7 +82,7 @@ export function Settings({ kb }: { kb: KB }) {
           </Button>
         </Form>
         <Typography.Text type="secondary">
-          向量模型：BAAI/bge-small-zh-v1.5。本期使用插件独立配置，不支持在运行中切换模型。
+          向量模型由部署环境变量 POWERCONTEXT_KB_MODEL 选择（默认 BAAI/bge-small-zh-v1.5），同一插件存储只使用一个模型，不支持在运行中切换。
         </Typography.Text>
       </Flex>
     </Card>
