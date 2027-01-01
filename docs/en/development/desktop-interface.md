@@ -76,7 +76,8 @@ When the space has bound Agents and memory data, Home becomes an overview:
 
 - The Agent list shows the name, connection status, project, last write time, and a management entry.
 - The memory overview separates in-use and inactive counts.
-- Usage shows token reduction, recall hits, active days, and activity for the selected period.
+- Usage shows token reduction, recall hits, active days, and daily activity. Hit rate divides hits by preparation requests. With no requests, it displays a dash. The active share divides active days by all days in the period.
+- Expand the space name in the usage footer to view or copy the exact space ID.
 - Changing the period changes only the usage statistics. It does not change the current service or space.
 
 ![Connected Home with data: Agent list, memory overview, and 30-day usage](../../assets/desktop-interface/connected-home-overview.png)
@@ -171,7 +172,7 @@ Settings holds Desktop preferences only. It does not mix in service or space con
 - Appearance: System / Light / Dark.
 - System notifications: service failures, Agent failures, and version updates.
 - Open Desktop at login: opens Desktop only. It does not start the PowerContext service.
-- Help and about: Usage help and Report an issue.
+- Diagnostics and help includes service diagnostics, usage help, and issue reporting.
 
 ![Settings with language, appearance, system notifications, open at login, and help](../../assets/desktop-interface/settings.png)
 

@@ -585,6 +585,8 @@ const copy = {
     tokenEstimateUnavailable: "暂无估算",
     comparisonCoverage: "可比较样本",
     recall: "召回命中",
+    hitRate: "命中率",
+    activeShare: "活跃天数占比",
     activeDays: "活跃天数",
     activity: "活跃情况",
     activityHint: "颜色越深，表示当天返回的上下文越多。",
@@ -641,6 +643,9 @@ const copy = {
     preparationRequests: "准备请求：",
     readyRecallResults: "就绪召回结果：",
     statisticsScope: "精确空间",
+    copyScopeId: "复制空间 ID",
+    copiedScopeId: "已复制空间 ID",
+    copyScopeFailed: "复制失败，请手动选择 ID",
     coveredDates: "覆盖日期",
     snapshotTime: "快照时间",
   },
@@ -655,6 +660,8 @@ const copy = {
     tokenEstimateUnavailable: "No estimate yet",
     comparisonCoverage: "Comparable samples",
     recall: "Recall hits",
+    hitRate: "Hit rate",
+    activeShare: "Share of days",
     activeDays: "Active days",
     activity: "Activity",
     activityHint: "Darker cells indicate more context returned that day.",
@@ -715,6 +722,9 @@ const copy = {
     preparationRequests: "Preparation requests: ",
     readyRecallResults: "Ready recall results: ",
     statisticsScope: "Exact scope",
+    copyScopeId: "Copy space ID",
+    copiedScopeId: "Space ID copied",
+    copyScopeFailed: "Copy failed. Select the ID manually.",
     coveredDates: "Covered dates",
     snapshotTime: "Snapshot time",
   },
@@ -1769,6 +1779,10 @@ function UsageDashboard({ state, language, contextPending, onState }: Props) {
   }, [active?.scope, data, period, preview]);
   const number = new Intl.NumberFormat(language, { notation: "compact" });
   const counts = new Intl.NumberFormat(language);
+  const percent = new Intl.NumberFormat(language, {
+    style: "percent",
+    maximumFractionDigits: 1,
+  });
   const isEmptyOverview = Boolean(
     !currentBinding?.agent &&
       summary &&
@@ -1908,11 +1922,29 @@ function UsageDashboard({ state, language, contextPending, onState }: Props) {
                 </div>
                 <div>
                   <dt>{t.recall}</dt>
-                  <dd>{number.format(summary.hits)}</dd>
+                  <dd>
+                    {number.format(summary.hits)}
+                    <span className="metric-coverage">
+                      {t.hitRate}{" "}
+                      {summary.preparations > 0
+                        ? percent.format(summary.hits / summary.preparations)
+                        : "—"}
+                    </span>
+                  </dd>
                 </div>
                 <div>
                   <dt>{t.activeDays}</dt>
-                  <dd>{number.format(summary.activeDays)}</dd>
+                  <dd>
+                    {number.format(summary.activeDays)}
+                    <span className="metric-coverage">
+                      {t.activeShare}{" "}
+                      {summary.daily.length > 0
+                        ? percent.format(
+                            summary.activeDays / summary.daily.length,
+                          )
+                        : "—"}
+                    </span>
+                  </dd>
                 </div>
               </dl>
               <section
@@ -1930,6 +1962,12 @@ function UsageDashboard({ state, language, contextPending, onState }: Props) {
               </section>
             </div>
             <StatisticsMetadata
+              key={summary.metadata.scopeId}
+              scopeTitle={
+                active?.scope?.scope_id === summary.metadata.scopeId
+                  ? active.scope.title
+                  : undefined
+              }
               metadata={summary.metadata}
               language={language}
             />
@@ -2071,13 +2109,26 @@ function previewSpaceStats(
 }
 
 function StatisticsMetadata({
+  scopeTitle,
   metadata: { scopeId, period, asOf },
   language,
 }: {
+  scopeTitle?: string;
   metadata: SnapshotMetadata;
   language: Language;
 }) {
   const t = copy[language];
+  const [copyStatus, setCopyStatus] = useState<"idle" | "copied" | "failed">(
+    "idle",
+  );
+  async function copyId() {
+    try {
+      await navigator.clipboard.writeText(scopeId);
+      setCopyStatus("copied");
+    } catch {
+      setCopyStatus("failed");
+    }
+  }
   const snapshot = new Date(asOf);
   const timestamp = Number.isNaN(snapshot.getTime())
     ? asOf
@@ -2090,7 +2141,48 @@ function StatisticsMetadata({
     <dl className="statistics-metadata">
       <div>
         <dt>{t.statisticsScope}</dt>
-        <dd className="statistics-scope-id">{scopeId}</dd>
+        <dd>
+          <details
+            className="statistics-scope"
+            onToggle={() => setCopyStatus("idle")}
+          >
+            <summary>
+              <span>
+                {scopeTitle?.trim() ||
+                  (scopeId.length > 22
+                    ? scopeId.slice(0, 10) + "…" + scopeId.slice(-6)
+                    : scopeId)}
+              </span>
+              <ChevronDown size={14} aria-hidden="true" />
+            </summary>
+            <div className="scope-value">
+              <code className="statistics-scope-id">{scopeId}</code>
+              <Button
+                type="button"
+                variant="text"
+                title={t.copyScopeId}
+                aria-label={t.copyScopeId}
+                onClick={() => void copyId()}
+              >
+                {copyStatus === "copied" ? (
+                  <Check aria-hidden="true" />
+                ) : (
+                  <Copy aria-hidden="true" />
+                )}
+              </Button>
+            </div>
+            <span
+              role="status"
+              className={copyStatus === "failed" ? undefined : "sr-only"}
+            >
+              {copyStatus === "failed"
+                ? t.copyScopeFailed
+                : copyStatus === "copied"
+                  ? t.copiedScopeId
+                  : ""}
+            </span>
+          </details>
+        </dd>
       </div>
       <div>
         <dt>{t.coveredDates}</dt>
@@ -2133,39 +2225,43 @@ function ActivityGrid({
       {hits === 0 ? (
         <p className="activity-empty">{t.noReadyRecalls}</p>
       ) : (
-        <div className="activity-calendar">
-          <div
-            className="activity-grid"
-            role="img"
-            aria-label={t.activitySummary(hits, activeDays, counts)}
-          >
-            {days.map((day) => {
-              const level = Math.max(
-                0,
-                Math.min(4, Math.ceil((day.ready_preparations / max) * 4)),
-              );
-              return (
-                <span
-                  key={day.date}
-                  className={`activity-cell level-${level}`}
-                  title={day.label}
-                />
-              );
-            })}
-          </div>
-          <ActivityLegend quiet={t.activityQuiet} active={t.activityActive} />
+        <div
+          className="activity-grid"
+          role="img"
+          aria-label={t.activitySummary(hits, activeDays, counts)}
+        >
+          {days.map((day) => {
+            const level = Math.max(
+              0,
+              Math.min(4, Math.ceil((day.ready_preparations / max) * 4)),
+            );
+            return (
+              <span
+                key={day.date}
+                className={`activity-cell level-${level}`}
+                data-date={day.date.slice(5).replace("-", "/")}
+                title={day.label}
+              />
+            );
+          })}
         </div>
       )}
       <div className="activity-details">
-        <Button
-          type="button"
-          variant="text"
-          aria-expanded={showDaily}
-          aria-controls={dailyId}
-          onClick={() => setShowDaily(!showDaily)}
-        >
-          {t.dailyActivity}
-        </Button>
+        <div className="activity-actions">
+          {hits > 0 && (
+            <ActivityLegend quiet={t.activityQuiet} active={t.activityActive} />
+          )}
+          <Button
+            type="button"
+            variant="text"
+            aria-expanded={showDaily}
+            aria-controls={dailyId}
+            onClick={() => setShowDaily(!showDaily)}
+          >
+            {t.dailyActivity}
+            <ChevronDown aria-hidden="true" size={14} />
+          </Button>
+        </div>
         <ul id={dailyId} aria-label={t.dailyActivity} hidden={!showDaily}>
           {days.map((day) => (
             <li key={day.date}>{day.label}</li>

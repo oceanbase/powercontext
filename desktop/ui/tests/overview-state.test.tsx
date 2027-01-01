@@ -295,6 +295,7 @@ const activityCopy = {
 test.each(["zh", "en"] as const)(
   "distinguishes recalled activity and shows API snapshot metadata in %s",
   async (language) => {
+    const user = userEvent.setup();
     const scopeId = `project:legacy  scope-${"x".repeat(120)}`;
     const stats = statsFixture(scopeId, {
       "2026-11-21": [1, 1],
@@ -316,8 +317,22 @@ test.each(["zh", "en"] as const)(
     const overview = within(screen.getByRole("region", { name: t.overview }));
     expect(overview.getByText(t.exactScope)).toBeTruthy();
     expect(
-      overview.getByText(scopeId, { normalizer: (text) => text }),
+      overview.getByText(language === "zh" ? "命中率 37.5%" : "Hit rate 37.5%"),
     ).toBeTruthy();
+    expect(
+      overview.getByText(
+        language === "zh" ? "活跃天数占比 6.7%" : "Share of days 6.7%",
+      ),
+    ).toBeTruthy();
+    const id = overview.getByText(scopeId, { normalizer: (text) => text });
+    await user.click(id.closest("details")!.querySelector("summary")!);
+    await user.click(
+      overview.getByRole("button", {
+        name: language === "zh" ? "复制空间 ID" : "Copy space ID",
+      }),
+    );
+    expect(await navigator.clipboard.readText()).toBe(scopeId);
+
     expect(overview.getByText(t.coverage)).toBeTruthy();
     expect(overview.getByText("2026-11-01 – 2026-11-30 UTC")).toBeTruthy();
     expect(overview.getByText(t.observedAt)).toBeTruthy();
@@ -394,6 +409,10 @@ test.each([
       chart.queryByText(preparations ? t.noRequests : t.noReady),
     ).toBeNull();
     expect(chart.queryByRole("img")).toBeNull();
+    if (!preparations)
+      expect(
+        screen.getByText(language === "zh" ? "命中率 —" : "Hit rate —"),
+      ).toBeTruthy();
     if (preparations) {
       await user.click(chart.getByRole("button", { name: t.details }));
       const days = within(chart.getByRole("list", { name: t.details }));

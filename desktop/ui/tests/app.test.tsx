@@ -3088,7 +3088,12 @@ test.each([
     await user.click(await screen.findByRole("button", { name: "Retry read" }));
 
     expect(await screen.findByText("12")).toBeTruthy();
-    expect(screen.getByText("Original space")).toBeTruthy();
+    const switcher = screen.getByRole("button", {
+      name: "Current memory space: Original space",
+    });
+    expect(within(switcher).getByText("Original space")).toBeTruthy();
+    const usage = screen.getByRole("region", { name: "Usage performance" });
+    expect(within(usage).getByText("Original space")).toBeTruthy();
     expect(
       screen.queryByText("The Server cannot complete this request right now."),
     ).toBeNull();

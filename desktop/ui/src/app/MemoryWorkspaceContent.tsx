@@ -2397,6 +2397,14 @@ export function MemoryWorkspaceContent({
                 <h3 ref={detailHeadingRef} tabIndex={-1}>
                   {t.details}
                 </h3>
+                {nativeState && !detailsExpanded && (
+                  <span
+                    className="memory-detail-state"
+                    data-active={nativeState === "active"}
+                  >
+                    {t[nativeState]}
+                  </span>
+                )}
               </div>
               <div className="memory-detail-actions">
                 {detailsExpanded && (
@@ -2588,7 +2596,7 @@ export function MemoryWorkspaceContent({
                 )}
               </div>
 
-              {nativeState && (
+              {nativeState && detailsExpanded && (
                 <aside
                   ref={detailPropertiesRef}
                   className="memory-detail-properties memory-detail-scroll-region"
