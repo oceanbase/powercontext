@@ -12,12 +12,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Versioned, explicitly invoked migrations.
+"""Versioned Server storage migrations.
 
-Nothing in this package runs during startup and nothing here is a startup backfill. Startup
-convergence is a separate mechanism owned by the Runtime: it applies additive schema adjustments
-and repairs search projections before serving. Bundles here describe the objects they own and are
-executed only through ``powercontext server db-migrate``.
+Server startup prepares the managed schema. Diagnostics inspect it without
+migrating, and legacy domain operations retain their dedicated entry points.
 
 The experimental fixture bundle is an isolated four-table prototype, not a migration for a
 deployed PowerContext DB.

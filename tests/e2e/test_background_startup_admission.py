@@ -38,10 +38,10 @@ def test_background_cli_rejects_uninitialized_remote_storage_before_business_wri
     path.touch()
     before = path.read_bytes()
 
-    def inspect_local_database(_self, operation, *, writable=False):
+    def inspect_local_database(_self, operation, *, writable=False, preflight):
         # Exercise the real remote admission decision with an actual empty SQL
         # inventory. This substitutes only the network connection, not native OB.
-        assert writable is False
+        assert preflight and not writable
         engine = create_engine(f"sqlite:///{path}")
         try:
             with engine.connect() as connection:

@@ -768,7 +768,7 @@ def configure_client(
 def capabilities(context: typer.Context) -> None:
     """Show behavior enabled by the remote Server runtime."""
 
-    asyncio.run(_execute(context, lambda client: client.get_capabilities()))
+    asyncio.run(_execute(context, lambda client: client.get_capabilities(include_vector_backfill=True)))
 
 
 def stats(
@@ -2330,6 +2330,12 @@ def _print_capabilities(response: Capabilities) -> None:
     typer.echo(f"External Skill Registry: {'enabled' if response.external_skill_registry else 'disabled'}")
     typer.echo(f"Handoff generation: {'enabled' if response.handoff_generation else 'disabled'}")
     typer.echo(f"Search modes: {_items(response.search_modes)}")
+    families = response.vector_backfill or {}
+    progress = ", ".join(
+        f"{name}={state.status.value}" + (f" ({state.last_error_code})" if state.last_error_code else "")
+        for name, state in sorted(families.items())
+    )
+    typer.echo(f"Vector backfill: {progress or 'unknown'}")
     typer.echo(f"Context versions: {_items(response.context_versions)}")
 
 

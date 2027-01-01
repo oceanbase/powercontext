@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator, Callable, Mapping
-from contextlib import asynccontextmanager, suppress
+from contextlib import asynccontextmanager, closing, suppress
 from importlib import import_module
 from importlib.metadata import version
 from pathlib import Path
@@ -195,17 +195,18 @@ class SeekDBProfile:
         _archive_recovery: bool = False,
         _spawned_worker: bool = False,
     ) -> AsyncIterator[SeekDBProfile]:
-        from powercontext.builtin.persistence.migrations.locking import assert_no_local_migration
+        from powercontext.builtin.persistence.migrations.locking import read_migration_lock
+        from powercontext.builtin.persistence.migrations.server_readiness import current_startup
 
+        provision = provision and current_startup() is None
         path = config.path.expanduser().resolve()
-        assert_no_local_migration(path)
         if provision:
             path.parent.mkdir(parents=True, exist_ok=True)
         else:
             _require_existing_storage(path)
-        module = _load_binding()
-        instance = await _open_instance(module, path)
-        try:
+        # Multiple profiles can share the engine. Exclude maintenance and
+        # diagnostics until the last profile has finished closing.
+        with read_migration_lock(path, create=True), closing(await _open_instance(_load_binding(), path)) as instance:
             engine = _create_engine(config, instance.connection_options())
             database = AsyncDatabase.own(engine)
             profile = cls(database=database, tables=tables, connection_options=instance.connection_options())
@@ -236,8 +237,6 @@ class SeekDBProfile:
                 except asyncio.CancelledError:
                     await _finish_task(close_task)
                     raise
-        finally:
-            instance.close()
 
 
 def _storage_formats(path: Path) -> tuple[bool, bool]:

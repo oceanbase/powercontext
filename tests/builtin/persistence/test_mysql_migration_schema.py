@@ -37,7 +37,12 @@ from powercontext.builtin.persistence.migrations.connections import MaintenanceC
 from powercontext.builtin.persistence.migrations.deployment import server_bundle
 from powercontext.builtin.persistence.migrations.models import MigrationError, digest
 from powercontext.builtin.persistence.migrations.mysql import MySQLMigrationRunner
-from powercontext.builtin.persistence.migrations.mysql_schema import MySQLSchema, mysql_inventory, read_revision
+from powercontext.builtin.persistence.migrations.mysql_schema import (
+    MySQLSchema,
+    mysql_inventory,
+    read_revision,
+    verify_indexes,
+)
 from powercontext.builtin.persistence.seekdb import SeekDBConfig
 
 _RESOURCES = Path(__file__).parents[3] / "src/powercontext/builtin/persistence/migrations/resources"
@@ -74,6 +79,7 @@ class _ReflectedDatabase:
         self.views: list[str] = []
         self.triggers: list[dict[str, str]] = []
         self.heads: list[str] = []
+        self.control_rows: list[int] = []
 
     def exec_driver_sql(self, statement: str) -> _Rows:
         if statement == "SELECT DATABASE()":
@@ -85,9 +91,42 @@ class _ReflectedDatabase:
         if statement.startswith("SHOW CREATE TABLE "):
             name = statement.removeprefix("SHOW CREATE TABLE ").strip("`")
             return _Rows([(name, self.tables[name])])
+        if statement == "SELECT singleton FROM pc_maintenance_state LIMIT 2":
+            return _Rows([(value,) for value in self.control_rows[:2]])
         if statement == "SELECT version_num FROM pc_schema_revision LIMIT 2":
             return _Rows([(head,) for head in self.heads[:2]])
         pytest.fail(f"Unexpected query: {statement}")
+
+
+def test_startup_mutex_is_verified_but_not_part_of_frozen_layouts() -> None:
+    database = _ReflectedDatabase({
+        "pc_maintenance_state": (
+            "CREATE TABLE `pc_maintenance_state` (`singleton` int(11) NOT NULL, PRIMARY KEY (`singleton`))"
+        )
+    })
+    connection = cast(Connection, database)
+    assert mysql_inventory(connection) == {"tables": {}, "views": [], "triggers": []}
+    database.control_rows = [1]
+    assert mysql_inventory(connection) == {"tables": {}, "views": [], "triggers": []}
+    database.triggers.append({
+        "Trigger": "on_lock",
+        "Table": "pc_maintenance_state",
+        "Timing": "AFTER",
+        "Event": "INSERT",
+        "Statement": "SET @changed = 1",
+    })
+    with pytest.raises(MigrationError, match="incompatible_schema"):
+        mysql_inventory(connection)
+
+
+@pytest.mark.parametrize("rows", [[0], [1, 0], [2]])
+def test_read_only_reflection_rejects_unexpected_committed_control_rows(rows: list[int]) -> None:
+    database = _ReflectedDatabase({
+        "pc_maintenance_state": "CREATE TABLE pc_maintenance_state (singleton INT NOT NULL, PRIMARY KEY (singleton))"
+    })
+    database.control_rows = rows
+    with pytest.raises(MigrationError, match=r"incompatible_schema.*unexpected rows"):
+        mysql_inventory(cast(Connection, database))
 
 
 @pytest.fixture
@@ -98,6 +137,12 @@ def schema() -> MySQLSchema:
 @pytest.fixture(scope="module")
 def server_schema() -> MySQLSchema:
     return MySQLSchema(server_bundle())
+
+
+def test_registered_python_operations_distinguish_data_from_ddl(server_schema: MySQLSchema) -> None:
+    assert "@mysql_operations.py:initialize_processing" in server_schema.data_statements
+    drop_fk = "@mysql_operations.py:drop_candidate_head_version_fk"
+    assert drop_fk in server_schema.statements("s1400") and drop_fk not in server_schema.data_statements
 
 
 def test_server_schema_accepts_compatible_extensions_without_changing_evidence(server_schema: MySQLSchema) -> None:
@@ -851,7 +896,9 @@ def test_real_seekdb_vector_index_is_reflected_as_an_index(short_tmp_path: Path)
         assert connection is not None
         connection.exec_driver_sql(_VECTOR_TABLE)
         connection.commit()
-        table = mysql_inventory(connection)["tables"]["pc_vector_projection"]
+        inventory = mysql_inventory(connection)
+        verify_indexes(connection, inventory)
+        table = inventory["tables"]["pc_vector_projection"]
         assert set(table["columns"]) == {"id", "embedding"}
         index = table["indexes"]["ix_embedding"]
         assert index["kind"] == "vector"

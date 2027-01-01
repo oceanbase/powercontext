@@ -219,5 +219,14 @@ def test_native_partial_admission_requires_original_completed_evidence(tmp_path,
             assert path.read_bytes() == before
             assert journal.path.read_bytes() == before_evidence
             assert list(directory.rglob("maintenance.json")) == [journal.path]
+
+            if damage is None:
+                # Startup advanced the database but preserved the previous release's completed record.
+                value["last_revision"] = full.bundle.revisions[-2]
+                del value["release_checksums"][full.bundle.head]
+                journal.path.write_text(json.dumps(value))
+                previous = journal.path.read_bytes()
+                assert partial.plan().state == "ready"
+                assert journal.path.read_bytes() == previous
     finally:
         engine.dispose()

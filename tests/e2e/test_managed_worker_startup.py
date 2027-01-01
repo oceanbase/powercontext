@@ -211,28 +211,32 @@ def test_spawned_worker_checks_shape_without_business_table_reads(tmp_path, vect
     if sql:
         with closing(sqlite3.connect(path)) as connection, connection:
             connection.execute(sql)
+    reads = set()
     with ProcessPoolExecutor(max_workers=1, mp_context=get_context("spawn")) as executor:
 
         def invoke():
-            return executor.submit(_observe_admission, config, embedding, error, match).result(timeout=60)
+            observed, snapshot = executor.submit(_observe_admission, config, embedding, error, match).result(timeout=60)
+            if vector and error is None:
+                assert "pc_vector_backfill_state" in observed
+                observed.remove("pc_vector_backfill_state")
+            reads.update(observed)
+            return snapshot
 
-        reads, snapshot = invoke()
+        snapshot = invoke()
         if vector and error is None:
-            assert snapshot.atomic_memory.pending and snapshot.topic_memory.pending
-            # The Server verifies both empty families while the spawned worker stays alive.
+            assert snapshot.atomic_memory.status == snapshot.topic_memory.status == "ready"
+            # Empty families start ready. Simulate unfinished verification while the worker stays alive.
+            with closing(sqlite3.connect(path)) as connection, connection:
+                connection.execute("UPDATE pc_vector_backfill_state SET status='running', verified_at=NULL")
+            pending = invoke()
+            assert pending.atomic_memory.status == pending.topic_memory.status == "running"
             with TestClient(
                 create_server_app(settings=ServerSettings(database=config.database), embedding_model=embedding)
             ):
-                next_reads, refreshed = invoke()
+                refreshed = invoke()
             assert refreshed.atomic_memory.status == refreshed.topic_memory.status == "ready"
-            reads |= next_reads
 
     assert "pc_topic_memory_retrieval_shape" in reads
-    # Each vector-enabled invocation needs the current per-family readiness
-    # snapshot. Projection and Artifact tables must still remain untouched.
-    if vector and error is None:
-        assert "pc_vector_backfill_state" in reads
-        reads = reads - {"pc_vector_backfill_state"}
     assert reads <= {
         "pc_schema_revision",
         "pc_server_storage_profile",

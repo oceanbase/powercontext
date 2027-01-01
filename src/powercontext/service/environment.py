@@ -22,14 +22,45 @@ import re
 import stat
 import subprocess
 import tempfile
-from contextlib import suppress
+from contextlib import AbstractContextManager, suppress
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from powercontext.env_file import EnvironmentFileError, parse_environment
+from powercontext.env_file import EnvironmentFileError, environment_context, parse_environment
 from powercontext.service._windows_command import current_windows_user, run_windows_command
-from powercontext.service.model import EnvironmentFileIdentity
+from powercontext.service.model import EnvironmentFileIdentity, ServiceError
+
+if TYPE_CHECKING:
+    from powercontext.builtin.runtime.config import DatabaseConfig
+
+
+def observability_context(home: str | Path | None) -> AbstractContextManager[None]:
+    """Resolve the installed profile before Server settings read the caller's environment."""
+    values = {"POWERCONTEXT_OBSERVABILITY_HOME": str(home)} if home is not None else {}
+    return environment_context(values, override=True)
+
+
+def require_absolute_database_path(database: DatabaseConfig) -> None:
+    """The native manager and the terminal can start in different directories."""
+    if database.kind == "sqlite" and database.is_persistent:
+        from sqlalchemy.engine import make_url
+
+        path = Path(make_url(database.url).database or "")
+        label, setting = "SQLite database path", "POWERCONTEXT_SERVER_DATABASE_URL"
+    elif database.kind == "seekdb":
+        path = database.path
+        label, setting = "seekDB data directory", "POWERCONTEXT_SERVER_DATABASE_PATH"
+    else:
+        return
+
+    if not path.is_absolute():
+        raise ServiceError(  # noqa: TRY003
+            f"Personal services require an absolute {label}. "
+            f"Update {setting} to point to the original database, "
+            "then run `powercontext service install --env-file <path>`.",
+            exit_code=2,
+        )
 
 
 class ProtectedEnvironmentFileError(EnvironmentFileError):

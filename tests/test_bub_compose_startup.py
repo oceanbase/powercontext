@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Compose initialization must finish before a managed remote Server starts."""
+"""Compose must wait for database and Server readiness before starting the harness."""
 
 import json
 import os
@@ -30,49 +30,40 @@ def _run(tmp_path, monkeypatch, *, vector=False, code=False, failed_action=""):
     commands = tmp_path / "bin"
     commands.mkdir()
     events = tmp_path / "events.jsonl"
-    # Substitute only process boundaries: execute the real shell launcher and
-    # its inline maintenance program without Docker or a database service.
+    # Run the shell launcher against a fake Compose process.
     executable = (
         f"#!{sys.executable}\n"
         + r"""
 import json
 import os
-import subprocess
 import sys
 from pathlib import Path
 
 def record(action):
-    from powercontext.server.settings import ServerSettings
-    settings = ServerSettings()
+    event = {"action": action}
+    if not os.environ["BUB_TEST_FAILED_ACTION"]:
+        event["model"] = os.getenv("POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_MODEL")
+        event["code"] = os.environ["POWERCONTEXT_SERVER_CODE"]
     with Path(os.environ["BUB_TEST_EVENTS"]).open("a") as output:
-        output.write(json.dumps({"action": action,
-            "vector": settings.inference.embedding_model is not None,
-            "code": settings.code.enabled}) + "\n")
+        output.write(json.dumps(event) + "\n")
 
 args = sys.argv[1:]
-if Path(sys.argv[0]).name == "docker":
-    if "--entrypoint" in args:
-        raise SystemExit(subprocess.run([sys.executable, "-c", args[-1]]).returncode)
-    if "up" in args and args[-1] == "powercontext":
-        record("server-start")
-    elif "run" in args and "harness" in args:
-        record("harness")
-else:
-    action = args[2]
+if "--entrypoint" in args:
+    raise SystemExit("unexpected maintenance process")
+if "up" in args:
+    assert "--wait" in args
+    action = args[-1]
     record(action)
     if action == os.environ.get("BUB_TEST_FAILED_ACTION"):
         raise SystemExit(9)
-    if action == "apply":
-        assert args[args.index("--plan-id") + 1] == "reviewed-plan"
-    print(json.dumps({"plan_id": "reviewed-plan", "state": "ready", "server_ready": True}))
+elif "run" in args and "harness" in args:
+    record("harness")
 """
     )
-    for name in ("docker", "powercontext"):
-        path = commands / name
-        path.write_text(executable, encoding="utf-8")
-        path.chmod(0o755)
+    path = commands / "docker"
+    path.write_text(executable, encoding="utf-8")
+    path.chmod(0o755)
     monkeypatch.setenv("PATH", f"{commands}{os.pathsep}{os.defpath}")
-    monkeypatch.setenv("PYTHONPATH", str(_ROOT / "src"))
     monkeypatch.setenv("POWERCONTEXT_VERSION", "1.4.1")
     monkeypatch.setenv("GITHUB_SHA", "compose-regression")
     monkeypatch.setenv("POWERCONTEXT_E2E_DATABASE", "oceanbase")
@@ -88,6 +79,9 @@ else:
         monkeypatch.setenv("POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_MODEL", "openai:test-embedding")
         monkeypatch.setenv("POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_PROFILE_ID", "test-embedding")
         monkeypatch.setenv("POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_DIMENSION", "3")
+    else:
+        for key in ("MODEL", "PROFILE_ID", "DIMENSION"):
+            monkeypatch.delenv(f"POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_{key}", raising=False)
     result = subprocess.run(
         ["/bin/sh", str(_ROOT / "e2e/bub/run.sh"), "acceptance"],
         capture_output=True,
@@ -99,20 +93,29 @@ else:
 
 
 @pytest.mark.parametrize(("vector", "code"), [(False, False), (True, False), (False, True), (True, True)])
-def test_oceanbase_compose_initializes_configured_profile_before_server(tmp_path, monkeypatch, vector, code):
+def test_oceanbase_compose_preserves_profile_and_starts_server_before_harness(tmp_path, monkeypatch, vector, code):
+    from powercontext.server.settings import ServerSettings
+
     result, events = _run(tmp_path, monkeypatch, vector=vector, code=code)
     assert result.returncode == 0, result.stderr
-    assert [event["action"] for event in events] == ["plan", "apply", "verify", "server-start", "harness"]
-    assert all(event["vector"] == vector and event["code"] == code for event in events)
+    assert [event["action"] for event in events] == ["oceanbase", "powercontext", "harness"]
+    # Parse the profile once here instead of importing the Server in every fake Docker process.
+    settings = ServerSettings()
+    assert (settings.inference.embedding_model is not None) is vector
+    assert settings.code.enabled is code
+    for event in events:
+        assert event["model"] == settings.inference.embedding_model
+        assert json.loads(event["code"]) == {"enabled": code}
 
 
-@pytest.mark.parametrize("failed_action", ["plan", "apply", "verify"])
-def test_oceanbase_compose_does_not_start_server_after_migration_failure(tmp_path, monkeypatch, failed_action):
+@pytest.mark.parametrize("failed_action", ["oceanbase", "powercontext"])
+def test_oceanbase_compose_waits_for_database_and_server_before_harness(tmp_path, monkeypatch, failed_action):
     result, events = _run(tmp_path, monkeypatch, vector=True, code=True, failed_action=failed_action)
     assert result.returncode != 0
     actions = [event["action"] for event in events]
     assert failed_action in actions
-    assert "server-start" not in actions
+    if failed_action == "oceanbase":
+        assert "powercontext" not in actions
     assert "harness" not in actions
 
 

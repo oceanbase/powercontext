@@ -376,13 +376,6 @@ def test_seekdb_db_migrate_plans_and_applies_a_missing_selected_database(short_t
         assert "CREATE DATABASE IF NOT EXISTS `absent_context`" in payload["message"]
         assert "No fallback database was selected" in payload["message"]
 
-    planned = CliRunner().invoke(
-        cli, ["server", "db-migrate", "plan", "--env-file", str(environment), "--backup", "skip"]
-    )
-    assert planned.exit_code == 0, planned.output
-    plan = json.loads(planned.stdout)
-    assert plan["state"] == "uninitialized"
-
     async def verify() -> None:
         async with (
             SeekDBProfile.open_existing(retained, tables=()) as profile,
@@ -397,24 +390,11 @@ def test_seekdb_db_migrate_plans_and_applies_a_missing_selected_database(short_t
 
     asyncio.run(verify())
 
-    applied = CliRunner().invoke(
-        cli,
-        [
-            "server",
-            "db-migrate",
-            "apply",
-            "--env-file",
-            str(environment),
-            "--backup",
-            "skip",
-            "--plan-id",
-            plan["plan_id"],
-            "--yes",
-            "--maintenance-confirmed",
-        ],
-    )
-    assert applied.exit_code == 0, applied.output
-    assert json.loads(applied.stdout)["state"] == "ready"
+    from powercontext.builtin.persistence.migrations.server_readiness import prepare_server_storage
+    from powercontext.server.configuration import server_settings_context
+
+    with server_settings_context(env_file=environment) as settings:
+        prepare_server_storage(settings)
     verified = CliRunner().invoke(cli, ["server", "db-migrate", "verify", "--env-file", str(environment)])
     assert verified.exit_code == 0, verified.output
     assert json.loads(verified.stdout)["state"] == "ready"

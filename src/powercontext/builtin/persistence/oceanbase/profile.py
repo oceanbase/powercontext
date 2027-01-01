@@ -16,7 +16,8 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Callable, Sequence
+import asyncio
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Annotated, Literal
@@ -25,7 +26,7 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
 from sqlalchemy import Table
 from sqlalchemy.dialects import registry as dialect_registry
 from sqlalchemy.engine import URL, make_url
-from sqlalchemy.exc import ArgumentError
+from sqlalchemy.exc import ArgumentError, DBAPIError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_engine
 
 from powercontext.builtin.persistence.bootstrap import (
@@ -34,12 +35,13 @@ from powercontext.builtin.persistence.bootstrap import (
     require_existing_database,
     validate_database_name,
 )
-from powercontext.builtin.persistence.database import AsyncDatabase
+from powercontext.builtin.persistence.database import AsyncDatabase, is_transaction_contention
 from powercontext.builtin.persistence.dream_schema import assert_dream_schema_ready
 from powercontext.builtin.persistence.errors import PersistenceError
 from powercontext.builtin.persistence.schema import create_tables
 from powercontext.builtin.persistence.tables import MYSQL_IDENTITY_COLLATION
 from powercontext.builtin.persistence.topic_memory_recovery_schema import BUDGET, prepare_topic_memory_recovery_schema
+from powercontext.builtin.persistence.vector_backfill import VectorBackfillError
 
 _DIALECT_DRIVER = "mysql+aoceanbase"
 _DIALECT_REGISTRY_NAME = "mysql.aoceanbase"
@@ -73,6 +75,11 @@ def normalize_compatibility_mode(row: Sequence[object] | None) -> str | None:
 def is_standalone_seekdb_version(version: object) -> bool:
     """Report whether a server banner identifies a standalone SeekDB server."""
     return isinstance(version, str) and "-OceanBase seekdb-" in version
+
+
+def supports_online_vector_backfill(version: object) -> bool:
+    """Only OceanBase is qualified on the shared MySQL-compatible path."""
+    return isinstance(version, str) and ("-OceanBase_CE-v" in version or "-OceanBase-v" in version)
 
 
 def classify_compatibility(row: Sequence[object] | None, version: object) -> Literal["mysql", "seekdb", "unsupported"]:
@@ -206,6 +213,9 @@ class OceanBaseProfile:
         _archive_recovery: bool = False,
         _spawned_worker: bool = False,
     ) -> AsyncIterator[OceanBaseProfile]:
+        from powercontext.builtin.persistence.migrations.server_readiness import current_startup
+
+        provision = provision and current_startup() is None
         _register_official_dialect()
         url = _validate_oceanbase_url(config.url.get_secret_value())
         name = url.database or DEFAULT_DATABASE
@@ -274,6 +284,51 @@ def _create_engine(config: OceanBaseConfig, url: URL) -> AsyncEngine:
         max_overflow=config.max_overflow,
         pool_timeout=config.pool_timeout,
     )
+
+
+@asynccontextmanager
+async def vector_backfill_guard(
+    config: OceanBaseConfig, url: URL
+) -> AsyncIterator[Callable[[], Awaitable[None]] | None]:
+    """Serialize online backfill on the immutable profile row, outside the request pool."""
+    engine = _create_engine(config, url)
+    try:
+        async with engine.connect() as owner:
+            version = (await owner.exec_driver_sql("SELECT VERSION()")).scalar_one()
+            if not supports_online_vector_backfill(version):
+                yield None
+                return
+            await owner.exec_driver_sql("START TRANSACTION")
+            try:
+                rows = await owner.exec_driver_sql(
+                    "SELECT singleton FROM pc_server_storage_profile WHERE singleton = 1 FOR UPDATE NOWAIT"
+                )
+            except DBAPIError as error:
+                if is_transaction_contention(error):
+                    raise VectorBackfillError("vector_backfill_requires_single_server") from None
+                raise
+            if rows.scalars().all() != [1]:
+                raise VectorBackfillError("embedding_profile_mismatch")
+            # A savepoint predating all writes proves the original transaction
+            # still exists. Rolling back to it retains the earlier row lock.
+            await owner.exec_driver_sql("SAVEPOINT pc_vector_backfill")
+            check_lock = asyncio.Lock()
+            lost = False
+
+            async def verify() -> None:
+                nonlocal lost
+                async with check_lock:
+                    if lost or owner.invalidated or owner.closed:
+                        raise VectorBackfillError("vector_backfill_lock_lost")
+                    try:
+                        await owner.exec_driver_sql("ROLLBACK TO SAVEPOINT pc_vector_backfill")
+                    except SQLAlchemyError:
+                        lost = True
+                        raise VectorBackfillError("vector_backfill_lock_lost") from None
+
+            yield verify
+    finally:
+        await engine.dispose()
 
 
 @asynccontextmanager
@@ -362,8 +417,8 @@ def _validate_oceanbase_url(value: str | URL) -> URL:
         raise ValueError("OceanBase profile URL must include a username")  # noqa: TRY003
     if not url.host:
         raise ValueError("OceanBase profile URL must include a host")  # noqa: TRY003
-    if url.port is None:
-        raise ValueError("OceanBase profile URL must include an explicit port")  # noqa: TRY003
+    if url.port is None or not 1 <= url.port <= 65535:
+        raise ValueError("OceanBase profile URL must include an explicit port from 1 to 65535")  # noqa: TRY003
     if url.database is None or url.database == "":
         url = url.set(database=DEFAULT_DATABASE)
     validate_database_name(url.database or DEFAULT_DATABASE)

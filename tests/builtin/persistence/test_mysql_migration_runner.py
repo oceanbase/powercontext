@@ -840,6 +840,33 @@ def test_mysql_vector_upgrade_preserves_space_and_registered_indexes(
 
 
 @pytest.mark.parametrize("backend", ("oceanbase",), indirect=True)
+def test_current_oceanbase_rejects_committed_guard_marker(backend: _BackendTarget) -> None:
+    from powercontext.builtin.persistence.migrations.server_readiness import prepare_server_storage
+
+    settings = ServerSettings(database=backend.config)
+    prepare_server_storage(settings)
+    runner = deployment_runner(settings, startup=True)
+    assert runner.verify().state == "ready"
+
+    def commit_marker(connection, _identity, _guard):
+        connection.exec_driver_sql("INSERT INTO pc_maintenance_state (singleton) VALUES (0)")
+        connection.commit()
+
+    backend.connections().run(commit_marker, writable=True)
+    with pytest.raises(MigrationError, match=r"incompatible_schema.*unexpected rows"):
+        prepare_server_storage(settings)
+    with pytest.raises(MigrationError, match=r"incompatible_schema.*unexpected rows"):
+        runner.verify()
+
+    def rows(connection, _identity, _guard):
+        return (
+            connection.exec_driver_sql("SELECT singleton FROM pc_maintenance_state ORDER BY singleton").scalars().all()
+        )
+
+    assert backend.connections().run(rows) == [0, 1]
+
+
+@pytest.mark.parametrize("backend", ("oceanbase",), indirect=True)
 def test_oceanbase_server_upgrade_with_separate_code_cache_preserves_history(
     backend: _BackendTarget, tmp_path: Path
 ) -> None:
@@ -1068,6 +1095,23 @@ def test_mysql_atomic_compatibility_command_uses_shared_server_upgrade(
         )
 
     assert backend.connections().run(inspect_history) == (plan["target_revision"], b'{"history":"unchanged"}')
+
+
+def test_mysql_full_verification_rejects_stale_intent_markers(backend: _BackendTarget) -> None:
+    runner = _full_server_runner(backend)
+    _apply(runner)
+
+    def seed(connection, _identity, _guard):
+        connection.exec_driver_sql(
+            "INSERT INTO pc_artifact_processing_intents (binding_name,scope_id,pending_sequence,dirty_generation,"
+            "clean_generation,requested_generation,handled_generation) "
+            "VALUES ('topic-memory-source-window','scope',1,2,0,2,1)"
+        )
+        connection.commit()
+
+    backend.connections().run(seed, writable=True)
+    with pytest.raises(MigrationError, match="data_integrity_error"):
+        runner.verify()
 
 
 def test_mysql_registered_projection_repair_preserves_authority_and_revision(backend: _BackendTarget) -> None:
@@ -1735,3 +1779,54 @@ def test_native_first_embedding_enablement_at_current_head(backend: _BackendTarg
         )
         assert response.status_code == 200, response.text
         assert len(response.json()["hits"]) == 1
+
+
+def test_same_version_server_checks_real_storage_once(backend: _BackendTarget, monkeypatch: pytest.MonkeyPatch) -> None:
+    config = backend.config
+    if not isinstance(config, OceanBaseConfig):
+        pytest.skip("Remote Server startup only")
+    from fastapi.testclient import TestClient
+
+    from powercontext.builtin.persistence.migrations.server_readiness import (
+        prepare_server_storage,
+        server_startup_storage,
+    )
+    from powercontext.server.factory import create_server_app
+    from powercontext.server.settings import McpConfig
+    from powercontext.service import startup_progress
+
+    settings = ServerSettings(database=config, mcp=McpConfig(enabled=False))
+    prepare_server_storage(settings)
+    reflected: list[str] = []
+    phases: list[str] = []
+    monkeypatch.setattr(startup_progress, "report_startup", lambda phase, **_: phases.append(phase))
+
+    def record(_conn, _cur, statement, *_args):
+        if statement.upper().startswith("SHOW CREATE TABLE "):
+            reflected.append(statement.split()[-1].strip("`"))
+
+    event.listen(Engine, "before_cursor_execute", record)
+    try:
+        with TestClient(create_server_app(settings=settings)) as client:
+            assert client.get("/health/ready").status_code == 200
+    finally:
+        event.remove(Engine, "before_cursor_execute", record)
+    assert reflected.count("pc_dream_runs") == 1
+    assert phases.count("verified") == 1
+
+    async def drift() -> None:
+        phases.clear()
+        async with server_startup_storage(settings):
+            assert "verified" not in phases
+            # An optional table appeared between the two reads, with the configured revision unchanged.
+            await asyncio.to_thread(
+                backend.connections().run,
+                lambda db, *_: db.exec_driver_sql("CREATE TABLE pc_gateway_conversations (id INT PRIMARY KEY)"),
+                writable=True,
+            )
+            with pytest.raises(MigrationError, match="incompatible_schema"):
+                async with oceanbase_profile.OceanBaseProfile.open(config, tables=()):
+                    pytest.fail("admitted a changed schema")
+            assert phases[-1] == "failed" and "verified" not in phases
+
+    asyncio.run(drift())

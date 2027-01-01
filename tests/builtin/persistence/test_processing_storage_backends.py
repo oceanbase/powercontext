@@ -28,7 +28,7 @@ from uuid import uuid4
 
 import pytest
 from pydantic import SecretStr
-from sqlalchemy import Column, DateTime, MetaData, Table, func, insert, select
+from sqlalchemy import Column, DateTime, MetaData, Table, event, func, insert, select
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
 
@@ -161,7 +161,17 @@ def test_live_intents_fencing_and_resumable_legacy_migration(backend: str, tmp_p
                     break
             assert step.complete
             async with profile.database.transaction() as connection:
+                statements: list[str] = []
+
+                def record(_conn, _cursor, statement, *_):
+                    statements.append(statement.upper())
+
+                event.listen(connection.sync_connection, "before_cursor_execute", record)
                 await assert_processing_schema_ready(connection, MANIFEST)
+                event.remove(connection.sync_connection, "before_cursor_execute", record)
+                reflected = [sql for sql in statements if sql.startswith("SHOW CREATE TABLE")]
+                assert reflected and len(reflected) == len(set(reflected))
+                assert not any(sql.startswith("DESCRIBE") for sql in statements)
                 assert (await verify_processing_migration(connection, config_manifest=MANIFEST)).ready
                 recovered = await intents.load(connection, "untracked", BINDING)
                 assert recovered is not None and recovered.requested_generation == 1

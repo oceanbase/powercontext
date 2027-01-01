@@ -69,6 +69,12 @@ class MigrationSources:
                 return source
         if initialized or not self.sources:
             return self.default
+        return self.match_baseline(inventory, embedded_code=embedded_code) or self.default
+
+    def match_baseline(
+        self, inventory: list[list[Any]] | dict[str, Any], *, embedded_code: bool
+    ) -> MigrationBundle | None:
+        """Distinguish a uniquely registered layout from a partial initialization."""
         matches = [
             bundle
             for bundle in (self.default, *self.sources)
@@ -76,7 +82,7 @@ class MigrationSources:
         ]
         if len(matches) > 1:
             raise MigrationError("invalid_bundle", "The source layout matches multiple registered histories.")
-        return matches[0] if matches else self.default
+        return matches[0] if matches else None
 
     @staticmethod
     def _matches(bundle, inventory, *, embedded_code: bool) -> bool:

@@ -95,13 +95,11 @@ def test_locators_survive_upgrade_reopen_http_and_mcp(tmp_path):
         connection.execute("DROP TABLE pc_artifact_source_locators")
         connection.execute("UPDATE pc_schema_revision SET version_num = 'v1_5_0_003'")
 
-    runner = deployment_runner(_settings(database))
-    plan = runner.plan()
+    plan = deployment_runner(_settings(database), startup=True).plan()
     assert plan.source_revision == "v1_5_0_003"
     revisions = bundle.revisions
     assert plan.revisions == revisions[revisions.index("v1_5_0_004") :]
-    runner.apply(plan_id=plan.plan_id, accepted=True, maintenance_confirmed=True)
-    with sqlite3.connect(database) as connection:
+    with TestClient(_app(database)), sqlite3.connect(database) as connection:
         assert [row[2] for row in connection.execute("PRAGMA index_info(ix_pc_dream_operation_list)")] == [
             "scope_id",
             "operation",

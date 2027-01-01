@@ -29,7 +29,7 @@ from powercontext.builtin.inference.models import EmbeddingResult
 from powercontext.builtin.persistence.migrations.bundle import sqlite_inventory
 from powercontext.builtin.persistence.migrations.deployment import server_bundle
 from powercontext.builtin.persistence.migrations.models import MigrationError
-from powercontext.builtin.persistence.migrations.server_readiness import check_server_schema
+from powercontext.builtin.persistence.migrations.server_readiness import check_server_schema, prepare_server_storage
 from powercontext.builtin.persistence.migrations.sqlite import SQLiteMigrationRunner
 from powercontext.builtin.persistence.sqlite import SQLiteConfig, SQLiteProfile
 from powercontext.builtin.persistence.topic_memory_index import topic_memory_embedding_profile_fingerprint
@@ -156,6 +156,41 @@ def test_vector_upgrade_preserves_history_shape_and_matches_fresh_storage(tmp_pa
         )
         assert searched.status_code == 200
         assert searched.json()["hits"][0]["memory"]["text"] == "New vectors remain searchable after maintenance."
+
+
+@pytest.mark.parametrize("vector", [True, False], ids=["vector", "full-text"])
+def test_startup_resumes_only_the_matching_vector_baseline(tmp_path, monkeypatch, vector):
+    database = tmp_path / "interrupted.db"
+    settings = ServerSettings(database=SQLiteConfig(url=f"sqlite+aiosqlite:///{database}"))
+    embedding = profile(3)
+    verify = SQLiteMigrationRunner._verify_schema
+
+    def interrupt(runner, connection, revision):
+        if revision == "s1400":
+            raise InterruptedError
+        verify(runner, connection, revision)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(SQLiteMigrationRunner, "_verify_schema", interrupt)
+        with pytest.raises(InterruptedError):
+            prepare_server_storage(settings, embedding_profile=embedding if vector else None)
+    with closing(connect(database)) as connection:
+        assert connection.execute("SELECT version_num FROM pc_schema_revision").fetchone() == ("s1300",)
+        assert not connection.execute("SELECT 1 FROM sqlite_schema WHERE name='pc_server_storage_profile'").fetchone()
+
+    if not vector:
+        before = database.read_bytes()
+        with pytest.raises(MigrationError, match="embedding_profile_mismatch"):
+            prepare_server_storage(settings, embedding_profile=embedding)
+        assert database.read_bytes() == before
+        return
+
+    prepare_server_storage(settings, embedding_profile=embedding)
+    with closing(connect(database)) as connection:
+        assert connection.execute("SELECT version_num FROM pc_schema_revision").fetchone() == (server_bundle().head,)
+        assert json.loads(
+            connection.execute("SELECT embedding_profile FROM pc_server_storage_profile").fetchone()[0]
+        ) == embedding.model_dump(mode="json")
 
 
 def test_vector_configuration_change_is_rejected_without_rebuilding_helpers(tmp_path):

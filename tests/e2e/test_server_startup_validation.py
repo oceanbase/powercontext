@@ -17,26 +17,31 @@
 import asyncio
 import json
 import sqlite3
+import subprocess
+import sys
 from contextlib import closing, nullcontext
 from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import create_async_engine
+from typer.testing import CliRunner
 
-from powercontext.builtin.artifacts.topic_memory import TopicMemoryCapabilityError
 from powercontext.builtin.persistence.migrations import server_readiness
+from powercontext.builtin.persistence.migrations.deployment import deployment_runner, server_bundle
+from powercontext.builtin.persistence.migrations.domains import DomainRegistry
 from powercontext.builtin.persistence.migrations.locking import local_migration_lock
 from powercontext.builtin.persistence.migrations.models import MigrationError
 from powercontext.builtin.persistence.migrations.server_readiness import prepare_server_storage, server_startup_storage
 from powercontext.builtin.persistence.migrations.sqlite import SQLiteMigrationRunner
-from powercontext.builtin.persistence.oceanbase import profile as oceanbase_profile
 from powercontext.builtin.persistence.seekdb import SeekDBConfig
 from powercontext.builtin.persistence.seekdb import profile as seekdb_profile
 from powercontext.builtin.persistence.sqlite import SQLiteConfig, SQLiteProfile
+from powercontext.builtin.persistence.vector_backfill import VectorBackfillError
 from powercontext.builtin.portability import BundleRecoveryRequiredError
 from powercontext.builtin.runtime import BuiltinConfig, open_builtin_contexts
+from powercontext.cli.app import create_cli
+from powercontext.server.cli import app as server_cli
 from powercontext.server.factory import create_server_app
 from powercontext.server.settings import McpConfig, ServerSettings
 from tests.builtin.persistence.test_server_vector_migrations import ControlledEmbedding, profile
@@ -48,6 +53,53 @@ def _damage_artifact_fts(path) -> None:
             "INSERT INTO pc_artifact_fts (scope_id,family,artifact_id,revision,searchable_text) "
             "VALUES ('scope','skill','stale',1,'text')"
         )
+
+
+def test_only_server_startup_recovers_sqlite_hot_journal(tmp_path):
+    path = tmp_path / "managed.db"
+    database = SQLiteConfig(url=f"sqlite+aiosqlite:///{path}")
+    settings = ServerSettings(database=database)
+    prepare_server_storage(settings)
+
+    # Spill dirty pages to disk, then exit without closing or rolling back.
+    writer = """
+import os, sqlite3, sys
+db = sqlite3.connect(sys.argv[1])
+db.execute("PRAGMA journal_mode=DELETE")
+db.execute("PRAGMA cache_size=5")
+db.execute("BEGIN IMMEDIATE")
+db.execute("UPDATE pc_schema_revision SET version_num='unfinished'")
+db.execute("CREATE TABLE unfinished AS SELECT zeroblob(1048576)")
+os._exit(9)
+"""
+    assert subprocess.run([sys.executable, "-c", writer, str(path)], check=False, timeout=30).returncode == 9
+    journal = path.with_name(path.name + "-journal")
+    before = path.read_bytes(), journal.read_bytes()
+    with (
+        closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as reader,
+        pytest.raises(sqlite3.Error) as error,
+    ):
+        reader.execute("SELECT * FROM pc_schema_revision")
+    assert error.value.sqlite_errorcode == sqlite3.SQLITE_READONLY_ROLLBACK
+
+    environment = tmp_path / "deployment.env"
+    environment.write_text(
+        f"POWERCONTEXT_SERVER_DATABASE_KIND=sqlite\nPOWERCONTEXT_SERVER_DATABASE_URL={database.url}\n"
+    )
+    cli = create_cli([server_cli])
+    for command in ("status", "verify"):
+        result = CliRunner().invoke(cli, ["server", "db-migrate", command, "--env-file", str(environment)])
+        assert result.exit_code == 1 and json.loads(result.stdout)["state"] == "blocked", result.output
+    with local_migration_lock(path), pytest.raises(MigrationError, match="migration_locked"):
+        prepare_server_storage(settings)
+    assert (path.read_bytes(), journal.read_bytes()) == before
+
+    prepare_server_storage(settings)
+    assert not journal.exists()
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as reader:
+        assert reader.execute("SELECT version_num FROM pc_schema_revision").fetchone() == (server_bundle().head,)
+        assert not reader.execute("SELECT name FROM sqlite_schema WHERE name='unfinished'").fetchone()
+    prepare_server_storage(settings)
 
 
 @pytest.mark.parametrize("entry", ["server", "sdk"])
@@ -71,14 +123,68 @@ def test_full_validation_still_rejects_projection_damage(tmp_path, entry):
             asyncio.run(reopen())
 
 
-@pytest.mark.parametrize("restore_original", [False, True], ids=["replace-after-plan", "restore-after-plan"])
-def test_server_rechecks_sqlite_replaced_after_preflight(tmp_path, monkeypatch, restore_original):
+@pytest.fixture(scope="module")
+def sqlite_search_database(tmp_path_factory):
+    path = tmp_path_factory.mktemp("search") / "current.db"
+    settings = ServerSettings(database=SQLiteConfig(url=f"sqlite+aiosqlite:///{path}"), mcp=McpConfig(enabled=False))
+    with TestClient(create_server_app(settings=settings)) as client:
+        scope = client.post(
+            "/v1/scopes", json={"title": "Search", "summary": "Test readiness", "idempotency_key": "search"}
+        ).json()["scope_id"]
+        for name in ("first", "second"):
+            skill = {"name": name, "description": "Check readiness", "instructions": "Restart", "validation": ["Ready"]}
+            topic = {"title": name, "summary": "Startup", "detail": f"Restore the {name} index."}
+            memory = {"kind": "fact", "text": f"Preserve the {name} memory."}
+            for family, content in (("skill", skill), ("topic-memory", topic), ("atomic-memory", memory)):
+                response = client.post(f"/v1/scopes/{scope}/artifacts", json={"family": family, "content": content})
+                assert response.status_code == 201, response.text
+    assert deployment_runner(settings).verify().state == "ready"
+    with TestClient(create_server_app(settings=settings)) as client:
+        assert client.get("/health/ready").status_code == 200
+    return path.read_bytes()
+
+
+_SEARCH_DAMAGE = {
+    "missing-skill": "DELETE FROM pc_artifact_fts WHERE rowid=(SELECT min(rowid) FROM pc_artifact_fts)",
+    "duplicate-skill": "INSERT INTO pc_artifact_fts SELECT * FROM pc_artifact_fts LIMIT 1",
+    "family": "UPDATE pc_artifact_fts SET family='experience'",
+    "current-state": "UPDATE pc_atomic_memory_current SET state_version=state_version+1",
+    "fts-state": "UPDATE pc_atomic_memory_current_fts SET state_version=state_version+1",
+    "topic-revision": "UPDATE pc_topic_memory_topic_fts SET revision=revision+1",
+    "chunk-ordinal": "UPDATE pc_topic_memory_chunk_fts SET chunk_ordinal=chunk_ordinal+1",
+}
+
+
+@pytest.mark.parametrize("damage", _SEARCH_DAMAGE)
+def test_server_rejects_inconsistent_keys_in_nonempty_sqlite_search_indexes(tmp_path, sqlite_search_database, damage):
+    path = tmp_path / "current.db"
+    path.write_bytes(sqlite_search_database)
+    settings = ServerSettings(database=SQLiteConfig(url=f"sqlite+aiosqlite:///{path}"), mcp=McpConfig(enabled=False))
+    with closing(sqlite3.connect(path)) as connection, connection:
+        assert connection.execute(_SEARCH_DAMAGE[damage]).rowcount > 0
+    before = path.read_bytes()
+    with pytest.raises(MigrationError, match="projection_verification_failed"):
+        deployment_runner(settings).verify()
+    with pytest.raises(MigrationError, match="projection_verification_failed"):
+        if damage == "missing-skill":
+            # Keep the original regression at the application boundary.
+            with TestClient(create_server_app(settings=settings)):
+                pytest.fail("Server admitted inconsistent full-text keys")
+        else:
+            prepare_server_storage(settings)
+    assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize("change", ["empty", "current", "restore-original"])
+def test_server_rejects_sqlite_replaced_after_preflight(tmp_path, monkeypatch, sqlite_search_database, change):
     path = tmp_path / "managed.db"
     replacement = tmp_path / "replacement.db"
     settings = ServerSettings(database=SQLiteConfig(url=f"sqlite+aiosqlite:///{path}"), mcp=McpConfig(enabled=False))
-    prepare_server_storage(settings)
-    prepare_server_storage(ServerSettings(database=SQLiteConfig(url=f"sqlite+aiosqlite:///{replacement}")))
-    _damage_artifact_fts(path if restore_original else replacement)
+    path.write_bytes(sqlite_search_database)
+    replacement.write_bytes(b"" if change == "empty" else sqlite_search_database)
+    restore_original = change == "restore-original"
+    if restore_original:
+        _damage_artifact_fts(path)
     plan = SQLiteMigrationRunner.plan
 
     def replace_after_audit(runner, **kwargs):
@@ -91,25 +197,40 @@ def test_server_rechecks_sqlite_replaced_after_preflight(tmp_path, monkeypatch, 
 
     monkeypatch.setattr(SQLiteMigrationRunner, "plan", replace_after_audit)
     app = create_server_app(settings=settings)
-    with pytest.raises(MigrationError, match="projection_verification_failed"), TestClient(app):
+    with pytest.raises(MigrationError, match="target_identity_unavailable"), TestClient(app):
         pytest.fail("Server admitted an unaudited replacement database")
+    if change == "empty":
+        assert path.read_bytes() == b""
 
 
-def test_oceanbase_startup_validation_distinguishes_host_overrides():
-    oceanbase_profile._register_official_dialect()
+def test_startup_discards_an_empty_plan_when_another_instance_finished(tmp_path):
+    path = tmp_path / "race.db"
+    settings = ServerSettings(database=SQLiteConfig(url=f"sqlite+aiosqlite:///{path}"))
+    waiter = deployment_runner(settings, startup=True)
+    assert isinstance(waiter, SQLiteMigrationRunner)
+    assert waiter.plan(backup_policy="skip").state == "uninitialized"
+    prepare_server_storage(settings)
+    before = path.read_bytes()
+    waiter.upgrade_at_startup()
+    assert waiter.inspected_target == ("sqlite", (path.stat().st_dev, path.stat().st_ino))
+    assert path.read_bytes() == before
+    assert not path.with_name(path.name + ".pc-migration-state").exists()
+    assert waiter.verify().state == "ready"
 
-    def connection(host):
-        url = make_url(f"mysql+aoceanbase://user@proxy:2881/powercontext?charset=utf8mb4&host={host}")
-        return SimpleNamespace(
-            dialect=url.get_dialect()(),
-            engine=SimpleNamespace(url=url),
-            exec_driver_sql=lambda _sql: SimpleNamespace(scalar_one=lambda: "powercontext"),
+
+def test_startup_does_not_initialize_unknown_tables_beside_an_empty_version_table(tmp_path):
+    path = tmp_path / "unknown.db"
+    settings = ServerSettings(database=SQLiteConfig(url=f"sqlite+aiosqlite:///{path}"))
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute(
+            "CREATE TABLE pc_schema_revision (version_num VARCHAR(32) NOT NULL, "
+            "CONSTRAINT pc_schema_revision_pkc PRIMARY KEY (version_num))"
         )
-
-    first, second = connection("server-a"), connection("server-b")
-    assert first.dialect.create_connect_args(first.engine.url)[1]["host"] == "server-a"
-    assert second.dialect.create_connect_args(second.engine.url)[1]["host"] == "server-b"
-    assert server_readiness._connection_target(first) != server_readiness._connection_target(second)
+        db.execute("CREATE TABLE unrelated (value INTEGER)")
+    before = path.read_bytes()
+    with pytest.raises(MigrationError, match="unknown_baseline"):
+        prepare_server_storage(settings)
+    assert path.read_bytes() == before
 
 
 @pytest.mark.parametrize("change", ["failed_startup", "spawned_task_during_scope", "replaced_database"])
@@ -150,15 +271,21 @@ def test_startup_scope_cannot_authorize_another_open(tmp_path, change):
                 async with SQLiteProfile.open(database, tables=()):
                     pytest.fail("Startup scope admitted a replaced database file")
 
-    with pytest.raises(MigrationError, match="projection_verification_failed"):
+    expected = "target_identity_unavailable" if change == "replaced_database" else "projection_verification_failed"
+    with pytest.raises(MigrationError, match=expected):
         asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("change", ["schema", "maintenance", "lock", "restore"])
+@pytest.mark.parametrize("change", ["schema", "revision", "missing-revision", "maintenance", "lock", "restore"])
 def test_reused_data_validation_still_checks_live_admission(tmp_path, change):
     path = tmp_path / "managed.db"
     settings = ServerSettings(database=SQLiteConfig(url=f"sqlite+aiosqlite:///{path}"))
-    prepare_server_storage(settings)
+    if change == "maintenance":
+        # A legacy journal must still block startup. New startup creates none.
+        runner = deployment_runner(settings)
+        runner.apply(plan_id=runner.plan().plan_id, accepted=True, maintenance_confirmed=True)
+    elif change != "revision":
+        prepare_server_storage(settings)
 
     async def reopen():
         assert isinstance(settings.database, SQLiteConfig)
@@ -168,10 +295,14 @@ def test_reused_data_validation_still_checks_live_admission(tmp_path, change):
                 evidence = json.loads(journal.read_text())
                 evidence["state"] = "active"
                 journal.write_text(json.dumps(evidence))
-            elif change in {"schema", "restore"}:
+            elif change in {"schema", "revision", "missing-revision", "restore"}:
                 with closing(sqlite3.connect(path)) as connection, connection:
                     if change == "schema":
                         connection.execute("DROP INDEX ix_pc_dream_runs_proposal_fingerprint")
+                    elif change == "missing-revision":
+                        connection.execute("DROP TABLE pc_schema_revision")
+                    elif change == "revision":
+                        connection.execute("UPDATE pc_schema_revision SET version_num='future_unknown'")
                     else:
                         connection.execute(
                             "INSERT INTO pc_portable_restore_receipts "
@@ -185,6 +316,8 @@ def test_reused_data_validation_still_checks_live_admission(tmp_path, change):
 
     expected = {
         "schema": "incompatible_schema",
+        "revision": "migration_required",
+        "missing-revision": "migration_required",
         "maintenance": "recovery_required",
         "lock": "migration_locked",
         "restore": None,
@@ -207,7 +340,8 @@ def test_startup_validation_does_not_cover_another_runtime_vector_profile(tmp_pa
             ):
                 pytest.fail("Startup validation admitted another embedding space")
 
-    with pytest.raises(TopicMemoryCapabilityError, match="retrieval-shape"):
+    # The persisted task fingerprints now reject this before retrieval-shape checks.
+    with pytest.raises(VectorBackfillError, match="embedding_profile_mismatch"):
         asyncio.run(reopen())
 
 
@@ -253,3 +387,119 @@ def test_seekdb_startup_validation_binds_to_current_connection_instance(tmp_path
             await external_engine.dispose()
 
     asyncio.run(scenario())
+
+
+def test_full_audits_run_once_on_upgrade_and_again_on_verify_but_not_on_restart(tmp_path, monkeypatch):
+    from sqlalchemy import event
+    from sqlalchemy.engine import Engine
+
+    path = tmp_path / "current.db"
+    settings = ServerSettings(database=SQLiteConfig(url=f"sqlite+aiosqlite:///{path}"), mcp=McpConfig(enabled=False))
+    head = server_bundle().head
+    audited = []
+    validate = DomainRegistry.validate
+
+    def audit(registry, connection, revision, **options):
+        audited.append(revision)
+        return validate(registry, connection, revision, **options)
+
+    monkeypatch.setattr(DomainRegistry, "validate", audit)
+    with TestClient(create_server_app(settings=settings)):
+        assert audited.count(head) == 1
+    audited.clear()
+    statements = []
+
+    def capture(connection, _cursor, sql, *_args):
+        if connection.dialect.name == "sqlite":
+            statements.append(sql.lower())
+
+    event.listen(Engine, "before_cursor_execute", capture)
+    try:
+        with TestClient(create_server_app(settings=settings)):
+            pass
+        assert not audited
+        assert any("pc_artifact_processing_schema" in sql for sql in statements)
+        assert not any("foreign_key_check" in sql or "quick_check" in sql for sql in statements)
+        assert not any("from pc_dream_runs" in sql and "principal_key" in sql for sql in statements)
+        statements.clear()
+        assert deployment_runner(settings, startup=True).verify().state == "ready"
+        assert audited == [head]
+        assert any("foreign_key_check" in sql for sql in statements)
+        assert any("quick_check" in sql for sql in statements)
+        assert any("from pc_dream_runs" in sql and "principal_key" in sql for sql in statements)
+    finally:
+        event.remove(Engine, "before_cursor_execute", capture)
+
+
+@pytest.mark.parametrize(
+    ("statement", "code"),
+    [
+        ("DELETE FROM pc_lexical_projection_versions", "projection_migration_required"),
+        ("DELETE FROM pc_topic_memory_retrieval_shape", "embedding_profile_mismatch"),
+        ("DELETE FROM pc_artifact_processing_schema", "recovery_required"),
+        ("UPDATE pc_artifact_processing_schema SET config_manifest='[]'", "incompatible_processing_configuration"),
+    ],
+)
+def test_current_storage_still_requires_persisted_declarations(tmp_path, sqlite_search_database, statement, code):
+    path = tmp_path / "current.db"
+    path.write_bytes(sqlite_search_database)
+    settings = ServerSettings(database=SQLiteConfig(url=f"sqlite+aiosqlite:///{path}"))
+    with closing(sqlite3.connect(path)) as connection, connection:
+        connection.execute(statement)
+    with pytest.raises(MigrationError, match=code):
+        prepare_server_storage(settings)
+
+
+def test_admission_requires_binding_declaration_even_without_a_comparison_target(tmp_path, sqlite_search_database):
+    path = tmp_path / "current.db"
+    path.write_bytes(sqlite_search_database)
+    with closing(sqlite3.connect(path)) as connection, connection:
+        connection.execute("UPDATE pc_artifact_processing_schema SET config_manifest='{}'")
+    runner = SQLiteMigrationRunner(path, server_bundle(), startup=True)
+    with pytest.raises(MigrationError, match="incompatible_processing_configuration"):
+        runner.plan(backup_policy="skip", admission_only=True)
+
+
+def test_upgrade_progress_only_reports_committed_revisions_and_safe_error_codes(tmp_path, monkeypatch):
+    from powercontext.service import startup_progress
+
+    path = tmp_path / "current.db"
+    settings = ServerSettings(database=SQLiteConfig(url=f"sqlite+aiosqlite:///{path}"))
+    events = []
+
+    def capture(phase, **fields):
+        if phase == "committed":
+            with closing(sqlite3.connect(path)) as other:
+                assert other.execute("SELECT version_num FROM pc_schema_revision").fetchall() == [(fields["revision"],)]
+        events.append((phase, fields))
+
+    monkeypatch.setattr(startup_progress, "report_startup", capture)
+    prepare_server_storage(settings)
+    assert events[0][0] == "checking"
+    assert events[1][0] == "waiting_for_lock"
+    committed = [fields["revision"] for phase, fields in events if phase == "committed"]
+    assert tuple(committed) == server_bundle().revisions
+    applying = [fields for phase, fields in events if phase == "applying"]
+    assert [fields["applying"] for fields in applying] == committed
+    assert [fields["revision"] for fields in applying] == [None, *committed[:-1]]
+    assert events[-1][0] == "verified"
+    events.clear()
+    prepare_server_storage(settings)
+    assert events == [("checking", {}), ("verified", {"revision": committed[-1]})]
+    with closing(sqlite3.connect(path)) as connection, connection:
+        connection.execute("DROP INDEX ix_pc_dream_runs_proposal_fingerprint")
+    with pytest.raises(MigrationError, match="incompatible_schema"):
+        prepare_server_storage(settings)
+    assert events[-1] == ("failed", {"error_code": "incompatible_schema"})
+
+
+def test_current_startup_rejects_incompatible_or_missing_vector_profile(tmp_path):
+    path = tmp_path / "current.db"
+    settings = ServerSettings(database=SQLiteConfig(url=f"sqlite+aiosqlite:///{path}"))
+    prepare_server_storage(settings, embedding_profile=profile(3))
+    with pytest.raises(MigrationError, match="embedding_profile_mismatch"):
+        prepare_server_storage(settings, embedding_profile=profile(4))
+    with closing(sqlite3.connect(path)) as connection, connection:
+        connection.execute("DELETE FROM pc_server_storage_profile")
+    with pytest.raises(MigrationError, match="embedding_profile_mismatch"):
+        prepare_server_storage(settings, embedding_profile=profile(3))

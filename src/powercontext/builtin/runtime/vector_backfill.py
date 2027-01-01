@@ -20,11 +20,13 @@ import asyncio
 import logging
 from collections import Counter
 from collections.abc import AsyncIterator, Callable, Iterator
-from contextlib import asynccontextmanager, nullcontext
+from contextlib import AsyncExitStack, asynccontextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import cached_property
+from pathlib import Path
 
+from filelock import FileLock, SoftFileLock, Timeout
 from sqlalchemy.exc import OperationalError, SQLAlchemyError
 
 from powercontext._logging import log_safely
@@ -42,15 +44,18 @@ from powercontext.builtin.inference.errors import (
 from powercontext.builtin.inference.tokens import resolve_token_estimator
 from powercontext.builtin.inference.usage import bind_usage_reporter
 from powercontext.builtin.persistence.errors import RepositoryNotFoundError
+from powercontext.builtin.persistence.oceanbase.profile import vector_backfill_guard
 from powercontext.builtin.persistence.sqlite import is_sqlite_lock_error
 from powercontext.builtin.persistence.vector_backfill import (
     VECTOR_FAMILIES,
     BackfillCursor,
+    BackfillProgress,
     BackfillState,
     VectorBackfillError,
     VectorBackfillRepository,
     VectorFamily,
 )
+from powercontext.builtin.runtime.config import DatabaseConfig
 from powercontext.builtin.runtime.vector_backfill_config import VectorBackfillConfig
 from powercontext.builtin.runtime.vector_backfill_projection import BackfillInput, BackfillPage, BackfillProjections
 from powercontext.builtin.runtime.vector_readiness import VectorReadiness
@@ -136,6 +141,7 @@ class VectorBackfillManager:
         self._rate_lock = asyncio.Lock()
         self._next_request = 0.0
         self._states: dict[str, BackfillState] = {}
+        self._verify_owner = None
         self._write_lock = asyncio.Lock() if database.engine.dialect.name == "sqlite" else None
 
     @cached_property
@@ -143,50 +149,96 @@ class VectorBackfillManager:
         # Empty stores and verification-only restarts need no background client.
         return self._model_factory()
 
-    async def prepare(self, *, read_only: bool = False) -> None:
+    async def prepare(self, *, read_only: bool = False, verify_only: bool = False) -> None:
         """Inspect new families. Only the Server may record progress or retry a failure."""
         for family in VECTOR_FAMILIES:
             async with self.database.transaction(consistent_snapshot=True) as connection:
                 state = await self.repository.get(connection, family)
                 if state is not None and state.profile_fingerprint != self.projections.fingerprints[family]:
                     raise VectorBackfillError("embedding_profile_mismatch")
-                missing = await self._verify(connection, family, stop_on_missing=True) if state is None else None
-            if state is None:
+                # Migration registers nonempty projections before acceptance. A fresh
+                # task may already have complete vectors; never reset a checkpoint.
+                initial = state is None or (
+                    state.status == "running" and state.cursor is None and state.progress == BackfillProgress()
+                )
+                missing = await self._verify(connection, family, stop_on_missing=True) if initial else None
+            # An unqualified Server may finish verifying a registered initial
+            # task. It cannot compute vectors or take over an unfinished cursor.
+            if verify_only and (missing or (not initial and state.status != "completed")):
+                raise VectorBackfillError("vector_backfill_unsupported")
+            if state is None or missing is False:
+                create = state is None
                 state = BackfillState(
                     family=family,
                     profile_fingerprint=self.projections.fingerprints[family],
                     status="running" if missing else "completed",
                     verified_at=None if missing else datetime.now(UTC),
                 )
-                if read_only:
-                    self.readiness.publish(state)
-                    continue
-                async with self.database.transaction() as connection:
-                    await self.repository.create(connection, state)
-                if state.status == "completed":
-                    _log_progress(family, "vector_backfill.completed")
+                if not read_only and not (verify_only and create):
+                    async with self._write_transaction() as connection:
+                        if create:
+                            await self.repository.create(connection, state)
+                        else:
+                            await self.repository.save(connection, state)
+                    if state.status == "completed":
+                        _log_progress(family, "vector_backfill.completed")
             elif state.status == "failed" and not read_only:
                 state = state.model_copy(update={"status": "running", "last_error_code": None})
-                async with self.database.transaction() as connection:
+                async with self._write_transaction() as connection:
                     await self.repository.save(connection, state)
                 _log_progress(family, "vector_backfill.retry", level=logging.WARNING)
             self._publish(state)
 
+    async def _claim_owner(self, storage: DatabaseConfig, owner: AsyncExitStack) -> bool:
+        """Unqualified backends may verify existing vectors, but not start work."""
+        if storage.kind == "oceanbase":
+            try:
+                self._verify_owner = await owner.enter_async_context(
+                    vector_backfill_guard(storage, self.database.engine.url)
+                )
+            except SQLAlchemyError:
+                raise VectorBackfillError("backfill_storage_failed") from None
+            return self._verify_owner is not None
+        if storage.kind == "seekdb" or storage.is_persistent:
+            path = storage.path.expanduser() if storage.kind == "seekdb" else Path(self.database.engine.url.database)
+            lock = FileLock(str(path.resolve()) + ".pc-vector-backfill.lock", timeout=0, mode=0o600)
+            try:
+                owner.enter_context(lock)
+            except Timeout:
+                raise VectorBackfillError("vector_backfill_requires_single_server") from None
+            if isinstance(lock, SoftFileLock):
+                raise VectorBackfillError("vector_backfill_lock_unsupported")
+        return True
+
     @asynccontextmanager
-    async def running(self):
-        await self.prepare()
-        tasks = [
-            asyncio.create_task(self._run(state), name=f"vector-backfill:{state.family}")
-            for state in self._states.values()
-            if state.status != "completed"
-        ]
-        try:
-            yield self
-        finally:
-            for task in tasks:
-                task.cancel()
-            # AsyncDatabase settles commit/rollback before releasing its connection.
-            await asyncio.gather(*tasks, return_exceptions=True)
+    async def running(self, storage: DatabaseConfig):
+        # Acquire before prepare can retry failed tasks or change progress.
+        async with AsyncExitStack() as owner:
+            allow_backfill = await self._claim_owner(storage, owner)
+            owner.callback(setattr, self, "_verify_owner", None)
+            await self.prepare(verify_only=not allow_backfill)
+            pending = [state for state in self._states.values() if state.status != "completed"]
+            if not pending:
+                await owner.aclose()
+                yield self
+                return
+
+            tasks = [asyncio.create_task(self._run(state), name=f"vector-backfill:{state.family}") for state in pending]
+
+            async def settle():
+                await asyncio.gather(*tasks, return_exceptions=True)
+                # A failed family still belongs to this live Server. Only a
+                # restart may retry it, or the replicas would disagree on readiness.
+                if all(state.status == "completed" for state in self._states.values()):
+                    await owner.aclose()
+
+            waiter = asyncio.create_task(settle())
+            try:
+                yield self
+            finally:
+                for task in tasks:
+                    task.cancel()
+                await waiter
 
     def _publish(self, state):
         self._states[state.family] = state
@@ -200,7 +252,11 @@ class VectorBackfillManager:
             self._write_lock if self._write_lock is not None else nullcontext(),
             self.database.transaction() as connection,
         ):
+            if self._verify_owner is not None:
+                await self._verify_owner()
             yield connection
+            if self._verify_owner is not None:
+                await self._verify_owner()
 
     async def _save(self, state):
         async with self._write_transaction() as connection:
@@ -531,6 +587,8 @@ class VectorBackfillManager:
                         if delay > 0:
                             await asyncio.sleep(delay)
                         self._next_request = loop.time() + 1.0 / self.config.requests_per_second
+                    if self._verify_owner is not None:
+                        await self._verify_owner()
                     with (
                         nullcontext()
                         if self.usage_reporter is None

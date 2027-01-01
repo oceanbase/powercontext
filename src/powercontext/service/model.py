@@ -143,11 +143,14 @@ class ServiceDefinition:
     start_on_login: bool = True
     isolated_runtime: bool = False
     observability_home: str | None = None
+    service_identifier: str | None = None
 
     def as_dict(self) -> dict[str, Any]:
         payload = asdict(self)
         if self.observability_home is None:
             payload.pop("observability_home", None)
+        if self.service_identifier is None:
+            payload.pop("service_identifier", None)
         # Omit the default so definitions written before this option was added remain byte-for-byte valid.
         if self.start_on_login:
             payload.pop("start_on_login", None)
@@ -176,7 +179,8 @@ class ServiceDefinition:
             "data_dir",
             "env_file",
         }
-        if set(payload) - {"start_on_login", "isolated_runtime", "observability_home"} != expected:
+        optional = {"start_on_login", "isolated_runtime", "observability_home", "service_identifier"}
+        if set(payload) - optional != expected:
             raise ValueError("service definition fields do not match the supported contract")  # noqa: TRY003
         environment = payload["env_file"]
         env_file = None
@@ -211,6 +215,7 @@ class ServiceDefinition:
             start_on_login=start_on_login,
             isolated_runtime=isolated_runtime,
             observability_home=_optional_observability_home(payload),
+            service_identifier=_optional_string(payload, "service_identifier", default=None),
         )
 
     def launcher_arguments(
@@ -231,6 +236,8 @@ class ServiceDefinition:
             "--data-dir",
             self.data_dir,
         ]
+        if self.service_identifier is not None:
+            arguments.extend(("--service-identifier", self.service_identifier))
         if self.observability_home is not None:
             arguments.extend(("--observability-home", self.observability_home))
         if self.env_file is not None:
@@ -268,12 +275,15 @@ class ManagerRegistration:
     state: ManagerOwnershipState
     definition: ServiceDefinition | None = None
     detail: str | None = None
+    # Task Scheduler does not report the PID of the registered action.
+    pid: int | None = None
 
 
 @dataclass(frozen=True)
 class ProbeResult:
     state: ProbeState
     detail: str
+    instance: str | None = None
 
 
 @dataclass(frozen=True)
@@ -288,6 +298,7 @@ class ServiceStatus:
     recovery_action: str | None = None
     detail: str | None = None
     manager_ownership: ManagerOwnershipState = ManagerOwnershipState.UNKNOWN
+    startup: dict[str, object] | None = None
 
     @property
     def ok(self) -> bool:
@@ -300,12 +311,13 @@ class ServiceStatus:
             and self.server_liveness is LivenessState.LIVE
         )
 
-    def as_json(self) -> dict[str, str | None]:
+    def as_json(self) -> dict[str, object]:
         return {
             "support": self.support.value,
             "registration": self.registration.value,
             "definition": self.definition.value,
             "manager_ownership": self.manager_ownership.value,
+            "startup": self.startup or {"phase": "unknown"},
             "manager": self.manager.value,
             "server_liveness": self.server_liveness.value,
             "endpoint": self.endpoint,

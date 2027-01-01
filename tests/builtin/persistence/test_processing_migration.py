@@ -251,3 +251,31 @@ def test_partial_schema_column_addition_is_resumed_before_data_backfill() -> Non
                 assert await connection.scalar(select(SCHEMA.c.phase)) == "complete"
 
     asyncio.run(scenario())
+
+
+def test_readiness_rechecks_intent_indexes_after_ddl_on_the_same_connection() -> None:
+    async def scenario() -> None:
+        async with (
+            SQLiteProfile.open(SQLiteConfig(), tables=SHARED_TABLES) as profile,
+            profile.database.transaction() as connection,
+        ):
+            await bootstrap_processing_schema(connection, MANIFEST)
+            await assert_processing_schema_ready(connection, MANIFEST)
+            await connection.exec_driver_sql("DROP INDEX ix_pc_processing_intent_dirty")
+            with pytest.raises(ProcessingSchemaNotReadyError, match="intent markers are not indexed"):
+                await assert_processing_schema_ready(connection, MANIFEST)
+
+    asyncio.run(scenario())
+
+
+def test_plan_rejects_a_view_in_place_of_a_processing_table() -> None:
+    async def scenario() -> None:
+        async with (
+            SQLiteProfile.open(SQLiteConfig(), tables=()) as profile,
+            profile.database.transaction() as connection,
+        ):
+            await connection.exec_driver_sql("CREATE VIEW pc_artifact_processing_sequences AS SELECT 1 AS bad_col")
+            plan = await plan_processing_migration(connection, config_manifest=MANIFEST)
+            assert any("pc_artifact_processing_sequences" in item for item in plan.unsupported_schema)
+
+    asyncio.run(scenario())

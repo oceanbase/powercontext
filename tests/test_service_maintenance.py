@@ -19,8 +19,11 @@ import json
 import os
 import subprocess
 import xml.etree.ElementTree as ET
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
+from threading import Event
+from unittest.mock import Mock
 
 import pytest
 from alembic import command
@@ -30,9 +33,7 @@ from typer.testing import CliRunner
 import powercontext.service.cli as service_cli
 from powercontext.builtin.persistence.migrations.deployment import deployment_runner, server_bundle
 from powercontext.builtin.persistence.migrations.models import MigrationError
-from powercontext.cli.app import create_cli
-from powercontext.server import database_migration
-from powercontext.server.cli import app as server_app
+from powercontext.builtin.persistence.migrations.server_readiness import prepare_server_storage
 from powercontext.server.configuration import server_settings_context
 from powercontext.service.adapters.base import service_python_executable
 from powercontext.service.adapters.systemd import SystemdUserAdapter
@@ -51,9 +52,13 @@ from powercontext.service.model import (
 from powercontext.service.probe import probe_readiness
 from tests.test_service import FakeAdapter, _definition, _LivenessHandler, _manager_probe, _secure_windows_file, _serve
 
+UPGRADE_VERSION = "1.6.5"
+
 
 @pytest.fixture
-def managed_upgrade(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+def registered_service(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    # A shallow checkout can report a version older than the simulated registration.
+    monkeypatch.setattr("powercontext.service.controller.version", lambda _: UPGRADE_VERSION)
     for name in tuple(os.environ):
         if name == "POWERCONTEXT_HOME" or name.startswith("POWERCONTEXT_SERVER_"):
             monkeypatch.delenv(name)
@@ -67,6 +72,17 @@ def managed_upgrade(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     )
     environment.chmod(0o600)
     _secure_windows_file(environment)
+    controller, adapter = _installed(tmp_path)
+    adapter.definition = replace(controller.preview_definition(environment), package_version="1.3.0")
+    adapter.content = adapter.render(adapter.definition)
+    adapter.loaded_definition = adapter.definition
+    return controller, adapter, environment
+
+
+@pytest.fixture
+def managed_upgrade(registered_service, tmp_path, monkeypatch):
+    controller, adapter, environment = registered_service
+    database = tmp_path / "server.db"
     with server_settings_context(env_file=environment) as settings:
         runner = deployment_runner(settings)
     bundle = server_bundle()
@@ -79,70 +95,226 @@ def managed_upgrade(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
             connection.exec_driver_sql("DROP TABLE pc_schema_revision")
     finally:
         engine.dispose()
-    controller, adapter = _installed(tmp_path)
-    assert adapter.definition is not None
-    from powercontext.service.environment import load_protected_environment_file
+    start = adapter.start
 
-    adapter.definition = replace(
-        adapter.definition,
-        data_dir=str(tmp_path),
-        env_file=load_protected_environment_file(environment).identity,
+    def start_server(*, reload_definition: bool) -> None:
+        start(reload_definition=reload_definition)
+        with server_settings_context(env_file=environment) as settings:
+            prepare_server_storage(settings)
+
+    monkeypatch.setattr(adapter, "start", start_server)
+    return controller, adapter, runner, environment
+
+
+def test_managed_start_upgrades_in_place_after_stop(managed_upgrade):
+    controller, adapter, runner, environment = managed_upgrade
+    original = adapter.definition
+    controller.stop()
+    assert runner.plan().state == "migration_required"
+    assert controller.start().ok
+    assert runner.verify().state == "ready"
+    assert adapter.definition == controller.preview_definition(environment)
+    assert replace(adapter.definition, package_version="1.3.0") == original
+    assert adapter.manager is ManagerState.ACTIVE
+    assert not controller.maintenance_path.exists()
+    assert not runner.database.with_name(runner.database.name + ".pc-migration-backups").exists()
+
+
+def test_in_place_upgrade_binds_a_legacy_registration_to_its_native_identifier(registered_service):
+    controller, adapter, _ = registered_service
+    adapter.identifier = "powercontext.custom"
+    controller.stop()
+    original = adapter.definition
+    assert original.service_identifier is None
+    assert controller.maintenance_summary().target_definition.service_identifier == adapter.identifier
+    assert controller.start().ok
+    assert adapter.definition == replace(
+        original, package_version=UPGRADE_VERSION, service_identifier=adapter.identifier
     )
-    adapter.content = adapter.render(adapter.definition)
-    adapter.loaded_definition = adapter.definition
-    monkeypatch.setattr(database_migration, "ServiceController", lambda: controller)
-    cli = create_cli([server_app])
-
-    def invoke(action: str, *options: str):
-        return CliRunner().invoke(
-            cli,
-            ["server", "db-migrate", action, "--env-file", str(environment), "--manage-service", *options],
-        )
-
-    def apply(plan):
-        return invoke(
-            "apply",
-            "--backup",
-            "auto",
-            "--plan-id",
-            plan["plan_id"],
-            "--yes",
-            "--maintenance-confirmed",
-        )
-
-    return controller, adapter, runner, environment, invoke, apply
+    assert controller.start().ok
 
 
 @pytest.mark.parametrize("running", [True, False])
-def test_full_server_migration_switches_service_and_preserves_original_running_state(managed_upgrade, running):
-    controller, adapter, runner, _environment, invoke, apply = managed_upgrade
+def test_status_recommends_start_for_version_only_upgrade(registered_service, monkeypatch, running):
+    controller, adapter, _ = registered_service
     if not running:
         controller.stop()
-    original = adapter.definition
-    planned = invoke("plan")
-    assert planned.exit_code == 0, planned.output
-    plan = json.loads(planned.output)
-    assert plan["service"]["originally_running"] is running
-    assert adapter.definition == original
+    before = adapter.definition
+    adapter.events.clear()
+    monkeypatch.setattr(service_cli, "ServiceController", lambda: controller)
+    result = CliRunner().invoke(service_cli.app, ["status", "--json"])
+    assert result.exit_code == 1
+    status = json.loads(result.stdout)
+    assert status["definition"] == "stale"
+    action = status["recovery_action"]
+    assert "powercontext service start" in action and "service install" not in action
+    assert ("powercontext service stop" in action) is running
+    assert adapter.definition == before and not adapter.events
+
+
+@pytest.mark.parametrize("change", ["downgrade", "interpreter", "configuration", "manager", "identifier"])
+def test_status_does_not_offer_version_refresh_for_other_drift(registered_service, tmp_path, change):
+    controller, adapter, environment = registered_service
+    controller.stop()
+    if change == "downgrade":
+        adapter.definition = replace(adapter.definition, package_version="999.0")
+    elif change == "identifier":
+        adapter.definition = replace(adapter.definition, service_identifier="another.service")
+        adapter.events.clear()
+        with pytest.raises(ServiceError, match="service identifier"):
+            controller.start()
+        assert not adapter.events
+    elif change == "interpreter":
+        other = tmp_path / "another-python"
+        other.touch()
+        adapter.definition = replace(adapter.definition, python_executable=str(other))
+    elif change == "configuration":
+        environment.write_text(environment.read_text().replace("server.db", "another.db"))
+    else:
+        adapter.manager_registration_override = ManagerRegistration(ManagerOwnershipState.FOREIGN)
+    adapter.content = adapter.render(adapter.definition)
+    assert "service start" not in (controller.status().recovery_action or "")
+
+
+@pytest.mark.parametrize("upgrade", [False, True])
+def test_start_reuses_registered_observability_directory(registered_service, tmp_path, monkeypatch, upgrade):
+    from powercontext.observability.connection import create_connection
+    from powercontext.service import launcher
+    from powercontext.service.startup_progress import ready_notification
+
+    controller, adapter, environment = registered_service
+    home = "POWERCONTEXT_OBSERVABILITY_HOME"
+    for name in tuple(os.environ):
+        if name.startswith("OTEL_"):
+            monkeypatch.delenv(name)
+    directory = tmp_path / "saved observability"
+    monkeypatch.setenv(home, str(directory))
+    monkeypatch.setattr("powercontext.observability.profile.find_spec", lambda _name: True)
+    create_connection(
+        directory,
+        otlp_endpoint="http://127.0.0.1:4318",
+        server_url="http://127.0.0.1:8000",
+        token="",
+        urls={},
+        header_files={},
+    )
+    expected = controller.preview_definition(environment, observability=True)
+    adapter.write(adapter.render(replace(expected, package_version="1.3.0") if upgrade else expected))
+    adapter.loaded_definition = adapter.definition
+    controller.stop()
+    if upgrade:
+        monkeypatch.setenv(home, str(tmp_path / "other"))
+    else:
+        monkeypatch.delenv(home)
+    original = os.environ.get(home)
+    start = adapter.start
+
+    def run(_settings):
+        notify = ready_notification()
+        assert notify is not None
+        ready = ProbeResult(ProbeState.LIVE, "ready", notify())
+        monkeypatch.setattr(controller, "_readiness_probe", lambda _: ready)
+
+    def launch(*, reload_definition):
+        start(reload_definition=reload_definition)
+        arguments = adapter.definition.launcher_arguments()
+        assert launcher.main(arguments[arguments.index("-m") + 2 :]) == 0
+
+    monkeypatch.setattr(adapter, "start", launch)
+    monkeypatch.setattr("powercontext.service.adapters.native_service_adapter", lambda: adapter)
+    monkeypatch.setattr("powercontext.service.probe.probe_server", lambda _: ProbeResult(ProbeState.UNREACHABLE, ""))
+    monkeypatch.setattr("powercontext.server.cli._run_configured_server", run)
+    assert controller.start().ok
+    assert controller.verify_running().ok
+    assert adapter.definition == expected
+    assert os.environ.get(home) == original
+
+
+def test_status_recommends_start_for_interrupted_version_refresh(managed_upgrade, monkeypatch):
+    controller, adapter, _, _ = managed_upgrade
+    controller.stop()
+
+    def interrupt():
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as fault:
+        fault.setattr(adapter, "update_suspended", interrupt)
+        with pytest.raises(KeyboardInterrupt):
+            controller.start()
+    assert "powercontext service start" in (controller.status().recovery_action or "")
+    assert controller.start().ok
+
+
+@pytest.mark.parametrize("phase", ["start_failed", "database_ready"])
+def test_recovery_start_refreshes_only_the_version_before_launch(managed_upgrade, phase):
+    controller, adapter, runner, environment = managed_upgrade
+    controller.stop()
+    controller._write_maintenance_record({"phase": phase})
+    assert controller.start().ok
+    assert adapter.loaded_definition == controller.preview_definition(environment)
+    assert runner.verify().state == "ready"
+
+
+@pytest.mark.parametrize(("phase", "operation"), [("stopping", "start"), ("stopping", "restart"), ("stopped", "start")])
+def test_legacy_managed_stop_resumes_through_server_startup(managed_upgrade, monkeypatch, phase, operation):
+    controller, adapter, runner, environment = managed_upgrade
+    with monkeypatch.context() as old_package:
+        old_package.setattr(controller, "_target", replace(controller._server_target(), package_version="1.4.0"))
+        summary = controller.maintenance_summary()
+        if phase == "stopped":
+            with controller.maintenance(expected_fingerprint=summary.fingerprint):
+                pass  # Previous CLI exited before completing the migration.
+        else:
+            controller._write_maintenance_record({"phase": phase, "summary": summary.as_dict()})
+            if operation == "start":
+                controller.stop()
+
+    if operation == "restart":
+        with pytest.raises(ServiceError, match="service stop"):
+            controller.start()
+        assert adapter.manager is ManagerState.ACTIVE
+    else:
+        assert "service start" in controller.status().recovery_action
+    assert runner.plan().state == "migration_required"
+    assert getattr(controller, operation)().ok
+    assert runner.verify().state == "ready"
+    assert adapter.loaded_definition == controller.preview_definition(environment)
+    assert not controller.maintenance_path.exists()
+
+
+@pytest.mark.parametrize("change", ["missing_summary", "fingerprint", "registration", "newer_target", "environment"])
+def test_legacy_managed_stop_keeps_unverified_guard(managed_upgrade, change):
+    controller, adapter, runner, environment = managed_upgrade
+    summary = controller.maintenance_summary()
+    with controller.maintenance(expected_fingerprint=summary.fingerprint):
+        pass
+    if change == "missing_summary":
+        controller._write_maintenance_record({"phase": "stopped"})
+    elif change == "fingerprint":
+        controller._write_maintenance_record({
+            "phase": "stopped",
+            "summary": {**summary.as_dict(), "fingerprint": "bad"},
+        })
+    elif change == "registration":
+        adapter.content += b" "
+    elif change == "environment":
+        environment.write_text(environment.read_text().replace("server.db", "other.db"))
+    else:
+        newer = replace(summary, target_definition=replace(summary.target_definition, package_version="999.0"))
+        controller._write_maintenance_record({"phase": "stopped", "summary": newer.as_dict()})
+
+    guard = controller.maintenance_path.read_bytes()
+    events = list(adapter.events)
+    with pytest.raises(ServiceError):
+        controller.start()
+    assert controller.maintenance_path.read_bytes() == guard
+    assert adapter.events == events
     assert runner.plan().state == "migration_required"
 
-    migrated = apply(plan)
 
-    assert migrated.exit_code == 0, migrated.output
-    assert json.loads(migrated.output)["server_ready"] is True
-    assert runner.verify().state == "ready"
-    assert adapter.definition is not None
-    assert adapter.definition.python_executable == service_python_executable()
-    assert adapter.manager is (ManagerState.ACTIVE if running else ManagerState.INACTIVE)
-    assert adapter.suspended is not running
-
-
-def test_failed_full_server_migration_keeps_service_stopped_and_can_resume(managed_upgrade, monkeypatch):
-    controller, adapter, runner, _environment, invoke, apply = managed_upgrade
-    original = adapter.definition
-    planned = invoke("plan")
-    assert planned.exit_code == 0, planned.output
-    plan = json.loads(planned.output)
+def test_failed_startup_migration_keeps_service_stopped_and_can_resume(managed_upgrade, monkeypatch):
+    controller, adapter, runner, _environment = managed_upgrade
+    controller.stop()
     from powercontext.builtin.persistence.migrations.domains import DomainRegistry
 
     original_invoke = DomainRegistry._invoke
@@ -154,33 +326,24 @@ def test_failed_full_server_migration_keeps_service_stopped_and_can_resume(manag
 
     with monkeypatch.context() as fault:
         fault.setattr(DomainRegistry, "_invoke", interrupted)
-        failed = apply(plan)
-    assert failed.exit_code != 0
-    assert json.loads(failed.output)["error"] == "injected_failure"
-    assert adapter.definition == original
+        with pytest.raises(MigrationError, match="Interrupted domain verification"):
+            controller.start()
     assert adapter.manager is ManagerState.INACTIVE
     assert adapter.suspended
-    with pytest.raises(ServiceError, match="not been verified"):
-        controller.start()
-    retry = invoke("plan")
-    assert retry.exit_code == 0, retry.output
-    resumed = apply(json.loads(retry.output))
-    assert resumed.exit_code == 0, resumed.output
+    assert controller.maintenance_path.exists()
+    assert controller.start().ok
     assert runner.verify().state == "ready"
     assert adapter.manager is ManagerState.ACTIVE
 
 
-def test_service_start_failure_reports_ready_database_and_retries_only_service(managed_upgrade, monkeypatch):
-    controller, adapter, runner, _environment, invoke, apply = managed_upgrade
-    planned = invoke("plan")
-    assert planned.exit_code == 0, planned.output
+def test_service_start_failure_retries_only_service(managed_upgrade, monkeypatch):
+    controller, adapter, runner, _environment = managed_upgrade
+    controller.stop()
     with monkeypatch.context() as fault:
         fault.setattr(controller, "_readiness_probe", lambda _: ProbeResult(ProbeState.CONFLICT, "startup failed"))
-        failed = apply(json.loads(planned.output))
-    assert failed.exit_code != 0
-    result = json.loads(failed.output)
-    assert result["error"] == "service_start_failed"
-    assert result["database_state"] == "ready"
+        with pytest.raises(ServiceError, match="failed readiness"):
+            controller.start()
+    assert runner.verify().state == "ready"
     assert adapter.suspended
     assert adapter.manager is ManagerState.INACTIVE
     before = runner.database.read_bytes()
@@ -188,26 +351,22 @@ def test_service_start_failure_reports_ready_database_and_retries_only_service(m
     assert runner.database.read_bytes() == before
 
 
-def test_database_ready_before_service_switch_can_complete_managed_retry(managed_upgrade):
-    controller, adapter, runner, environment, invoke, apply = managed_upgrade
-    summary = controller.maintenance_summary(env_file=environment)
-    with controller.maintenance(expected_fingerprint=summary.fingerprint, env_file=environment):
-        plan = runner.plan()
-        runner.apply(plan_id=plan.plan_id, accepted=True, maintenance_confirmed=True)
+def test_stopped_upgrade_rejects_configuration_drift(managed_upgrade, tmp_path):
+    controller, adapter, runner, environment = managed_upgrade
+    controller.stop()
     original = adapter.definition
-    before = runner.database.read_bytes()
-    planned = invoke("plan")
-    assert planned.exit_code == 0, planned.output
-    completed = apply(json.loads(planned.output))
-    assert completed.exit_code == 0, completed.output
-    assert adapter.definition != original
-    assert adapter.manager is ManagerState.ACTIVE
-    assert not controller.maintenance_path.exists()
-    assert runner.database.read_bytes() == before
+    environment.write_text(environment.read_text().replace("server.db", "other.db"))
+    with pytest.raises(ServiceError, match="configuration changed"):
+        controller.start()
+    assert adapter.definition == original
+    assert adapter.manager is ManagerState.INACTIVE
+    assert adapter.suspended
+    assert not (tmp_path / "other.db").exists()
+    assert runner.plan().state == "migration_required"
 
 
-def test_managed_migration_rejects_a_different_database_before_stopping_service(managed_upgrade, tmp_path):
-    controller, adapter, runner, _environment, _invoke, _apply = managed_upgrade
+def test_maintenance_rejects_a_different_environment_before_stopping_service(registered_service, tmp_path):
+    controller, adapter, _ = registered_service
     different = tmp_path / "different.env"
     different.write_text(
         "POWERCONTEXT_SERVER_DATABASE_KIND=sqlite\n"
@@ -216,23 +375,22 @@ def test_managed_migration_rejects_a_different_database_before_stopping_service(
     )
     different.chmod(0o600)
     _secure_windows_file(different)
-    result = CliRunner().invoke(
-        create_cli([server_app]),
-        ["server", "db-migrate", "plan", "--env-file", str(different), "--manage-service"],
-    )
-    assert result.exit_code != 0
+    with pytest.raises(ServiceError, match="environment file does not match"):
+        controller.maintenance_summary(env_file=different)
     assert adapter.manager is ManagerState.ACTIVE
     assert not adapter.suspended
     assert not controller.maintenance_path.exists()
     assert not (tmp_path / "other.db").exists()
-    assert runner.plan().state == "migration_required"
 
 
-def _installed(tmp_path: Path, *, running: bool = True) -> tuple[ServiceController, FakeAdapter]:
+def _installed(tmp_path: Path, *, running: bool = True, current: bool = False) -> tuple[ServiceController, FakeAdapter]:
     adapter = FakeAdapter(tmp_path)
-    old_python = tmp_path / "old-python"
-    old_python.touch()
-    adapter.definition = _definition(tmp_path, python_executable=str(old_python), package_version="old")
+    if current:
+        adapter.definition = _definition(tmp_path, python_executable=service_python_executable())
+    else:
+        old_python = tmp_path / "old-python"
+        old_python.touch()
+        adapter.definition = _definition(tmp_path, python_executable=str(old_python), package_version="old")
     adapter.content = adapter.render(adapter.definition)
     adapter.loaded_definition = adapter.definition
     adapter.manager = ManagerState.ACTIVE if running else ManagerState.INACTIVE
@@ -240,10 +398,189 @@ def _installed(tmp_path: Path, *, running: bool = True) -> tuple[ServiceControll
     return ServiceController(adapter, probe=probe, readiness_probe=probe), adapter
 
 
+@pytest.mark.parametrize(("operation", "running"), [("start", False), ("start", True), ("restart", True)])
+def test_service_start_rejects_another_interpreter_even_at_the_same_version(tmp_path, monkeypatch, operation, running):
+    controller, adapter = _installed(tmp_path, running=running)
+    assert adapter.definition is not None
+    adapter.definition = replace(adapter.definition, package_version=_definition(tmp_path).package_version)
+    adapter.loaded_definition = adapter.definition
+    adapter.content = adapter.render(adapter.definition)
+    monkeypatch.setattr(service_cli, "ServiceController", lambda: controller)
+    result = CliRunner().invoke(service_cli.app, [operation])
+    assert result.exit_code != 0
+    assert "interpreter" in result.output and "powercontext service install" in result.output
+    assert "completed" not in result.output
+    assert not adapter.events and not controller.maintenance_path.exists()
+
+
+@pytest.mark.parametrize("success", [False, True])
+def test_concurrent_start_waits_for_same_job_and_never_relaunches_it(tmp_path, monkeypatch, success):
+    _, adapter = _installed(tmp_path, running=False, current=True)
+    entered, waiting, release = Event(), Event(), Event()
+    probe = _manager_probe(adapter)
+
+    def readiness(endpoint):
+        entered.set()
+        assert release.wait(5)
+        return probe(endpoint) if success else ProbeResult(ProbeState.CONFLICT, "startup failed")
+
+    owner = ServiceController(adapter, probe=probe, readiness_probe=readiness)
+    waiter = ServiceController(adapter, probe=probe, readiness_probe=probe)
+    # Force one full OS lock timeout without sleeping for the production ten seconds.
+    retried = Event()
+    mutation = waiter.mutation
+    attempts = 0
+
+    def short_lock(*, timeout=0.01):
+        nonlocal attempts
+        if timeout:
+            attempts += 1
+            if attempts > 1:
+                retried.set()
+        return mutation(timeout=timeout)
+
+    monkeypatch.setattr(waiter, "mutation", short_lock)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(owner.start)
+        assert entered.wait(5)
+        second = pool.submit(waiter.start, on_wait=waiting.set)
+        try:
+            assert waiting.wait(2) and retried.wait(2)
+            assert not second.done()
+        finally:
+            release.set()
+        for attempt in (first, second):
+            if success:
+                assert attempt.result(timeout=5).ok
+            else:
+                with pytest.raises(ServiceError):
+                    attempt.result(timeout=5)
+    assert adapter.events.count("start:False") == 1
+    assert owner.maintenance_path.exists() == (not success)
+
+
+@pytest.mark.parametrize(
+    ("operation", "starting", "message"),
+    [
+        ("start", False, "another PowerContext service operation"),
+        ("restart", True, "another PowerContext service operation"),
+        ("start", True, "powercontext service status"),
+    ],
+)
+def test_concurrent_operation_timeout_never_stops_or_replaces_the_owner(
+    tmp_path, monkeypatch, operation, starting, message
+):
+    owner, adapter = _installed(tmp_path, current=True)
+    if starting:
+        owner._write_maintenance_record({"phase": "manual_stopped"})
+    probe = _manager_probe(adapter)
+    other = ServiceController(adapter, probe=probe, readiness_probe=probe)
+    mutation = other.mutation
+    monkeypatch.setattr(other, "mutation", lambda *, timeout=0.01: mutation(timeout=timeout))
+    monkeypatch.setattr("powercontext.service.controller._START_GRACE_SECONDS", 0)
+    with owner.mutation(), pytest.raises(ServiceError, match=message):
+        getattr(other, operation)()
+    assert not adapter.events and owner.maintenance_path.exists() == starting
+
+
+@pytest.mark.parametrize("already_waiting", [False, True])
+def test_start_finishes_an_interrupted_controller_without_dispatching_again(tmp_path, already_waiting):
+    controller, adapter = _installed(tmp_path, current=True)
+    controller._write_maintenance_record({"phase": "manual_stopped"})
+    if already_waiting:
+        waiting = Event()
+        waiter = ServiceController(adapter, probe=_manager_probe(adapter), readiness_probe=_manager_probe(adapter))
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            with controller.mutation():
+                result = pool.submit(waiter.start, on_wait=waiting.set)
+                assert waiting.wait(5)
+            # The first controller exited without removing its marker. The managed process is still live.
+            assert result.result(timeout=5).ok
+    else:
+        assert controller.start().ok
+    assert adapter.events == ["resume"]
+    assert not controller.maintenance_path.exists()
+
+
+@pytest.mark.parametrize("outcome", ["unready", "replaced", "login"])
+def test_only_a_failed_guarded_start_is_cleaned_up_by_the_waiter(tmp_path, outcome):
+    owner, adapter = _installed(tmp_path, current=True)
+    if outcome != "login":
+        owner._write_maintenance_record({"phase": "manual_stopped"})
+    adapter.manager_registration_override = replace(adapter.loaded_registration(), pid=123)
+
+    def readiness(_endpoint):
+        if outcome == "replaced":
+            adapter.manager_registration_override = replace(adapter.loaded_registration(), pid=456)
+        return ProbeResult(ProbeState.CONFLICT, "readiness failed")
+
+    waiter = ServiceController(adapter, probe=_manager_probe(adapter), readiness_probe=readiness)
+    with pytest.raises(ServiceError, match=r"readiness|not ready"):
+        waiter.start()
+    assert adapter.events == (["suspend", "stop"] if outcome == "unready" else [])
+    assert waiter.maintenance_path.exists() == (outcome != "login")
+
+
+@pytest.mark.parametrize("outcome", ["ready", "closed_pipe", "exited", "unready"])
+def test_start_waits_for_the_original_job_before_readiness(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, outcome: str
+) -> None:
+    controller, adapter = _installed(tmp_path, current=True)
+    controller.stop()
+    clock = 0.0
+
+    def sleep(delay: float) -> None:
+        nonlocal clock
+        clock += delay
+        if 181 <= clock < 182:
+            status = controller.status()
+            assert "db-migrate status" in (status.recovery_action or "")
+        if outcome == "exited" and clock >= 210:
+            adapter.manager = ManagerState.FAILED
+        assert clock < 300, "the controller did not finish waiting"
+
+    def probe(endpoint: str) -> ProbeResult:
+        if clock < 210:
+            return ProbeResult(ProbeState.UNREACHABLE, "no listener yet")
+        return _manager_probe(adapter)(endpoint)
+
+    def readiness(endpoint: str) -> ProbeResult:
+        if outcome == "unready":
+            return ProbeResult(ProbeState.CONFLICT, "readiness failed")
+        return probe(endpoint)
+
+    controller = ServiceController(
+        adapter, probe=probe, readiness_probe=readiness, sleep=sleep, monotonic=lambda: clock
+    )
+    monkeypatch.setattr(service_cli, "ServiceController", lambda: controller)
+    adapter.events.clear()
+    if outcome == "closed_pipe":
+        notice = Mock(side_effect=BrokenPipeError)
+        assert controller.start(on_wait=notice).ok
+        notice.assert_called_once_with()
+        assert clock >= 210 and "stop" not in adapter.events
+        assert not controller.maintenance_path.exists()
+        return
+    result = CliRunner().invoke(service_cli.app, ["start"])
+    assert result.output.count("powercontext server db-migrate status") == 1
+    assert "For embedded seekDB, run it only after the engine stops" in result.output
+    assert clock >= 210
+    assert adapter.events.count("start:False") == 1
+    if outcome == "ready":
+        assert result.exit_code == 0
+        assert "stop" not in adapter.events
+        assert not controller.maintenance_path.exists()
+    else:
+        assert result.exit_code != 0
+        assert adapter.suspended
+        assert "stop" in adapter.events
+        assert controller.maintenance_path.exists()
+
+
 def test_service_lifecycle_commands_preserve_registration_and_configuration(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    controller, adapter = _installed(tmp_path)
+    controller, adapter = _installed(tmp_path, current=True)
     definition = adapter.definition
     monkeypatch.setattr(service_cli, "ServiceController", lambda: controller)
     runner = CliRunner()
@@ -562,7 +899,7 @@ def test_start_rejects_an_external_listener_after_the_managed_launcher_exits(
 def test_start_stops_the_service_when_restoring_automatic_activation_protection_fails(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    controller, adapter = _installed(tmp_path)
+    controller, adapter = _installed(tmp_path, current=True)
     controller.stop()
 
     def fail_suspend(_marker: Path) -> None:
@@ -589,7 +926,7 @@ def test_start_stops_the_service_when_restoring_automatic_activation_protection_
 
 
 def test_interrupted_start_reports_both_cleanup_failures(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    controller, adapter = _installed(tmp_path)
+    controller, adapter = _installed(tmp_path, current=True)
     controller.stop()
     interruption = KeyboardInterrupt()
 
@@ -691,7 +1028,7 @@ def test_cancelled_maintenance_startup_stays_stopped_until_explicit_recovery(
 
 
 def test_cancelled_public_start_restores_stopped_service_and_allows_explicit_retry(tmp_path: Path) -> None:
-    controller, adapter = _installed(tmp_path)
+    controller, adapter = _installed(tmp_path, current=True)
     controller.stop()
     original = adapter.definition
     manager_probe = _manager_probe(adapter)
@@ -748,12 +1085,17 @@ def test_service_readiness_uses_business_readiness_beyond_liveness(
             self.send_response(code)
             self.send_header("Content-Type", "application/json")
             self.send_header("X-PowerContext-Request-ID", "0123456789abcdef")
+            if status == "ready":
+                self.send_header("X-PowerContext-Service-Instance", "abcdef0123456789")
             self.end_headers()
             self.wfile.write(json.dumps({"status": status, "checks": {"application": status}}).encode())
 
     server, thread, endpoint = _serve(Handler)
     try:
-        assert probe_readiness(endpoint).state is expected
+        result = probe_readiness(endpoint)
+        assert result.state is expected
+        if code == 200:
+            assert result.instance == ("abcdef0123456789" if status == "ready" else "")
     finally:
         server.shutdown()
         server.server_close()

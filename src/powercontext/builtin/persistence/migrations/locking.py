@@ -66,26 +66,24 @@ def assert_no_local_migration(target: Path) -> None:
     This observes active maintenance, not future migration attempts or existing
     writers. Deployment orchestration must still prevent restarts during maintenance.
     """
-    with read_existing_migration_lock(target):
+    with read_migration_lock(target):
         pass
 
 
 @contextmanager
-def read_existing_migration_lock(target: Path) -> Iterator[None]:
-    """Hold an existing lock for a read, or observe an absent lock without creating it."""
+def read_migration_lock(target: Path, *, create: bool = False, exclusive: bool = False) -> Iterator[None]:
+    """Open the lock without truncation. Embedded inspection needs exclusive access to the engine."""
     target = target.resolve()
     path = target.with_name(target.name + ".pc-migration.lock")
     # A named pipe can block during open, before fstat can reject its file type.
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
-        descriptor = os.open(path, flags)
-    except FileNotFoundError:
-        descriptor = None
+        descriptor = os.open(path, flags | (os.O_CREAT if create else 0), 0o600)
     except OSError as error:
+        if error.errno == errno.ENOENT and not create:
+            yield
+            return
         raise MigrationError("migration_lock_unsupported", "Cannot inspect the maintenance lock.") from error
-    if descriptor is None:
-        yield
-        return
     try:
         try:
             if not stat.S_ISREG(os.fstat(descriptor).st_mode):
@@ -93,15 +91,21 @@ def read_existing_migration_lock(target: Path) -> Iterator[None]:
             if os.name == "posix":
                 import fcntl
 
-                fcntl.flock(descriptor, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                fcntl.flock(descriptor, (fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH) | fcntl.LOCK_NB)
             elif os.name == "nt":
                 import msvcrt
 
-                msvcrt.locking(descriptor, msvcrt.LK_NBRLCK, 1)
+                msvcrt.locking(descriptor, msvcrt.LK_NBLCK if exclusive else msvcrt.LK_NBRLCK, 1)
             else:
                 raise MigrationError("migration_lock_unsupported", "This platform has no supported lock inspection.")
         except OSError as error:
             if error.errno in {errno.EACCES, errno.EAGAIN, errno.EDEADLK}:
+                if exclusive:
+                    raise MigrationError(
+                        "migration_locked",
+                        "The embedded seekDB directory is in use. Check powercontext service status or Server logs. "
+                        "Retry inspection after the engine stops.",
+                    ) from error
                 raise MigrationError("migration_locked", "Another process holds the migration lock.") from error
             raise MigrationError("migration_lock_unsupported", "Cannot inspect the maintenance lock.") from error
         yield

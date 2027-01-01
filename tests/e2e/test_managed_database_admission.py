@@ -29,6 +29,7 @@ from pathlib import Path
 
 import pytest
 
+from powercontext.builtin.persistence.migrations.deployment import deployment_runner
 from powercontext.builtin.persistence.migrations.server_readiness import prepare_server_storage
 from powercontext.builtin.records import ArtifactWrite
 from powercontext.builtin.runtime import BuiltinConfig, open_builtin_contexts
@@ -51,7 +52,7 @@ pytestmark = pytest.mark.skipif(
 
 
 @pytest.fixture
-def managed_database(tmp_path, monkeypatch):
+def managed_database(tmp_path, monkeypatch, request):
     for name in tuple(os.environ):
         if name.upper() == "POWERCONTEXT_HOME" or name.upper().startswith("POWERCONTEXT_SERVER_"):
             monkeypatch.delenv(name)
@@ -99,7 +100,12 @@ def managed_database(tmp_path, monkeypatch):
     assert ops.handle(_apply_request(_plan(ops, "stop"), "stop"))["outcome"] == "succeeded"
     summary = inspect_existing_configuration(installer.environment, data_dir=layout.data)
     with server_settings_context(env_file=installer.environment, data_dir=layout.data) as settings:
-        prepare_server_storage(settings)
+        if getattr(request, "param", None) == "legacy":
+            # Only the legacy maintenance flow writes the evidence under test.
+            runner = deployment_runner(settings)
+            runner.apply(plan_id=runner.plan().plan_id, accepted=True, maintenance_confirmed=True)
+        else:
+            prepare_server_storage(settings)
     return ops, adapter, installer, summary
 
 
@@ -208,11 +214,7 @@ def test_wal_only_schema_is_admitted_without_touching_source_sidecars(managed_da
         writer.execute("BEGIN")
         writer.execute("SELECT name FROM sqlite_master").fetchall()
         with server_settings_context(env_file=installer.environment, data_dir=installer.layout.data) as settings:
-            # The previous fresh bootstrap's complete journal is not an adoption
-            # authority for a different file; create this fixture independently.
-            import shutil
-
-            shutil.rmtree(Path(f"{summary.database_path}.pc-migration-state"))
+            assert not Path(f"{summary.database_path}.pc-migration-state").exists()
             prepare_server_storage(settings)
         config = _runtime(installer)
         original, latest = asyncio.run(_seed(config))
@@ -228,6 +230,7 @@ def test_wal_only_schema_is_admitted_without_touching_source_sidecars(managed_da
         asyncio.run(_read(config, original, latest))
 
 
+@pytest.mark.parametrize("managed_database", ["legacy"], indirect=True)
 @pytest.mark.parametrize("changed", ["database", "configuration", "evidence", "resource"])
 def test_start_revalidates_database_configuration_evidence_and_target(managed_database, changed):
     ops, adapter, installer, summary = managed_database
@@ -248,6 +251,7 @@ def test_start_revalidates_database_configuration_evidence_and_target(managed_da
     assert adapter.events == before
 
 
+@pytest.mark.parametrize("managed_database", ["legacy"], indirect=True)
 @pytest.mark.parametrize(
     "damage", ["unknown", "missing-revision", "future", "schema", "maintenance", "restore", "profile", "journal"]
 )

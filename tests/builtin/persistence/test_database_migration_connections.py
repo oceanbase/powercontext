@@ -28,7 +28,7 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from sqlalchemy import Connection, event
@@ -37,7 +37,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 
 from powercontext.builtin.persistence import dream_schema
 from powercontext.builtin.persistence.bootstrap import MissingDatabaseError
-from powercontext.builtin.persistence.migrations import connections
+from powercontext.builtin.persistence.migrations import connections, server_readiness, startup_guard
 from powercontext.builtin.persistence.migrations.connections import BackendIdentity, MaintenanceConnections
 from powercontext.builtin.persistence.migrations.locking import local_migration_lock
 from powercontext.builtin.persistence.migrations.models import MigrationError
@@ -178,13 +178,13 @@ def test_empty_seekdb_inspection_holds_existing_lock_through_callback(tmp_path: 
 def test_seekdb_inspection_guards_target_populated_between_checks(tmp_path: Path, monkeypatch) -> None:
     path = tmp_path / "database"
     path.mkdir()
-    read_lock = connections.read_existing_migration_lock
+    read_lock = connections.read_migration_lock
 
     @contextmanager
-    def initialize_before_lock(target: Path):
+    def initialize_before_lock(target: Path, **options):
         with local_migration_lock(target):
             (target / "unknown-data").touch()
-        with read_lock(target):
+        with read_lock(target, **options):
             yield
 
     def check_storage(target: Path) -> bool:
@@ -194,7 +194,7 @@ def test_seekdb_inspection_guards_target_populated_between_checks(tmp_path: Path
         assert blocked.value.code == "migration_locked"
         return False
 
-    monkeypatch.setattr(connections, "read_existing_migration_lock", initialize_before_lock)
+    monkeypatch.setattr(connections, "read_migration_lock", initialize_before_lock)
     monkeypatch.setattr(connections.seekdb_profile, "has_native_storage", check_storage)
     inspect = Mock()
     with pytest.raises(MigrationError) as error:
@@ -338,7 +338,7 @@ def test_seekdb_directory_replacement_is_rejected_before_success(tmp_path: Path,
 
 
 class _RemoteSession:
-    def __init__(self, cluster_id: int) -> None:
+    def __init__(self, cluster_id: int, *, triggers_visible: bool = True) -> None:
         self.connection = Mock(spec=Connection)
 
         def query(statement: str):
@@ -347,6 +347,8 @@ class _RemoteSession:
                 result.first.return_value = ("ob_compatibility_mode", "MYSQL")
             elif "SELECT DATABASE()" in statement:
                 result.one.return_value = ("scratch", 1002)
+            elif "SCHEMA_PRIVILEGES" in statement:
+                result.first.return_value = (1,) if triggers_visible else None
             elif "GV$OB_PARAMETERS" in statement:
                 result.scalars.return_value.all.return_value = [str(cluster_id)]
             elif "DBA_OB_TENANTS" in statement:
@@ -367,6 +369,77 @@ class _RemoteSession:
         return operation(self.connection)
 
 
+def test_startup_bounds_stalled_driver_without_dispatching_work(monkeypatch):
+    class StalledSession(_RemoteSession):
+        async def __aenter__(self):
+            await asyncio.sleep(0)
+            return self
+
+    config = OceanBaseConfig.model_validate({"url": "mysql+aoceanbase://test@localhost:2881/test?charset=utf8mb4"})
+    engine = SimpleNamespace(connect=lambda: StalledSession(1), dispose=AsyncMock())
+    factory = Mock(return_value=engine)
+    monkeypatch.setattr(connections, "create_async_engine", factory)
+    monkeypatch.setattr(startup_guard, "STARTUP_TIMEOUT_SECONDS", 0)
+    operation = Mock()
+    with pytest.raises(MigrationError, match="recovery_required"):
+        MaintenanceConnections(config).run_startup(operation)
+    operation.assert_not_called()
+    engine.dispose.assert_awaited_once()
+    assert factory.call_args.kwargs["connect_args"]["connect_timeout"] > 0
+
+
+@pytest.mark.parametrize("stall", ["login", "inspection"])
+def test_remote_server_preflight_times_out_before_opening_a_write_session(monkeypatch, stall):
+    from powercontext.builtin.persistence.migrations.server_readiness import prepare_server_storage
+    from powercontext.server.settings import ServerSettings
+
+    class StalledSession(_RemoteSession):
+        async def __aenter__(self):
+            if stall == "login":
+                await asyncio.sleep(0)
+                pytest.fail("Startup did not bound the connection attempt")
+            return self
+
+        async def run_sync(self, operation):
+            if operation is connections._maintenance_identity:
+                return await super().run_sync(operation)
+            await asyncio.sleep(0)
+            pytest.fail("Startup did not bound inspection after login")
+
+    config = OceanBaseConfig.model_validate({"url": "mysql+aoceanbase://test@localhost:2881/test?charset=utf8mb4"})
+    engine = SimpleNamespace(connect=Mock(return_value=StalledSession(1)), dispose=AsyncMock())
+    factory = Mock(return_value=engine)
+    monkeypatch.setattr(connections, "create_async_engine", factory)
+    monkeypatch.setattr(connections, "begin_mysql_read_snapshot", AsyncMock())
+    monkeypatch.setattr(connections, "_PREFLIGHT_TIMEOUT_SECONDS", 0)
+    with pytest.raises(MigrationError, match=r"storage_connection_unavailable.*preflight"):
+        prepare_server_storage(ServerSettings(database=config))
+    engine.connect.assert_called_once()
+    engine.dispose.assert_awaited_once()
+    options = factory.call_args.kwargs["connect_args"]
+    assert "connect_timeout" not in options
+    assert "timeout" not in options.get("init_command", "").lower()
+
+
+def test_remote_preflight_preserves_inner_timeout_and_leaves_regular_reads_unbounded(monkeypatch):
+    config = OceanBaseConfig.model_validate({"url": "mysql+aoceanbase://test@localhost:2881/test?charset=utf8mb4"})
+    adapter = MaintenanceConnections(config)
+    driver_timeout = TimeoutError("driver timed out")
+    driver = AsyncMock(side_effect=driver_timeout)
+    monkeypatch.setattr(adapter, "_oceanbase", driver)
+    with pytest.raises(TimeoutError) as caught:
+        adapter.run(Mock(), preflight=True)
+    assert caught.value is driver_timeout
+
+    async def read(*_args, **_kwargs):
+        await asyncio.sleep(0)
+        return "result"
+
+    monkeypatch.setattr(adapter, "_oceanbase", read)
+    monkeypatch.setattr(connections, "_PREFLIGHT_TIMEOUT_SECONDS", 0)
+    assert adapter.run(Mock()) == "result"
+
+
 def test_oceanbase_write_requires_an_explicit_single_host_coordinator() -> None:
     config = OceanBaseConfig.model_validate({
         "url": "mysql+aoceanbase://probe:secret@example.invalid:2881/scratch?charset=utf8mb4"
@@ -375,6 +448,23 @@ def test_oceanbase_write_requires_an_explicit_single_host_coordinator() -> None:
     with pytest.raises(MigrationError) as error:
         MaintenanceConnections(config).run(operation, writable=True)
     assert error.value.code == "coordination_required"
+    operation.assert_not_called()
+
+
+@pytest.mark.parametrize("phase", ["preflight", "work", "guard"])
+def test_remote_migration_requires_trigger_visibility_before_dispatch(monkeypatch, phase):
+    sessions = iter((_RemoteSession(1, triggers_visible=phase == "guard"), _RemoteSession(1, triggers_visible=False)))
+    engine = SimpleNamespace(connect=lambda: next(sessions), dispose=AsyncMock())
+    monkeypatch.setattr(connections, "create_async_engine", lambda *_args, **_kwargs: engine)
+    monkeypatch.setattr(connections, "begin_mysql_read_snapshot", AsyncMock())
+    config = OceanBaseConfig.model_validate({"url": "mysql+aoceanbase://test@localhost:2881/test?charset=utf8mb4"})
+    adapter = MaintenanceConnections(config)
+    operation = Mock()
+    with pytest.raises(MigrationError, match=r"database_access_denied.*TRIGGER"):
+        if phase == "preflight":
+            adapter.run(operation, preflight=True)
+        else:
+            adapter.run_startup(operation)
     operation.assert_not_called()
 
 
@@ -440,6 +530,60 @@ def _tenant_gate_connection(*, row: tuple[str, str] | None, version: str):
             pytest.fail(f"Unexpected tenant gate query: {statement}")
 
     return Connection()
+
+
+def test_oceanbase_startup_validation_distinguishes_host_overrides():
+    oceanbase_profile._register_official_dialect()
+
+    def connection(host):
+        url = make_url(f"mysql+aoceanbase://user@proxy:2881/powercontext?charset=utf8mb4&host={host}")
+        return SimpleNamespace(
+            dialect=url.get_dialect()(),
+            engine=SimpleNamespace(url=url),
+            exec_driver_sql=lambda _sql: SimpleNamespace(scalar_one=lambda: "powercontext"),
+        )
+
+    first, second = connection("server-a"), connection("server-b")
+    assert first.dialect.create_connect_args(first.engine.url)[1]["host"] == "server-a"
+    assert second.dialect.create_connect_args(second.engine.url)[1]["host"] == "server-b"
+    target = BackendIdentity("oceanbase", "tenant", "powercontext")
+    assert server_readiness._connection_target(first, target) != server_readiness._connection_target(second, target)
+
+
+@pytest.mark.parametrize("needs_upgrade", [False, True])
+def test_standalone_seekdb_reuses_only_the_admitted_instance(monkeypatch, needs_upgrade):
+    from powercontext.builtin.persistence.migrations.deployment import deployment_runner
+    from powercontext.builtin.persistence.migrations.mysql import MySQLMigrationRunner
+    from powercontext.server.settings import ServerSettings
+
+    oceanbase_profile._register_official_dialect()
+    url = make_url("mysql+aoceanbase://user@standalone:2881/powercontext?charset=utf8mb4")
+
+    def connect(uuid):
+        work = _fake_seekdb_identity_connection(
+            compatibility=None, version="5.7.25-OceanBase seekdb-v1.4.0.0", database=url.database, server_uuid=uuid
+        )
+        work.dialect = url.get_dialect()()
+        work.engine = SimpleNamespace(url=url)
+        return work
+
+    settings = ServerSettings(database=OceanBaseConfig.model_validate({"url": str(url)}))
+    runner = deployment_runner(settings, startup=True)
+    assert isinstance(runner, MySQLMigrationRunner)
+    # A concurrent upgrader can finish before we acquire the guard.
+    states = iter(["migration_required", "ready"] if needs_upgrade else ["ready"])
+    monkeypatch.setattr(runner, "_inspect", lambda *args, **opts: SimpleNamespace(state=next(states)))
+
+    def inspect(operation, **opts):
+        work = connect("instance-a")
+        return operation(work, connections._oceanbase_identity(work), lambda: None)
+
+    monkeypatch.setattr(runner.connections, "run", inspect)
+    monkeypatch.setattr(runner.connections, "run_startup", inspect)
+    if runner.plan(admission_only=True).state != "ready":
+        runner.upgrade_at_startup()
+    assert runner.inspected_target == server_readiness._connection_target(connect("instance-a"))
+    assert runner.inspected_target != server_readiness._connection_target(connect("instance-b"))
 
 
 def test_standalone_seekdb_identity_uses_server_uuid_and_database_name() -> None:
@@ -919,7 +1063,7 @@ def test_native_read_admission_keeps_one_snapshot(tmp_path, monkeypatch, entry):
     elif entry == "oceanbase":
         monkeypatch.setattr(connections, "create_async_engine", lambda *_args, **_kwargs: adapter)
         monkeypatch.setattr(
-            connections, "_oceanbase_identity", lambda _connection: BackendIdentity("oceanbase", "isolated", "test")
+            connections, "_maintenance_identity", lambda _connection: BackendIdentity("oceanbase", "isolated", "test")
         )
         config = OceanBaseConfig.model_validate({"url": "mysql+aoceanbase://test@localhost:2881/test?charset=utf8mb4"})
         MaintenanceConnections(config).run(read_twice)

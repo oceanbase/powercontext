@@ -99,45 +99,20 @@ def test_real_oceanbase_cli_supervisor_metrics_auth_and_shutdown(oceanbase_url, 
         "POWERCONTEXT_SERVER_RUNTIME_MEMORY_MAX_WORKERS": "1",
         "POWERCONTEXT_SERVER_METRICS_BACKGROUND_PORT": str(port),
     })
-    migration_command = [sys.executable, "-c", "from powercontext.server.cli import app; app()", "db-migrate"]
-    migration_options = [
-        "--evidence-dir",
-        str(tmp_path / "migration-evidence"),
-        "--lock-coordination",
-        "single-host",
-        "--backup",
-        "skip",
-    ]
-    planned = subprocess.run(
-        [*migration_command, "plan", *migration_options],
-        cwd=tmp_path,
-        env=environment,
-        capture_output=True,
-        text=True,
-        timeout=180,
-        check=False,
-    )
-    assert planned.returncode == 0, planned.stdout + planned.stderr
-    applied = subprocess.run(
-        [
-            *migration_command,
-            "apply",
-            *migration_options,
-            "--plan-id",
-            json.loads(planned.stdout)["plan_id"],
-            "--yes",
-            "--maintenance-confirmed",
-            "--accept-no-backup",
-        ],
-        cwd=tmp_path,
-        env=environment,
-        capture_output=True,
-        text=True,
-        timeout=360,
-        check=False,
-    )
-    assert applied.returncode == 0, applied.stdout + applied.stderr
-    assert json.loads(applied.stdout)["server_ready"] is True
+    if role == "background":
+        # A standalone Worker never owns a shared schema upgrade.
+        subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                "from powercontext.builtin.persistence.migrations.server_readiness import prepare_server_storage; "
+                "from powercontext.server.settings import ServerSettings; prepare_server_storage(ServerSettings())",
+            ],
+            cwd=tmp_path,
+            env=environment,
+            timeout=360,
+            check=True,
+        )
     log_path = tmp_path / "server.log"
     with log_path.open("w+") as output:
         process = subprocess.Popen(
@@ -213,6 +188,17 @@ def test_real_oceanbase_cli_supervisor_metrics_auth_and_shutdown(oceanbase_url, 
             if process.poll() is None:
                 process.kill()
                 process.wait(timeout=10)
+    verified = subprocess.run(
+        [sys.executable, "-c", "from powercontext.server.cli import app; app()", "db-migrate", "verify"],
+        cwd=tmp_path,
+        env=environment,
+        capture_output=True,
+        text=True,
+        timeout=180,
+        check=False,
+    )
+    assert verified.returncode == 0, verified.stdout + verified.stderr
+    assert json.loads(verified.stdout)["state"] == "ready"
     with socket.socket() as rebound:
         rebound.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         rebound.bind(("127.0.0.1", port))

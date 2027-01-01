@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""The configured maintenance CLI preserves one-plan consent and read-only inspection."""
+"""Generic diagnostics are read-only. Specialized migrations retain explicit plan acceptance."""
 
 import asyncio
 import json
@@ -26,6 +26,8 @@ from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
 import pytest
+import typer
+from click import unstyle
 from pymysql.err import OperationalError as MySQLError
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import create_async_engine
@@ -46,7 +48,7 @@ from powercontext.server.cli import app
 
 def _configure(
     tmp_path: Path, monkeypatch, *, existing: bool = False, complete: bool = False
-) -> tuple[Path, list[str]]:
+) -> tuple[Path, typer.Typer]:
     for key in tuple(os.environ):
         if key.startswith("POWERCONTEXT_SERVER_"):
             monkeypatch.delenv(key)
@@ -70,18 +72,211 @@ def _configure(
                 pass
 
         asyncio.run(initialize())
-    return database, ["server", "db-migrate"]
+    # Exercise domain helpers with Typer's actual option parsing and prompts.
+    # This group is deliberately separate from the public Server commands.
+    helpers = typer.Typer()
+    helpers.command()(database_migration.plan)
+    helpers.command()(database_migration.apply)
+    helpers.command()(database_migration.verify)
+    return database, helpers
 
 
-def _invoke(command: list[str], action: str, tmp_path: Path, *options: str, prompt_input: str | None = None):
+def _invoke(
+    command: typer.Typer,
+    action: str,
+    tmp_path: Path,
+    *options: str,
+    bundle: str = "artifacts",
+    prompt_input: str | None = None,
+):
     return CliRunner().invoke(
-        create_cli([app]),
-        [*command, action, "--bundle", "artifacts", "--env-file", str(tmp_path / "deployment.env"), *options],
+        command,
+        [action, "--bundle", bundle, "--env-file", str(tmp_path / "deployment.env"), *options],
         input=prompt_input,
     )
 
 
-def _configure_oceanbase_inspection(tmp_path: Path, monkeypatch) -> tuple[list[str], list[str], Path]:
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        ["plan"],
+        ["apply", "--yes", "--maintenance-confirmed"],
+        ["verify", "--manage-service"],
+        ["status", "--bundle", "artifacts"],
+        ["status", "--evidence-dir", "unused"],
+        ["verify", "--lock-coordination", "single-host"],
+        ["status", "--shared-database"],
+        ["verify", "--backup", "auto"],
+    ],
+)
+def test_retired_upgrade_interface_is_rejected_before_loading_configuration(tmp_path, arguments):
+    cli = create_cli([app])
+    result = CliRunner().invoke(cli, ["server", "db-migrate", *arguments, "--env-file", str(tmp_path / "absent")])
+    assert result.exit_code == 2, result.output
+    assert "No such" in result.output
+    if arguments[0] in {"plan", "apply"}:
+        stderr = unstyle(result.stderr)
+        assert "powercontext service start" in stderr
+        assert "powercontext server run --env-file PATH" in stderr
+        assert "db-migrate status" in stderr
+        assert not result.stdout
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("command", ["run", "db-migrate status", "db-migrate verify", "prepare-vectors"])
+def test_server_commands_reject_conflicting_database_targets(tmp_path, monkeypatch, command):
+    database, _ = _configure(tmp_path, monkeypatch)
+    other = tmp_path / "private.db"
+    if command in {"run", "db-migrate status"}:
+        monkeypatch.setenv("POWERCONTEXT_SERVER_DATABASE_URL", f"sqlite+aiosqlite:///{other}")
+    else:
+        monkeypatch.setenv("powercontext_server_database", json.dumps({"url": f"sqlite+aiosqlite:///{other}"}))
+    monkeypatch.setattr("powercontext.server.cli._run_configured_server", lambda _: pytest.fail("started wrong Server"))
+    result = CliRunner().invoke(
+        create_cli([app]), ["server", *command.split(), "--env-file", str(tmp_path / "deployment.env")]
+    )
+    assert result.exit_code == (2 if command == "run" else 1), result.output
+    assert "database target" in result.output
+    assert "private.db" not in result.output
+    assert not database.exists() and not other.exists()
+
+
+def test_server_commands_compare_effective_database_paths(tmp_path, monkeypatch):
+    database, _ = _configure(tmp_path, monkeypatch)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("POWERCONTEXT_HOME", str(tmp_path / "process"))
+    env = tmp_path / ".env"
+    home = f"POWERCONTEXT_HOME={tmp_path / 'file'}\n"
+    env.write_text(home)
+    cli = create_cli([app])
+    args = ["server", "db-migrate", "status"]
+    blocked = CliRunner().invoke(cli, args)
+    assert json.loads(blocked.stdout)["error"] == "configuration_invalid"
+    # Different home directories and diagnostic settings can still select the same explicit database.
+    env.write_text(home + (tmp_path / "deployment.env").read_text())
+    monkeypatch.setenv("POWERCONTEXT_SERVER_DATABASE_ECHO", "true")
+    monkeypatch.setenv("POWERCONTEXT_SERVER_DATABASE_URL", "sqlite+aiosqlite:///./database/server.db")
+    result = CliRunner().invoke(cli, args)
+    assert json.loads(result.stdout)["state"] == "uninitialized"
+    assert not database.exists()
+
+
+def test_oceanbase_target_ignores_connect_timeout_but_keeps_routing_options(tmp_path, monkeypatch):
+    _configure_oceanbase_inspection(tmp_path, monkeypatch)
+    env = tmp_path / "deployment.env"
+    url = "mysql+aoceanbase://operator:secret@database.invalid:2881/pc_probe?charset=utf8mb4"
+    env.write_text(
+        f"POWERCONTEXT_SERVER_DATABASE_KIND=oceanbase\nPOWERCONTEXT_SERVER_DATABASE_URL={url}&connect_timeout=3\n"
+    )
+    cli = create_cli([app])
+    run = Mock()
+    monkeypatch.setattr("powercontext.server.cli._run_configured_server", run)
+    monkeypatch.setenv("POWERCONTEXT_SERVER_DATABASE_URL", f"{url}&connect_timeout=5")
+    result = CliRunner().invoke(cli, ["server", "run", "--env-file", str(env)])
+    assert result.exit_code == 0, result.output
+    assert "connect_timeout=5" in run.call_args.args[0].database.url.get_secret_value()
+
+    args = ["server", "db-migrate", "status", "--env-file", str(env)]
+    monkeypatch.setenv("POWERCONTEXT_SERVER_DATABASE_URL", f"{url}&connect_timeout=03")
+    assert json.loads(CliRunner().invoke(cli, args).stdout)["state"] == "uninitialized"
+    monkeypatch.setenv("POWERCONTEXT_SERVER_DATABASE_URL", f"{url}&connect_timeout=5&host=other.invalid")
+    blocked = CliRunner().invoke(cli, args)
+    assert json.loads(blocked.stdout)["error"] == "configuration_invalid"
+    assert "secret" not in blocked.output and "other.invalid" not in blocked.output
+
+
+@pytest.mark.parametrize("backend", ["sqlite", "seekdb", "oceanbase"])
+def test_read_only_server_inspection_of_empty_database(tmp_path, monkeypatch, backend):
+    database, _ = _configure(tmp_path, monkeypatch)
+    env = tmp_path / "deployment.env"
+    if backend == "oceanbase":
+        _configure_oceanbase_inspection(tmp_path, monkeypatch)
+    elif backend == "seekdb":
+        env.write_text(
+            f"POWERCONTEXT_SERVER_DATABASE_KIND=seekdb\nPOWERCONTEXT_SERVER_DATABASE_PATH={tmp_path / 'seekdb'}\n"
+        )
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setenv("POWERCONTEXT_SERVER_DATABASE_PATH", "./seekdb")
+    cli = create_cli([app])
+    for action in ("status", "verify"):
+        result = CliRunner().invoke(cli, ["server", "db-migrate", action, "--env-file", str(env)])
+        assert result.exit_code == (0 if action == "status" else 1), result.output
+        payload = json.loads(result.stdout)
+        if action == "status":
+            assert payload["state"] == "uninitialized"
+            assert payload["execution"] == "unknown"
+            assert not {"server_ready", "plan_id", "backup_policy", "coordination"} & payload.keys()
+        else:
+            assert payload["error"] in {"uninitialized", "migration_required"}
+            assert "service start" in payload["message"]
+        assert not database.exists()
+        assert set(tmp_path.iterdir()) == {env}
+
+
+@pytest.mark.parametrize("action", ["status", "verify"])
+def test_sqlite_diagnostics_preserve_orphaned_wal(tmp_path, monkeypatch, action):
+    database, _ = _configure(tmp_path, monkeypatch)
+    database.parent.mkdir()
+    database.touch()
+    wal = database.with_name(database.name + "-wal")
+    wal.write_bytes(b"preserve")
+    result = CliRunner().invoke(
+        create_cli([app]), ["server", "db-migrate", action, "--env-file", str(tmp_path / "deployment.env")]
+    )
+    assert database.read_bytes() == b""
+    assert wal.read_bytes() == b"preserve"
+    assert result.exit_code == 1, result.output
+    assert json.loads(result.stdout)["error"] == "recovery_required"
+
+
+@pytest.mark.parametrize("action", ["status", "verify"])
+def test_seekdb_diagnostics_leave_a_running_engine_alone(tmp_path, monkeypatch, action):
+    _configure(tmp_path, monkeypatch)
+    path = tmp_path / "seekdb"
+    path.mkdir()
+    (path / "data").touch()
+    env = tmp_path / "deployment.env"
+    env.write_text(f"POWERCONTEXT_SERVER_DATABASE_KIND=seekdb\nPOWERCONTEXT_SERVER_DATABASE_PATH={path}\n")
+    cli = create_cli([app])
+    args = ["server", "db-migrate", action, "--env-file", str(env)]
+    lock = path.with_name("seekdb.pc-migration.lock")
+    lock.write_text("preserve")
+    monkeypatch.setattr(connections.seekdb_profile, "has_native_storage", lambda _path: True)
+    load = Mock(side_effect=connections.seekdb_profile.SeekDBUnavailableError)
+    monkeypatch.setattr(connections.seekdb_profile, "_load_binding", load)
+
+    with connections.read_migration_lock(path):
+        result = CliRunner().invoke(cli, args)
+    assert result.exit_code == 1, result.output
+    payload = json.loads(result.stdout)
+    assert payload["state"] == "blocked" and payload["error"] == "migration_locked"
+    assert "service status" in payload["message"]
+    assert lock.read_text() == "preserve"
+    load.assert_not_called()
+
+    # A stale lock file must not prevent inspection after shutdown.
+    result = CliRunner().invoke(cli, args)
+    assert json.loads(result.stdout)["error"] == "backend_unavailable"
+    load.assert_called_once()
+
+
+@pytest.mark.parametrize("revisions", [("v1_6_0", "v1_6_3"), ("unknown_release",)])
+def test_status_rejects_multiple_or_unknown_heads_without_modifying_them(tmp_path, monkeypatch, revisions):
+    target, _ = _configure(tmp_path, monkeypatch)
+    target.parent.mkdir()
+    with closing(sqlite3.connect(target)) as connection, connection:
+        connection.execute("CREATE TABLE pc_schema_revision (version_num VARCHAR(32) PRIMARY KEY)")
+        connection.executemany("INSERT INTO pc_schema_revision VALUES (?)", [(revision,) for revision in revisions])
+    before = target.read_bytes()
+    result = CliRunner().invoke(
+        create_cli([app]), ["server", "db-migrate", "status", "--env-file", str(tmp_path / "deployment.env")]
+    )
+    assert result.exit_code == 1, result.output
+    assert json.loads(result.stdout)["error"] == "incompatible_schema"
+    assert before == target.read_bytes()
+
+
+def _configure_oceanbase_inspection(tmp_path: Path, monkeypatch) -> tuple[typer.Typer, list[str], Path]:
     _database, command = _configure(tmp_path, monkeypatch)
     (tmp_path / "deployment.env").write_text(
         "POWERCONTEXT_SERVER_DATABASE_KIND=oceanbase\n"
@@ -115,7 +310,7 @@ def _record_pending_run(path: Path, token: str) -> None:
     )
 
 
-def test_registered_topic_bundle_uses_the_same_plan_apply_verify_entry_point(tmp_path, monkeypatch):
+def test_topic_domain_helpers_plan_apply_and_verify(tmp_path, monkeypatch):
     database, command = _configure(tmp_path, monkeypatch)
     database.parent.mkdir(parents=True)
     with sqlite3.connect(database) as connection:
@@ -123,8 +318,8 @@ def test_registered_topic_bundle_uses_the_same_plan_apply_verify_entry_point(tmp
         connection.execute(
             "INSERT INTO pc_topic_memory_work_budgets VALUES ('scope','topic-memory-source-window',0,2,'old',3,9,1000,'')"
         )
-    options = ["--bundle", "topic-memory-recovery"]
-    planned = _invoke(command, "plan", tmp_path, *options)
+    bundle = "topic-memory-recovery"
+    planned = _invoke(command, "plan", tmp_path, bundle=bundle)
     assert planned.exit_code == 0, planned.output
     plan = json.loads(planned.output)
     assert plan["state"] == "migration_required" and plan["server_ready"] is False
@@ -132,17 +327,17 @@ def test_registered_topic_bundle_uses_the_same_plan_apply_verify_entry_point(tmp
         command,
         "apply",
         tmp_path,
-        *options,
         "--backup",
         "auto",
         "--plan-id",
         plan["plan_id"],
         "--yes",
         "--maintenance-confirmed",
+        bundle=bundle,
     )
     assert applied.exit_code == 0, applied.output
     assert json.loads(applied.output)["backup_state"] == "completed"
-    verified = _invoke(command, "verify", tmp_path, *options)
+    verified = _invoke(command, "verify", tmp_path, bundle=bundle)
     assert verified.exit_code == 0, verified.output
     assert json.loads(verified.output)["state"] == "ready"
     with sqlite3.connect(database) as connection:
@@ -153,7 +348,7 @@ def test_registered_topic_bundle_uses_the_same_plan_apply_verify_entry_point(tmp
 
 def test_read_only_commands_never_create_missing_target(tmp_path, monkeypatch):
     database, command = _configure(tmp_path, monkeypatch)
-    for action in ("status", "plan", "verify"):
+    for action in ("plan", "verify"):
         result = _invoke(command, action, tmp_path)
         payload = json.loads(result.output)
         if action == "verify":
@@ -290,6 +485,12 @@ def test_migration_commands_use_the_configured_sqlite_url_target(tmp_path, monke
     target, revision = asyncio.run(inspect_configured_database())
     assert target == database
     assert revision == production_bundle().head
+    # Status opens a separate read-only connection. It must resolve ".."
+    # lexically, just like the runtime, before following any symlinks.
+    inspected = MaintenanceConnections(SQLiteConfig(url=url)).run(
+        lambda connection, *_: connection.exec_driver_sql("PRAGMA database_list").one()[2] if connection else None
+    )
+    assert inspected and Path(inspected) == target
     verified = _invoke(command, "verify", tmp_path)
     assert verified.exit_code == 0, verified.output
     assert json.loads(verified.output)["state"] == "ready"
@@ -410,7 +611,7 @@ def test_invalid_sqlite_file_reports_payload_free_json(tmp_path, monkeypatch):
 
 def test_incomplete_external_evidence_is_a_structured_recovery_error(tmp_path, monkeypatch):
     database, command = _configure(tmp_path, monkeypatch, existing=True)
-    inspected = json.loads(_invoke(command, "status", tmp_path).output)
+    inspected = json.loads(_invoke(command, "plan", tmp_path).output)
     evidence = database.with_name(database.name + ".pc-migration-state") / "maintenance.json"
     evidence.parent.mkdir()
     evidence.write_text(
@@ -418,7 +619,7 @@ def test_incomplete_external_evidence_is_a_structured_recovery_error(tmp_path, m
         encoding="utf-8",
     )
     before = database.read_bytes()
-    result = _invoke(command, "status", tmp_path)
+    result = _invoke(command, "plan", tmp_path)
     assert result.exit_code == 1
     assert json.loads(result.output)["error"] == "recovery_required"
     assert "Traceback" not in result.output
@@ -432,7 +633,7 @@ def test_invalid_configuration_does_not_print_credentials(tmp_path, monkeypatch)
         f"POWERCONTEXT_SERVER_DATABASE_KIND=unknown\nPOWERCONTEXT_SERVER_AUTH_TOKEN={private_value}\n",
         encoding="utf-8",
     )
-    result = _invoke(command, "status", tmp_path)
+    result = _invoke(command, "plan", tmp_path)
     assert result.exit_code == 1
     assert json.loads(result.output)["error"] == "configuration_invalid"
     assert private_value not in result.output
@@ -463,7 +664,7 @@ def test_missing_seekdb_is_inspected_without_initializing_the_engine(tmp_path, m
         f"POWERCONTEXT_SERVER_DATABASE_KIND=seekdb\nPOWERCONTEXT_SERVER_DATABASE_PATH={directory}\n",
         encoding="utf-8",
     )
-    result = _invoke(command, "status", tmp_path)
+    result = _invoke(command, "plan", tmp_path)
     assert result.exit_code == 0, result.output
     assert json.loads(result.output)["state"] == "uninitialized"
     assert json.loads(result.output)["server_ready"] is False
@@ -471,7 +672,7 @@ def test_missing_seekdb_is_inspected_without_initializing_the_engine(tmp_path, m
     assert not directory.with_name(directory.name + ".pc-migration.lock").exists()
 
 
-@pytest.mark.parametrize("action", ["status", "plan", "apply", "verify"])
+@pytest.mark.parametrize("action", ["plan", "apply", "verify"])
 @pytest.mark.parametrize("missing", ["evidence", "coordination"])
 def test_oceanbase_requires_evidence_and_explicit_coordination_before_connecting(
     tmp_path, monkeypatch, action, missing
@@ -525,13 +726,12 @@ def test_remote_cli_uses_the_configured_maintenance_identity_and_coordination_sc
 
     monkeypatch.setattr(MaintenanceConnections, "run", inspect_empty_database)
     evidence = tmp_path / "persistent-evidence"
-    for action in ("status", "plan"):
+    for policy in ("auto", "manual"):
         options = ["--evidence-dir", str(evidence)]
         if kind == "oceanbase":
             options.extend(["--lock-coordination", "single-host"])
-        if action == "plan":
-            options.extend(["--backup", "manual"])
-        result = _invoke(command, action, tmp_path, *options)
+        options.extend(["--backup", policy])
+        result = _invoke(command, "plan", tmp_path, *options)
         assert result.exit_code == 0, result.output
         payload = json.loads(result.output)
         assert payload["database_id"] == identity.database_id
@@ -680,7 +880,7 @@ def test_sqlite_commands_use_the_explicit_external_evidence_directory(tmp_path, 
     evidence = tmp_path / "persistent-evidence"
     options = ["--evidence-dir", str(evidence)]
     before = database.read_bytes()
-    inspected = _invoke(command, "status", tmp_path, *options)
+    inspected = _invoke(command, "plan", tmp_path, *options)
     assert inspected.exit_code == 0, inspected.output
     assert json.loads(inspected.output)["state"] == "migration_required"
     planned = _invoke(command, "plan", tmp_path, *options, "--backup", "manual")
@@ -714,7 +914,7 @@ def test_sqlite_commands_use_the_explicit_external_evidence_directory(tmp_path, 
     # verifying against an empty default directory after the migration.
     (evidence / "maintenance.json").write_text('{"state":"active"}', encoding="utf-8")
     migrated = database.read_bytes()
-    for action in ("status", "plan", "verify"):
+    for action in ("plan", "verify"):
         result = _invoke(command, action, tmp_path, *options)
         assert result.exit_code == 1, result.output
         assert json.loads(result.output)["error"] == "recovery_required"
@@ -758,7 +958,7 @@ def test_no_backup_requires_separate_risk_consent_and_policy_is_plan_bound(tmp_p
     assert json.loads(result.output)["backup_state"] == "skipped"
 
 
-@pytest.mark.parametrize("action", ["status", "plan", "verify"])
+@pytest.mark.parametrize("action", ["plan", "verify"])
 def test_legacy_seekdb_refusal_is_the_documented_blocked_json(tmp_path, monkeypatch, action):
     _database, command = _configure(tmp_path, monkeypatch)
 

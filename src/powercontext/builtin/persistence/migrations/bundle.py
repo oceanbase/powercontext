@@ -146,6 +146,13 @@ class MigrationBundle:
             raise MigrationError("invalid_bundle", "A baseline does not match its declared revision.")
         self.resources = {name: hashlib.sha256(content).hexdigest() for name, content in resources.items()}
         self.domains = DomainRegistry(manifest, self.revisions, self.snapshot_directory, self.resources)
+        # Released vector bundles can predate the task table. Only the registered
+        # transition authorizes its use, even when a historical head is the target.
+        self.backfill_profile = (
+            self.vector_profile.profile
+            if self.vector_profile is not None and any(step.id == "vector_backfill" for step in self.domains.steps)
+            else None
+        )
         self.checksums = {}
         for item in revisions:
             dependencies = manifest["revision_resources"][item.revision]

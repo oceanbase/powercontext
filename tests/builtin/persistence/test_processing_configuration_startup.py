@@ -29,9 +29,10 @@ from pydantic import AnyHttpUrl
 from sqlalchemy.engine import make_url
 from typer.testing import CliRunner
 
-from powercontext.builtin.persistence.migrations.deployment import configured_embedding_profile
+from powercontext.builtin.persistence.migrations.deployment import configured_embedding_profile, deployment_runner
 from powercontext.builtin.persistence.migrations.models import MigrationError
 from powercontext.builtin.persistence.migrations.server_readiness import prepare_server_storage
+from powercontext.builtin.persistence.migrations.sqlite import SQLiteMigrationRunner
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
 from powercontext.builtin.runtime.config import InferenceConfig, RuntimeConfig
 from powercontext.cli.app import create_cli
@@ -110,6 +111,17 @@ def _follow(environment: Path, refused: MigrationError) -> None:
     values["<plan_id>"] = plan["plan_id"]
     assert _switch(environment, *(values.get(argument, argument) for argument in steps[1]))["state"] == "ready"
     assert _switch(environment, *(values.get(argument, argument) for argument in steps[2]))["state"] == "ready"
+
+
+def test_waiter_cannot_reuse_another_servers_processing_configuration(tmp_path):
+    database = _storage(tmp_path)
+    waiter = deployment_runner(ServerSettings(database=database, inference=GENERATION), startup=True)
+    assert isinstance(waiter, SQLiteMigrationRunner)
+    assert waiter.plan(admission_only=True).state == "uninitialized"
+    prepare_server_storage(ServerSettings(database=database))
+    with pytest.raises(MigrationError, match="incompatible_processing_configuration"):
+        waiter.upgrade_at_startup()
+    assert waiter.inspected_target is None
 
 
 def test_a_first_generation_model_names_a_switch_the_managed_cli_completes(tmp_path):

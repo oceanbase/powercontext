@@ -29,6 +29,7 @@ from powercontext.builtin.inference.models import EmbeddingResult
 from powercontext.builtin.persistence.migrations.deployment import server_bundle
 from powercontext.builtin.persistence.migrations.sqlite import SQLiteMigrationRunner
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
+from powercontext.builtin.persistence.vector_backfill import VectorBackfillError
 from powercontext.builtin.runtime.composition import open_builtin_contexts, open_builtin_runtime
 from powercontext.builtin.runtime.config import BuiltinConfig
 from powercontext.builtin.runtime.processing_registry import canonical_processing_manifest
@@ -153,6 +154,33 @@ def test_standalone_runtime_does_not_start_backfill_during_export_or_maintenance
     assert not model.calls
     with sqlite3.connect(path) as connection:
         assert connection.execute("SELECT count(*) FROM pc_vector_backfill_state").fetchone() == (0,)
+
+
+def assert_second_server_blocked(path):
+    second = BlockingEmbedding()
+    with (
+        pytest.raises(VectorBackfillError, match="vector_backfill_requires_single_server"),
+        TestClient(create_server_app(settings=settings(path), embedding_model=second)),
+    ):
+        pytest.fail("A second Server was admitted with unfinished backfill")
+    assert not second.started.is_set()
+
+
+def test_second_server_cannot_take_over_running_backfill(tmp_path, monkeypatch):
+    path = tmp_path / "shared.db"
+    seed_history(path)
+    migrate(path, PROFILE)
+    first, second = BlockingEmbedding(), BlockingEmbedding()
+    with TestClient(create_server_app(settings=settings(path), embedding_model=first)) as client:
+        assert first.started.wait(5)
+        assert_second_server_blocked(path)
+        first.release.set()
+        wait_ready(client)
+        # Both families completed. Joining a healthy Server needs no backfill lock.
+        monkeypatch.setattr("powercontext.builtin.runtime.vector_backfill.FileLock", lambda *_a, **_k: pytest.fail())
+        with TestClient(create_server_app(settings=settings(path), embedding_model=second)) as replica:
+            wait_ready(replica)
+        assert not second.started.is_set()
 
 
 def test_first_enable_at_current_head_serves_fts_then_publishes_ready(tmp_path):
@@ -372,6 +400,7 @@ def test_failed_model_preserves_service_and_retries_after_restart(tmp_path, capl
     migrate(path, PROFILE)
     with TestClient(create_server_app(settings=settings(path), embedding_model=FailingEmbedding())) as client:
         assert_backfill_failed(client, caplog, "inference_unavailable")
+        assert_second_server_blocked(path)
         health = client.get("/health/ready")
         assert health.status_code == 200, health.text
         assert health.json()["status"] == "ready"
@@ -431,10 +460,11 @@ def test_sqlite_enablement_recovers_after_commit_before_journal_completion(tmp_p
     path = tmp_path / "enablement-recovery.db"
     seed_history(path)
     with (
-        pytest.raises(MigrationError, match=r"migration_required.*Stop writers.*db-migrate apply"),
+        pytest.raises(MigrationError, match=r"embedding_profile_mismatch.*stop all writers") as refusal,
         TestClient(create_server_app(settings=settings(path), embedding_model=BlockingEmbedding())),
     ):
         pytest.fail("An existing database must prepare vector storage explicitly")
+    assert "db-migrate apply" not in str(refusal.value)
     original = SQLiteMigrationRunner._write_evidence
 
     def interrupt(runner, evidence):
@@ -531,6 +561,8 @@ def test_released_schema_upgrade_prepares_runtime_state_without_model_work(tmp_p
     previous = SQLiteMigrationRunner(path, old, configuration=configuration)
     previous.apply(plan_id=previous.plan().plan_id, accepted=True, maintenance_confirmed=True)
     original = json.loads(previous.evidence_path.read_text())["release_checksums"]
+    with sqlite3.connect(path) as connection:
+        assert not connection.execute("SELECT 1 FROM sqlite_schema WHERE name='pc_vector_backfill_state'").fetchone()
     runner, plan = migrate(path, PROFILE)
     assert previous.bundle.revisions + plan.revisions == runner.bundle.revisions
     assert "vector_backfill" in plan.domain_steps
@@ -543,7 +575,9 @@ def test_released_schema_upgrade_prepares_runtime_state_without_model_work(tmp_p
     )
     assert all(history[revision] == checksum for revision, checksum in original.items())
     with sqlite3.connect(path) as connection:
-        assert connection.execute("SELECT count(*) FROM pc_vector_backfill_state").fetchone() == (0,)
+        tasks = dict(connection.execute("SELECT family, status FROM pc_vector_backfill_state"))
+        expected = {"atomic-memory": "completed", "topic-memory": "completed"} if existing_profile else {}
+        assert tasks == expected
     model = BlockingEmbedding()
     with TestClient(create_server_app(settings=settings(path), embedding_model=model)) as client:
         state = client.get(BACKFILL_CAPABILITIES).json()["vector_backfill"]

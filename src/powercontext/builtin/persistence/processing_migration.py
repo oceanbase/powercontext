@@ -31,10 +31,25 @@ from datetime import timedelta
 from typing import Any, cast
 
 from pydantic import BaseModel
-from sqlalchemy import Boolean, and_, case, delete, exists, func, insert, inspect, literal, or_, select, update
+from sqlalchemy import (
+    Boolean,
+    Connection,
+    and_,
+    case,
+    delete,
+    exists,
+    func,
+    insert,
+    inspect,
+    literal,
+    or_,
+    select,
+    update,
+)
 from sqlalchemy.dialects.mysql import TINYINT
 from sqlalchemy.dialects.mysql import insert as mysql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlalchemy.engine.reflection import Inspector
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from powercontext.builtin.persistence.cursors import SourceCursorRepository
@@ -240,7 +255,23 @@ async def assert_processing_schema_ready(
 ) -> None:
     """Reject incomplete migration and mixed deployment modes before dispatch."""
 
-    marker = await _marker(connection)
+    await connection.run_sync(_assert_processing_schema_ready_sync, config_manifest)
+
+
+def _assert_processing_schema_ready_sync(
+    connection: Connection,
+    config_manifest: Mapping[str, Any] | str | None = None,
+) -> None:
+    # Reuse one read-only Inspector and table list within this single call only.
+    inspector = inspect(connection)
+    table_names = frozenset(inspector.get_table_names()) if connection.dialect.name == "mysql" else None
+    has_marker = SCHEMA.name in table_names if table_names is not None else inspector.has_table(SCHEMA.name)
+    row = (
+        connection.execute(select(SCHEMA).where(SCHEMA.c.singleton == 1)).mappings().one_or_none()
+        if has_marker
+        else None
+    )
+    marker = None if row is None else dict(row)
     if marker is None or marker["schema_version"] != PROCESSING_SCHEMA_VERSION or marker["phase"] != "complete":
         raise ProcessingSchemaNotReadyError(
             reason="Processing schema is not ready; complete offline plan/apply/verify first"
@@ -251,12 +282,12 @@ async def assert_processing_schema_ready(
         raise ProcessingSchemaNotReadyError(
             reason="Processing configuration differs from the completed maintenance manifest"
         )
-    if not set(_STATE_COLUMNS) <= (await _columns(connection, STATES.name)).keys():
+    if not set(_STATE_COLUMNS) <= _table_columns(inspector, STATES.name, table_names=table_names).keys():
         raise ProcessingSchemaNotReadyError(reason="Processing scan schema is incomplete")
-    problems = await _schema_issues(connection)
+    problems = _schema_issues_sync(connection, inspector, repairable=True, table_names=table_names)
     if problems:
         raise ProcessingSchemaNotReadyError(reason="; ".join(problems))
-    if await _intent_upgrade_pending(connection):
+    if not set(_INTENT_INDEXES) <= {index["name"] for index in inspector.get_indexes(INTENTS.name)}:
         raise ProcessingSchemaNotReadyError(
             reason="Processing intent markers are not indexed; complete offline plan/apply/verify first"
         )
@@ -677,7 +708,16 @@ async def _columns(connection: AsyncConnection, table_name: str) -> dict[str, di
     return {str(column["name"]): dict(column) for column in columns}
 
 
-async def _schema_issues(connection: AsyncConnection, *, repairable: bool = True) -> list[str]:  # noqa: C901 - DDL postconditions
+def _table_columns(
+    inspector: Inspector, table_name: str, *, table_names: frozenset[str] | None = None
+) -> dict[str, dict[str, Any]]:
+    exists = table_name in table_names if table_names is not None else inspector.has_table(table_name)
+    if not exists:
+        return {}
+    return {str(column["name"]): dict(column) for column in inspector.get_columns(table_name)}
+
+
+async def _schema_issues(connection: AsyncConnection, *, repairable: bool = True) -> list[str]:
     """Validate existing DDL, not merely the presence of an earlier ADD COLUMN.
 
     With ``repairable=False``, leave out what the migration brings itself: a
@@ -685,9 +725,19 @@ async def _schema_issues(connection: AsyncConnection, *, repairable: bool = True
     intent column of a later release.
     """
 
+    return await connection.run_sync(lambda sync: _schema_issues_sync(sync, inspect(sync), repairable=repairable))
+
+
+def _schema_issues_sync(  # noqa: C901 - DDL postconditions
+    connection: Connection,
+    inspector: Inspector,
+    *,
+    repairable: bool = True,
+    table_names: frozenset[str] | None = None,
+) -> list[str]:
     problems: list[str] = []
     for table in (*_NEW_TABLES, STATES):
-        columns = await _columns(connection, table.name)
+        columns = _table_columns(inspector, table.name, table_names=table_names)
         if not columns and not repairable:
             continue
         for expected in table.columns:
@@ -715,11 +765,12 @@ async def _schema_issues(connection: AsyncConnection, *, repairable: bool = True
                 if actual_default != str(getattr(expected.server_default, "arg", None)):
                     problems.append(f"incompatible default for {table.name}.{expected.name}")
         if columns:
-            primary = await connection.run_sync(lambda sync, owned=table: inspect(sync).get_pk_constraint(owned.name))
+            primary = inspector.get_pk_constraint(table.name)
             if tuple(primary.get("constrained_columns") or ()) != tuple(column.name for column in table.primary_key):
                 problems.append(f"incompatible primary key for {table.name}")
-    if not problems and (repairable or await _has_table(connection, INTENTS.name)):
-        unique = await connection.run_sync(lambda sync: inspect(sync).get_unique_constraints(INTENTS.name))
+    has_intents = INTENTS.name in table_names if table_names is not None else inspector.has_table(INTENTS.name)
+    if not problems and (repairable or has_intents):
+        unique = inspector.get_unique_constraints(INTENTS.name)
         if not any(tuple(item.get("column_names") or ()) == ("pending_sequence",) for item in unique):
             problems.append("intent pending sequence is not unique")
     return problems

@@ -204,10 +204,9 @@ def interrupt(connection, cursor, statement, parameters, context, executemany):
 main()
 """,
             "server",
-            "db-migrate",
+            "processing-migrate",
+            "--action",
             "apply",
-            "--bundle",
-            "processing",
             "--plan-id",
             plan.plan_id,
             "--backup",

@@ -855,6 +855,7 @@ def test_readiness_reports_unavailable_bindings() -> None:
         "checks": {"database": "unavailable", **_access_readiness_checks(mode="disabled")},
     }
     assert response.headers["X-PowerContext-Request-ID"]
+    assert "X-PowerContext-Service-Instance" not in response.headers
 
 
 def test_readiness_keeps_degraded_bindings_in_traffic() -> None:

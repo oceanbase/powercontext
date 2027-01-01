@@ -15,10 +15,12 @@
 from __future__ import annotations
 
 import asyncio
+import os
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace, TracebackType
 from typing import cast
+from unittest.mock import AsyncMock
 
 import pytest
 from pydantic import ValidationError
@@ -29,6 +31,8 @@ from sqlalchemy.engine.interfaces import DBAPIConnection
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from powercontext.builtin.persistence.database import AsyncDatabase
+from powercontext.builtin.persistence.migrations.locking import local_migration_lock
+from powercontext.builtin.persistence.migrations.models import MigrationError
 from powercontext.builtin.persistence.seekdb import SeekDBConfig, SeekDBProfile
 from powercontext.builtin.persistence.seekdb import profile as seekdb_profile_module
 
@@ -167,6 +171,28 @@ def test_engine_uses_the_local_socket(tmp_path, monkeypatch: pytest.MonkeyPatch,
     assert (captured["pool_size"], captured["max_overflow"]) == ((32, 0) if database is None else (7, 3))
     assert captured["pool_timeout"] == (30 if database is None else 0.25)
     assert captured["hide_parameters"] is True
+
+
+@pytest.mark.skipif(os.name != "posix", reason="embedded seekDB runs on POSIX hosts")
+def test_shared_profiles_exclude_maintenance_until_the_last_engine_closes(tmp_path, monkeypatch):
+    events: list[str] = []
+    module = _SeekDBModule(_SeekDBInstance(events), events)
+    config = SeekDBConfig(path=tmp_path / "seekdb", database="powercontext")
+    monkeypatch.setattr(seekdb_profile_module, "_load_binding", lambda: module)
+    monkeypatch.setattr(seekdb_profile_module, "_create_engine", lambda *_: _TrackedEngine(events))
+    monkeypatch.setattr(seekdb_profile_module, "assert_dream_schema_ready", _skip_dream_preflight)
+    monkeypatch.setattr(seekdb_profile_module, "create_tables", AsyncMock())
+
+    async def scenario():
+        async with SeekDBProfile.open(config, tables=()):
+            async with SeekDBProfile.open(config, tables=()):
+                pass
+            with pytest.raises(MigrationError, match="migration_locked"), local_migration_lock(config.path):
+                pytest.fail("A profile still has the embedded engine open")
+        with local_migration_lock(config.path):
+            assert events.count("instance.close") == 2
+
+    asyncio.run(scenario())
 
 
 def test_profile_closes_engine_before_instance(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:

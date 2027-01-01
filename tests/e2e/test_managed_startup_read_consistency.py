@@ -25,6 +25,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 
 from powercontext.builtin.persistence.migrations import connections
 from powercontext.builtin.persistence.migrations.deployment import deployment_runner
+from powercontext.builtin.persistence.migrations.models import MigrationError
 from powercontext.builtin.persistence.oceanbase import profile as oceanbase_profile
 from powercontext.builtin.persistence.seekdb import profile as seekdb_profile
 from powercontext.builtin.runtime import BuiltinConfig, atomic_memory_rebuild, open_builtin_contexts
@@ -34,7 +35,7 @@ from powercontext.server.factory import create_server_app
 from powercontext.server.settings import AccessControlConfig, BearerAuthConfig, McpConfig, ServerSettings
 from powercontext.server.tracing import ServerTracing
 from tests.builtin.persistence.test_server_vector_migrations import ControlledEmbedding, profile
-from tests.e2e.server_storage import prepare_server_database
+from tests.e2e.server_storage import interleave_startup_write, prepare_server_database
 
 
 # Only select the supported session isolation; all SQL, publication and
@@ -80,6 +81,42 @@ async def _check_session_isolation(connection):
         assert str(isolation).replace("-", " ").upper() == "READ COMMITTED"
 
 
+def _start(entry, settings, embedding, monkeypatch):
+    async def start_sdk():
+        async with (
+            open_builtin_contexts(
+                BuiltinConfig(database=settings.database, runtime=settings.runtime), embedding_model=embedding
+            ) as contexts,
+            contexts.database.transaction() as connection,
+        ):
+            await _check_session_isolation(connection)
+
+    async def serve_metrics(application, _settings, stopped):
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=application), base_url="http://testserver"
+        ) as transport:
+            response = await transport.get("/metrics")
+            assert response.status_code == 200, response.text
+            assert 'powercontext_server_readiness_state{state="ready"} 1.0' in response.text
+        stopped.set()
+
+    if entry == "sdk":
+        asyncio.run(start_sdk())
+    elif entry == "background":
+        # Exercise the full background runtime and readiness; replace
+        # only the listener lifetime so this test does not need signals.
+        monkeypatch.setattr("powercontext.server.background_metrics.serve_background_metrics", serve_metrics)
+        asyncio.run(cli._run_background_async(settings, ServerTracing.context_only(role="background")))
+    else:
+        with TestClient(
+            create_server_app(
+                settings=settings,
+                embedding_model=embedding,
+            )
+        ) as second:
+            assert second.get("/health/ready").status_code == 200
+
+
 @pytest.mark.parametrize("entry,vector", [("server", False), ("sdk", True), ("background", False)])
 def test_concurrent_publication_does_not_reject_managed_startup(migration_backend, monkeypatch, entry, vector):
     for module in (connections, oceanbase_profile, seekdb_profile):
@@ -111,71 +148,47 @@ def test_concurrent_publication_does_not_reject_managed_startup(migration_backen
         artifact = remembered.json()["records"][0]["artifact"]
         path = f"/v1/scopes/{scope}/artifacts/atomic-memory/{artifact['artifact_id']}"
         etag = client.get(path).headers["ETag"]
-        original = atomic_memory_rebuild._verification_pages
         updated = False
 
-        async def interleaved_pages(*args, **kwargs):
+        def publish_revision():
             nonlocal updated
-            async for page in original(*args, **kwargs):
-                if not updated:
-                    updated = True
-                    await _check_session_isolation(args[0])
-                    replacement = client.put(
-                        path,
-                        headers={"If-Match": etag},
-                        json={"content": {"kind": "fact", "text": "After concurrent revision."}},
-                    )
-                    assert replacement.status_code == 200, replacement.text
-                yield page
+            updated = True
+            replacement = client.put(
+                path,
+                headers={"If-Match": etag},
+                json={"content": {"kind": "fact", "text": "After concurrent revision."}},
+            )
+            assert replacement.status_code == 200, replacement.text
 
-        async def start_sdk():
-            async with (
-                open_builtin_contexts(
-                    BuiltinConfig(database=settings.database, runtime=settings.runtime), embedding_model=embedding
-                ) as contexts,
-                contexts.database.transaction() as connection,
-            ):
+        async def publish(connection):
+            if not updated:
                 await _check_session_isolation(connection)
+                publish_revision()
 
-        async def serve_metrics(application, _settings, stopped):
-            async with httpx.AsyncClient(
-                transport=httpx.ASGITransport(app=application), base_url="http://testserver"
-            ) as transport:
-                response = await transport.get("/metrics")
-                assert response.status_code == 200, response.text
-                assert 'powercontext_server_readiness_state{state="ready"} 1.0' in response.text
-            stopped.set()
-
-        monkeypatch.setattr(atomic_memory_rebuild, "_verification_pages", interleaved_pages)
         monkeypatch.setattr(
             atomic_memory_rebuild,
             "verify_atomic_memory_current",
             _nonlocking_reads(atomic_memory_rebuild.verify_atomic_memory_current),
         )
-        try:
-            if entry == "sdk":
-                asyncio.run(start_sdk())
-            elif entry == "background":
-                # Exercise the full background runtime and readiness; replace
-                # only the listener lifetime so this test does not need signals.
-                monkeypatch.setattr("powercontext.server.background_metrics.serve_background_metrics", serve_metrics)
-                asyncio.run(cli._run_background_async(settings, ServerTracing.context_only(role="background")))
-            else:
-                with TestClient(
-                    create_server_app(
-                        settings=settings,
-                        embedding_model=embedding,
-                    )
-                ) as second:
-                    assert second.get("/health/ready").status_code == 200
-        finally:
-            monkeypatch.setattr(atomic_memory_rebuild, "_verification_pages", original)
+
+        exclusive = settings.database.kind == "seekdb" and entry != "sdk"
+        if exclusive:
+            # Embedded Server preflight must not take the running engine's directory.
+            with pytest.raises(MigrationError, match="migration_locked"):
+                _start(entry, settings, embedding, monkeypatch)
+            publish_revision()
+        else:
+            with monkeypatch.context() as startup:
+                interleave_startup_write(startup, entry, publish)
+                _start(entry, settings, embedding, monkeypatch)
         assert updated
         assert client.get(path).json()["content"]["text"] == "After concurrent revision."
-        runner = deployment_runner(
-            settings,
-            evidence_dir=evidence,
-            lock_coordination="single-host" if settings.database.kind == "oceanbase" else None,
-            embedding_profile=None if embedding is None else embedding.profile,
-        )
-        assert runner.verify().state == "ready"
+    if exclusive:
+        _start(entry, settings, embedding, monkeypatch)
+    runner = deployment_runner(
+        settings,
+        evidence_dir=evidence,
+        lock_coordination="single-host" if settings.database.kind == "oceanbase" else None,
+        embedding_profile=None if embedding is None else embedding.profile,
+    )
+    assert runner.verify().state == "ready"

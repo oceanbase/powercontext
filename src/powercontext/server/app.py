@@ -1552,6 +1552,7 @@ def create_app(
     app.state.application = application
     app.state.capability_provider = capability_provider
     app.state.readiness_probe = readiness_probe
+    app.state.on_startup_ready = None
     app.state.builtin_readiness_probe = None
     app.state.access_control = access_control
     app.state.authentication_provider = authentication_provider
@@ -1848,7 +1849,12 @@ async def get_readiness(request: Request) -> JSONResponse:
     response_status = (
         status.HTTP_503_SERVICE_UNAVAILABLE if response.status is ReadinessStatus.NOT_READY else status.HTTP_200_OK
     )
-    return JSONResponse(content=response.model_dump(mode="json"), status_code=response_status)
+    # A lifespan check alone can pass before the listener has bound.
+    result = JSONResponse(content=response.model_dump(mode="json"), status_code=response_status)
+    if response_status == status.HTTP_200_OK and (notify := state.on_startup_ready) is not None:
+        # A different client can be first to probe. Keep the same opaque identity on subsequent probes.
+        result.headers["X-PowerContext-Service-Instance"] = notify()
+    return result
 
 
 async def server_readiness(runtime: ReadinessResponse, state: State) -> ReadinessResponse:

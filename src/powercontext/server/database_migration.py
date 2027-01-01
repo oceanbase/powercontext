@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Explicit maintenance of the database selected by Server configuration."""
+"""Read-only Server upgrade diagnostics and domain-specific maintenance helpers."""
 
 from __future__ import annotations
 
@@ -24,14 +24,24 @@ from pathlib import Path
 from typing import Annotated, Literal
 
 import typer
+from sqlalchemy import Connection, inspect
 from sqlalchemy.exc import SQLAlchemyError
+from typer.core import TyperGroup
+from typing_extensions import override
 
 from powercontext.builtin.persistence.migrations import MigrationError, MigrationPlan, MigrationResult
+from powercontext.builtin.persistence.migrations.connections import BackendIdentity, MaintenanceConnections
 from powercontext.builtin.persistence.migrations.deployment import MigrationRunner, deployment_runner
 from powercontext.builtin.persistence.migrations.models import migration_storage_error
-from powercontext.builtin.persistence.migrations.mysql import MySQLMigrationRunner
+from powercontext.builtin.persistence.migrations.mysql import (
+    MySQLMigrationRunner,
+    _Journal,
+    require_completed_domain_maintenance,
+)
 from powercontext.builtin.persistence.migrations.revision_names import describe_revision
+from powercontext.builtin.persistence.migrations.sqlite import SQLiteMigrationRunner, read_maintenance_evidence
 from powercontext.server.configuration import (
+    DatabaseTargetConflict,
     ServerConfigurationError,
     resolve_server_environment_file,
     server_settings_context,
@@ -70,31 +80,139 @@ MigrationID = Annotated[
 ]
 BatchSize = Annotated[int, typer.Option(min=1, max=10000, help="Rows per Processing maintenance step.")]
 
+
+class _MigrationCommands(TyperGroup):
+    @override
+    def get_command(self, ctx, cmd_name):
+        if cmd_name in {"plan", "apply"} and not ctx.resilient_parsing:
+            ctx.fail(
+                f"No such command '{cmd_name}'. Stop all writers before upgrading.\n"
+                "For a managed service, run powercontext service start\n"
+                "For foreground use, run powercontext server run --env-file PATH\n"
+                "Check progress with powercontext server db-migrate status\n"
+                "While embedded seekDB is running, check Server logs or powercontext service status instead."
+            )
+        return super().get_command(ctx, cmd_name)
+
+
 app = typer.Typer(
     name="db-migrate",
+    cls=_MigrationCommands,
     context_settings={"help_option_names": ("-h", "--help")},
-    help="Inspect and explicitly migrate the configured persistent database.",
+    help="Inspect the database. Start the upgraded Server to perform a migration.",
     no_args_is_help=True,
 )
 
 
-@app.callback()
-def main() -> None:
-    """Manage schema revisions independently of installing software."""
+def prepare_vectors(env_file: EnvFile = None) -> None:
+    """Prepare vector storage on a current database. Stop all writers first. No automatic backup."""
+    with (
+        _operator_errors(),
+        server_settings_context(env_file=_environment_file(env_file), check_database_target=True) as settings,
+    ):
+        if settings.runtime.artifact_processing_role == "background":
+            raise MigrationError("unsupported_option", "Use the main Server configuration to prepare vector storage.")
+        runner = deployment_runner(settings, startup=True)
+        if not isinstance(runner, (SQLiteMigrationRunner, MySQLMigrationRunner)):
+            raise MigrationError("unsupported_backend", "Vector preparation requires a full Server adapter.")
+        typer.echo("Preparing vector storage. All writers must be stopped. No automatic backup or restore.", err=True)
+        runner.prepare_vectors()
+        typer.echo(
+            json.dumps({
+                "state": "prepared",
+                "revision": runner.bundle.head,
+                "next": "Start one Server to complete any pending vector backfill.",
+            })
+        )
+
+
+def _revision_status(settings: ServerSettings) -> tuple[str, str | None, str, tuple[str, ...]]:
+    runner = deployment_runner(settings, startup=True)
+    if not isinstance(runner, (SQLiteMigrationRunner, MySQLMigrationRunner)):
+        raise MigrationError("unsupported_backend", "Server diagnostics require a full Server adapter.")
+
+    def committed(connection: Connection | None, identity: BackendIdentity, _guard) -> str | None:
+        unfinished = False
+        if isinstance(runner, SQLiteMigrationRunner):
+            require_completed_domain_maintenance(runner.evidence_path.parent, identity)
+            evidence = read_maintenance_evidence(runner.evidence_path, identity.database_id)
+            unfinished = evidence is not None and evidence["state"] != "complete"
+        elif runner.evidence_directory is not None:
+            require_completed_domain_maintenance(runner.evidence_directory, identity)
+            legacy = _Journal(runner.evidence_directory, identity).read()
+            unfinished = legacy is not None and legacy.state != "complete"
+        if unfinished or connection is None or not inspect(connection).has_table("pc_schema_revision"):
+            return None
+        rows = connection.exec_driver_sql("SELECT version_num FROM pc_schema_revision LIMIT 2").scalars().all()
+        if len(rows) > 1:
+            raise MigrationError("incompatible_schema", "Multiple revision heads are unsupported.")
+        return rows[0] if rows else None
+
+    if isinstance(runner, SQLiteMigrationRunner):
+        runner.check_database_file()
+    revision = MaintenanceConnections(settings.database).run(committed)
+    if revision is None:
+        # The read-only planner distinguishes a known baseline from an
+        # unknown layout and checks whether old maintenance can resume.
+        if isinstance(runner, MySQLMigrationRunner):
+            inspection = runner.plan(backup_policy="skip", require_existing_database=True)
+        else:
+            inspection = runner.plan(backup_policy="skip")
+        return inspection.state, inspection.source_revision, inspection.target_revision, inspection.revisions
+    bundle = next((source for source in runner.sources.sources if source.source_revision == revision), runner.bundle)
+    pending = bundle.pending(revision)
+    return "migration_required" if pending else "ready", revision, bundle.head, pending
 
 
 @app.command()
-def status(
-    env_file: EnvFile = None,
-    evidence_dir: EvidenceDir = None,
-    lock_coordination: LockCoordination = None,
-    bundle: Bundle = "server",
-) -> None:
-    """Inspect the schema version without creating a database or control tables."""
-    _inspect(env_file, evidence_dir=evidence_dir, lock_coordination=lock_coordination, verify=False, bundle=bundle)
+def status(env_file: EnvFile = None) -> None:
+    """Show committed revision progress. Use verify to check database integrity."""
+    with (
+        _operator_errors(),
+        server_settings_context(env_file=_environment_file(env_file), check_database_target=True) as settings,
+    ):
+        state, source, target, pending = _revision_status(settings)
+        # A committed revision proves neither data integrity nor a live process.
+        typer.echo(
+            json.dumps({
+                "state": state,
+                "source_revision": source,
+                "target_revision": target,
+                "source_migration": describe_revision(source),
+                "target_migration": describe_revision(target),
+                "pending_migrations": [describe_revision(revision) for revision in pending],
+                "execution": "unknown",
+                "verification": "not_checked",
+            })
+        )
 
 
-@app.command()
+@app.command("verify")
+def verify_database(env_file: EnvFile = None) -> None:
+    """Check database readiness without starting a Server or changing storage."""
+    with (
+        _operator_errors(),
+        server_settings_context(env_file=_environment_file(env_file), check_database_target=True) as settings,
+    ):
+        runner = deployment_runner(settings, startup=True)
+        try:
+            result = runner.verify()
+        except MigrationError as error:
+            if error.code in {"uninitialized", "migration_required"}:
+                _fail(error.code, "Stop writers, then start the upgraded Server with service start or server run.")
+            raise
+        typer.echo(
+            json.dumps({
+                "state": result.state,
+                "revision": result.revision,
+                "migration": describe_revision(result.revision),
+                "readiness_scope": result.readiness_scope,
+            })
+        )
+
+
+# Specialized commands still use reviewed plans for domain-specific jobs.
+# These helpers must never be registered as generic db-migrate commands.
 def verify(
     env_file: EnvFile = None,
     evidence_dir: EvidenceDir = None,
@@ -104,18 +222,18 @@ def verify(
     batch_size: BatchSize = 100,
 ) -> None:
     """Verify database readiness; this does not assert Server or cluster readiness."""
-    _inspect(
-        env_file,
-        evidence_dir=evidence_dir,
-        lock_coordination=lock_coordination,
-        verify=True,
-        bundle=bundle,
-        migration_id=migration_id,
-        batch_size=batch_size,
-    )
+    with _operator_errors(), server_settings_context(env_file=_environment_file(env_file)) as settings:
+        runner = deployment_runner(
+            settings,
+            evidence_dir=evidence_dir,
+            lock_coordination=lock_coordination,
+            bundle=bundle,
+            migration_id=migration_id,
+            batch_size=batch_size,
+        )
+        _write_payload(runner.verify())
 
 
-@app.command()
 def plan(
     env_file: EnvFile = None,
     evidence_dir: EvidenceDir = None,
@@ -144,7 +262,6 @@ def plan(
         _write_payload(reviewed)
 
 
-@app.command()
 def apply(
     env_file: EnvFile = None,
     evidence_dir: EvidenceDir = None,
@@ -239,34 +356,6 @@ def apply(
             backup_ref=backup_ref,
             env_file=_environment_file(env_file),
         )
-        _write_payload(result)
-
-
-def _inspect(
-    env_file: Path | None,
-    *,
-    evidence_dir: Path | None,
-    lock_coordination: Literal["single-host"] | None,
-    verify: bool,
-    bundle: Literal["server", "artifacts", "topic-memory-recovery", "processing", "atomic-projection"] = "server",
-    migration_id: str = "rfc1515",
-    batch_size: int = 100,
-) -> None:
-    with _operator_errors(), server_settings_context(env_file=_environment_file(env_file)) as settings:
-        runner = deployment_runner(
-            settings,
-            evidence_dir=evidence_dir,
-            lock_coordination=lock_coordination,
-            bundle=bundle,
-            migration_id=migration_id,
-            batch_size=batch_size,
-        )
-        if verify:
-            result = runner.verify()
-        elif isinstance(runner, MySQLMigrationRunner):
-            result = runner.plan(require_existing_database=True)
-        else:
-            result = runner.plan()
         _write_payload(result)
 
 
@@ -428,6 +517,8 @@ def _operator_errors() -> Iterator[None]:
         yield
     except MigrationError as error:
         _fail(error.code, str(error))
+    except DatabaseTargetConflict as error:
+        _fail("configuration_invalid", str(error))
     except ServerConfigurationError:
         _fail("configuration_invalid", "The Server configuration is invalid; check the environment file and settings.")
     except SQLAlchemyError as error:

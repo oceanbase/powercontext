@@ -28,6 +28,7 @@ from powercontext.server.configuration import ServerConfigurationError, server_s
 from powercontext.server.inference_notice import write_inference_capability_notice
 from powercontext.service.controller import ServiceController
 from powercontext.service.model import ManagerState, ServiceError, ServiceStatus
+from powercontext.service.startup_progress import STARTUP_GUIDANCE
 
 del _server_role_dependency
 
@@ -139,7 +140,7 @@ def status(
 
 @app.command()
 def start() -> None:
-    """Start the owned registered Server and check business readiness."""
+    """Start the registered Server, apply required migrations and check readiness."""
 
     _run_lifecycle("start")
 
@@ -153,15 +154,28 @@ def stop() -> None:
 
 @app.command()
 def restart() -> None:
-    """Stop then start the registered Server; run required migrations separately."""
+    """Stop then start the registered Server, including any required migrations."""
 
     _run_lifecycle("restart")
+
+
+def _report_startup_wait() -> None:
+    typer.echo(
+        "Waiting for managed service startup. Check powercontext service status in another terminal. "
+        f"{STARTUP_GUIDANCE}",
+        err=True,
+    )
 
 
 def _run_lifecycle(operation: str) -> None:
     controller = _controller()
     try:
-        service_status = getattr(controller, operation)()
+        if operation in {"start", "restart"}:
+            service_status = getattr(controller, operation)(
+                on_wait=_report_startup_wait, on_progress=lambda message: typer.echo(message, err=True)
+            )
+        else:
+            service_status = controller.stop()
     except (OSError, ServiceError) as error:
         typer.echo(f"PowerContext personal service {operation} failed: {error}", err=True)
         for note in getattr(error, "__notes__", ()):
@@ -209,6 +223,16 @@ def _write_status(status: ServiceStatus, *, json_output: bool) -> None:
     if status.endpoint is not None:
         liveness = f"{liveness} ({status.endpoint})"
     typer.echo(f"server liveness: {liveness}")
+    if startup := status.startup:
+        summary = (
+            f"startup: {startup['phase']} committed={startup['committed_revision'] or 'unknown'} "
+            f"updated={startup['updated']:.0f}"
+        )
+        if startup["applying"]:
+            summary += f" applying={startup['applying']}"
+        if startup["error_code"]:
+            summary += f" error={startup['error_code']}"
+        typer.echo(summary)
     typer.echo(f"logs: {status.log_location or 'unavailable'}")
     if status.detail:
         typer.echo(f"detail: {status.detail}")

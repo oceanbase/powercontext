@@ -116,6 +116,7 @@ app = typer.Typer(
     no_args_is_help=True,
 )
 app.add_typer(database_migration_app, name="db-migrate")
+app.command("prepare-vectors")(database_migration.prepare_vectors)
 
 
 @app.callback()
@@ -873,6 +874,7 @@ def run(
                 uds=uds,
                 env_file=selected_env_file,
                 process_environment_overrides=True,
+                check_database_target=True,
                 observability=observability,
             ) as settings,
         ):
@@ -922,7 +924,11 @@ def _run_configured_server(settings: ServerSettings) -> None:
                 _run_background(settings, tracing)
                 return
             if settings.http.uds is None:
+                from powercontext.service.startup_progress import ready_notification
+
                 application = create_server_app(settings=settings, tracing=tracing)
+                if (notify := ready_notification()) is not None:
+                    application.state.on_startup_ready = notify
                 _run_server(application, host=settings.http.host, port=settings.http.port)
             else:
                 from powercontext.server.uds import UnixSocketError, UnixSocketExternalScheme, unix_socket_listener

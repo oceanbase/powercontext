@@ -7,9 +7,46 @@ description: 了解数据库迁移命令、备份策略、服务启停及当前�
 
 本指南面向 PowerContext 运维与部署人员，介绍如何通过统一迁移命令安全升级 SQLite、嵌入式 seekDB 与 OceanBase（MySQL 模式）数据库。
 
-PowerContext 使用 Alembic 管理受管数据库版本，仅在目标库中新增一张控制表 `pc_schema_revision(version_num)`。程序升级与数据库迁移分离执行，所有表结构变更均通过随包发布、不可改写的 revision 显式完成。
+Alembic 在 `pc_schema_revision(version_num)` 中记录已提交的数据库修订。安装新版 Server 软件包不会修改数据库。主 Server 在启动时检查存储，按需执行支持的迁移。**OceanBase 启动还需要一张独立于 Alembic 的锁表 `pc_maintenance_state`，用于协调并发升级。** 早期迁移设计见 [RFC #1771](https://github.com/oceanbase/powercontext/pull/1771) 和 [issue #1756](https://github.com/oceanbase/powercontext/issues/1756)。
 
-## 当前可用范围
+## 使用共享 OceanBase 数据库启动 Server
+
+先停止旧版写入方并暂停自动重启。需要回退点时请提前备份，启动过程不会自动备份。先用 `powercontext service start` 或 `powercontext server run --env-file deployment.env` 启动一台新版主 Server。它先检查数据库，仅在需要初始化或迁移时获取数据库锁，拿锁后再检查一次，确认仍有必要才执行变更。此流程无需另跑迁移 Job。首台 Server 就绪后，若启用了向量，先向该实例执行 `powercontext --json capabilities`。确认 `vector_backfill` 下 `atomic-memory`、`topic-memory` 的 `status` 均为 `ready` 后，再启动其余新版实例和后台 worker。迁移锁只协调迁移执行者，无法阻止已连接的业务客户端继续写入。
+
+### 首个修订提交之前
+
+请先准备好 MySQL 模式的用户租户和目标数据库。启动需要加锁时，Server 会创建或校验持久表 `pc_maintenance_state`，先提交唯一一行 `1`，再锁定该行。这一步独立于 Alembic 修订链。在首个修订提交前就能看到行 `1` 属于正常现象，不能据此判断升级正在执行或已经完成。
+
+启动账号需要在目标库具备以下操作能力。
+
+- 可读取数据库和租户标识，包括 `effective_tenant_id()`、`oceanbase.GV$OB_PARAMETERS` 和 `oceanbase.DBA_OB_TENANTS`。能通过 `SHOW FULL TABLES`、`SHOW CREATE TABLE`、`SHOW TRIGGERS` 和 `SHOW INDEX` 检查表、表定义、[触发器](https://en.oceanbase.com/docs/common-oceanbase-database-10000000003451203)及索引。OceanBase 会按权限过滤触发器。启动和诊断要求可在 `information_schema.SCHEMA_PRIVILEGES` 或 `USER_PRIVILEGES` 中核实直接授予当前账号的目标库或全局 `TRIGGER` 权限。建议只授予目标库权限。查不到时会报 `database_access_denied`，不能仅靠空结果判断无触发器。
+- 锁表不存在时，自动建表需要 `CREATE TABLE` 权限。即使 DBA 已预建锁表，Server 仍需能对它执行 `SELECT`、`SELECT ... FOR UPDATE` 和 `INSERT`。Server 使用两条独立的事务连接。持锁连接在事务内临时插入行 `0`，释放锁时回滚。另一条连接执行迁移。
+- 按待执行修订授予建表、改表、管理索引及读写业务数据等必要权限。仅预建锁表无法让只读账号执行升级。
+
+### 预建锁表与异常恢复
+
+通常由 Server 在启动时自动准备锁表。如需人工预建，DBA 应先停止所有迁移进程，再在目标库中按需执行以下 SQL。仅当表不存在时执行建表语句。仅当表结构完全匹配、没有触发器且表为空时插入行 `1`。
+
+```sql
+CREATE TABLE pc_maintenance_state (singleton INT NOT NULL, PRIMARY KEY (singleton));
+INSERT INTO pc_maintenance_state (singleton) VALUES (1);
+COMMIT;
+```
+
+若启动中断，请从独立会话连接同一数据库检查现场。
+
+```sql
+SHOW CREATE TABLE pc_maintenance_state;
+SELECT singleton FROM pc_maintenance_state;
+```
+
+- 表不存在或为空时，修正权限后重试启动，或由 DBA 完成预建。若已经有合法的行 `1`，无需修复。切勿通过删除该行解锁。
+- 遇到 `maintenance_busy` 时，等待正在升级的实例完成。连接中断后，人工处理前请先排查仍在执行的 DDL。锁已释放不能证明另一条连接的工作已经停止。若独立会话看到**已提交**的行 `0`、其他异常行、触发器或不兼容的定义，应停止重试。由 DBA 隔离写入方，核实未完成操作，恢复正确表结构和已提交数据后再重试。切勿删表或修改 `pc_schema_revision` 强行推进。
+- 重新执行原启动命令。使用与 Server 相同的数据库配置，通过 `powercontext server db-migrate status --env-file deployment.env` 查看已提交的修订，通过 `powercontext server db-migrate verify --env-file deployment.env` 完整验收。
+
+## 使用显式迁移命令的历史版本参考
+
+下文的命令示例、备份参数、文件锁和迁移 Job 仅适用于提供这些能力的历史版本或专项维护工具。常规启动升级请按上文操作。
 
 `powercontext server db-migrate status/plan/apply/verify` 默认选择 `--bundle server`，并按显式环境文件中的部署配置连接目标数据库。
 
@@ -83,7 +120,7 @@ SQLite、嵌入式 seekDB（自 `0.1.0` 起引入）与 OceanBase 共用同一�
 
 ### 启动检查、向量与兼容命令
 
-- **普通启动与初始化**：普通 Server 启动只做只读就绪检查，不修补已有库。空的本地持久 SQLite/seekDB 可按同一版本链初始化；OceanBase 须先执行显式迁移命令初始化。内存 SQLite 仅作临时运行时存储。
+- **旧版启动与初始化**：仅对要求显式迁移的旧版本，OceanBase 才需要先执行独立迁移任务。支持启动升级的主 Server 按本文开头的流程处理。内存 SQLite 仅作临时运行时存储。
 - **Server Identity**：受管库上的 identity 初始化只检查已登记表，不执行 DDL；首次创建与已停止副本的显式轮换沿用原有事务语义。
 - **归档恢复中断**：[可移植归档恢复](portable-archive.md)中断后，请使用同一校验通过的归档重新执行 `powercontext archive restore <bundle> --yes`；普通启动与 worker 会拒绝检索索引不完整的库。
 - **向量配置维护**：要求声明与历史数据完全一致的 embedding profile（ID、模型、维度、距离、归一化方式），并由 `pc_server_storage_profile` 持久化。已有 Atomic 数据升级保留历史向量与 Topic 配置，不调用 embedding provider；SQLite 会补建并回填 vec0 辅助索引与触发器。已有受管库首次启用向量时，先用目标配置离线执行 `db-migrate` 准备存储，再启动单个 Server 进行[在线向量补算](vector-backfill.md)。此流程不支持更换或停用已有 embedding profile。缺少 Code 表的受管库不可隐式扩展。
@@ -129,7 +166,7 @@ SQLite、嵌入式 seekDB（自 `0.1.0` 起引入）与 OceanBase 共用同一�
 
 启用向量存储时，迁移还会创建 `pc_vector_backfill_state`，用于记录历史向量的补算进度。启用 Gateway 会话状态时，迁移会创建 `pc_gateway_conversations` 和索引 `ix_pc_gateway_expiry`，MySQL 兼容后端还会创建 `pc_gateway_epoch_admission`。关闭 Gateway 会话状态会保留已有表。
 
-即使未启用向量和 Gateway 会话状态，已有受管数据库也需要离线完成整库迁移。迁移前停止所有旧版 Server、Worker 及其他写入者，并暂停自动重启。新旧节点不能混用，旧版节点可能无法及时识别按 Scope 撤销的权限。请[备份数据库及其维护证据](#备份选择)，再依次执行 `powercontext server db-migrate` 的 `plan`、`apply` 和 `verify` 子命令。验证通过后再启动服务。
+无论使用哪种队列，即使未启用向量和 Gateway 会话状态，已有受管数据库也需要离线完成整库迁移。迁移前停止所有旧版 Server、Worker 及其他写入者，并暂停自动重启。新旧节点不能混用，旧版节点可能无法及时识别按 Scope 撤销的权限。做好所需备份后，启动新版主 Server。等它完成迁移并就绪后，再启动其他已升级的实例。只有仍提供显式迁移命令的旧版本才需要依次执行 `plan`、`apply` 和 `verify`。
 
 两条已登记来源路径都在 `v1_6_4` 之后到达 `v1_6_5`。CI 升级验收选择 1.3.0 基线。
 
@@ -195,10 +232,7 @@ make release-check
 
 含有 `pc_schema_revision` 的数据库均视为受管库（包括未知 revision）。Profile 准入先验证整库结构与领域状态，局部领域检查通过无法跳过整库检查。
 
-重新打开已初始化的存储时，Server 启动执行一次完整业务数据校验，并将通过结果共享给本次启动的内置 Access
-和 runtime 初始化。每个入口仍检查实时结构、维护与恢复状态；runtime 配置必须与已校验的配置一致。
-结果绑定到该数据库和进程，在初始化结束或失败后失效。重启或独立的 SDK 打开操作会重新校验存储。工作子进程保留上文所述的轻量检查。
-显式迁移和修复验证保留完整检查。
+数据库达到目标修订后，主 Server 启动时检查实时结构、必要声明、检索索引和配置。升级会执行完整验收，同一进程仅在本次启动内为同一数据库和配置复用结果。初始化结束或失败时复用失效。独立的 `verify` 仍执行完整检查。
 
 | 入口或辅助函数 | 受管数据库 | 未受管数据库 |
 | --- | --- | --- |
@@ -344,7 +378,7 @@ OceanBase 须预先存在 MySQL 模式租户与数据库，且维护账号可查
 | `database_missing` | 引擎中缺少所选库（`plan` 返回 `uninitialized` 计划，确认后由 `apply` 建库初始化） |
 | `database_creation_required` / `database_access_denied` | 无建库权限或访问被拒；错误载荷提供管理员建库语句与准备指引 |
 
-### 证据目录与单机锁协调
+### 旧版显式迁移的证据目录与单机锁协调
 
 `--evidence-dir PATH` 指定目标库之外的持久目录，保存维护进度与恢复引用。每个数据库使用独立目录，权限仅限迁移操作者；`status`、`plan`、`apply`、`verify` 与重试必须共用同一目录。
 
@@ -445,7 +479,7 @@ powercontext service restart
 ```
 
 - **手动更新服务注册**：执行 `service stop` 后，可在新版环境用 `service install`（沿用原 `--env-file`）更新已停止的服务注册，更新后保持停服直至显式执行 `service start`；未验证完成的迁移会阻止更新注册。涉及迁移时切勿用 `restart` 替代停写维护。
-- **使用 `--manage-service` 编排升级**：`--bundle server` 支持将本机自有服务注册与目标可执行程序绑定到待确认计划（配置不一致时在停服前拒绝）。执行顺序为：抑制自动重启 → 停止本机服务 → 取锁校验并备份 → 迁移与验证 → 切换注册 → 恢复原运行状态并检查 readiness；失败时保留旧注册与停服保护。
+- **旧版使用 `--manage-service` 编排升级**：`--bundle server` 支持将本机自有服务注册与目标可执行程序绑定到待确认计划（配置不一致时在停服前拒绝）。执行顺序为：抑制自动重启 → 停止本机服务 → 取锁校验并备份 → 迁移与验证 → 切换注册 → 恢复原运行状态并检查 readiness；失败时保留旧注册与停服保护。
 - **适用边界**：`--manage-service` 仅管理已确认的本机服务，需同时满足 `--maintenance-confirmed` 对外部写入者的声明。局部 Artifact 与 Topic recovery bundle 需变更时返回 `service_unsupported`。
 
 > [!NOTE]
@@ -459,7 +493,7 @@ powercontext server run --env-file deployment.env --role all
 
 ## 共享数据库、接口与旧任务
 
-- **多节点共享库编排**：每库仅运行一个迁移 Job。升级前由部署系统停止流量与任务生产、排空在途请求与旧契约任务、停止全部写入者并暂停扩容与自动重启；OceanBase 替换 Job 须复用同一固定维护主机与 `--evidence-dir`。全部节点升级并通过自身检查后再恢复流量。
+- **多节点共享库编排**：部署系统负责停写、排空在途请求与旧任务并暂停自动重启。按本文开头的流程先启动一台新版主 Server，确认就绪后再启动其余新版实例。仅旧版独立迁移 Job 需要固定维护主机及原有库外证据目录。
 - **API 与接口演进**：公共 API 不兼容变更须先标记弃用并给出替代入口与移除计划；保留的旧 API 可通过请求/响应转换复用当前实现。
 - **旧格式任务处理**：在只读计划阶段、停写取锁后和迁移后均校验任务状态。Server 父进程在启动时也会先做此项校验，再派生工作子进程。保留任务 ID、幂等键、Scope、重试与领域收据。完整 Server bundle 在 1.3.0 路径拒绝 queued/running 的旧提示词任务并保留终态 payload，在 1.4.0 路径校验当前任务身份并保留兼容排队任务。
 
@@ -467,7 +501,7 @@ powercontext server run --env-file deployment.env --role all
 
 维护执行器使用专用连接运行 Alembic，冻结历史 SQL 不依赖当前 Repository 或应用 metadata：
 
-- **锁与连接顺序**：seekdb 在引擎启停全程持目录锁；OceanBase 在每条 DDL 前后校验文件锁、主机绑定、运行记录与维护连接，正常结束先关连接再清记录释锁。平台不支持原生文件锁或降级为软锁时直接拒绝。
+- **旧版显式迁移的锁与连接顺序**：seekdb 在引擎启停全程持目录锁；OceanBase 在每条 DDL 前后校验文件锁、主机绑定、运行记录与维护连接，正常结束先关连接再清记录释锁。平台不支持原生文件锁或降级为软锁时直接拒绝。
 - **DDL 隐式提交与前缀恢复**：seekdb/OceanBase 的 DDL 可能隐式提交，继续执行前须通过实际结构、数据检查与库外证据确认已完成前缀，后置条件通过才推进 Alembic 版本。`v1_5_0_002` 若在写入最终 `p0005` 证据标记前中断，可从已登记建表前缀继续。
 - **读写锁分离**：在线就绪校验在同一快照中读取 Atomic 权威记录与派生索引，不锁定业务 head 行；离线索引修复仍保留加锁比较与并发保护。
 - **独立显式回滚**：恢复须在停写状态下独立执行，还原数据库、必要文件与匹配程序后重新验证；仅回退应用二进制不会回滚数据库。

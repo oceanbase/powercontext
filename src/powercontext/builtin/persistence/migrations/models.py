@@ -78,6 +78,15 @@ class MigrationPlan(BaseModel):
     execution_mode: Literal["offline"] = "offline"
     readiness_scope: Literal["registered_bundle", "server"] = "registered_bundle"
 
+    def require_startup_profile(self) -> None:
+        if self.state == "migration_required" and "embedding_enablement" in self.domain_steps:
+            raise MigrationError(
+                "embedding_profile_mismatch",
+                "Startup cannot enable vector storage on an existing database. Restore the previous embedding "
+                "configuration before retrying. For first enablement on a current database, stop all writers "
+                "and run powercontext server prepare-vectors with the new embedding configuration.",
+            )
+
 
 class MigrationResult(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")

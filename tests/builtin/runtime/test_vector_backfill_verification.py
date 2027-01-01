@@ -17,9 +17,12 @@
 import asyncio
 import sqlite3
 from contextlib import asynccontextmanager, closing
+from pathlib import Path
 from shutil import copyfile
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from pydantic import SecretStr
 from sqlalchemy import event
 from sqlalchemy.dialects import mysql
 
@@ -27,6 +30,9 @@ from powercontext.builtin.artifacts.atomic_memory import AtomicMemoryContent
 from powercontext.builtin.inference.budget import EmbeddingBudget
 from powercontext.builtin.inference.models import EmbeddingResult
 from powercontext.builtin.persistence.atomic_memory_index import AtomicMemoryIndexError
+from powercontext.builtin.persistence.oceanbase import OceanBaseConfig
+from powercontext.builtin.persistence.oceanbase import profile as oceanbase
+from powercontext.builtin.persistence.seekdb import SeekDBConfig
 from powercontext.builtin.persistence.sqlite import SQLiteConfig, SQLiteProfile, SQLiteTopicMemoryVectorIndex
 from powercontext.builtin.persistence.sqlite.atomic_memory_index import SQLiteAtomicMemoryIndex
 from powercontext.builtin.persistence.vector_backfill import VectorBackfillError
@@ -102,6 +108,80 @@ def baseline(tmp_path_factory):
 @pytest.fixture
 def db(tmp_path, baseline):
     return copyfile(baseline, tmp_path / "verification.db")
+
+
+def test_seekdb_backfill_excludes_a_second_owner_using_a_home_alias(db, tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.chdir(tmp_path)
+
+    async def verify():
+        async with _open(db) as first, _open(db) as second, first.running(SeekDBConfig(path=tmp_path / "pc-store")):
+            with pytest.raises(VectorBackfillError, match="vector_backfill_requires_single_server"):
+                async with second.running(SeekDBConfig(path=Path("~/pc-store"))):
+                    pytest.fail("Both paths refer to the same seekDB store")
+
+    asyncio.run(verify())
+
+
+def test_unqualified_native_backend_only_admits_complete_vectors(db, monkeypatch):
+    # Use real history and task storage. Only the independent native session is stubbed.
+    engine = MagicMock()
+    engine.dispose = AsyncMock()
+    query = AsyncMock(return_value=MagicMock())
+    query.return_value.scalar_one.return_value = "5.7.25-OceanSeek-v4.6.3.0"
+    engine.connect.return_value.__aenter__.return_value.exec_driver_sql = query
+    monkeypatch.setattr(oceanbase, "_create_engine", lambda *_: engine)
+    storage = OceanBaseConfig(url=SecretStr("mysql+aoceanbase://tenant@localhost:2881/test?charset=utf8mb4"))
+
+    async def verify():
+        async with _open(db) as manager:
+            with pytest.raises(VectorBackfillError, match="vector_backfill_unsupported"):
+                async with manager.running(storage):
+                    pytest.fail("Incomplete projections must not become available")
+            async with manager.database.transaction() as connection:
+                assert await manager.repository.get(connection, _ATOMIC) is None
+            assert not manager.model.calls
+            await manager.prepare()
+            await manager._run(manager._states[_ATOMIC])
+        # A released store can have all vectors but no backfill history.
+        # Startup registers an initial task which only needs verification.
+        from powercontext.builtin.persistence.vector_backfill_admission import ensure_vector_backfill
+
+        async with _open(db) as manager, manager.database.transaction() as connection:
+            await connection.exec_driver_sql("DELETE FROM pc_vector_backfill_state")
+            assert await connection.run_sync(ensure_vector_backfill, PROFILE) == (_ATOMIC,)
+        async with _open(db) as manager, manager.running(storage):
+            assert manager.readiness.snapshot.atomic_memory.status == "ready"
+            assert not manager.model.calls
+            async with manager.database.transaction() as connection:
+                assert (await manager.repository.get(connection, _ATOMIC)).status == "completed"
+        query.assert_awaited()
+        assert all(call.args == ("SELECT VERSION()",) for call in query.await_args_list)
+
+    asyncio.run(verify())
+
+
+def test_lost_owner_rolls_back_the_in_flight_progress_update(db, monkeypatch):
+    async def verify():
+        async with _open(db) as manager:
+            await manager.prepare()
+            state = manager._states[_ATOMIC]
+            check = AsyncMock(side_effect=[None, VectorBackfillError("vector_backfill_lock_lost")])
+            monkeypatch.setattr(manager, "_verify_owner", check)
+            with pytest.raises(VectorBackfillError, match="vector_backfill_lock_lost"):
+                await manager._save(state.model_copy(update={"status": "verifying"}))
+            async with manager.database.transaction() as connection:
+                assert await manager.repository.get(connection, _ATOMIC) == state
+            assert manager.readiness.snapshot.atomic_memory.status == "running"
+            check.side_effect = VectorBackfillError("vector_backfill_lock_lost")
+            await manager._run(state)
+            assert manager.readiness.snapshot.atomic_memory.last_error_code == "vector_backfill_lock_lost"
+            assert not manager.model.calls
+            async with manager.database.transaction() as connection:
+                assert await manager.repository.get(connection, _ATOMIC) == state
+
+    asyncio.run(verify())
 
 
 def test_scan_keeps_scopes_separate_and_skips_forgotten_heads(db):
@@ -188,14 +268,19 @@ def test_sqlite_busy_before_head_lock_reuses_computed_vectors(db):
     asyncio.run(verify())
 
 
+async def _commit_first_atomic_batch(manager):
+    """Persist a real checkpoint before interrupting the remainder of a backfill."""
+    initial = manager._states[_ATOMIC]
+    first = await anext(manager._scan(initial))
+    return await manager._commit_batch(initial, first, await manager._compute(first.inputs))
+
+
 @pytest.mark.parametrize("release_writer", [True, False])
 def test_sqlite_failure_record_under_write_contention(db, caplog, release_writer):
     async def verify():
         async with _open(db) as manager:
             await manager.prepare()
-            initial = manager._states[_ATOMIC]
-            first = await anext(manager._scan(initial))
-            prefix = await manager._commit_batch(initial, first, await manager._compute(first.inputs))
+            prefix = await _commit_first_atomic_batch(manager)
             async with _busy_writer(manager, db, release_on_busy=release_writer):
                 await manager._fail(_ATOMIC, VectorBackfillError("invalid_embedding_result"))
                 status = manager.readiness.snapshot.atomic_memory

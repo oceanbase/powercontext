@@ -156,7 +156,10 @@ class LaunchdUserAdapter:
                 definition=definition,
                 detail=f"loaded LaunchAgent {self.identifier} does not match the PowerContext definition",
             )
-        return ManagerRegistration(ManagerOwnershipState.OWNED, definition=definition)
+        pid = _launchd_scalar(result.stdout, "pid") or ""
+        return ManagerRegistration(
+            ManagerOwnershipState.OWNED, definition=definition, pid=int(pid) if pid.isdecimal() else 0
+        )
 
     def render(self, definition: ServiceDefinition) -> bytes:
         log_dir = Path(definition.data_dir) / "logs"

@@ -28,6 +28,7 @@ from pathlib import Path
 
 import pytest
 
+from powercontext.builtin.persistence.migrations.deployment import deployment_runner
 from powercontext.builtin.persistence.migrations.locking import local_migration_lock
 from powercontext.builtin.persistence.migrations.server_readiness import prepare_server_storage
 from powercontext.ops import database_admission
@@ -38,12 +39,16 @@ from powercontext.service.environment import write_protected_file
 
 
 @pytest.fixture
-def database(tmp_path):
+def database(tmp_path, request):
     data = tmp_path / "data"
     environment = tmp_path / "configuration" / "server.env"
     write_protected_file(environment, new_configuration(data))
     with server_settings_context(env_file=environment, data_dir=data) as settings:
-        prepare_server_storage(settings)
+        if getattr(request, "param", None) == "legacy":
+            runner = deployment_runner(settings)
+            runner.apply(plan_id=runner.plan().plan_id, accepted=True, maintenance_confirmed=True)
+        else:
+            prepare_server_storage(settings)
     return inspect_existing_configuration(environment, data_dir=data)
 
 
@@ -62,6 +67,7 @@ def test_target_metadata_version_must_match_the_selected_resource(database):
     assert database.database_path.read_bytes() == before
 
 
+@pytest.mark.parametrize("database", ["legacy"], indirect=True)
 def test_stopped_database_is_admitted_after_a_metadata_update(database):
     path = database.database_path
     before = path.read_bytes()
@@ -164,15 +170,13 @@ def test_target_failures_and_inherited_output_remain_bounded(database, tmp_path,
 
 
 def test_supported_old_server_layout_requires_explicit_migration(database):
-    import shutil
-
     from alembic import command
     from sqlalchemy import create_engine
 
-    from powercontext.builtin.persistence.migrations.deployment import deployment_runner, server_bundle
+    from powercontext.builtin.persistence.migrations.deployment import server_bundle
 
     database.database_path.unlink()
-    shutil.rmtree(Path(f"{database.database_path}.pc-migration-state"))
+    assert not Path(f"{database.database_path}.pc-migration-state").exists()
     bundle = server_bundle(source_release="1.4.0")
     engine = create_engine(f"sqlite:///{database.database_path}")
     try:
@@ -189,6 +193,12 @@ def test_supported_old_server_layout_requires_explicit_migration(database):
     result = admit_database(database, version("powercontext"), python_executable=Path(sys.executable))
     assert not result.allowed_to_start and result.reason == "database_migration_required"
     assert database.database_path.read_bytes() == before
+
+    # Only an explicit Core startup migrates the stopped database. Ops may then admit it.
+    with server_settings_context(env_file=Path(database.identity.path), data_dir=database.data_dir) as settings:
+        prepare_server_storage(settings)
+    result = admit_database(database, version("powercontext"), python_executable=Path(sys.executable))
+    assert result.allowed_to_start and result.classification == "existing_ready"
 
 
 def test_configured_vector_profile_is_compared_with_stored_declaration(tmp_path):

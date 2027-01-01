@@ -18,7 +18,10 @@ import json
 import sqlite3
 from contextlib import closing
 
+import pytest
+
 from powercontext.builtin.persistence.migrations.deployment import server_bundle
+from powercontext.builtin.persistence.migrations.models import MigrationError
 from powercontext.builtin.persistence.migrations.sqlite import SQLiteMigrationRunner
 from tests.builtin.persistence.test_portable_storage_migration import apply, configuration, previous_bundle
 
@@ -32,6 +35,43 @@ ROWS = (
 )
 MARKERS = "SELECT scope_id,is_requested,is_dirty FROM pc_artifact_processing_intents ORDER BY pending_sequence"
 EXPECTED = [("idle", 0, 0), ("acknowledged", 0, 0), ("dirty", 0, 1), ("requested", 1, 0), ("both", 1, 1)]
+
+
+@pytest.mark.parametrize(("requested", "dirty"), [(0, 1), (1, 0)])
+def test_full_verification_rejects_stale_intent_markers_without_repair(tmp_path, requested, dirty):
+    runner = SQLiteMigrationRunner(tmp_path / "intents.db", server_bundle(), configuration=configuration(None))
+    apply(runner)
+    with closing(sqlite3.connect(runner.database)) as connection, connection:
+        connection.execute(
+            "INSERT INTO pc_artifact_processing_intents (binding_name,scope_id,pending_sequence,dirty_generation,"
+            "clean_generation,requested_generation,handled_generation,is_requested,is_dirty) "
+            "VALUES ('topic-memory-source-window','scope',1,2,0,2,1,?,?)",
+            (requested, dirty),
+        )
+    before = runner.database.read_bytes()
+    startup = SQLiteMigrationRunner(runner.database, runner.bundle, configuration=configuration(None), startup=True)
+    assert startup.plan(admission_only=True).state == "ready"
+    with pytest.raises(MigrationError, match="data_integrity_error"):
+        runner.verify()
+    assert runner.database.read_bytes() == before
+
+
+def test_startup_upgrade_with_stale_intent_markers_cannot_publish_the_target(tmp_path):
+    previous = previous_bundle(tmp_path / "old", None, through="v1_6_4")
+    database = tmp_path / "intents.db"
+    apply(SQLiteMigrationRunner(database, previous, configuration=configuration(None)))
+    with closing(sqlite3.connect(database)) as connection, connection:
+        connection.execute(
+            "INSERT INTO pc_artifact_processing_intents (binding_name,scope_id,pending_sequence,dirty_generation,"
+            "clean_generation,requested_generation,handled_generation) "
+            "VALUES ('topic-memory-source-window','scope',1,2,0,2,1)"
+        )
+    startup = SQLiteMigrationRunner(database, server_bundle(), configuration=configuration(None), startup=True)
+    with pytest.raises(MigrationError, match="data_integrity_error"):
+        startup.upgrade_at_startup()
+    with closing(sqlite3.connect(database)) as connection:
+        assert connection.execute("SELECT version_num FROM pc_schema_revision").fetchall() == [(previous.head,)]
+        assert connection.execute(MARKERS).fetchall() == [("scope", 0, 0)]
 
 
 def test_upgrade_marks_existing_pending_and_dirty_scopes_and_backfill_can_run_again(tmp_path):

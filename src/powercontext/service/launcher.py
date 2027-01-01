@@ -25,9 +25,13 @@ from pathlib import Path
 from typing import TYPE_CHECKING, TextIO
 from urllib.parse import urlsplit
 
-from powercontext.env_file import environment_context
-from powercontext.service.environment import ProtectedEnvironmentFileError, load_protected_environment_file
-from powercontext.service.model import EnvironmentFileIdentity, ProbeState
+from powercontext.service.environment import (
+    ProtectedEnvironmentFileError,
+    load_protected_environment_file,
+    observability_context,
+    require_absolute_database_path,
+)
+from powercontext.service.model import EnvironmentFileIdentity, ProbeState, ServiceError
 from powercontext.transport import is_loopback_host
 
 if TYPE_CHECKING:
@@ -56,6 +60,7 @@ def main(arguments: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="powercontext-personal-service-launcher")
     parser.add_argument("--endpoint", required=True)
     parser.add_argument("--data-dir", required=True, type=Path)
+    parser.add_argument("--service-identifier")
     parser.add_argument("--env-file", type=Path)
     parser.add_argument("--observability-home", type=Path)
     parser.add_argument("--env-file-device", type=int)
@@ -78,19 +83,15 @@ def main(arguments: list[str] | None = None) -> int:
             if options.env_file is not None:
                 identity = _environment_identity(options)
                 environment = load_protected_environment_file(options.env_file, expected=identity).values
-            observability_environment = (
-                {"POWERCONTEXT_OBSERVABILITY_HOME": str(options.observability_home)}
-                if options.observability_home is not None
-                else {}
-            )
             with (
-                environment_context(observability_environment, override=True),
+                observability_context(options.observability_home),
                 server_settings_context(
                     environment=environment,
                     data_dir=options.data_dir,
                     observability=options.observability_home is not None,
                 ) as settings,
             ):
+                require_absolute_database_path(settings.database)
                 if settings.http.uds is not None:
                     raise ServerConfigurationError(  # noqa: TRY301
                         ValueError(
@@ -114,9 +115,14 @@ def main(arguments: list[str] | None = None) -> int:
                 from powercontext.server import cli as server_cli
 
                 settings.logging = _service_logging(settings.logging, redirected=options.stdout is not None)
-                server_cli._run_configured_server(settings)
+                from powercontext.service.startup_progress import managed_startup
+
+                with managed_startup(
+                    options.endpoint, options.data_dir, settings.database, service_identifier=options.service_identifier
+                ):
+                    server_cli._run_configured_server(settings)
                 return 0
-    except (ProtectedEnvironmentFileError, ServerConfigurationError) as error:
+    except (ProtectedEnvironmentFileError, ServerConfigurationError, ServiceError) as error:
         logger.error("Personal service configuration is invalid: %s", error)  # noqa: TRY400
         return 1
     except SystemExit as error:

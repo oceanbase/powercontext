@@ -70,6 +70,189 @@ def dump(path):
         return tuple(connection.iterdump())
 
 
+def test_server_startup_retries_only_uncommitted_revisions_without_a_backup(source, monkeypatch):
+    from powercontext.builtin.persistence.migrations.server_readiness import prepare_server_storage
+    from powercontext.server.settings import ServerSettings
+
+    settings = ServerSettings(database=SQLiteConfig(url=f"sqlite+aiosqlite:///{source.database}"))
+    verify = SQLiteMigrationRunner._verify_schema
+
+    def interrupt(runner, connection, revision):
+        verify(runner, connection, revision)
+        if revision == "v1_6_3":
+            raise InterruptedError
+
+    with monkeypatch.context() as patch:
+        patch.setattr(SQLiteMigrationRunner, "_verify_schema", interrupt)
+        with pytest.raises(InterruptedError):
+            prepare_server_storage(settings)
+    with closing(sqlite3.connect(source.database)) as db:
+        assert db.execute("SELECT version_num FROM pc_schema_revision").fetchall() == [("v1_6_0",)]
+        assert "is_requested" not in {row[1] for row in db.execute("PRAGMA table_info(pc_artifact_processing_intents)")}
+    prepare_server_storage(settings)
+    with closing(sqlite3.connect(source.database)) as db:
+        assert db.execute("SELECT version_num FROM pc_schema_revision").fetchall() == [(source.bundle.head,)]
+        assert db.execute("SELECT content FROM pc_artifacts WHERE artifact_id='historical'").fetchall() == [
+            (b'{"history":"unchanged"}',)
+        ]
+    assert not source.evidence_path.parent.exists()
+    before = source.database.read_bytes()
+    prepare_server_storage(settings)
+    assert source.database.read_bytes() == before
+
+
+def test_startup_reuses_only_unchanged_sqlite_checks_between_revisions(source, monkeypatch):
+    from powercontext.service import startup_progress
+
+    runner = SQLiteMigrationRunner(source.database, source.bundle, configuration=source.configuration, startup=True)
+    first, second, *_ = source.bundle.pending("s1300")
+    checked = []
+    verify = runner._verify_schema
+
+    def record(connection, revision):
+        checked.append(revision)
+        verify(connection, revision)
+
+    def external_write(phase, *, revision=None, **kwargs):
+        if phase == "committed" and revision == second:
+            with closing(sqlite3.connect(source.database)) as db, db:
+                db.execute("DROP TABLE pc_scopes")
+
+    monkeypatch.setattr(runner, "_verify_schema", record)
+    monkeypatch.setattr(startup_progress, "report_startup", external_write)
+    with pytest.raises(MigrationError, match="incompatible_schema"):
+        runner.upgrade_at_startup()
+    assert checked.count(first) == 1  # Reuse the preceding validation.
+    assert checked.count(second) == 2  # Another writer committed between revisions.
+
+
+def test_failed_legacy_backup_preserves_evidence_and_explains_recovery(source):
+    from powercontext.builtin.persistence.migrations.server_readiness import prepare_server_storage
+    from powercontext.server.database_migration import _revision_status
+    from powercontext.server.settings import ServerSettings
+    from tests.builtin.persistence.test_portable_storage_migration import previous_bundle
+
+    settings = ServerSettings(database=SQLiteConfig(url=f"sqlite+aiosqlite:///{source.database}"))
+    old = previous_bundle(source.database.parent / "previous", None, through="v1_6_4")
+    legacy = SQLiteMigrationRunner(source.database, old, configuration=source.configuration)
+    blocked = source.database.with_name(source.database.name + ".pc-migration-backups")
+    blocked.touch()
+    with pytest.raises(MigrationError, match="backup_failed"):
+        apply(legacy)
+    blocked.unlink()
+    before = source.evidence_path.read_bytes(), source.database.read_bytes()
+    for inspect in (_revision_status, prepare_server_storage):
+        with pytest.raises(MigrationError, match=r"recovery_required.*preparing.*s1300") as error:
+            inspect(settings)
+        message = str(error.value)
+        assert "maintenance.json" in message and "original release" in message and "db-migrate plan" in message
+        assert str(source.database) not in message
+        assert (source.evidence_path.read_bytes(), source.database.read_bytes()) == before
+    apply(legacy)
+    prepare_server_storage(settings)
+    assert _revision_status(settings)[:2] == ("ready", source.bundle.head)
+
+
+@pytest.mark.parametrize("stop", ["v1_6_3", "after_commit", "old_release"])
+def test_startup_reconciles_legacy_maintenance_only_after_validation(source, monkeypatch, stop):
+    from powercontext.builtin.persistence.migrations.server_readiness import prepare_server_storage
+    from powercontext.server.database_migration import _revision_status
+    from powercontext.server.settings import ServerSettings
+
+    settings = ServerSettings(database=SQLiteConfig(url=f"sqlite+aiosqlite:///{source.database}"))
+    legacy = source
+    if stop == "old_release":
+        from tests.builtin.persistence.test_portable_storage_migration import previous_bundle
+
+        old = previous_bundle(source.database.parent / "previous", None, through="v1_6_0")
+        legacy = SQLiteMigrationRunner(source.database, old, configuration=source.configuration)
+    verify = legacy._verify_schema
+    write = legacy._write_evidence
+
+    def interrupt_revision(connection, revision):
+        verify(connection, revision)
+        if revision == stop:
+            raise InterruptedError
+
+    def interrupt_journal(evidence):
+        if stop != "v1_6_3" and evidence["state"] == "complete":
+            raise InterruptedError
+        write(evidence)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(legacy, "_verify_schema", interrupt_revision)
+        patch.setattr(legacy, "_write_evidence", interrupt_journal)
+        with pytest.raises(InterruptedError):
+            apply(legacy)
+    before = source.evidence_path.read_bytes()
+    evidence = json.loads(before)
+    assert evidence["state"] == "active"
+    committed = "v1_6_0" if stop == "v1_6_3" else legacy.bundle.head
+    assert _revision_status(settings)[:2] == ("migration_required", committed)
+    assert source.evidence_path.read_bytes() == before
+
+    prepare_server_storage(settings)
+    completed = json.loads(source.evidence_path.read_bytes())
+    assert completed["state"] == "complete"
+    assert completed["backup"] == evidence["backup"]
+    assert source.verify().state == "ready"
+    assert _revision_status(settings)[:2] == ("ready", source.bundle.head)
+    with closing(sqlite3.connect(source.database)) as db:
+        assert db.execute("SELECT content FROM pc_artifacts WHERE artifact_id='historical'").fetchall() == [
+            (b'{"history":"unchanged"}',)
+        ]
+
+
+@pytest.mark.parametrize("suffix", ["-wal", "-shm", "-journal"])
+@pytest.mark.parametrize("empty", [False, True], ids=["missing", "zero-length"])
+def test_startup_preserves_orphaned_sqlite_files(tmp_path, suffix, empty):
+    from powercontext.builtin.persistence.migrations.deployment import deployment_runner
+    from powercontext.builtin.persistence.migrations.server_readiness import prepare_server_storage
+    from powercontext.server.settings import ServerSettings
+
+    database = tmp_path / "server.db"
+    if empty:
+        database.touch()
+    settings = ServerSettings(database=SQLiteConfig(url=f"sqlite+aiosqlite:///{database}"))
+    waiter = deployment_runner(settings, startup=True)
+    assert isinstance(waiter, SQLiteMigrationRunner)
+    assert waiter.plan().state == "uninitialized"
+
+    # Recovery files can appear between the first inspection and the locked startup.
+    sidecar = database.with_name(database.name + suffix)
+    sidecar.write_bytes(b"preserve")
+    with pytest.raises(MigrationError, match="recovery_required"):
+        prepare_server_storage(settings)
+    with pytest.raises(MigrationError, match="recovery_required"):
+        waiter.upgrade_at_startup()
+    assert sidecar.read_bytes() == b"preserve"
+    assert database.exists() == empty
+    if empty:
+        assert database.read_bytes() == b""
+
+
+@pytest.mark.parametrize(("state", "empty"), [("active", False), ("complete", True)], ids=["missing", "zero-length"])
+def test_legacy_backup_reference_cannot_authorize_empty_database(source, state, empty):
+    from powercontext.builtin.persistence.migrations.server_readiness import prepare_server_storage
+    from powercontext.server.settings import ServerSettings
+
+    apply(source)
+    evidence = json.loads(source.evidence_path.read_bytes())
+    evidence["state"] = state
+    source.evidence_path.write_text(json.dumps(evidence))
+    before = source.evidence_path.read_bytes()
+    source.database.rename(source.database.with_suffix(".original"))
+    if empty:
+        source.database.touch()
+    settings = ServerSettings(database=SQLiteConfig(url=f"sqlite+aiosqlite:///{source.database}"))
+    with pytest.raises(MigrationError, match="recovery_required"):
+        prepare_server_storage(settings)
+    assert source.database.exists() == empty
+    if empty:
+        assert source.database.read_bytes() == b""
+    assert source.evidence_path.read_bytes() == before
+
+
 def test_complete_upgrade_preserves_history_backup_and_repeated_apply(source):
     before = dump(source.database)
     plan = source.plan()
@@ -213,7 +396,10 @@ def test_processing_change_after_upgrade_is_not_compared_to_retained_snapshot(so
     apply(source)
     with closing(sqlite3.connect(source.database)) as connection, connection:
         connection.execute(
-            "INSERT INTO pc_artifact_processing_intents (binding_name,scope_id,pending_sequence,dirty_generation,clean_generation,requested_generation,handled_generation,last_auto_scan_generation,consecutive_dream_attempts) VALUES ('topic-memory-source-window','scope',1,3,1,2,1,1,4)"
+            "INSERT INTO pc_artifact_processing_intents (binding_name,scope_id,pending_sequence,dirty_generation,"
+            "clean_generation,requested_generation,handled_generation,last_auto_scan_generation,"
+            "consecutive_dream_attempts,is_requested,is_dirty) "
+            "VALUES ('topic-memory-source-window','scope',1,3,1,2,1,1,4,1,1)"
         )
     assert source.verify().state == "ready"
 

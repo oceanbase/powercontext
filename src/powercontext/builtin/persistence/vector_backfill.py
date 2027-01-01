@@ -81,8 +81,12 @@ class VectorBackfillRepository:
             verified_at=row["verified_at"],
         )
 
+    @classmethod
+    def create_statement(cls, state: BackfillState):
+        return insert(STATE).values(family=state.family, **cls._values(state))
+
     async def create(self, connection: AsyncConnection, state: BackfillState) -> None:
-        await connection.execute(insert(STATE).values(family=state.family, **self._values(state)))
+        await connection.execute(self.create_statement(state))
 
     async def save(self, connection: AsyncConnection, state: BackfillState) -> None:
         changed = await connection.execute(

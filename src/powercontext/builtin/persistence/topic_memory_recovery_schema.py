@@ -274,5 +274,5 @@ async def prepare_topic_memory_recovery_schema(engine: AsyncEngine, *, initializ
         elif layout not in {"empty", "ready"}:
             raise MigrationError(
                 "migration_required",
-                "Stop writers and run powercontext server db-migrate apply --bundle topic-memory-recovery.",
+                "Stop writers and check the Topic Memory recovery migration instructions for this release.",
             )

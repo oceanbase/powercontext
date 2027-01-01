@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import socket
 import sqlite3
 from collections.abc import Callable, Mapping
@@ -46,11 +47,14 @@ from powercontext.builtin.persistence.seekdb import SeekDBConfig
 from powercontext.builtin.persistence.seekdb import profile as seekdb_profile
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
 
-from .locking import local_migration_lock, read_existing_migration_lock
+from . import startup_guard
+from .locking import local_migration_lock, read_migration_lock
 from .models import MigrationError, digest, migration_storage_error
 from .oceanbase import oceanbase_migration_lock, pending_run
 
 _T = TypeVar("_T")
+# Bound the whole remote inspection, including login, to one migration statement budget.
+_PREFLIGHT_TIMEOUT_SECONDS = 600
 
 
 def migration_database_config(config: SQLiteConfig | SeekDBConfig | OceanBaseConfig) -> dict[str, object]:
@@ -89,7 +93,6 @@ class MaintenanceConnections:
         self.evidence_directory = evidence_directory.expanduser().resolve() if evidence_directory is not None else None
         self.lock_coordination = lock_coordination
         self.acknowledge_previous_run = acknowledge_previous_run
-        self.seekdb_inode: tuple[int, int] | None = None
 
     def coordination(self, identity: BackendIdentity) -> dict[str, str]:
         if isinstance(self.config, SQLiteConfig):
@@ -113,11 +116,11 @@ class MaintenanceConnections:
         *,
         writable: bool = False,
         allow_missing_database: bool = False,
+        preflight: bool = False,
     ) -> _T:
         if isinstance(self.config, SQLiteConfig):
             return self._sqlite(operation, self.config, writable=writable)
         if isinstance(self.config, SeekDBConfig):
-            self.seekdb_inode = None
             path = self.config.path.expanduser().resolve()
             identity = BackendIdentity(
                 "seekdb",
@@ -127,10 +130,11 @@ class MaintenanceConnections:
             if not writable and _seekdb_target_is_empty(path):
                 # Keep the final observation under any existing migration lock.
                 # An absent lock gives only a point-in-time diagnostic.
-                with read_existing_migration_lock(path):
+                with read_migration_lock(path, exclusive=True):
                     if _seekdb_target_is_empty(path):
                         return operation(None, identity, lambda: None)
-            with local_migration_lock(path):
+            lock = local_migration_lock(path) if writable else read_migration_lock(path, create=True, exclusive=True)
+            with lock:
                 if path.exists() and not path.is_dir():
                     raise MigrationError("unsupported_target", "The configured seekdb target must be a directory.")
                 nonempty = path.exists() and any(path.iterdir())
@@ -152,7 +156,53 @@ class MaintenanceConnections:
                         allow_missing_database=allow_missing_database,
                     )
                 )
+        if preflight and not writable:
+            return self._run_remote_startup(operation, self.config, writable=False)
         return asyncio.run(self._oceanbase(operation, self.config, writable=writable))
+
+    def run_startup(
+        self,
+        operation: Callable[[Connection | None, BackendIdentity, Callable[[], None]], _T],
+        *,
+        expected_identity: BackendIdentity | None = None,
+    ) -> _T:
+        """Serialize a previously identified startup write and recheck the target."""
+        config = self.config
+        if not isinstance(config, OceanBaseConfig):
+            return self.run(operation, writable=True)
+        return self._run_remote_startup(operation, config, writable=True, expected_identity=expected_identity)
+
+    def _run_remote_startup(
+        self,
+        operation: Callable[[Connection | None, BackendIdentity, Callable[[], None]], _T],
+        config: OceanBaseConfig,
+        *,
+        writable: bool,
+        expected_identity: BackendIdentity | None = None,
+    ) -> _T:
+        async def run() -> _T:
+            # aiomysql's connect_timeout does not bound a stalled driver or proxy after login.
+            timeout = asyncio.timeout(startup_guard.STARTUP_TIMEOUT_SECONDS if writable else _PREFLIGHT_TIMEOUT_SECONDS)
+            try:
+                async with timeout:
+                    if not writable:
+                        return await self._oceanbase(operation, config, writable=False)
+                    return await self._oceanbase(
+                        operation, config, writable=True, startup=True, expected_identity=expected_identity
+                    )
+            except TimeoutError as error:
+                if not timeout.expired():
+                    raise
+                if not writable:
+                    raise MigrationError(
+                        "storage_connection_unavailable",
+                        "Database preflight timed out. Check connectivity and retry.",
+                    ) from error
+                raise MigrationError(
+                    "recovery_required", "Database startup timed out. Check powercontext server db-migrate status."
+                ) from error
+
+        return asyncio.run(run())
 
     @staticmethod
     def _sqlite(
@@ -172,7 +222,7 @@ class MaintenanceConnections:
             or url.port
         ):
             raise MigrationError("unsupported_target", "Maintenance requires a regular persistent SQLite file URL.")
-        target = Path(url.database).absolute().resolve()
+        target = Path(os.path.abspath(url.database)).resolve()
         identity = BackendIdentity("sqlite", digest({"kind": "sqlite", "path": str(target)}), target.name)
         if not target.exists():
             return operation(None, identity, lambda: None)
@@ -262,7 +312,6 @@ class MaintenanceConnections:
                             sync.exec_driver_sql("START TRANSACTION")
                         result = operation(sync, identity, verify)
                         verify()
-                        self.seekdb_inode = inode
                         return result
 
                     return await connection.run_sync(execute)
@@ -277,16 +326,19 @@ class MaintenanceConnections:
         config: OceanBaseConfig,
         *,
         writable: bool,
+        startup: bool = False,
+        expected_identity: BackendIdentity | None = None,
     ) -> _T:
         evidence_directory = self.evidence_directory
-        if writable and (self.lock_coordination != "single-host" or evidence_directory is None):
+        if writable and not startup and (self.lock_coordination != "single-host" or evidence_directory is None):
             raise MigrationError(
                 "coordination_required", "Select single-host coordination and one persistent evidence directory."
             )
         oceanbase_profile._register_official_dialect()
+        url = config.url.get_secret_value()
         engine = create_async_engine(
-            config.url.get_secret_value(),
-            connect_args={"init_command": "SET autocommit = 0"},
+            url,
+            connect_args=_oceanbase_connect_args(url, startup=startup),
             echo=False,
             hide_parameters=True,
             pool_pre_ping=config.pool_pre_ping,
@@ -296,17 +348,26 @@ class MaintenanceConnections:
             async with engine.connect() as connection:
                 if not writable:
                     await begin_mysql_read_snapshot(connection)
-                identity = await connection.run_sync(_oceanbase_identity)
+                identity = await connection.run_sync(_maintenance_identity)
                 if not writable:
                     return await connection.run_sync(lambda sync: operation(sync, identity, lambda: None))
-                if evidence_directory is None:
-                    raise MigrationError("coordination_required", "Select one persistent evidence directory.")
                 async with engine.connect() as contender:
-                    other_identity = await contender.run_sync(_oceanbase_identity)
-                    if other_identity != identity:
+                    other_identity = await contender.run_sync(_maintenance_identity)
+                    if other_identity != identity or (expected_identity is not None and expected_identity != identity):
                         raise MigrationError(
                             "target_identity_unavailable", "Maintenance sessions reached different database identities."
                         )
+                    if startup:
+                        guard_session = contender.sync_connection
+                        if guard_session is None:
+                            raise MigrationError("migration_lock_unsupported", "No dedicated guard session.")
+                        return await connection.run_sync(
+                            lambda work: startup_guard.guarded_startup(
+                                guard_session, work, lambda verify: operation(work, identity, verify)
+                            )
+                        )
+                    if evidence_directory is None:
+                        raise MigrationError("coordination_required", "Select one persistent evidence directory.")
                     async with oceanbase_migration_lock(
                         connection,
                         database_id=identity.database_id,
@@ -326,6 +387,24 @@ class MaintenanceConnections:
                         return await connection.run_sync(execute)
         finally:
             await _dispose_engine(engine)
+
+
+def _oceanbase_connect_args(url: str, *, startup: bool) -> dict[str, object]:
+    if not startup:
+        return {"init_command": "SET autocommit = 0"}
+    # Only the two disposable migration sessions get these limits. Bound lock
+    # waits before SQL expires and allow an idle guard to outlive a work statement.
+    # OceanBase uses microseconds except for wait_timeout (seconds).
+    connect_args: dict[str, object] = {
+        "init_command": (
+            "SET SESSION autocommit = 0, ob_trx_lock_timeout = 30000000, ob_query_timeout = 600000000, "
+            "ob_trx_idle_timeout = 900000000, wait_timeout = 900, "
+            f"ob_trx_timeout = {startup_guard.STARTUP_TIMEOUT_SECONDS * 1_000_000}"
+        )
+    }
+    if "connect_timeout" not in make_url(url).query:
+        connect_args["connect_timeout"] = 10
+    return connect_args
 
 
 async def _provision_database(
@@ -375,6 +454,34 @@ def _directory_inode(path: Path) -> tuple[int, int]:
     except OSError as error:
         raise MigrationError("migration_lock_lost", "The seekdb maintenance directory is unavailable.") from error
     return stat.st_dev, stat.st_ino
+
+
+def _maintenance_identity(connection: Connection) -> BackendIdentity:
+    """SHOW TRIGGERS silently omits tables without the TRIGGER privilege."""
+    identity = _oceanbase_identity(connection)
+    # GRANTEE quotes user and host separately. Match the authenticated account,
+    # not the client-supplied login or any other grantee visible to this session.
+    try:
+        visible = connection.exec_driver_sql(
+            "SELECT 1 FROM ("
+            "SELECT GRANTEE FROM information_schema.USER_PRIVILEGES WHERE PRIVILEGE_TYPE = 'TRIGGER' "
+            "UNION ALL SELECT GRANTEE FROM information_schema.SCHEMA_PRIVILEGES "
+            "WHERE PRIVILEGE_TYPE = 'TRIGGER' "
+            # A literal database grant can escape _ and %. Compare the exact name, never a LIKE pattern.
+            "AND BINARY DATABASE() = REPLACE(REPLACE(TABLE_SCHEMA, CHAR(92,95), '_'), CHAR(92,37), CHAR(37))"
+            ") AS grants_for_triggers "
+            "WHERE BINARY REPLACE(GRANTEE, '''@''', '@') = QUOTE(CURRENT_USER()) LIMIT 1"
+        ).first()
+    except SQLAlchemyError as error:
+        if (storage := migration_storage_error(error)) is not None:
+            raise storage from error
+        raise MigrationError("database_access_denied", "Cannot verify the database TRIGGER privilege.") from error
+    if visible is None:
+        raise MigrationError(
+            "database_access_denied",
+            "Cannot verify direct TRIGGER access for this account. Check the grant on the target database.",
+        )
+    return identity
 
 
 def _oceanbase_identity(connection: Connection) -> BackendIdentity:
