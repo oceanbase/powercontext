@@ -307,9 +307,19 @@ Synchronous chunk edits also check the governance version at publication, so for
 
 `PATCH P/scopes/{s}/settings` accepts `{version,chunking:{max_chars,overlap,table_row_mode,max_chunks_per_doc}}` (partial updates preserve omitted chunking options; `table_row_mode` accepts `packed` or `per_row`, and `max_chunks_per_doc` accepts 100–20,000); existing documents change only after reprocessing.
 If reference links cannot fit within the chunk size, parsing fails without replacing the published document. Increase `max_chars` and retry the failed processing request.
-The deployment owns an independent, pinned `BAAI/bge-small-zh-v1.5` 512-dimensional embedding profile. It does not inherit core models.
-This release does not switch models online; a mismatched profile fails closed. Additional parsers can implement the internal parser
-contract and register extensions in `pc_knowledge_base/content.py` without adding another Artifact plugin.
+
+The deployment owns one independent, pinned local FastEmbed embedding profile and does not inherit core Server models or use remote embedding providers. Choose the model with `POWERCONTEXT_KB_MODEL` (set to the same value on the Server and all Workers; unset defaults to `BAAI/bge-small-zh-v1.5`):
+
+| `POWERCONTEXT_KB_MODEL` | HuggingFace repository | Pinned revision | Dimension | Typical corpus |
+| --- | --- | --- | --- | --- |
+| `BAAI/bge-small-zh-v1.5` (default) | `Qdrant/bge-small-zh-v1.5` | `46fbe35fd4374a00fee7de77dfddaeb6dd6a2c59` | `512` | Chinese / mixed documentation |
+| `BAAI/bge-small-en-v1.5` | `Qdrant/bge-small-en-v1.5-onnx-Q` | `aa8f8b060edb00e03bfdd08813a2949946c8ba55` | `384` | English manuals |
+
+```bash
+export POWERCONTEXT_KB_MODEL=BAAI/bge-small-en-v1.5
+```
+
+Configure `POWERCONTEXT_KB_MODEL` on **fresh plugin storage** (a fresh SQLite plugin database or a fresh SeekDB/OceanBase `powercontext_plugin_knowledge_base` database). Unknown model names are rejected at startup. Online model switching and automatic migration of a populated index are not supported: starting against populated storage with a different profile or dimension fails closed (even when dimensions match) without altering existing vector columns or stored data. Restoring the original `POWERCONTEXT_KB_MODEL` makes the original index usable again. Additional parsers can implement the internal parser contract and register extensions in `pc_knowledge_base/content.py` without adding another Artifact plugin.
 
 ## Read, edit and forget
 

@@ -242,7 +242,18 @@ OCR 的 `parser_profile` 包含 Pillow 版本。变更版本前，暂停提交�
 
 - **查看与更新设置**：`GET P/scopes/{s}/settings`（要求 Scope `read`）返回归属、配置和版本号；`PATCH P/scopes/{s}/settings` 提交 `{version, chunking: {max_chars, overlap, table_row_mode, max_chunks_per_doc}}`（局部更新会保留未传入的分块字段，`table_row_mode` 支持 `packed` 或 `per_row`，`max_chunks_per_doc` 范围 100–20,000），已有文档在重解析后生效。
 - **分块过小报错**：若引用链接无法容纳在 `max_chars` 内，解析会失败且已发布文档不受影响；调大 `max_chars` 后重试失败请求即可。
-- **固定向量模型与格式扩展**：插件独立使用固定版本的 `BAAI/bge-small-zh-v1.5`（512 维），不继承核心模型，暂不支持在线切换模型（指纹不一致会拒绝处理）。如需支持新文件格式，可实现内部解析协议并在 `pc_knowledge_base/content.py` 注册扩展名。
+- **固定向量模型与格式扩展**：部署独立持有单个固定版本的本地 FastEmbed 向量配置，不继承核心 Server 模型，也不使用远端向量服务。通过环境变量 `POWERCONTEXT_KB_MODEL` 选择模型（Server 与所有 Worker 须设为相同值；未设置时默认使用 `BAAI/bge-small-zh-v1.5`）：
+
+| `POWERCONTEXT_KB_MODEL` | HuggingFace 仓库 | 固定修订版本 | 维度 | 适用语料 |
+| --- | --- | --- | --- | --- |
+| `BAAI/bge-small-zh-v1.5`（默认） | `Qdrant/bge-small-zh-v1.5` | `46fbe35fd4374a00fee7de77dfddaeb6dd6a2c59` | `512` | 中文／混合文档 |
+| `BAAI/bge-small-en-v1.5` | `Qdrant/bge-small-en-v1.5-onnx-Q` | `aa8f8b060edb00e03bfdd08813a2949946c8ba55` | `384` | 英文手册 |
+
+```bash
+export POWERCONTEXT_KB_MODEL=BAAI/bge-small-en-v1.5
+```
+
+请在**全新插件存储**上配置 `POWERCONTEXT_KB_MODEL`（全新 SQLite 插件库，或全新的 SeekDB／OceanBase `powercontext_plugin_knowledge_base` 数据库）。未受支持的模型名称会在启动时报错拒绝。本版本不支持对已有索引在线切换模型或自动迁移：使用不同配置或维度连接已有存储会直接拒绝（即使维度相同），且不会修改现有向量列或存量数据；恢复原 `POWERCONTEXT_KB_MODEL` 配置后，原索引仍可正常使用。如需支持新文件格式，可实现内部解析协议并在 `pc_knowledge_base/content.py` 注册扩展名。
 
 ## 读取、编辑与遗忘
 

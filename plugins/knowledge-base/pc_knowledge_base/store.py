@@ -198,10 +198,15 @@ def _build_prepare_rows(
     index_texts,
     doc_index_entry,
     link_entries,
+    *,
+    expected_dimension=None,
 ):
     chunk_rows = []
     search_rows = []
     for ordinal, (block, vector) in enumerate(zip(blocks, vectors, strict=True)):
+        if expected_dimension is not None and len(vector) != expected_dimension:
+            message = f"Embedding vector dimension {len(vector)} does not match store dimension {expected_dimension}"
+            raise ValueError(message)
         row_id = identity(scope, document, result, block["chunk_id"])
         lexical = tokens(
             block["text"],
@@ -304,6 +309,30 @@ class Store:
             )
         )
 
+    async def _verify_native_vector_column(self, c):
+        column_types = (
+            await c.execute(
+                text(
+                    "SELECT DATA_TYPE, COLUMN_TYPE FROM information_schema.COLUMNS "
+                    "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'kb_search' AND COLUMN_NAME = 'embedding'"
+                )
+            )
+        ).first()
+        if column_types is None:
+            return
+        expected = f"VECTOR({self.dimension})"
+        actual = next(
+            (str(value) for value in column_types if value is not None and "(" in str(value)),
+            str(column_types[0]),
+        )
+        if actual.strip().upper() != expected:
+            message = (
+                f"Existing kb_search vector column uses {actual!r}; expected {expected}. "
+                "Restore the configured embedding model or use fresh plugin storage. "
+                "Online model switching is not supported"
+            )
+            raise RuntimeError(message)
+
     async def initialize(self):
         async with self.engine.begin() as c:
             await self._ensure_tables(c)
@@ -342,6 +371,7 @@ class Store:
                     FULLTEXT INDEX kb_tokens_v2(tokens) WITH PARSER SPACE PARSER_PROPERTIES=(min_token_size=1),
                     KEY kb_scope(scope_id))""")
                 )
+                await self._verify_native_vector_column(c)
                 await c.execute(
                     text(
                         "CREATE FULLTEXT INDEX IF NOT EXISTS kb_tokens_v2 ON kb_search(tokens) "
@@ -536,6 +566,25 @@ class Store:
                 return
         raise RuntimeError("processing observation changed too often")  # noqa: TRY003
 
+    async def conflicting_embedding_profile(self, expected_profile: str) -> str | None:
+        scope_rows = await self.rows(resources, resource_kind="scope", resource_key="settings")
+        for row in scope_rows:
+            stored = (row.get("value") or {}).get("embedding_profile")
+            if stored is not None and stored != expected_profile:
+                return str(stored)
+        statement = (
+            select(doc_index.c.embedding_profile).where(doc_index.c.embedding_profile != expected_profile).limit(1)
+        )
+        async with self.engine.connect() as c:
+            stored = await c.scalar(statement)
+            return None if stored is None else str(stored)
+
+    async def has_vector_dimension_mismatch(self) -> bool:
+        expected_bytes = self.dimension * 4
+        statement = select(chunks.c.row_id).where(func.length(chunks.c.embedding) != expected_bytes).limit(1)
+        async with self.engine.connect() as c:
+            return await c.scalar(statement) is not None
+
     async def cached_vectors(self, scope, document, result_id, *, embedding_profile):
         """Return {index_text_hash: list[float]} from a prior result_id for incremental vector reuse."""
         prior = await self.doc_index_row(scope, document, result_id) if result_id else None
@@ -586,6 +635,7 @@ class Store:
                 index_texts,
                 doc_index_entry,
                 link_entries,
+                expected_dimension=self.dimension,
             )
             async with self.engine.begin() as c:
                 for start in range(0, len(chunk_rows), batch_size):
@@ -1113,6 +1163,9 @@ class Store:
                             ranks[row[0]] = ranks.get(row[0], 0.0) + 1 / (60 + rank)
 
             if mode != "fts":
+                if len(vector) != self.dimension:
+                    message = f"Query vector dimension {len(vector)} does not match store dimension {self.dimension}"
+                    raise ValueError(message)
                 if self.backend == "sqlite":
                     params["vector"] = struct.pack(f"<{len(vector)}f", *vector)
                     sql = (
