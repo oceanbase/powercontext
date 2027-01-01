@@ -19,7 +19,43 @@ editing requires current `scope.admin` permission, even if an Artifact owner bin
 Profile, Experience, Skill, Handoff, and individual Memory entries use their target's `artifact.read` / `artifact.write`
 permissions. Insufficient permission returns **403**, and revoking a share also revokes tag access.
 
-Manage tags through the Python Client below or the public API. The Dashboard reads saved content and does not provide tag editing or query pages.
+Manage tags through the Python Client below or the public API. The Dashboard has no general tag editing or query pages. It
+can add or remove one tag, `bootstrap-context`, on an Atomic Memory.
+
+## Select memories for session startup in the Dashboard
+
+An active Atomic Memory tagged `bootstrap-context` is a candidate for the context an agent host prepares when a session
+starts. For example, select a reviewed memory such as "Run tests with `make test`" so that you do not have to repeat it.
+
+1. In the Dashboard, open **Memories**, choose the Scope and open the current revision of an active memory. **Session
+   startup** shows whether the memory is selected and lists its other tags.
+2. Choose **Add to session startup…**, read what the selection does, then choose **Add to startup**. **Cancel** sends no
+   write request.
+3. To undo the selection, choose **Remove from session startup…**, then **Remove from startup**.
+
+The selection:
+
+- Applies to new sessions that use this Scope, and to Scopes that directly reference it. Sessions that already received
+  the memory are not changed.
+- Follows the memory. Later revisions stay selected until you remove the tag. Changing the tag creates no content revision
+  and keeps every other tag.
+- Makes the memory a candidate only. The agent host must have startup context turned on, for example with
+  [`POWERCONTEXT_CLAUDE_BOOTSTRAP_CONTEXT`](../integrations/claude-code.md) or
+  [`POWERCONTEXT_CODEX_BOOTSTRAP_CONTEXT`](../integrations/codex.md), and the limit of six memories and the byte budget
+  still apply. The Dashboard never changes host settings.
+
+Historical revisions and inactive memories are read-only. Changing the selection needs `artifact.write` on the memory;
+with read access you see the state only. Memories whose content type marks them as secrets, such as `api-key`, are never
+included at startup, so the Dashboard does not offer to add them. A memory already at the tag limit cannot gain the tag
+until you remove another one.
+
+The Dashboard reads the tags and the current revision again before it reports success. What you may see instead:
+
+| Message | What to do |
+| --- | --- |
+| The tags changed after you opened this memory | Another window or client changed them first. Nothing was saved from this page. Choose **Reload startup status**, review the tags, then try again. |
+| The tags could not be read | The state is unknown, which is not the same as not selected. Choose **Reload startup status**. |
+| No usable response arrived, or the saved tags could not be read again | The change may or may not be saved. Choose **Reload startup status** before trying again. |
 
 ## Use the Python Client
 

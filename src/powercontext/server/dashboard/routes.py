@@ -367,6 +367,7 @@ def initial_context(request: Request, page: str) -> dict[str, Any]:
         "home_changes": [],
         "work_followup": [],
         "selected_note": None,
+        "startup_selection": None,
         "requested_note": request.query_params.get("artifact") if page == "notes" else None,
         "notes_pager": None,
         "notes_page_size": PAGE_SIZE,
@@ -808,6 +809,40 @@ async def method_dream_generation(request: Request) -> Response:
         await api.client.aclose()
 
 
+@router.get("/notes/startup")
+async def startup_selection(request: Request) -> HTMLResponse:
+    from powercontext.server.dashboard.startup_selection import reload_startup_selection
+
+    return await _startup_response(request, reload_startup_selection)
+
+
+@router.post("/notes/startup")
+async def startup_selection_change(request: Request) -> HTMLResponse:
+    from powercontext.server.dashboard.startup_selection import submit_startup_selection
+
+    return await _startup_response(request, submit_startup_selection)
+
+
+async def _startup_response(request: Request, operation) -> HTMLResponse:
+    """Return only the startup control, so the open memory, search and history keep their place."""
+    api = DashboardAPI(request)
+    try:
+        selection = await operation(api, request)
+    except ReadError as error:
+        if error.status == 401:
+            return login_response(request=request)
+        return HTMLResponse(status_code=error.status, headers={"Cache-Control": "no-store"})
+    finally:
+        await api.client.aclose()
+    return HTMLResponse(
+        ENV.get_template("components/startup-selection.html").render(
+            **presentation(request), startup_selection=selection, startup_replaces_page_control=True
+        ),
+        status_code=selection.http_status,
+        headers={"Cache-Control": "no-store", "X-Dashboard-HTML": "1"},
+    )
+
+
 @router.post("/processing/retry")
 async def processing_retry(request: Request) -> Response:
     from powercontext.server.dashboard.recovery import submit_topic_retry
@@ -1023,6 +1058,10 @@ async def screen(request: Request, page: str) -> HTMLResponse:  # noqa: C901 -- 
                 await load_history(api, request, ctx)
             else:
                 await load_detail(api, request, ctx)
+        if page == "notes":
+            from powercontext.server.dashboard.startup_selection import load_startup_selection
+
+            await load_startup_selection(api, ctx)
         if page in {"notes", "profile", "methods", "experience"}:
             from powercontext.server.dashboard.processing import load_source_consumption
 

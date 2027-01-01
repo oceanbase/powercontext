@@ -11,7 +11,7 @@ The Dashboard is a content viewer for personal use and demonstrations, disabled 
 
 A user may open the Dashboard to check an agreement, find an experience relevant to a similar problem, or resume interrupted work. The page needs to make the current scope clear, help them find the relevant record, and provide access to source material when they need to check it.
 
-The core experience for 1.0 is reading saved content. Existing pages also list revision history, compare two revisions, and roll an exact stored revision forward through the same conditional replace the API already uses. Each Atomic Memory shows its own revisions and comparison read-only. Restoring an Atomic Memory belongs to its restoration flow, which previews every affected memory before confirmation. Memories, experiences, skills and handoffs can exist independently. A scope containing only memories should work normally, and an empty scope should still have a clear entry point and page structure. Existing tools and APIs handle generation, review and saving. Reading their results should not require generation configuration.
+The core experience for 1.0 is reading saved content. Existing pages also list revision history, compare two revisions, and roll an exact stored revision forward through the same conditional replace the API already uses. Each Atomic Memory shows its own revisions and comparison read-only. Restoring an Atomic Memory belongs to its restoration flow, which previews every affected memory before confirmation. An active Atomic Memory can also be selected for session startup, which changes one tag and no content. Memories, experiences, skills and handoffs can exist independently. A scope containing only memories should work normally, and an empty scope should still have a clear entry point and page structure. Existing tools and APIs handle generation, review and saving. Reading their results should not require generation configuration.
 
 Scope names, summaries and saved content supply the business topic. A payment service, customer interviews and personal research can use the same interface without separate navigation for each domain. Before adding a section, explain which task it helps the user complete and whether the available data supports what it claims.
 
@@ -365,7 +365,7 @@ The HTTP API specification defines request fields and limits.
 | Page capability | API | Boundary to preserve |
 | --- | --- | --- |
 | Scope selection | `GET /v1/scopes`, `GET /v1/scopes/default`, `GET /v1/scopes/{scope_id}` | Treat defaults, explicit selection, hierarchy and readable scopes separately |
-| Memory collection and text | `POST /v1/atomic-memory/list`, `POST /v1/memory/search`, exact Atomic Memory revision and state reads | Preserve Atomic Memory identities, lifecycle filters, the selected search mode and hit evidence; return up to 50 matches |
+| Memory collection and text | `POST /v1/atomic-memory/list`, `POST /v1/memory/search`, exact Atomic Memory revision and state reads, `GET` and `PUT /v1/scopes/{scope_id}/artifacts/atomic-memory/{artifact_id}/tags` for startup selection | Preserve Atomic Memory identities, lifecycle filters, the selected search mode and hit evidence; return up to 50 matches |
 | Handoff collection and text | `GET /v1/scopes/{scope_id}/artifacts/handoff` and exact revision reads | Retain cursors; list order does not imply chronological order |
 | Experience collection and text | `GET /v1/scopes/{scope_id}/artifacts/experience`, `POST /v1/experience/get`, `POST /v1/scopes/{scope_id}/artifacts/experience/search` | Dashboard provides paged browsing and Family relevance search; search covers approved active revisions only, returns up to 200 matches, and suggests a narrower query at that limit |
 | Skill collection and text | `POST /v1/skill/library`, `POST /v1/skill/get` | Library queries return up to 200 entries; suggest a narrower query at the limit and preserve source identities |
@@ -381,6 +381,14 @@ Home shows the selected Scope's memories, handoffs, experiences, skills, and usa
 Methods pages offer Generate experience and Generate Skill. Users choose exact evidence from the current Scope and submit the current page selection. Experience supports Sources, active Memory revisions, and approved Experiences. Skill supports Sources or approved Experiences with the matching provenance origin. Supplemental notes are candidate metadata.
 
 The Dashboard posts to the existing generation API using the current credentials and requires a same-origin request. It never approves the candidate. Pending candidates open in the review inbox; a semantic no-op is reported explicitly. Calls have a bounded 120-second wait with no automatic retries. Direct Generate calls do not create Dream execution records.
+
+### Session startup selection
+
+The detail view of an active current Atomic Memory shows whether the memory carries the `bootstrap-context` tag, and lets a caller with `artifact.write` add or remove that tag after confirmation. The control belongs to the opened Scope, memory and revision. Historical revisions and inactive memories stay read-only. A failed tag read, an unselected memory, missing permission and a failed permission check are four different states.
+
+`POST /dashboard/notes/startup` accepts one same-origin confirmation with the ETag of the tags the reader saw. The server-side adapter checks the memory's current revision and state, compares the ETag, then sends one conditional `PUT` to the public tag API. It reports success only after a new read shows exactly the expected tags and the same current revision. If the write response is lost, the same read decides the outcome; the write is never sent again automatically. A conflict shows no form until the reader reloads the status with `GET /dashboard/notes/startup`. Both routes return only this control and use the Dashboard session; the page script never sees a credential.
+
+The control never changes host settings, item limits or byte budgets, so its text must not promise that a selected memory reaches a session. The wide and narrow layouts each render a copy; one response replaces both, and a lost response marks both as unknown until the reader reloads the status. Run the behavior tests with `uv run --locked --group website-tests pytest tests/test_dashboard_session_startup.py`; without a browser, the interaction scenarios are skipped.
 
 ### Source-consumption status
 
