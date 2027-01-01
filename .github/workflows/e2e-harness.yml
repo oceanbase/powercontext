@@ -153,8 +153,8 @@ jobs:
     if: ${{ !cancelled() && contains(fromJSON('["schedule","workflow_dispatch"]'), github.event_name) && ((inputs.suites == '' && needs.changes.result != 'success') || fromJSON(inputs.suites || needs.changes.outputs.suites || '{}').database) }}
     name: Recall effort (OceanBase)
     runs-on: powercontext-ci-standard
-    # Bounded tests total about 156m; allow separate image pull/startup and final evidence.
-    timeout-minutes: 185
+    # Allow 156 minutes for the nine bounded commands, 25 for image pull and startup, and 10 for diagnostics and cleanup.
+    timeout-minutes: 191
     env:
       OCEANBASE_IMAGE: ghcr.io/oceanbase/oceanbase-ce:4.3.5.6-106000012026040916
       POWERCONTEXT_TEST_OCEANBASE_URL: >-
