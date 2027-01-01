@@ -634,6 +634,7 @@ test.each(["beta", "alpha"])(
     expect(screen.getByRole("alert").textContent).toContain(
       "This identity cannot perform this operation.",
     );
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
     if (keyword === "alpha") {
       fireEvent.change(input, { target: { value: "" } });
     }
@@ -1128,9 +1129,9 @@ test("filters memories immediately while typing", async () => {
   ).toBeTruthy();
 });
 
-function deferredInventory() {
-  let resolve!: (page: ListAtomicMemoryResponse) => void;
-  const promise = new Promise<ListAtomicMemoryResponse>((done) => {
+function deferredRead<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => {
     resolve = done;
   });
   return { promise, resolve };
@@ -1166,9 +1167,9 @@ test("browses and pages existing memory without a search, keeping exact detail a
     text: "Second page memory",
     state: "active",
   };
-  const firstPage = deferredInventory();
-  const secondPage = deferredInventory();
-  const retiredPage = deferredInventory();
+  const firstPage = deferredRead<ListAtomicMemoryResponse>();
+  const secondPage = deferredRead<ListAtomicMemoryResponse>();
+  const retiredPage = deferredRead<ListAtomicMemoryResponse>();
   vi.spyOn(desktopApi, "listMemories").mockImplementation(
     (_, lifecycle, cursor) =>
       lifecycle === "retired"
@@ -1291,7 +1292,7 @@ test("hides old pages after changing the status filter and clears results when s
       },
     },
   };
-  const firstPage = deferredInventory();
+  const firstPage = deferredRead<ListAtomicMemoryResponse>();
   const privateRow: AtomicMemoryRecord = {
     artifact: { family: "atomic-memory", artifact_id: "first", revision: 1 },
     kind: "note",
@@ -1428,6 +1429,275 @@ const fullMutationState: DesktopState = {
     },
   },
 };
+
+const releaseHit = {
+  artifact: { family: "atomic-memory", artifact_id: "plan", revision: 3 },
+  text: "Release plan",
+  score: 1,
+  matched_by: ["text"],
+};
+
+async function searchForRelease(language: "en" | "zh" = "en") {
+  const user = userEvent.setup();
+  const view = render(
+    <TooltipProvider>
+      <MemoryWorkspace state={fullMutationState} language={language} />
+    </TooltipProvider>,
+  );
+  const input = screen.getByRole("textbox", {
+    name: language === "en" ? "Search memories" : "搜索记忆",
+  });
+  await pasteInto(user, input, " release ");
+  await waitFor(() => expect(screen.queryByRole("status")).toBeNull());
+  return { ...view, input, user };
+}
+
+test("retries the visible search by keyboard, once per attempt, through a second failure", async () => {
+  const pending = deferredRead<MemorySearchResponse>();
+  vi.mocked(invoke)
+    .mockRejectedValueOnce({ code: "timeout" })
+    .mockRejectedValueOnce({ code: "server" })
+    .mockReturnValueOnce(pending.promise);
+  const { user, input } = await searchForRelease();
+  expect(screen.getByRole("alert").textContent).toContain(
+    "The request timed out.",
+  );
+  expect(input).toHaveProperty("value", " release ");
+  await user.tab(); // Record memory
+  await user.tab();
+  expect(document.activeElement).toBe(
+    screen.getByRole("button", { name: "Retry" }),
+  );
+  await user.keyboard("{Enter}{Enter}");
+  expect(screen.getByRole("status").textContent).toContain(
+    "Searching memories…",
+  );
+  expect((await screen.findByRole("alert")).textContent).toContain(
+    "The Server cannot complete this request right now.",
+  );
+  expect(document.activeElement).toBe(
+    screen.getByRole("button", { name: "Retry" }),
+  );
+  await user.keyboard(" ");
+  await waitFor(() => expect(invoke).toHaveBeenCalledTimes(3));
+  expect(screen.getByRole("status").textContent).toContain(
+    "Searching memories…",
+  );
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(vi.mocked(invoke).mock.calls).toEqual(
+    Array(3).fill(["search_memory", { generation: 1, query: "release" }]),
+  );
+  await act(async () => pending.resolve({ hits: [releaseHit] }));
+  expect(screen.getByRole("button", { name: releaseHit.text })).toBeTruthy();
+  expect(input).toHaveProperty("value", " release ");
+  expect(screen.queryByRole("status")).toBeNull();
+});
+
+test("retries the selected revision in Chinese after a newer revision is published", async () => {
+  const revisions = new Map([[3, "Original release date"]]);
+  const search = vi
+    .spyOn(desktopApi, "search")
+    .mockImplementation(async () => ({
+      hits: [
+        {
+          ...releaseHit,
+          artifact: {
+            ...releaseHit.artifact,
+            revision: Math.max(...revisions.keys()),
+          },
+        },
+      ],
+    }));
+  const pending = deferredRead<void>();
+  const read = vi
+    .spyOn(desktopApi, "atomicEntry")
+    .mockRejectedValueOnce({ code: "timeout" })
+    .mockImplementation(async (_, artifact) => {
+      await pending.promise;
+      return {
+        artifact,
+        text: revisions.get(artifact.revision)!,
+        kind: "note",
+        source_refs: [],
+      };
+    });
+  const { user, input } = await searchForRelease("zh");
+  const result = screen.getByRole("button", { name: releaseHit.text });
+  await user.click(result);
+  expect(screen.getByRole("alert").textContent).toContain("请求超时");
+  revisions.set(4, "Updated release date");
+  await user.tripleClick(screen.getByRole("button", { name: "重试" }));
+  expect(screen.getByRole("status").textContent).toContain("正在读取记忆…");
+  expect(result.getAttribute("data-selected")).toBe("true");
+  expect(input).toHaveProperty("value", " release ");
+  expect(read.mock.calls).toEqual([
+    [1, releaseHit.artifact],
+    [1, releaseHit.artifact],
+  ]);
+  await act(async () => pending.resolve());
+  expect(screen.getByText("Original release date")).toBeTruthy();
+  expect(screen.queryByText("Updated release date")).toBeNull();
+  await user.click(screen.getByRole("button", { name: "版本详情" }));
+  expect(screen.getByText("3")).toBeTruthy();
+  expect(search).toHaveBeenCalledTimes(1);
+  // All other IPC commands, including writes and latest-state reads, stay idle.
+  expect(invoke).not.toHaveBeenCalled();
+});
+
+test("reports a missing revision without opening the latest one", async () => {
+  vi.mocked(invoke)
+    .mockResolvedValueOnce({ hits: [releaseHit] })
+    .mockRejectedValueOnce({ code: "timeout" })
+    .mockRejectedValueOnce({ code: "not_found" });
+  const { user } = await searchForRelease();
+  await user.click(screen.getByRole("button", { name: releaseHit.text }));
+  const retry = screen.getByRole("button", { name: "Retry" });
+  retry.focus();
+  await user.keyboard(" ");
+  expect(screen.getByRole("alert").textContent).toContain(
+    "Revision 3 is unavailable.",
+  );
+  expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+  expect(screen.getByRole("button", { name: releaseHit.text })).toBeTruthy();
+  expect(invoke).toHaveBeenLastCalledWith("atomic_memory_entry", {
+    generation: 1,
+    artifact: releaseHit.artifact,
+  });
+});
+
+test("a slow retry cannot replace a newer search or its empty result", async () => {
+  const pending = deferredRead<MemorySearchResponse>();
+  const search = vi
+    .spyOn(desktopApi, "search")
+    .mockRejectedValueOnce({ code: "network" })
+    .mockReturnValueOnce(pending.promise)
+    .mockRejectedValueOnce({ code: "timeout" })
+    .mockResolvedValueOnce({ hits: [] });
+  const { input, user } = await searchForRelease();
+  await user.dblClick(screen.getByRole("button", { name: "Retry" }));
+  await waitFor(() => expect(search).toHaveBeenCalledTimes(2));
+  await user.clear(input);
+  await pasteInto(user, input, "absent");
+  await user.click(await screen.findByRole("button", { name: "Retry" }));
+  await screen.findByText("No memories match these conditions");
+  await act(async () => pending.resolve({ hits: [releaseHit] }));
+  expect(search).toHaveBeenLastCalledWith(1, "absent");
+  expect(input).toHaveProperty("value", "absent");
+  expect(screen.getByText("No memories match these conditions")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: releaseHit.text })).toBeNull();
+});
+
+test("a late detail retry leaves the newly selected memory open", async () => {
+  const other = {
+    ...releaseHit,
+    text: "Notes",
+    artifact: { ...releaseHit.artifact, artifact_id: "notes" },
+  };
+  const pending = deferredRead<AtomicMemoryDetail>();
+  vi.mocked(invoke)
+    .mockResolvedValueOnce({ hits: [releaseHit, other] })
+    .mockRejectedValueOnce({ code: "timeout" })
+    .mockReturnValueOnce(pending.promise)
+    .mockResolvedValueOnce({
+      artifact: other.artifact,
+      text: "New selection",
+      kind: "note",
+      source_refs: [],
+    });
+  const { user } = await searchForRelease();
+  await user.click(screen.getByRole("button", { name: releaseHit.text }));
+  await user.click(screen.getByRole("button", { name: "Retry" }));
+  expect(screen.getByText("Reading memory…")).toBeTruthy();
+  await user.click(screen.getByRole("button", { name: other.text }));
+  await act(async () =>
+    pending.resolve({
+      artifact: releaseHit.artifact,
+      text: "Stale detail",
+      kind: "note",
+      source_refs: [],
+    }),
+  );
+  expect(screen.getByText("New selection")).toBeTruthy();
+  expect(screen.queryByText("Stale detail")).toBeNull();
+});
+
+test.each(["space", "connection", "identity"])(
+  "a pending retry cannot repopulate results after a %s change",
+  async (change) => {
+    const pending = deferredRead<MemorySearchResponse>();
+    vi.spyOn(desktopApi, "search")
+      .mockRejectedValueOnce({ code: "timeout" })
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValue({ hits: [] });
+    const { rerender, user } = await searchForRelease();
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(desktopApi.search).toHaveBeenCalledTimes(2));
+
+    const next = structuredClone(fullMutationState);
+    const active = next.active!;
+    active.generation = next.generation = 2;
+    if (change === "space") active.scope!.scope_id = "scope-b";
+    if (change === "connection") {
+      active.connectionId = active.report.connectionId = "connection-b";
+    }
+    if (change === "identity") {
+      active.report.anonymousAccess = false;
+      active.report.connectionIdentity = {
+        value: {
+          authentication: "authenticated",
+          access_mode: "enforced",
+          server_id: "deployment",
+          principal: { type: "user", id: "another-reader" },
+        },
+        error: null,
+      };
+    }
+    rerender(
+      <TooltipProvider>
+        <MemoryWorkspace state={next} language="en" />
+      </TooltipProvider>,
+    );
+    const input = screen.getByRole("textbox", { name: "Search memories" });
+    expect(input).toHaveProperty("value", "");
+    await pasteInto(user, input, "release");
+    await screen.findByText("No memories match these conditions");
+    expect(desktopApi.search).toHaveBeenLastCalledWith(2, "release");
+    await act(async () => pending.resolve({ hits: [releaseHit] }));
+    expect(screen.queryByRole("button", { name: releaseHit.text })).toBeNull();
+    expect(screen.getByText("No memories match these conditions")).toBeTruthy();
+  },
+);
+
+test.each([
+  ["forbidden", "This identity cannot perform this operation."],
+  ["unauthorized", "The Server requires a valid credential."],
+])(
+  "revoked access during detail retry clears protected data on %s",
+  async (code, message) => {
+    vi.mocked(invoke)
+      .mockResolvedValueOnce({ hits: [releaseHit] })
+      .mockRejectedValueOnce({ code: "timeout" })
+      .mockRejectedValueOnce({ code })
+      .mockResolvedValueOnce({ hits: [] });
+    const { user } = await searchForRelease();
+    await user.click(screen.getByRole("button", { name: releaseHit.text }));
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    expect(screen.getByRole("alert").textContent).toContain(message);
+    expect(screen.queryByRole("button", { name: releaseHit.text })).toBeNull();
+    expect(
+      screen.queryByRole("complementary", { name: "Memory details" }),
+    ).toBeNull();
+    // Existing access recovery starts with a fresh search, never the old detail.
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    expect(
+      await screen.findByText("No memories match these conditions"),
+    ).toBeTruthy();
+    expect(invoke).toHaveBeenLastCalledWith("search_memory", {
+      generation: 1,
+      query: "release",
+    });
+  },
+);
 
 test("edits a loaded Atomic Memory, protects unsaved drafts, and syncs list and detail cache", async () => {
   const active = fullMutationState.active!;
@@ -2156,6 +2426,50 @@ function inventoryMutationSetup() {
   render(<Workspace />);
   return { user: userEvent.setup(), rows, context, stateRead };
 }
+
+test("retrying a saved memory's automatic read never replays its write", async () => {
+  const { user, rows, context } = inventoryMutationSetup();
+  const saved = {
+    ...rows[0],
+    artifact: { ...rows[0].artifact, artifact_id: "new" },
+    text: "New release date",
+  };
+  const save = vi.spyOn(desktopApi, "remember").mockImplementation(async () => {
+    rows.push(saved);
+    return {
+      record: {
+        operationId: "save",
+        context,
+        status: "succeeded",
+        references: [saved.artifact],
+        error: null,
+      },
+      result: { changed: true, records: [saved] },
+    };
+  });
+  vi.mocked(desktopApi.atomicEntry).mockRejectedValueOnce({ code: "timeout" });
+  await user.click(screen.getByRole("button", { name: "Record memory" }));
+  await pasteInto(user, screen.getByLabelText("Memory content"), saved.text);
+  await user.click(
+    screen.getByRole("button", { name: "Save to current space" }),
+  );
+  const detail = within(
+    await screen.findByRole("complementary", { name: "Memory details" }),
+  );
+  await user.click(await detail.findByRole("button", { name: "Retry" }));
+  expect(await detail.findByText(saved.text)).toBeTruthy();
+  expect(screen.getByText("Saved 1 memory to the current space")).toBeTruthy();
+  expect(save).toHaveBeenCalledTimes(1);
+  expect(desktopApi.atomicEntry).toHaveBeenLastCalledWith(1, saved.artifact);
+  expect(invoke).not.toHaveBeenCalledWith(
+    "replace_atomic_memory",
+    expect.anything(),
+  );
+  expect(invoke).not.toHaveBeenCalledWith(
+    "forget_atomic_memory",
+    expect.anything(),
+  );
+});
 
 test.each(["unknown", "succeeded"] as const)(
   "keeps the second inventory detail selected when the first forget finishes with %s",
