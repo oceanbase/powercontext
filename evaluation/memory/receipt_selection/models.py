@@ -39,10 +39,6 @@ class ReceiptAnalysisError(ValueError):
         super().__init__("\n".join(issues))
 
     @classmethod
-    def invalid_utf8(cls, label: str) -> ReceiptAnalysisError:
-        return cls((f"{label}: input file is not valid UTF-8",))
-
-    @classmethod
     def unreadable_file(cls, label: str) -> ReceiptAnalysisError:
         return cls((f"{label}: input file could not be read",))
 

@@ -215,14 +215,19 @@ def _parse_receipt_items(
     return tuple(items)
 
 
-def _read_jsonl_lines(path: Path, label: str) -> list[tuple[int, str]]:
+def _read_jsonl_lines(path: Path, label: str) -> list[tuple[int, bytes]]:
+    lines: list[tuple[int, bytes]] = []
     try:
-        with path.open("r", encoding="utf-8") as handle:
-            return [(line_no, raw_line) for line_no, raw_line in enumerate(handle, start=1) if raw_line.strip()]
-    except UnicodeDecodeError as exc:
-        raise ReceiptAnalysisError.invalid_utf8(label) from exc
+        with path.open("rb") as handle:
+            for line_no, raw_line in enumerate(handle, start=1):
+                line_bytes = raw_line.rstrip(b"\r\n")
+                if line_no == 1:
+                    line_bytes = line_bytes.removeprefix(b"\xef\xbb\xbf")
+                if line_bytes.strip():
+                    lines.append((line_no, line_bytes))
     except OSError as exc:
         raise ReceiptAnalysisError.unreadable_file(label) from exc
+    return lines
 
 
 def _record_receipt_metrics(
@@ -259,10 +264,15 @@ def _record_receipt_metrics(
     return receipt_bytes, receipt_truncated
 
 
-def _parse_row(raw_line: str, prefix: str) -> _ParsedRow:
-    """Parse one non-empty JSONL line into a typed receipt row or sanitized error."""
+def _parse_row(raw_line: bytes, prefix: str) -> _ParsedRow:
+    """Parse one non-empty binary JSONL line into a typed receipt row or sanitized error."""
     try:
-        parsed = json.loads(raw_line, parse_constant=_reject_json_constant)
+        decoded_line = raw_line.decode("utf-8")
+    except UnicodeDecodeError:
+        return _ParseError(scope_id=None, message=f"{prefix}: invalid UTF-8")
+
+    try:
+        parsed = json.loads(decoded_line, parse_constant=_reject_json_constant)
     except (json.JSONDecodeError, ValueError):
         return _ParseError(scope_id=None, message=f"{prefix}: invalid JSON")
 
@@ -322,7 +332,7 @@ class _WindowState:
             return False
         return True
 
-    def ingest_line(self, line_no: int, raw_line: str) -> None:
+    def ingest_line(self, line_no: int, raw_line: bytes) -> None:
         prefix = f"{self.label} line {line_no}"
         outcome = _parse_row(raw_line, prefix)
         if not self.check_request_scope(outcome.scope_id, line_no, prefix):

@@ -584,7 +584,7 @@ def test_cli_stdout_formats_and_sanitized_error_exit(tmp_path: Path, capsys: pyt
     bad_utf8 = tmp_path / "bad.jsonl"
     bad_utf8.write_bytes(b"\xff\xfeinvalid")
     assert main(["--window", str(bad_utf8)]) == 1
-    assert "not valid UTF-8" in capsys.readouterr().err
+    assert "window-1 line 1: invalid UTF-8" in capsys.readouterr().err
 
     assert main(["--window", str(tmp_path / "nonexistent.jsonl")]) == 1
     assert "could not be read" in capsys.readouterr().err
@@ -782,3 +782,32 @@ def test_strict_type_checks_and_directory_input_rejected(tmp_path: Path) -> None
     with pytest.raises(ReceiptAnalysisError) as dir_exc:
         analyze_window(tmp_path, label="dir-win")
     assert str(dir_exc.value) == "dir-win: input file could not be read"
+
+
+def test_invalid_utf8_reports_exact_line_number_without_leaking_bytes(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Appending an invalid UTF-8 5th line identifies line 5 without leaking any raw content."""
+    valid_four = (_FIXTURES_DIR / "window-1.jsonl").read_bytes()
+    bad_fifth = tmp_path / "bad_line_5.jsonl"
+    bad_fifth.write_bytes(valid_four + b"sentinel-secret-\xff\n")
+
+    assert main(["--window", str(bad_fifth)]) == 1
+    err = capsys.readouterr().err
+    assert "window-1 line 5: invalid UTF-8" in err
+    assert "sentinel-secret" not in err
+    assert "\\xff" not in err
+
+    # Leading UTF-8 BOM on line 1 is accepted while preserving exact line numbering.
+    bom_file = tmp_path / "bom_and_bad_line_5.jsonl"
+    bom_file.write_bytes(b"\xef\xbb\xbf" + valid_four)
+    bom_report = analyze_window(bom_file)
+    assert bom_report.windows[0].measured_request_count == 4
+
+    # Invalid UTF-8 on line 1 identifies line 1 without leaking raw bytes.
+    bad_first = tmp_path / "bad_line_1.jsonl"
+    bad_first.write_bytes(b"sentinel-secret-\xff\n" + valid_four)
+    with pytest.raises(ReceiptAnalysisError) as first_exc:
+        analyze_window(bad_first, label="win-bom")
+    assert str(first_exc.value) == "win-bom line 1: invalid UTF-8"
+    assert "sentinel-secret" not in str(first_exc.value)
