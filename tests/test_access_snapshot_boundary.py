@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from datetime import UTC, datetime
 
 import pytest
@@ -34,6 +35,7 @@ from powercontext.builtin.authz import (
     AccessUnavailableError,
     BuiltinAuthorizationProvider,
     CasbinAuthorizationProvider,
+    GroupRef,
     PrincipalRef,
     ReplaceBinding,
     ResourceRef,
@@ -308,6 +310,43 @@ def test_providers_agree_on_point_and_list_for_direct_and_inherited_grants() -> 
     asyncio.run(scenario())
 
 
+def test_concurrent_point_checks_and_discovery_isolate_subjects_groups_and_owners(tmp_path) -> None:
+    async def scenario():
+        config = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'subjects.db'}")
+        async with SQLiteProfile.open(config, tables=ACCESS_TABLES) as profile:
+            repository = RelationalAccessRepository(profile.database)
+            first = await _seed_handoff(repository)
+            second = ResourceRef.artifact("scope-b", family="handoff", artifact_id="other")
+            team = GroupRef(type="group", id="readers")
+            grouped = replace(AUDIT, subject_groups=(team,))
+            await repository.create_binding(replace(_late_grant("group-read", second), subject=team))
+            provider = BuiltinAuthorizationProvider(repository)
+
+            async def check(subject, context, resources, expected):
+                decisions = await provider.check_batch(
+                    tuple(
+                        AccessRequest(subject, AccessAction.ARTIFACT_READ, resource, context) for resource in resources
+                    )
+                )
+                assert tuple(d.allowed for d in decisions) == expected
+                view = await provider.resolve_resource_filter(
+                    ResourceSearchRequest(subject, AccessAction.ARTIFACT_READ, first.type, "handoff", context)
+                )
+                assert set(view.exact_resources) == {
+                    r for r, allowed in zip(resources, expected, strict=True) if allowed
+                }
+
+            await asyncio.gather(
+                check(ALICE, AUDIT, (first,), (True,)),
+                check(BOB, grouped, (second, first), (True, True)),
+                check(CHARLIE, AUDIT, (first, second), (False, False)),
+                check(BOB, AUDIT, (first, second), (True, False)),
+                check(CHARLIE, grouped, (second,), (True,)),
+            )
+
+    asyncio.run(scenario())
+
+
 def test_idempotency_ledger_conflicts_across_operations_and_payloads() -> None:
     """Repository-level conformance shared by both adapters: an existing
     actor/key conflicts across operations and across changed payloads, and a
@@ -389,6 +428,28 @@ def _late_grant(binding_id: str, handoff: ResourceRef) -> AccessBinding:
         policy_revision="pending",
         idempotency_key=binding_id,
     )
+
+
+def test_point_checks_track_grant_revisions_across_scopes(tmp_path) -> None:
+    """Same-shaped reads must use the policy revision for the resource being checked."""
+
+    async def scenario():
+        config = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'revisions.db'}")
+        async with SQLiteProfile.open(config, tables=ACCESS_TABLES) as profile:
+            repository = RelationalAccessRepository(profile.database)
+            first = await _seed_handoff(repository)
+            second = ResourceRef.artifact("scope-b", family="handoff", artifact_id="other")
+            provider = BuiltinAuthorizationProvider(repository)
+            for key, resource in (("first", first), ("second", second)):
+                request = AccessRequest(CHARLIE, AccessAction.ARTIFACT_READ, resource, AUDIT)
+                before = await provider.check(request)
+                assert not before.allowed
+                grant = await repository.create_binding(_late_grant(key, resource))
+                after = await provider.check(request)
+                assert after.allowed
+                assert after.policy_revision == grant.policy_revision != before.policy_revision
+
+    asyncio.run(scenario())
 
 
 @pytest.mark.parametrize("provider_type", [BuiltinAuthorizationProvider, CasbinAuthorizationProvider])
