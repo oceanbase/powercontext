@@ -198,6 +198,58 @@ cache reads separately in [Gateway evidence](gateway-evidence.md).
 
 Do not route Core's own generation through automatic Gateway recall or capture without a separate recursion boundary.
 
+### Offline Gateway capture check
+
+Before deploying a standalone Gateway, check whether a background Topic Memory request could be captured as a
+new Source in the Scope that triggered it. Run the check in the Core deployment environment. It reads the selected
+file without modifying it, starting services, opening a database or sending model requests.
+
+For a local example, save these synthetic settings in a separate `core.env` file.
+
+```dotenv
+POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL=openai-chat:demo
+POWERCONTEXT_SERVER_INFERENCE_GENERATION_BASE_URL=https://gateway.example/gateway/v1/
+```
+
+Supply the Gateway **model base URL** including its API prefix, without credentials or the operation suffix
+(`/chat/completions` or `/responses`). Pass the Gateway's effective `PC_GATEWAY_SEDIMENT` setting as `--capture on`
+or `--capture off`. Omit it or pass `unknown` if unverified. The check never probes the Gateway.
+
+```bash
+powercontext config check-gateway-loop --env-file core.env \
+  --gateway-base-url https://gateway.example/gateway/v1 --capture on
+```
+
+When no proxy applies, this example returns `potential feedback loop` (exit 1). Verify whether the request Scope or
+`PC_GATEWAY_DEFAULT_SCOPE` points back to the originating Scope. The configuration alone cannot establish that a loop occurred.
+
+| Exit | Finding | Interpretation for this background route |
+| --- | --- | --- |
+| 0 | `capture path ruled out` | A valid internal marker, explicitly disabled capture or an independently verified direct route excludes this capture path. |
+| 1 | `potential feedback loop` | The model base URLs match, capture is on and the turn marker is absent. |
+| 2 | `input error` | Check the file or supplied options. On a known Gateway route an invalid marker such as `true` causes HTTP 400 even when capture is off. |
+| 3 | `insufficient information` | Verify the model endpoint, proxy forwarding or capture setting identified in the report. |
+
+A trailing slash is ignored. Different URLs alone cannot establish a direct connection. Use `--verified-direct`
+only after independently verifying that the background request bypasses this Gateway, including any proxies.
+The flag conflicts with matching endpoints. For background generation only, check for one `X-PowerContext-Turn`
+value of `internal` in `POWERCONTEXT_SERVER_INFERENCE_GENERATION_HEADERS`. ASCII case is ignored, so `Internal`
+also works. Keep ordinary user traffic unmarked.
+
+Even when the URLs match, the background client may select an environment proxy through `HTTP_PROXY`,
+`HTTPS_PROXY` or `ALL_PROXY`. Verify forwarding and turn-marker handling at that proxy. For example, with
+`HTTP_PROXY` set and capture on, `NO_PROXY=127.0.0.1:8989` leaves an HTTP request to `127.0.0.1:8787` proxied
+and the result is `insufficient information`. `NO_PROXY=127.0.0.1:8787` bypasses the proxy for that endpoint.
+With inference protection enabled, Core supplies its own transport and skips environment proxy selection.
+
+The Core loader treats the file as authoritative for `POWERCONTEXT_SERVER_*`. Flat settings override matching
+fields in the `POWERCONTEXT_SERVER_INFERENCE` JSON object. Add `--process-env-overrides` to reproduce the foreground
+`server run` precedence. For OpenAI Chat Completions and Responses, also check the provider environment.
+`OPENAI_BASE_URL` supplies a missing generation base URL and `OPENAI_CUSTOM_HEADERS` can supply a turn marker.
+
+Append `--json` for the same `finding`, `reason` and `next_step`. `--debug` writes the loading mode to stderr.
+Neither format prints URLs, header contents or raw settings.
+
 ### Startup discovery and independent model traffic
 
 The Gateway reads `/v1/capabilities` at startup. When both access control and inference protection are `disabled`, Core includes `powercontext.gateway-independent.v1` in `context_protection.check_versions`. Compatible routes with a local upstream then call the model directly without another switch. Required target binding, access-controlled deployments, other protection settings and older Core releases retain both checks. The `enforcing=false` flag alone cannot enable independent execution.

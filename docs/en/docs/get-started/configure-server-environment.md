@@ -127,6 +127,9 @@ powercontext config validate --env-file .env
 `config show` redacts recognized credentials. Validation accepts minimal Server-only files; when inference models or
 inference-dependent runtime features are configured, it also checks the Runtime composition without printing secrets.
 
+For a standalone Gateway, use the [offline Gateway capture check](../operate/deploy-server.md#offline-gateway-capture-check)
+to assess the background Topic Memory route before startup.
+
 ## 3. Run the same configuration
 
 ```bash
