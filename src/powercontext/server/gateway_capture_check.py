@@ -452,8 +452,9 @@ def _evaluate_matching_gateway_route(
     proxy_detected: bool,
     debug_info: dict[str, object] | None,
 ) -> GatewayCaptureCheckResult:
+    route_status: RouteStatus = "unresolved_proxy" if proxy_detected else "matches_gateway"
     details = GatewayCaptureCheckDetails(
-        route_status="matches_gateway",
+        route_status=route_status,
         gateway_capture=capture_setting,
         turn_header_status=turn_header_status,
         generation_endpoint=generation_display,
@@ -468,7 +469,7 @@ def _evaluate_matching_gateway_route(
             details=details,
             debug_info=debug_info,
         )
-    if turn_header_status == "invalid":
+    if not proxy_detected and turn_header_status == "invalid":
         return GatewayCaptureCheckResult(
             finding="invalid_configuration",
             reason="The background Topic Memory generation route reaches the supplied Gateway with an invalid X-PowerContext-Turn header value; the Gateway rejects invalid values with HTTP 400.",
@@ -489,6 +490,14 @@ def _evaluate_matching_gateway_route(
             finding="ruled_out",
             reason="For the checked background Topic Memory generation route, Gateway capture is explicitly disabled, ruling out this capture feedback path.",
             next_step="No change is required while Gateway capture stays disabled. If you enable capture later, add X-PowerContext-Turn: internal only to Core's background generation headers.",
+            details=details,
+            debug_info=debug_info,
+        )
+    if proxy_detected:
+        return GatewayCaptureCheckResult(
+            finding="insufficient_information",
+            reason="The background Topic Memory generation endpoint matches the supplied Gateway endpoint, but proxy routing applies to this target, so this offline check cannot determine whether requests are forwarded to the Gateway or intercepted elsewhere.",
+            next_step="Verify the proxy forwarding rules and NO_PROXY settings (including port) for the background generation endpoint. If traffic can reach the Gateway, add X-PowerContext-Turn: internal only to Core's background generation headers; never mark ordinary user traffic as internal.",
             details=details,
             debug_info=debug_info,
         )
@@ -623,7 +632,24 @@ def _resolve_generation_url(
     return None, "none"
 
 
-def _effective_runtime_env(
+def _effective_provider_env(
+    *,
+    environment: Mapping[str, str] | None,
+) -> Mapping[str, str]:
+    """Return the provider/SDK environment active inside ``server_settings_context``.
+
+    ``server_settings_context`` clears ``POWERCONTEXT_SERVER_*`` in file mode
+    while preserving non-server process variables (such as ``OPENAI_BASE_URL``,
+    ``ANTHROPIC_BASE_URL``, and ``OPENAI_CUSTOM_HEADERS``) absent from the env
+    file. Capturing ``os.environ`` inside the context matches SDK resolution.
+    """
+
+    if environment is not None:
+        return environment
+    return dict(os.environ)
+
+
+def _effective_proxy_env(
     *,
     env_file: Path | None,
     environment: Mapping[str, str] | None,
@@ -710,7 +736,8 @@ def check_gateway_capture_loop(
             environment=environment,
             process_environment_overrides=process_environment_overrides,
         ) as settings:
-            effective_env = _effective_runtime_env(
+            provider_env = _effective_provider_env(environment=environment)
+            proxy_env = _effective_proxy_env(
                 env_file=env_file,
                 environment=environment,
                 process_environment_overrides=process_environment_overrides,
@@ -720,7 +747,7 @@ def check_gateway_capture_loop(
             turn_header_status = _evaluate_effective_turn_header(
                 generation_model,
                 settings.inference.generation_headers,
-                effective_env,
+                provider_env,
             )
     except ServerConfigurationError as error:
         return GatewayCaptureCheckResult(
@@ -769,7 +796,7 @@ def check_gateway_capture_loop(
         )
 
     raw_generation_url, generation_endpoint_source = _resolve_generation_url(
-        generation_model, generation_base_url, effective_env
+        generation_model, generation_base_url, provider_env
     )
     generation_cmp: str | None = None
     generation_display: str | None = None
@@ -798,7 +825,7 @@ def check_gateway_capture_loop(
                 ),
             )
 
-    proxy_env_applies, proxy_var_names = _detect_proxy_env_vars(effective_env, generation_display)
+    proxy_env_applies, proxy_var_names = _detect_proxy_env_vars(proxy_env, generation_display)
     proxy_detected = proxy_routing or proxy_env_applies
     debug_info = _build_debug_info(
         enabled=debug,

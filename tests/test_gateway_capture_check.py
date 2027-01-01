@@ -390,6 +390,127 @@ def test_no_proxy_port_exception_applies_only_to_matching_port(
     assert http_wrong_default_port.details.proxy_detected is True
 
 
+def test_matching_gateway_url_with_applicable_proxy_returns_insufficient_information(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    _clear_proxy_env(monkeypatch)
+    target_gateway = "http://127.0.0.1:8787/gateway/v1"
+
+    # Equal URLs with HTTP_PROXY active and NO_PROXY only covering :8989 -> proxy intercepts :8787.
+    env_mismatched_no_proxy = tmp_path / "matching_proxy_mismatch.env"
+    env_mismatched_no_proxy.write_text(
+        "POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL=openai-chat:synthetic\n"
+        f"POWERCONTEXT_SERVER_INFERENCE_GENERATION_BASE_URL={target_gateway}\n"
+        "HTTP_PROXY=http://127.0.0.1:18888\n"
+        "NO_PROXY=127.0.0.1:8989\n",
+        encoding="utf-8",
+    )
+    proxied = check_gateway_capture_loop(
+        env_file=env_mismatched_no_proxy,
+        gateway_endpoint=target_gateway,
+        gateway_capture="on",
+    )
+    assert proxied.finding == "insufficient_information"
+    assert proxied.exit_code == 3
+    assert proxied.details.route_status == "unresolved_proxy"
+    assert proxied.details.proxy_detected is True
+    assert proxied.details.generation_endpoint == target_gateway
+    assert proxied.details.gateway_endpoint == target_gateway
+    _assert_text_and_json_parity(proxied)
+
+    # When NO_PROXY covers the actual target port :8787, direct Gateway delivery is retained.
+    env_matching_no_proxy = tmp_path / "matching_proxy_bypassed.env"
+    env_matching_no_proxy.write_text(
+        "POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL=openai-chat:synthetic\n"
+        f"POWERCONTEXT_SERVER_INFERENCE_GENERATION_BASE_URL={target_gateway}\n"
+        "HTTP_PROXY=http://127.0.0.1:18888\n"
+        "NO_PROXY=127.0.0.1:8787\n",
+        encoding="utf-8",
+    )
+    bypassed = check_gateway_capture_loop(
+        env_file=env_matching_no_proxy,
+        gateway_endpoint=target_gateway,
+        gateway_capture="on",
+    )
+    assert bypassed.finding == "potential_feedback_loop"
+    assert bypassed.exit_code == 1
+    assert bypassed.details.route_status == "matches_gateway"
+    assert bypassed.details.proxy_detected is False
+    _assert_text_and_json_parity(bypassed)
+
+    # Valid internal marker or capture off still rules out the path even when proxied.
+    proxied_with_marker = check_gateway_capture_loop(
+        environment={
+            "POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL": "openai-chat:synthetic",
+            "POWERCONTEXT_SERVER_INFERENCE_GENERATION_BASE_URL": target_gateway,
+            "POWERCONTEXT_SERVER_INFERENCE_GENERATION_HEADERS": json.dumps({"X-PowerContext-Turn": "internal"}),
+            "HTTP_PROXY": "http://127.0.0.1:18888",
+            "NO_PROXY": "127.0.0.1:8989",
+        },
+        gateway_endpoint=target_gateway,
+        gateway_capture="on",
+    )
+    assert proxied_with_marker.finding == "ruled_out"
+    assert proxied_with_marker.exit_code == 0
+    assert proxied_with_marker.details.proxy_detected is True
+
+
+def test_file_mode_inherits_process_provider_env_vars(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    _clear_proxy_env(monkeypatch)
+    target_gateway = "http://127.0.0.1:8787/gateway/v1"
+
+    # Core env file sets only generation model + dummy key; process sets OPENAI_BASE_URL.
+    env_file = tmp_path / "core_inherited.env"
+    env_file.write_text(
+        "POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL=openai-chat:synthetic\nOPENAI_API_KEY=sk-dummy\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("OPENAI_BASE_URL", target_gateway)
+
+    inherited = check_gateway_capture_loop(
+        env_file=env_file,
+        gateway_endpoint=target_gateway,
+        gateway_capture="on",
+    )
+    assert inherited.finding == "potential_feedback_loop"
+    assert inherited.exit_code == 1
+    assert inherited.details.route_status == "matches_gateway"
+    assert inherited.details.generation_endpoint == target_gateway
+    assert inherited.details.turn_header_status == "absent"
+    _assert_text_and_json_parity(inherited)
+
+    # Inherited OPENAI_CUSTOM_HEADERS is also respected when absent from core.env.
+    monkeypatch.setenv("OPENAI_CUSTOM_HEADERS", "X-PowerContext-Turn: Internal")
+    inherited_with_marker = check_gateway_capture_loop(
+        env_file=env_file,
+        gateway_endpoint=target_gateway,
+        gateway_capture="on",
+    )
+    assert inherited_with_marker.finding == "ruled_out"
+    assert inherited_with_marker.exit_code == 0
+    assert inherited_with_marker.details.turn_header_status == "valid_internal"
+
+    # File-mode still lets core.env override process OPENAI_BASE_URL when explicitly present in the file.
+    monkeypatch.delenv("OPENAI_CUSTOM_HEADERS", raising=False)
+    override_file = tmp_path / "core_override.env"
+    override_file.write_text(
+        f"POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL=openai-chat:synthetic\nOPENAI_BASE_URL={UPSTREAM_URL}\n",
+        encoding="utf-8",
+    )
+    file_wins = check_gateway_capture_loop(
+        env_file=override_file,
+        gateway_endpoint=target_gateway,
+        gateway_capture="on",
+        direct_route_verified=True,
+    )
+    assert file_wins.finding == "ruled_out"
+    assert file_wins.details.generation_endpoint == UPSTREAM_URL
+
+
 def test_openai_custom_headers_turn_marker_and_precedence(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
