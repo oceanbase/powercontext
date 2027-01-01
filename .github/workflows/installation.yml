@@ -108,6 +108,6 @@ jobs:
           ((inputs.suites == '' && needs.changes.result != 'success') ||
            (fromJSON(inputs.suites || needs.changes.outputs.suites || '{}').script_installation &&
             fromJSON(inputs.macos || needs.changes.outputs.macos || '{"script_installation":true}').script_installation)) }}
-    runs-on: macos-latest
+    runs-on: ${{ github.repository == 'oceanbase/powercontext' && 'powercontext-ci-macos-arm64' || 'macos-latest' }}
     timeout-minutes: 30
     steps: *installation-steps

@@ -1,7 +1,12 @@
 # Ordinary Linux jobs use these existing runner pools. See the CI guide before
 # adding a platform exception; an existing hosted label is not justification.
 repository = "oceanbase/powercontext"
-internal_runners = ["powercontext-ci-light", "powercontext-ci-python", "powercontext-ci-standard"]
+internal_runners = [
+  "powercontext-ci-light",
+  "powercontext-ci-python",
+  "powercontext-ci-standard",
+  "powercontext-ci-macos-arm64",
+]
 
 [[hosted_exceptions]]
 workflow = ".github/workflows/release.yml"

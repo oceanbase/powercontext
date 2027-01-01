@@ -99,7 +99,7 @@ jobs:
           ((inputs.suites == '' && needs.changes.result != 'success') ||
            (fromJSON(inputs.suites || needs.changes.outputs.suites || '{}').native &&
             fromJSON(inputs.macos || needs.changes.outputs.macos || '{"native":true}').native)) }}
-    runs-on: macos-latest
+    runs-on: ${{ github.repository == 'oceanbase/powercontext' && 'powercontext-ci-macos-arm64' || 'macos-latest' }}
     timeout-minutes: 30
     env:
       POWERCONTEXT_RUN_NATIVE_SERVICE_TESTS: "1"

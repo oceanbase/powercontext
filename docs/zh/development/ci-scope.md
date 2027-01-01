@@ -68,12 +68,12 @@ flowchart TD
 | 轻量质量检查和集成检查 | `powercontext-ci-light` |
 | Python 单元测试和 E2E 回归 | `powercontext-ci-python` |
 | 较重的 Linux 构建、浏览器测试、服务和数据库验收 | `powercontext-ci-standard`；根据实测需求在已有资源池之间选择 |
-| 必须使用原生 macOS 或 Windows 的测试、构建 | 保留对应的 GitHub 托管平台 |
+| 必须使用原生 macOS 或 Windows 的测试、构建 | 常规 macOS arm64 CI 任务使用 `powercontext-ci-macos-arm64`；macOS Intel、Windows 及发布资格验证保留对应的 GitHub 托管平台 |
 | 验收 GitHub 托管环境本身，或已验证内部环境不支持的 Linux 能力 | 记录所需能力和验证依据，作为使用 hosted runner 的例外 |
 
 内部 Linux 资源池可按需求扩容，并统一复用缓存和镜像，减少托管并发额度和重复外网下载对吞吐的影响。浏览器和服务测试本身不要求 GitHub 托管环境，而 macOS/Windows 原生行为需要在对应 OS 验证。
 
-已有的 `ubuntu-*` 配置是历史状态，不是例外理由。仍使用 hosted 标签、却没有记录具体平台要求的 Linux 任务属于迁移缺口。`knowledge-base` 使用内部 standard 池，并通过共享缓存 helper 恢复 Python、npm 和浏览器下载；每个新 runner 仍会检查并安装浏览器系统依赖。托管资源候选构建的 `linux-x86_64` 目标也使用内部 standard 池，Windows 和 macOS 目标保留原有托管 runner。Ubuntu 软件包使用阿里云镜像，保留原有 Ubuntu 签名密钥、发行版和组件；依赖安装失败时恢复官方源重试。也要检查可复用工作流内部的 `runs-on`：`workflow_call` 不会继承调用方的 runner，只有被调用工作流明确声明时，才能使用对应的 runner 输入。OS 矩阵只调整 Linux 项，保留原生 macOS/Windows 项。
+已有的 `ubuntu-*` 配置是历史状态，不是例外理由。仍使用 hosted 标签、却没有记录具体平台要求的 Linux 任务属于迁移缺口。`knowledge-base` 使用内部 standard 池，并通过共享缓存 helper 恢复 Python、npm 和浏览器下载；每个新 runner 仍会检查并安装浏览器系统依赖。托管资源候选构建的 `linux-x86_64` 目标也使用内部 standard 池，`macos-arm64` 目标使用 `powercontext-ci-macos-arm64`，Windows 和 `macos-x86_64` 目标保留原有托管 runner。Ubuntu 软件包使用阿里云镜像，保留原有 Ubuntu 签名密钥、发行版和组件；依赖安装失败时恢复官方源重试。也要检查可复用工作流内部的 `runs-on`：`workflow_call` 不会继承调用方的 runner，只有被调用工作流明确声明时，才能使用对应的 runner 输入。OS 矩阵只调整 Linux 项，保留原生 macOS/Windows 项。
 
 复用 `setup-python-env`、`setup-uv`、`cache-npm`、`cache-pnpm` 等共用 action，以及完整的恢复、安装和保存步骤。只改标签或单独调用 `setup-uv`、缓存 helper，不会包装后续安装命令：普通 Python 安装使用 `setup-python-env`，npm/pnpm 安装使用 `PC_CI_NODE_INSTALLER` 提供的安装器。保留共用的 Python 阿里云镜像、npm/pnpm npmmirror 镜像、镜像直连、内部缓存和官方源回退，不改变锁定版本和哈希。Pod 也会将原始命令和安装后脚本中的受支持下载接入下述透明下载缓存。helper 仍负责安装、重试或回退及快照行为；网络缓存不会替代这些步骤，也不覆盖任意 URL。
 

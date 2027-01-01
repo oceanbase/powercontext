@@ -153,7 +153,10 @@ jobs:
       fail-fast: false
       matrix:
         runner: [macos-15, macos-15-intel]
-    runs-on: ${{ matrix.runner }}
+    runs-on: >-
+      ${{ matrix.runner == 'macos-15' &&
+          (github.repository == 'oceanbase/powercontext' && 'powercontext-ci-macos-arm64' || 'macos-15') ||
+          matrix.runner }}
     timeout-minutes: 40
     defaults:
       run:

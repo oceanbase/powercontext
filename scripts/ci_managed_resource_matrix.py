@@ -24,10 +24,13 @@ import os
 from typing import Any
 
 
-def select_targets(requested: str, *, include_macos: bool = True) -> dict[str, Any]:
+def select_targets(
+    requested: str, *, include_macos: bool = True, repository: str = "oceanbase/powercontext"
+) -> dict[str, Any]:
+    macos_arm64_runner = "powercontext-ci-macos-arm64" if repository == "oceanbase/powercontext" else "macos-15"
     rows = [
         {"target": "windows-x86_64", "runner": "windows-2025", "optional": False},
-        {"target": "macos-arm64", "runner": "macos-15", "optional": False},
+        {"target": "macos-arm64", "runner": macos_arm64_runner, "optional": False},
         {"target": "macos-x86_64", "runner": "macos-15-intel", "optional": False},
     ]
     known = {row["target"] for row in rows} | {"linux-x86_64"}
@@ -63,7 +66,10 @@ def main() -> None:
     args = parser.parse_args()
     try:
         include_macos = True if args.json else _include_macos(os.environ.get("MACOS_SCOPES", ""))
-        result = select_targets(os.environ.get("TARGETS", ""), include_macos=include_macos)
+        repository = (
+            "oceanbase/powercontext" if args.json else (os.environ.get("GITHUB_REPOSITORY") or "oceanbase/powercontext")
+        )
+        result = select_targets(os.environ.get("TARGETS", ""), include_macos=include_macos, repository=repository)
     except (TypeError, ValueError) as error:
         parser.error(str(error))
     if args.json:
