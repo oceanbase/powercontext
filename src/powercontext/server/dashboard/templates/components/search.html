@@ -14,12 +14,12 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
-{% macro search_form(label, limit, kind=none, mode=none) %}
+{% macro search_form(label, limit, kind=none, mode=none, compact=false) %}
 <form action="/dashboard/{{ page }}" method="get" class="mb-4" role="search" aria-label="{{ label }}">
   <input type="hidden" name="scope" value="{{ scope }}"><input type="hidden" name="period" value="{{ period }}">
   <input type="hidden" name="lang" value="{{ language }}">
   {% if kind %}<input type="hidden" name="kind" value="{{ kind }}">{% endif %}
-  <label class="form-label" for="content-query">{{ label }}</label>
+  <label class="{{ 'visually-hidden' if compact else 'form-label' }}" for="content-query">{{ label }}</label>
   <div class="row g-2 align-items-center">
     {% if mode is not none %}<div class="col-12 col-sm-auto">
       <label class="visually-hidden" for="memory-search-mode">{{ t.memory_search_mode }}</label>
@@ -28,8 +28,8 @@ limitations under the License.
       </select>
     </div>{% endif %}
     <div class="col"><div class="input-group">
-      <input class="form-control" type="search" id="content-query" name="q" value="{{ search_query or '' }}" maxlength="{{ limit }}">
-      <button class="btn btn-primary" type="submit">{{ t.search }}</button>
+      <input class="form-control" type="search" id="content-query" name="q" value="{{ search_query or '' }}" maxlength="{{ limit }}"{% if compact %} placeholder="{{ label }}"{% endif %}>
+      <button class="btn{% if not compact %} btn-primary{% endif %}" type="submit">{{ t.search }}</button>
     </div></div>
     {% if search_query %}<div class="col-auto text-end"><a class="btn btn-ghost-secondary" href="{{ link(q=none, notes_page=none, notes_cursor=none, notes_history=none, skill_page=none, experience_page=none, experience_cursor=none, artifact=none, revision=none) }}">{{ t.clear_search }}</a></div>{% endif %}
   </div>

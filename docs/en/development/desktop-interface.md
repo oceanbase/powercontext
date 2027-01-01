@@ -140,7 +140,7 @@ The API key stays in Desktop secure storage. It does not enter the prompt, chat 
 
 The remote service strip shows the address, connection status and available service actions. Process control and start-on-login belong to the local service. Agent setup remains available independently of the selected service.
 
-If this computer has no local service, the local region separately shows its empty state and install entry. Installation, process control, and start-on-login belong to the local service. They are not part of the remote service's own information.
+When you have saved connections but no local service, choose **Install service** at the top of the page. The current connection appears first among saved connections and shows the selected space. Profiles with a **Shared address** label retain separate credentials and actions. Choose **Check** to verify a connection or **Switch** to use another profile. Installation, process control, and start-on-login belong to the local service. They are not part of the remote service's own information.
 
 ![Remote service only: an empty local region, with the remote address, status, and no associated Agent](../../assets/desktop-interface/remote-service.png)
 
@@ -150,7 +150,7 @@ If this computer has no local service, the local region separately shows its emp
 
 Desktop checks local defaults on entry, every 30 seconds while either page is open, and when focus returns. A focus refresh waits until at least ten seconds after the last check. Home checks the local service independently. An open health check stays active while its target remains unchanged. New checks and retries require current results. **Refresh** also requests host versions. If detection fails, the previous results stay visible with a stale indicator. A missing host in a partial response remains unconfirmed. A disabled plugin and a stopped local service have different labels. Desktop reports usage as unconfirmed until the service supports verified installation records.
 
-1. Choose **Get setup prompt** on the host card, including when using another profile. For other clients, choose **Connect another Agent** and select the host. Choose **Other MCP-compatible Agent** explicitly for generic guidance.
+1. For manual setup, select Codex, MiniMax Code, Claude Code, OpenClaw, OpenCode, or Kimi Code to preview its prompt. To find another client, choose **Connect another Agent** and search by name. Choose **Other MCP-compatible Agent** explicitly for generic guidance.
 2. Review the prompt. **Include service address** adds the active service base URL when available. A loopback address refers to the machine running the target client. Changing hosts clears this choice and the copy status.
 3. **Copy prompt** copies exactly the preview. It leaves the configuration and connection status unchanged. Paste it into the intended session. Check the target and shared settings before approving changes. Authorize only through a trusted credential interface.
 4. Save a memory and try finding it in a new session. Copying a prompt provides no evidence of a successful connection.

@@ -25,8 +25,8 @@ limitations under the License.
     <div class="accordion-header">
       <button class="accordion-button fw-normal {% if not expanded %}collapsed{% endif %}" type="button" data-bs-toggle="collapse" data-bs-target="#memory-body-{{ loop.index }}" aria-expanded="{{ 'true' if expanded else 'false' }}" aria-controls="memory-body-{{ loop.index }}" {% if expanded %}autofocus{% endif %}>
         <span class="text-truncate me-2">
-          {% if item.kind is defined %}<span class="small d-block mb-2">{{ t.get(item.kind, item.kind) }}</span>{% endif %}
-          <span class="d-block text-truncate">{{ item.text|truncate(48, true) }}</span>
+          {% if item.kind is defined %}<span class="small d-block mb-2 note-kind-mobile">{{ t.get(item.kind, item.kind) }}</span>{% endif %}
+          <span class="d-block text-truncate note-excerpt">{{ item.text|truncate(48, true) }}</span>
           {{ search_evidence(item, t) }}
         </span>
         <span class="accordion-button-toggle flex-shrink-0" aria-hidden="true"><img class="w-100 h-100" src="/dashboard/static/vendor/icons/chevron-down.svg" alt=""></span>

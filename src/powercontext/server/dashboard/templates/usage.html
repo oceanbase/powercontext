@@ -16,13 +16,40 @@ limitations under the License.
 
 <div class="usage-view">
 <style>
-  me .usage-summary { border-inline-end: 1px solid var(--tblr-border-color); }
-  me .comparison-values div { display: flex; justify-content: space-between; gap: var(--tblr-spacer-3); }
+  me .usage-sheet .usage-summary { border: 0; display: flex; flex-direction: column; gap: 1rem; font-variant-numeric: tabular-nums; }
+  me .usage-summary p, me .usage-summary h2, me .section-heading h3 { margin: 0; }
+  me .usage-summary h2, me .section-heading h3 { font-size: 1rem; line-height: 1.5; }
+  me .comparison-values { display: grid; gap: .5rem; margin-block: 0; }
+  me .comparison-values dd { font-weight: 600; overflow-wrap: anywhere; }
+  me .usage-summary p.text-secondary { font-size: .8125rem; }
+  me .daily-table { margin-top: 1.5rem; padding-inline: 1rem; }
+  me .daily-table h2 { font-size: 1rem; margin: 0; }
+  me .daily-table label { display: flex; align-items: center; gap: .5rem; font-size: .8125rem; }
+  me .daily-table input { accent-color: var(--tblr-primary); }
+  me .daily-table:has(input:not(:checked)) .inactive-day { display: none; }
+  me .daily-table table { width: 100%; margin-top: .75rem; }
+  me .daily-table th { font-size: .8125rem; font-weight: 600; padding-block: .5rem; }
+  me .daily-table td { padding-block: .75rem; }
+  me .daily-table td:last-child { font-weight: 600; }
+  me .bar-chart .chart { height: 12.25rem; min-height: 12.25rem; }
+  me .usage-sheet .section-heading { margin-bottom: .5rem !important; }
+  me .usage-sheet > .card-body { padding: 1rem; }
+  me .daily-table tr > :not(:first-child) { text-align: end; font-variant-numeric: tabular-nums; }
+
   me .table tfoot th { white-space: normal; }
-  @media (max-width: 1199.98px) { me .usage-summary { border-inline-end: 0; border-bottom: 1px solid var(--tblr-border-color); padding-bottom: var(--tblr-spacer-3); } }
+  @media (max-width: 36rem) {
+    me { padding-inline: .5rem; }
+    me .daily-table thead { position: absolute; clip-path: inset(50%); }
+    me .daily-table tr { display: grid; grid-template-columns: 1.25fr 1fr 1fr; gap: .5rem; padding-block: .75rem; }
+    me .daily-table td { padding: 0; overflow-wrap: anywhere; }
+    me .daily-table tr > td:nth-child(4) { text-align: start; }
+    me .daily-table td::before { content: attr(data-label); display: block; font-size: .75rem; font-weight: 400; }
+  }
+  @media (min-width: 992px) {
+    me .usage-sheet .row-cards { --tblr-gutter-x: 2.5rem; }
+  }
 </style>
-{% from 'macros.html' import comparison_chart, number, disclosure, coverage_notice with context %}
-{% from 'components/page-heading.html' import page_heading %}
+{% from 'macros.html' import number with context %}
 {% include 'components/observation-header.html' %}
 
 {% if errors.get('usage') %}{{ read_error(errors.usage, t.usage) }}{% else %}
@@ -31,7 +58,36 @@ limitations under the License.
     {% include 'components/token-comparison.html' %}
   </div>
 </section>
+{% if stats.estimator_available and stats.preparations %}
+<section class="daily-table">
+  <div class="d-flex align-items-center justify-content-between flex-wrap gap-2">
+    <h2>{{ t.daily_details }}</h2>
+    {% if stats.daily|rejectattr('preparations')|list %}
+    <label><input type="checkbox">{{ t.show_inactive_days }}</label>
+    {% endif %}
+  </div>
+  {% set columns = ['date', 'usage_prepared', 'usage_comparable', 'baseline', 'recalled', 'difference'] %}
+  <table aria-label="{{ t.daily_details }} · UTC · tokens">
+    <thead><tr>{% for key in columns %}<th scope="col">{{ t[key] }}</th>{% endfor %}</tr></thead>
+    <tbody>
+    {% for row in stats.daily|sort(attribute="date", reverse=true) %}
+      <tr{% if not row.preparations %} class="inactive-day"{% endif %}>
+        <td data-label="{{ t.date }}">
+          {% if row.preparations %}<a href="{{ link('context-diagnostics', diagnostic_since=row.date, diagnostic_until=row.date, lang=language) }}" title="{{ t['context-diagnostics'] }}">{{ row.date }} →</a>
+          {% else %}{{ row.date }}{% endif %}
+        </td>
+        {% for key in ['preparations', 'comparable_preparations', 'baseline_tokens', 'recalled_tokens'] %}
+        <td data-label="{{ t[columns[loop.index]] }}">{{ number(row[key]) }}</td>
+        {% endfor %}
+        <td data-label="{{ t.difference }}">{{ "+" if row.recalled_tokens > row.baseline_tokens else "" }}{{ number(row.recalled_tokens - row.baseline_tokens) }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</section>
+{% endif %}
 <section class="mt-4">
+  {% if stats.model_usage or stats.generation.requests or stats.embedding.requests or stats.unknown_usage %}
     <div class="card"><div class="card-header d-block">
       <h2 class="card-title">{{ t.model_usage }}</h2><p class="text-secondary mb-0">{{ t.model_note }}</p>
       </div>
@@ -42,18 +98,12 @@ limitations under the License.
       </table></div>
       {% if stats.unknown_usage %}<div class="card-footer text-secondary">{{ t.unknown_notice }}</div>{% endif %}
     </div>
+  {% else %}
+  <div class="d-flex flex-wrap align-items-baseline gap-2 px-3">
+    <h2 class="h4 mb-0">{{ t.model_usage }}</h2>
+    <p class="text-secondary mb-0">{{ t.usage_empty }}</p>
+  </div>
+  {% endif %}
 </section>
-{% if stats.estimator_available %}<div class="card mt-4 daily-table"><div class="card-body">
-{% call disclosure('daily-summary', t.daily_details) %}
-  <div class="table-responsive mt-3" tabindex="0" role="region" aria-label="{{ t.daily_details }}"><table class="table card-table">
-    <caption>{{ t.daily_title }} · UTC · tokens</caption>
-    <thead><tr>{% for label in ['date', 'baseline', 'recalled', 'difference'] %}<th scope="col">{{ t[label] }}</th>{% endfor %}</tr></thead>
-    <tbody>{% for row in stats.daily %}<tr><td>{{ row.date }}</td><td>{{ number(row.baseline_tokens) }}</td><td>{{ number(row.recalled_tokens) }}</td><td>{{ number(row.baseline_tokens - row.recalled_tokens) }}</td></tr>{% endfor %}</tbody>
-  </table></div>
-{% endcall %}
-</div></div>
 {% endif %}
-{% endif %}
-
-
 </div>

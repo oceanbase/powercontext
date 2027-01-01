@@ -20,9 +20,9 @@ limitations under the License.
 </span>
 {% endmacro %}
 
-{% macro evidence_link(index=0, label='') %}
+{% macro evidence_link(index=0, label='', accessible_label='') %}
 
-<a class="evidence-link" href="{{ link('evidence/' ~ related_sources[index].source_id, origin=page, source_type=related_sources[index].source_type) }}"
+<a class="evidence-link"{% if accessible_label %} aria-label="{{ accessible_label }}" title="{{ accessible_label }}"{% endif %} href="{{ link('evidence/' ~ related_sources[index].source_id, origin=page, source_type=related_sources[index].source_type) }}"
    hx-get="{{ link('evidence/' ~ related_sources[index].source_id, origin=page, source_type=related_sources[index].source_type) }}" hx-target="#evidence-content"
    hx-select="unset" hx-swap="innerHTML" hx-push-url="false" hx-indicator="#evidence-loading"
    data-bs-toggle="modal" data-bs-target="#evidence" data-evidence>

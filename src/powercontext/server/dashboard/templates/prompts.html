@@ -270,18 +270,72 @@ limitations under the License.
   </script>
 </form>
 {% endmacro %}
-{{ page_heading(t.prompts,t.prompts_subtitle) }}
-{% if scope_descriptor %}<p class="text-secondary small">{{ scope_descriptor.title }} &middot; <code>{{ scope }}</code></p>{% endif %}
-{% with processing_family='prompt' %}{% include 'components/artifact-processing.html' %}{% endwith %}
-{% include 'components/operation-outcomes.html' %}
+{{ page_heading(t.prompts) }}
+{% if scope_descriptor and (prompt_key or prompt_draft) %}
+<p class="text-secondary small text-break">{{ scope_descriptor.title }} &middot; <code>{{ scope }}</code></p>
+{% endif %}
 {% if errors.get('prompts') %}{{ read_error(errors.prompts,t.prompts) }}{% endif %}
 {% set has_scope_draft = prompt_draft and prompt_draft.scope == scope %}
 {% if not data.prompts and not errors.get('prompts') and not has_scope_draft %}<div class="quiet-empty"><h2>{{ t.prompt_empty }}</h2><p>{{ t.prompt_empty_body }}</p></div>{% endif %}
 {% set ns = namespace(draft_rendered=false, feedback_rendered=false) %}
 <div class="prompt-browser">
 <style>
-  me .prompt-overview { display: inline-grid; grid-template-columns: minmax(10rem, 1fr) minmax(12rem, 2fr) auto; gap: 1rem; width: calc(100% - 1rem); align-items: baseline; }
-  @media (max-width: 767px) { me .prompt-overview { grid-template-columns: 1fr; gap: .25rem; } }
+  me { --prompt-column: 12rem; --prompt-edge: 0 0 0 1px rgb(0 0 0 / 6%), 0 2px 8px rgb(0 0 0 / 5%); }
+  :root:not([data-bs-theme="dark"]) .prompt-browser { color: #111; --tblr-secondary-color: #111; --tblr-body-color: #111; }
+  me .text-secondary { color: inherit !important; }
+  me .form-control:not(:focus), me .form-select:not(:focus) { border-color: transparent; box-shadow: var(--prompt-edge); }
+  me .prompt-directory { display: flex; flex-direction: column; }
+  me .prompt-directory:not(:has(.prompt-group[open]:not([hidden]))) { padding-block: .25rem; border-radius: .5rem; box-shadow: var(--prompt-edge); }
+  me .prompt-directory:not(:has(.prompt-group:not([hidden]))) { display: none; }
+  me .prompt-group, me .prompt-record { border: 0; margin-bottom: 0 !important; padding: 0; }
+  me .prompt-group > summary, me .prompt-record > summary {
+    display: flex; align-items: center; gap: 1rem; min-height: 3.5rem; padding-block: .75rem; margin: 0; list-style: none;
+  }
+  me .prompt-group > summary::-webkit-details-marker, me .prompt-record > summary::-webkit-details-marker { display: none; }
+  me .prompt-group > summary::after, me .prompt-record > summary::after {
+    content: ""; width: .5rem; height: .5rem; flex: none; margin-right: .25rem;
+    border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(-45deg);
+  }
+  me details[open] > summary::after { transform: rotate(45deg); }
+  me .prompt-group-heading, me .prompt-overview {
+    display: grid; flex: 1; min-width: 0; grid-template-columns: var(--prompt-column) minmax(0,1fr) auto;
+    gap: 1rem; align-items: baseline; font-size: .9375rem;
+  }
+  me .prompt-group { padding-inline: 1rem; }
+  me .prompt-group[open] { padding-block: .25rem .5rem; border-radius: .5rem; box-shadow: var(--prompt-edge); }
+  me .prompt-group:not([hidden]) ~ .prompt-group[open], me .prompt-group[open]:not([hidden]) + .prompt-group { margin-top: 1rem; }
+  me .prompt-group:not([open],[hidden]) + .prompt-group:not([open]) > summary { box-shadow: inset 0 1px var(--tblr-border-color); }
+  me .prompt-group-name { display: flex; align-items: baseline; gap: .5rem; }
+  me .prompt-group-heading { grid-template-columns: var(--prompt-column) minmax(0,1fr); }
+  me .prompt-group-heading strong { font-size: 1rem; }
+  me .prompt-group[open] .prompt-preview { visibility: hidden; }
+  me .prompt-group[open]:not(:has(.prompt-record[open])) > summary strong, me summary:hover, me .prompt-record[open] .record-row-title { color: var(--tblr-primary); }
+  me .prompt-group > .record-list { border: 0; }
+  me .prompt-group > .prompt-topic-note { margin: 0 0 .5rem; font-size: .8125rem; }
+  me .prompt-record { padding-inline-start: 1rem; }
+  me .prompt-record > summary { min-height: 3rem; margin-inline-start: -1rem; }
+  me .prompt-record[open] > summary { box-shadow: -2px 0 var(--tblr-primary); padding-inline-start: 1rem; margin-inline-start: -2rem; margin-bottom: .75rem; }
+  me .record-row-title { margin: 0; font-size: .875rem; font-weight: 500; }
+  me [data-prompt-count] { font-size: .8125rem; font-weight: 400; font-variant-numeric: tabular-nums; }
+  me summary:focus-visible { outline: 2px solid var(--tblr-primary); outline-offset: 2px; }
+  me code { background: transparent; color: inherit; padding: 0; overflow-wrap: anywhere; }
+  me .prompt-record .page-body-pre { white-space: pre-wrap; overflow-wrap: anywhere; background: transparent; color: inherit; box-shadow: var(--prompt-edge); padding: 1rem; font-size: .8125rem; line-height: 1.625; max-height: 26rem; overflow: auto; }
+  me .prompt-record .section-title { font-size: 1rem; margin-bottom: .75rem; }
+  me .prompt-record dl { display: grid; grid-template-columns: auto minmax(0,1fr); gap: .5rem 1rem; margin-inline: 0; }
+  me .prompt-record dl > * { margin: 0; padding: 0; width: auto; }
+  me .document-meta { gap: .5rem; }
+  .prompt-processing { border: 0; margin-top: .5rem; }
+  @media (max-width: 767px) {
+    .page-body:has(.prompt-browser) > .container-xl { padding-inline: 1rem; }
+    me .prompt-group-heading, me .prompt-overview { grid-template-columns: minmax(0,1fr) auto; gap: .25rem .5rem; }
+    me .prompt-group-name { grid-column: 1 / -1; }
+    me .prompt-preview, me .prompt-overview > :nth-child(2) { grid-row: 2; grid-column: 1 / -1; }
+    me .prompt-group[open] .prompt-preview, me .prompt-preview[hidden] { display: none; }
+    me .prompt-overview > :last-child { max-width: 7rem; }
+    me .prompt-record dl { grid-template-columns: 1fr; gap: .25rem; }
+    me .prompt-record dd { margin-bottom: .5rem; }
+    me .prompt-record .page-body-pre { padding: .75rem; }
+  }
 </style>
 <div class="row g-3 mb-3">
   <div class="col-md-8"><label class="form-label" for="prompt-search">{{ t.prompt_search }}</label><input id="prompt-search" type="search" class="form-control" autocomplete="off"></div>
@@ -293,16 +347,20 @@ limitations under the License.
   ('experience', ['experience.incubate', 'experience.generate']),
   ('skill', ['skill.generate']), ('handoff', ['handoff.generate']), ('profile', ['profile.generate'])
 ] %}
+<div class="prompt-directory">
 {% for group, keys in groups %}{% set prompts = data.prompts|selectattr('prompt_key', 'in', keys)|list %}
 {% if prompts %}<details class="supporting-details prompt-group mb-3" {% if prompt_key in keys %}open{% endif %}>
-<summary><strong>{{ t['prompt_group_' ~ group] }}</strong><span class="badge bg-secondary-lt ms-2" data-prompt-count>{{ prompts|length }}</span></summary>
-{% if group == 'topics' %}<p class="text-secondary mt-3">{{ t.prompt_topic_conditional }}</p>{% endif %}
+<summary><span class="prompt-group-heading">
+  <span class="prompt-group-name"><strong>{{ t['prompt_group_' ~ group] }}</strong><span data-prompt-count>{{ prompts|length }}</span></span>
+  <span class="prompt-preview text-secondary small text-truncate fw-normal">{% if prompts|length == 1 %}{{ t[prompts[0].prompt_key ~ '_purpose'] }}{% else %}{% for item in prompts[:3] %}{{ t.get(item.prompt_key,item.prompt_key) }}{% if not loop.last %} · {% endif %}{% endfor %}{% if prompts|length > 3 %}…{% endif %}{% endif %}</span>
+</span></summary>
+{% if group == 'topics' %}<p class="prompt-topic-note text-secondary">{{ t.prompt_topic_conditional }}</p>{% endif %}
 <div class="record-list">{% for prompt in prompts %}{% set opened = prompt_opened if prompt_opened and prompt.prompt_key == prompt_key else none %}{% set failed = prompt.prompt_key == prompt_key and errors.get('prompt_selected') %}{% set mode = none if failed else (opened.content.mode if opened else prompt.mode) %}
 {% set bound = prompt.get('system_prompt_id') and not opened and not failed %}
 {% set deployment_auto = bound and mode == 'auto' %}
 {% set missing_entry = prompt.get('deployment_entry_missing') and not opened and not failed %}
 {% set source_label = t.prompt_deployment_guidance if bound else t.prompt_builtin_default %}
-<article id="prompt-record-{{ prompt.prompt_key|replace('.', '-') }}" data-prompt-search="{{ (t.get(prompt.prompt_key,prompt.prompt_key) ~ ' ' ~ prompt.prompt_key)|lower }}" data-prompt-source="{{ mode }}"><details class="supporting-details prompt-record" {% if prompt.prompt_key == prompt_key %}open{% endif %}><summary><span class="prompt-overview"><span class="record-row-title">{{ t.get(prompt.prompt_key,prompt.prompt_key) }}</span><span class="text-secondary small">{{ t[prompt.prompt_key ~ '_purpose'] }}</span><span class="text-secondary small">{{ t.prompt_revision_unavailable if failed else (t.prompt_unavailable if missing_entry else (t.prompt_custom if mode == 'custom' else source_label)) }}</span></span></summary>
+<article id="prompt-record-{{ prompt.prompt_key|replace('.', '-') }}" data-prompt-search="{{ (t.get(prompt.prompt_key,prompt.prompt_key) ~ ' ' ~ prompt.prompt_key)|lower }}" data-prompt-source="{{ mode }}"><details class="supporting-details prompt-record" {% if prompt.prompt_key == prompt_key %}open{% endif %}><summary><span class="prompt-overview"><span class="record-row-title">{{ t.get(prompt.prompt_key,prompt.prompt_key) }}</span><span class="text-secondary small fw-normal">{{ t[prompt.prompt_key ~ '_purpose'] }}</span><span class="text-secondary small fw-normal">{{ t.prompt_revision_unavailable if failed else (t.prompt_unavailable if missing_entry else (t.prompt_custom if mode == 'custom' else source_label)) }}</span></span></summary>
 {% if missing_entry %}
 <p class="text-warning mt-3">{{ t.prompt_deployment_missing_help }}</p>
 {% elif bound %}
@@ -313,18 +371,19 @@ limitations under the License.
 {% endif %}
 {% if prompt.prompt_key == 'profile.generate' %}
 {% set unavailable = prompt.reason == 'injected_component' or (not prompt.effective and not prompt.builtin) %}
-{% if not failed %}<p class="small mt-3">{{ t.prompt_mode }}: {{ t.prompt_custom if mode == 'custom' else t.prompt_auto }}</p>{% endif %}
-<div class="document-meta mb-3"><code>{{ prompt.prompt_key }}</code> &middot; {{ t.prompt_revision }} {{ opened.revision if opened else (prompt.artifact.revision if prompt.artifact else t.prompt_auto) }} &middot; {{ t.prompt_demonstrations }} {{ opened.content.demonstrations|length if opened else (prompt.effective.demonstrations|length if prompt.effective else 0) }}</div>
 <dl class="row mb-3">
   <dt class="col-sm-3">{{ t.prompt_capability }}</dt><dd class="col-sm-9">{{ t.get('prompt_state_' ~ prompt.status,t.get('prompt_' ~ prompt.status,prompt.status)) }}</dd>
-  {% if prompt.reason %}<dt class="col-sm-3">{{ t.prompt_reason }}</dt><dd class="col-sm-9"><code>{{ prompt.reason }}</code> &middot; {{ t.get('prompt_reason_' ~ prompt.reason, prompt.reason) }}</dd>{% endif %}
+  {% if prompt.reason %}<dt class="col-sm-3">{{ t.prompt_reason }}</dt><dd class="col-sm-9">{{ t.get('prompt_reason_' ~ prompt.reason, prompt.reason) }}{% if 'prompt_reason_' ~ prompt.reason in t %} <code>{{ prompt.reason }}</code>{% endif %}</dd>{% endif %}
   <dt class="col-sm-3">{{ t.prompt_saved_revision }}</dt><dd class="col-sm-9">{{ prompt.artifact.revision if prompt.artifact else t.prompt_not_saved }}</dd>
 </dl>
+<div class="d-flex flex-wrap gap-3 align-items-baseline mb-3">{% if not failed %}<p class="small mb-0">{{ t.prompt_mode }}: {{ t.prompt_custom if mode == 'custom' else t.prompt_auto }}</p>{% endif %}
+<div class="document-meta"><code>{{ prompt.prompt_key }}</code> &middot; {{ t.prompt_revision }} {{ opened.revision if opened else (prompt.artifact.revision if prompt.artifact else t.prompt_auto) }} &middot; {{ t.prompt_demonstrations }} {{ opened.content.demonstrations|length if opened else (prompt.effective.demonstrations|length if prompt.effective else 0) }}</div>
+</div>
 {% if failed %}{{ read_error(errors.prompt_selected,t.prompt_revision) }}
 {% elif unavailable and not missing_entry %}<p class="text-secondary"><strong>{{ t.prompt_unavailable }}.</strong> {{ t.prompt_unavailable_body }}</p>
 {% elif not missing_entry and not deployment_auto %}
 {% set shown = opened.content.instructions if opened else (prompt.effective.instructions if prompt.effective else (prompt.builtin.instructions if prompt.builtin else '')) %}
-<h2 class="section-title">{{ t.prompt_instructions if opened or prompt.effective else t.prompt_builtin_template }}</h2>
+<h2 class="section-title">{{ t.prompt_builtin_template if not opened and prompt.status == 'disabled' and prompt.builtin and (not prompt.effective or prompt.builtin.instructions == prompt.effective.instructions) else t.prompt_instructions if opened or prompt.effective else t.prompt_builtin_template }}</h2>
 {% if opened and opened.content.mode == 'auto' and not shown %}
 <p class="text-secondary">{{ t.prompt_opened_auto_summary }}</p>
 {% else %}
@@ -392,7 +451,7 @@ limitations under the License.
 {% if not failed %}<p class="small">{{ t.prompt_mode }}: {{ t.prompt_custom if mode == 'custom' else t.prompt_auto }}</p>
 <div class="document-meta mb-3"><code>{{ prompt.prompt_key }}</code> &middot; {{ t.prompt_revision }} {{ opened.revision if opened else (prompt.artifact.revision if prompt.artifact else t.prompt_auto) }} &middot; {{ t.prompt_demonstrations }} {{ opened.content.demonstrations|length if opened else (prompt.effective.demonstrations|length if prompt.effective else 0) }}</div>
 {% if not deployment_auto and not missing_entry %}
-<h2 class="section-title">{{ t.prompt_instructions if opened or prompt.effective else t.prompt_builtin_template }}</h2><pre class="page-body-pre text-break">{{ opened.content.instructions if opened else (prompt.effective.instructions if prompt.effective else (prompt.builtin.instructions if prompt.builtin else '')) }}</pre>
+<h2 class="section-title">{{ t.prompt_builtin_template if not opened and prompt.status == 'disabled' and prompt.builtin and (not prompt.effective or prompt.builtin.instructions == prompt.effective.instructions) else t.prompt_instructions if opened or prompt.effective else t.prompt_builtin_template }}</h2><pre class="page-body-pre text-break">{{ opened.content.instructions if opened else (prompt.effective.instructions if prompt.effective else (prompt.builtin.instructions if prompt.builtin else '')) }}</pre>
 {% endif %}
 {% if opened %}<a hx-swap="outerHTML show:none" href="{{ link('prompts',prompt_key=prompt.prompt_key,prompt_revision=none,compare=none,rollback_error=none,prompt_saved=none) }}">&larr; {{ t.prompt_return_current }}</a>{% elif prompt.artifact %}<a hx-swap="outerHTML show:#revision-history:top" href="{{ link('prompts',prompt_key=prompt.prompt_key,prompt_revision=prompt.artifact.revision,fragment='revision-history') }}">{{ t.revision_history }} &rarr;</a>{% endif %}
 {% set demonstrations = opened.content.demonstrations if opened else (prompt.effective.demonstrations if prompt.effective else []) %}
@@ -400,25 +459,35 @@ limitations under the License.
 {% else %}<code>{{ prompt.prompt_key }}</code>{{ read_error(errors.prompt_selected,t.prompt_revision) }}{% endif %}
 {% endif %}
 </details></article>{% endfor %}</div></details>{% endif %}{% endfor %}
+</div>
 <p class="text-secondary" data-prompt-empty hidden role="status">{{ t.prompt_no_match }}</p>
 <script>
 me().run(browser => {
   const search = browser.querySelector('#prompt-search');
   const source = browser.querySelector('#prompt-source');
+  let openBeforeFilter = null;
   function filter() {
     const query = search.value.trim().toLowerCase();
+    const filtering = Boolean(query || source.value);
+    if (filtering && !openBeforeFilter) {
+      openBeforeFilter = new Set(browser.querySelectorAll('.prompt-group[open]'));
+    }
     let total = 0;
     for (const group of browser.querySelectorAll('.prompt-group')) {
       let count = 0;
-      for (const row of group.querySelectorAll('[data-prompt-search]')) {
+      const rows = group.querySelectorAll('[data-prompt-search]');
+      for (const row of rows) {
         row.hidden = !row.dataset.promptSearch.includes(query) || (source.value && row.dataset.promptSource !== source.value);
         if (!row.hidden) count++;
       }
       group.hidden = count === 0;
+      group.querySelector('.prompt-preview').hidden = count !== rows.length;
       group.querySelector('[data-prompt-count]').textContent = count;
-      if (query || source.value) group.open = count > 0;
+      if (filtering) group.open = count > 0;
+      else if (openBeforeFilter) group.open = openBeforeFilter.has(group);
       total += count;
     }
+    if (!filtering) openBeforeFilter = null;
     browser.querySelector('[data-prompt-empty]').hidden = total > 0;
   }
   search.addEventListener('input', filter);
@@ -442,3 +511,10 @@ me().run(browser => {
 ) }}
 {% endif %}
 {% include 'components/revision-history.html' %}
+{% if scope and not record_only %}
+<details class="supporting-details prompt-processing"{% if request.query_params.get('operation_runs_cursor') or request.query_params.get('operation_runs_history') or request.query_params.get('outcome_run') or request.query_params.get('outcome_operation') %} open{% endif %}>
+  <summary>{{ t.processing_table_status }}</summary>
+{% with processing_family='prompt' %}{% include 'components/artifact-processing.html' %}{% endwith %}
+{% include 'components/operation-outcomes.html' %}
+</details>
+{% endif %}

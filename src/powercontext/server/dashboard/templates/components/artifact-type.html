@@ -13,6 +13,10 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 -->
-{% macro artifact_type(family) -%}
+{% macro artifact_type(family, locale=none) -%}
+{%- if locale == 'zh' -%}
+{{- {'atomic-memory': '记忆', 'topic-memory': '主题记忆', 'experience': '经验', 'skill': '技能', 'handoff': '交接', 'profile': '画像', 'prompt': '提示词'}.get(family, family) -}}
+{%- else -%}
 {{- {'atomic-memory': 'Memory', 'topic-memory': 'Topic Memory', 'experience': 'Experience', 'skill': 'Skill', 'handoff': 'Handoff', 'profile': 'Profile', 'prompt': 'Prompt'}.get(family, family) -}}
+{%- endif -%}
 {%- endmacro %}

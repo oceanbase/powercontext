@@ -859,6 +859,18 @@ def test_dashboard_rolls_back_experience_skill_topic_and_handoff(dashboard: Test
     assert "Review the HTTP contract" in restored_handoff.text
     assert "A later objective replaced the approved handoff." not in restored_handoff.text
 
+    conflict = _rollback(dashboard, scope, "handoff", handoff_id, 2)
+    assert conflict.url.params["rollback_error"] == "revision_conflict"
+    compare = next(
+        url
+        for url in _links(conflict.text, "/dashboard/handoff-detail")
+        if parse_qs(urlsplit(url).query).get("compare") == ["2"]
+    )
+    page = dashboard.get(compare)
+    assert page.status_code == 200
+    assert "Review the HTTP contract" in page.text
+    assert changed["objective"] in page.text
+
 
 def test_profile_evidence_is_bound_to_the_exact_revision(dashboard):
     scope = create_scope(dashboard, "Profile evidence")["scope_id"]

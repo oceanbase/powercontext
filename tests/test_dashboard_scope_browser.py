@@ -122,5 +122,12 @@ def test_prompt_groups_search_and_source_filter(dashboard: TestClient, language:
         page.locator("#prompt-search").fill("")
         assert page.locator(".prompt-group:visible").count() == 6
         assert page.locator("[data-prompt-empty]").is_hidden()
+        page.locator("#prompt-source").select_option("")
+        assert page.locator(".prompt-group[open]").count() == 1
+        assert topics.locator(".page-body-pre:visible").count() == 1
+        topics.locator(":scope > summary").click()
+        page.locator("#prompt-search").fill("generate")
+        page.locator("#prompt-search").fill("")
+        assert page.locator(".prompt-group[open]").count() == 0
         assert not errors
         browser.close()

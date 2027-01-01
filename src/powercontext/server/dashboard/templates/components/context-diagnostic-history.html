@@ -14,21 +14,82 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 {% if context_history is defined and context_history is not none %}
-<section class="card mb-3" aria-labelledby="context-history-heading">
+<section class="card mb-3 context-history" aria-labelledby="context-history-heading">
   <style>
-    .context-query-text { white-space: pre-wrap; overflow-wrap: anywhere; max-width: 28rem; min-width: 12rem; margin: 0; font: inherit; }
+    .context-history {
+      --edge: 0 0 0 1px rgb(0 0 0 / 6%), 0 2px 8px rgb(0 0 0 / 5%);
+      border: 0;
+      box-shadow: var(--edge);
+      padding: 1rem;
+    }
+    :root:not([data-bs-theme="dark"]) .context-history {
+      --tblr-body-color: #111;
+      --tblr-secondary-color: #111;
+      color: #111;
+    }
+    .context-history .card-title { font-weight: 600; margin-bottom: 1rem; }
+    .context-history form { margin-bottom: 1rem; }
+    .context-history form :is(input,select):not(:focus) { border-color: transparent; box-shadow: var(--edge); }
+    .context-history table { color: inherit; }
+    .context-history tr > :is(th, td) { color: inherit; padding: .75rem .5rem; border: 0; line-height: 1.5rem; }
+    .context-history thead th { background: transparent; font-size: .8125rem; letter-spacing: normal; text-transform: none; font-weight: 500; }
+    .context-history tr > :first-child { padding-inline-start: 0; }
+    .context-history tr > :last-child { padding-inline-end: 0; text-align: end; }
+    .context-history tr > :is(:nth-child(3), :nth-child(4), :nth-child(5)) { text-align: end; font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .context-history tr > :nth-child(6) { padding-inline-start: 1rem; white-space: nowrap; }
+    .context-history [data-context-record] { position: relative; }
+    .context-history .context-query-cell { font-size: .9375rem; font-weight: 600; }
+    .context-query-text { white-space: pre-wrap; overflow-wrap: anywhere; max-width: 28rem; min-width: 12rem; margin: 0; }
     .context-query-cell summary { cursor: pointer; max-width: 28rem; overflow-wrap: anywhere; }
+    .context-history .context-link { display: inline-block; min-width: 1.5rem; min-height: 1.5rem; color: inherit; text-decoration: none; }
+    .context-history tr:not(:has(details)) .context-link::after { content: ""; position: absolute; inset: 0; }
+    .context-history tr:is(:hover, :focus-within) :is(.context-link, .context-query-cell) { color: var(--tblr-primary); }
+    .context-history tr:has(.context-link:focus-visible) { outline: 2px solid var(--tblr-primary); outline-offset: -2px; }
+    .context-history .context-link::before { content: ""; display: inline-block; width: .5rem; height: .5rem; border: solid currentColor; border-width: 1.5px 1.5px 0 0; transform: rotate(45deg); margin-inline: .5rem; }
+    .context-history .context-time { font-variant-numeric: tabular-nums; }
+    @media (min-width: 1080px) { .context-history td .zone { display: none; } }
+    @media (max-width: 1079.98px) {
+      .context-history table, .context-history tbody { display: block; }
+      .context-history thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+      .context-history [data-context-record] {
+        display: grid;
+        grid-template-columns: 1.1fr 1.6fr 1fr;
+        gap: .25rem .5rem;
+        padding-block: .875rem;
+      }
+      .context-history [data-context-record] + [data-context-record] { box-shadow: inset 0 1px var(--tblr-border-color); }
+      .context-history tr[data-context-record] > td { min-width: 0; padding: 0; white-space: normal; overflow-wrap: anywhere; line-height: 1.25rem; }
+      .context-history .context-query-text { min-width: 0; max-width: none; }
+      .context-history .context-query-cell { grid-column: 1 / -1; grid-row: 1; padding-inline-end: 2rem !important; }
+      .context-history td:nth-child(2) { grid-area: 2 / 1 / 3 / 2; font-size: .8125rem; }
+      .context-history td:nth-child(6) { grid-area: 2 / 2 / 3 / 4; text-align: end; font-size: .8125rem; }
+      .context-history td:last-child:not([colspan]) { grid-area: 1 / 3; justify-self: end; }
+      .context-history tr > td[data-label] { font-size: .8125rem; }
+      .context-history td[data-label]:nth-child(3) { text-align: start; }
+      .context-history td[data-label]:nth-child(4) { text-align: center; }
+      .context-history td[data-label]::before { display: block; content: attr(data-label); font-size: .75rem; }
+    }
+    @media (max-width: 767.98px) {
+      .page-body:has(.context-history) > .container-xl { padding-inline: 1rem; }
+      .context-history form { display: grid !important; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .75rem !important; }
+      .context-history form button { grid-area: 1 / 2; }
+      .context-history form :is(input,select) { padding-inline-start: .5rem; min-width: 0; }
+    }
+    @media (max-width: 355px) {
+      .context-history form { grid-template-columns: minmax(0,1fr); }
+      .context-history form button { grid-area: auto; }
+    }
   </style>
-  <div class="card-header"><h2 class="card-title" id="context-history-heading">{{ t.context_history }}</h2></div>
-  <form class="card-body d-flex flex-wrap gap-3 align-items-end" action="/dashboard/context-diagnostics" method="get">
+  <h2 class="card-title" id="context-history-heading">{{ t.context_history }}</h2>
+  <form class="d-flex flex-wrap gap-3 align-items-end" action="/dashboard/context-diagnostics" method="get">
     <input type="hidden" name="scope" value="{{ scope }}"><input type="hidden" name="lang" value="{{ language }}">
     <div><label class="form-label" for="diagnostic-status">{{ t.context_result }}</label><select class="form-select" id="diagnostic-status" name="diagnostic_status"><option value="">{{ t.context_all_results }}</option>{% for status in ['ready', 'empty', 'failed', 'cancelled'] %}<option value="{{ status }}" {% if context_history_filters.status == status %}selected{% endif %}>{{ t['context_' ~ status] }}</option>{% endfor %}</select></div>
     <div><label class="form-label" for="diagnostic-since">{{ t.context_since }}</label><input class="form-control" type="date" id="diagnostic-since" name="diagnostic_since" value="{{ context_history_filters.since or '' }}"></div>
     <div><label class="form-label" for="diagnostic-until">{{ t.context_until }}</label><input class="form-control" type="date" id="diagnostic-until" name="diagnostic_until" value="{{ context_history_filters.until or '' }}"></div>
-    <button class="btn btn-outline-primary" type="submit">{{ t.context_filter }}</button>
+    <button class="btn btn-primary" type="submit">{{ t.context_filter }}</button>
   </form>
-  <div class="table-responsive"><table class="table table-vcenter mb-0"><thead><tr><th>{{ t.context_query }}</th><th>{{ t.context_result }}</th><th>{{ t.context_selected }}</th><th>{{ t.context_budget }}</th><th>{{ t.context_total_duration }}</th><th>{{ t.context_finished_at }}</th><th></th></tr></thead>
-    <tbody>{% for item in context_history['items'] %}<tr data-context-record="{{ item.record_id }}"><td class="context-query-cell">{% if item.query_text is not none %}{% if item.query_text|length > 160 %}<details><summary>{{ item.query_text[:160] }}…</summary><div class="context-query-text mt-2" data-query-text>{{ item.query_text }}</div></details>{% else %}<div class="context-query-text" data-query-text>{{ item.query_text if item.query_text else t.context_query_empty }}</div>{% endif %}{% else %}<span class="text-secondary">{{ t.context_query_not_recorded }}</span>{% endif %}</td><td><span class="badge {{ 'bg-red-lt' if item.status == 'failed' else 'bg-green-lt' if item.status == 'ready' else 'bg-secondary-lt' }}">{{ t['context_' ~ item.status] }}</span>{% if item.error_code and item.status in ['ready', 'empty'] %}<span class="text-warning ms-1">{{ t.context_degraded }}</span>{% endif %}</td><td>{{ item.selected_count if item.selected_count is not none else t.unknown_value }}</td><td>{{ item.content_bytes if item.content_bytes is not none else t.unknown_value }} / {{ item.requested_max_bytes }} B</td><td>{{ '%.2f'|format(item.duration_ms) }} ms</td><td>{{ item.finished_at|display_time }}</td><td><a href="{{ link('context-diagnostic-detail', diagnostic=item.record_id, lang=language, diagnostic_status=context_history_filters.status, diagnostic_since=context_history_filters.since, diagnostic_until=context_history_filters.until, diagnostic_cursor=request.query_params.get('diagnostic_cursor')) }}">{{ t.context_view }}</a></td></tr>{% else %}<tr><td colspan="7" class="text-secondary">{{ t.context_history_empty }}</td></tr>{% endfor %}</tbody>
+  <div class="table-responsive"><table class="table table-vcenter mb-0"><thead><tr><th>{{ t.context_query }}</th><th>{{ t.context_result }}</th><th>{{ t.context_selected }}</th><th>{{ t.context_budget }}</th><th>{{ t.context_total_duration }}</th><th>{{ t.context_finished_at }} · UTC</th><th></th></tr></thead>
+    <tbody>{% for item in context_history['items'] %}<tr data-context-record="{{ item.record_id }}"><td class="context-query-cell">{% if item.query_text is not none %}{% if item.query_text|length > 160 %}<details><summary>{{ item.query_text[:160] }}…</summary><div class="context-query-text mt-2" data-query-text>{{ item.query_text }}</div></details>{% else %}<div class="context-query-text" data-query-text>{{ item.query_text if item.query_text else t.context_query_empty }}</div>{% endif %}{% else %}<span class="text-secondary">{{ t.context_query_not_recorded }}</span>{% endif %}</td><td{% if item.status != 'ready' %} class="fw-bold"{% endif %}>{{ t['context_' ~ item.status] }}{% if item.error_code and item.status in ['ready', 'empty'] %} <strong>{{ t.context_degraded }}</strong>{% endif %}</td><td data-label="{{ t.context_selected }}">{{ item.selected_count if item.selected_count is not none else t.unknown_value }}</td><td data-label="{{ t.context_budget }}">{{ item.content_bytes if item.content_bytes is not none else t.unknown_value }} / {{ item.requested_max_bytes }} B</td><td data-label="{{ t.context_total_duration }}">{{ '%.2f'|format(item.duration_ms) }} ms</td><td class="context-time">{{ (item.finished_at|display_time).removesuffix(' UTC') }}<span class="zone"> UTC</span></td><td><a class="context-link" href="{{ link('context-diagnostic-detail', diagnostic=item.record_id, lang=language, diagnostic_status=context_history_filters.status, diagnostic_since=context_history_filters.since, diagnostic_until=context_history_filters.until, diagnostic_cursor=request.query_params.get('diagnostic_cursor')) }}"><span class="visually-hidden">{{ t.context_view }} · {{ loop.index }}</span></a></td></tr>{% else %}<tr><td colspan="7" class="text-secondary">{{ t.context_history_empty }}</td></tr>{% endfor %}</tbody>
   </table></div>
   {% if context_history.next_cursor %}<div class="card-footer"><a class="btn btn-outline-secondary" href="{{ link(diagnostic_cursor=context_history.next_cursor, diagnostic=None) }}">{{ t.context_next }}</a></div>{% endif %}
   {% if request.query_params.get('diagnostic_cursor') %}<div class="card-footer"><a href="{{ link(diagnostic_cursor=None, diagnostic=None) }}">{{ t.context_latest }}</a></div>{% endif %}

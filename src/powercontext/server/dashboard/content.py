@@ -142,6 +142,20 @@ def note_sources(ctx: dict[str, Any]) -> None:
     )
 
 
+async def _handoff_source_label(api: DashboardAPI, scope: str, source_id: str) -> str:
+    """Use the authorized source title or first line for a visible citation."""
+    try:
+        source = await api.read(f"/v1/scopes/{segment(scope)}/sources/content/{segment(source_id)}")
+    except ReadError:
+        return source_id
+    content = source.get("content")
+    if isinstance(content, dict):
+        content = content.get("title") or content.get("text")
+    if not isinstance(content, str) or not content.strip():
+        return source_id
+    return content.strip()[:120].splitlines()[0].partition("｜")[0].strip() or source_id  # noqa: RUF001
+
+
 async def load_record(api: DashboardAPI, request: Request, ctx: dict[str, Any], *, include_history=True) -> None:
     page, scope = ctx["page"], ctx["scope"]
     family = RECORDS[page]
@@ -167,6 +181,11 @@ async def load_record(api: DashboardAPI, request: Request, ctx: dict[str, Any], 
             selected=revision_number,
             cursor_key=f"{family}_revision_cursor",
         )
+        if family == "handoff":
+            visible = ctx["related_sources"][:PAGE_SIZE]
+            ctx["handoff_labels"] = await asyncio.gather(
+                *(_handoff_source_label(api, scope, ref["source_id"]) for ref in visible)
+            )
 
 
 async def load_home(api: DashboardAPI, request: Request, ctx: dict[str, Any]) -> None:

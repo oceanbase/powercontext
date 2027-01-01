@@ -11,21 +11,23 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 {% set processing = data.topic_processing %}
-<section class="border-bottom pb-3 mb-4" aria-labelledby="topic-processing-heading">
-  <div class="d-flex flex-wrap align-items-center justify-content-between gap-2">
-    <h2 class="h3 mb-0" id="topic-processing-heading">{{ t.topic_processing_heading }}</h2>
-    {% if processing %}<button class="btn btn-sm" type="button" data-bs-toggle="offcanvas" data-bs-target="#topic-processing-details" aria-controls="topic-processing-details">{{ t.topic_processing_details }}</button>{% endif %}
-  </div>
+<details class="supporting-details" {% if errors.get('topic_processing') or (processing and processing.state == 'blocked') %}open{% endif %}>
+  <summary id="topic-processing-heading">{{ t.topic_processing_heading }}
+    {% if processing %}<span class="text-secondary fw-normal ms-2">{{ t['topic_processing_' ~ processing.state] }}</span>{% endif %}
+  </summary>
   {% if errors.get('topic_processing') %}
     {{ read_error(errors.topic_processing, t.topic_processing_error) }}
   {% elif processing %}
-    <p class="mt-2 mb-1"><strong>{{ t['topic_processing_' ~ processing.state] }}</strong></p>
-    <p class="mb-1">{{ t.topic_processing_cursor }}: {{ processing.source_cursor }} · {{ t.topic_processing_head }}: {{ processing.source_head }}</p>
-    <p class="text-secondary mb-0">{{ t.topic_processing_execution_unknown }} {{ t.topic_processing_publication_notice }}</p>
+    <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-2">
+      <span>{{ t.topic_processing_cursor }}: {{ processing.source_cursor }} · {{ t.topic_processing_head }}: {{ processing.source_head }}</span>
+      <button class="btn btn-sm" type="button" data-bs-toggle="offcanvas" data-bs-target="#topic-processing-details" aria-controls="topic-processing-details">{{ t.topic_processing_details }}</button>
+    </div>
+    <p class="text-secondary">{{ t.topic_processing_execution_unknown }} {{ t.topic_processing_publication_notice }}</p>
   {% else %}
-    <p class="text-secondary mt-2 mb-0">{{ t.topic_processing_unavailable }}</p>
+    <p class="text-secondary">{{ t.topic_processing_unavailable }}</p>
   {% endif %}
-</section>
+  {% with processing_family='topic-memory' %}{% include 'components/artifact-processing.html' %}{% endwith %}
+</details>
 {% if processing %}
 <div class="offcanvas offcanvas-end" tabindex="-1" id="topic-processing-details" aria-labelledby="topic-processing-details-heading">
   <div class="offcanvas-header">

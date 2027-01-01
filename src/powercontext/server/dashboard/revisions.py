@@ -157,7 +157,10 @@ def comparison(family: str, left: dict[str, Any], right: dict[str, Any]) -> list
         right = _skill_view(right)
         return [_text_row(name, left.get(name), right.get(name)) for name in _SKILL_FIELDS]
     if family == "handoff":
-        return [_text_row(name, left.get(name), right.get(name)) for name in _HANDOFF_FIELDS]
+        return [
+            {**_text_row(name, left.get(name), right.get(name)), "left": left.get(name), "right": right.get(name)}
+            for name in _HANDOFF_FIELDS
+        ]
     if family == "atomic-memory":
         return [_text_row(name, left.get(name), right.get(name)) for name in ("kind", "text")]
     return [_text_row("content", left, right)]

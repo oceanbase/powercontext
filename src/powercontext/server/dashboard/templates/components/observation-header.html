@@ -16,9 +16,9 @@ limitations under the License.
 
 {% from 'components/page-heading.html' import page_heading %}
 {% if page == 'usage' %}
-{{ page_heading(t.usage_resources) }}
-<div class="observation-toolbar">
-  <span>{{ data.title }} · {{ t[period] }} · UTC</span>
+<header class="d-flex align-items-center justify-content-between flex-wrap gap-2 mb-3">
+  <h1 class="page-title page-title-lg">{{ t.usage_resources }}</h1>
   {% include 'components/period-picker.html' %}
-</div>
+</header>
+<p class="small text-secondary mb-4 text-break">{{ data.title }} · UTC</p>
 {% else %}{% include 'components/processing-heading.html' %}{% endif %}
