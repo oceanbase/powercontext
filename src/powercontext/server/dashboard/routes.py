@@ -367,6 +367,8 @@ def initial_context(request: Request, page: str) -> dict[str, Any]:
         "home_changes": [],
         "work_followup": [],
         "selected_note": None,
+        "startup_selection": None,
+        "startup_result": request.query_params.get("startup_result") if page == "notes" else None,
         "requested_note": request.query_params.get("artifact") if page == "notes" else None,
         "notes_pager": None,
         "notes_page_size": PAGE_SIZE,
@@ -612,6 +614,20 @@ async def download_handoff(request: Request) -> Response:
     finally:
         await api.client.aclose()
     return render(request, ctx)
+
+
+@router.post("/notes/startup-selection")
+async def note_startup_selection(request: Request) -> Response:
+    if not same_origin(request):
+        return HTMLResponse(status_code=403)
+    from powercontext.server.dashboard.startup_selection import submit_startup_selection
+
+    api = DashboardAPI(request)
+    try:
+        target_url = await submit_startup_selection(api, request)
+    finally:
+        await api.client.aclose()
+    return RedirectResponse(target_url, status_code=303, headers={"Cache-Control": "no-store"})
 
 
 @router.post("/rollback")
@@ -1016,6 +1032,10 @@ async def screen(request: Request, page: str) -> HTMLResponse:  # noqa: C901 -- 
                 await load_content(api, request, ctx)
             if ctx["errors"] and not ctx["scope_descriptor"] and not ctx["record_only"]:
                 raise next(iter(ctx["errors"].values()))
+        if page == "notes" and ctx.get("selected_note") and ctx.get("scope"):
+            from powercontext.server.dashboard.startup_selection import load_startup_selection
+
+            ctx["startup_selection"] = await load_startup_selection(api, ctx["selected_note"], scope=ctx["scope"])
         if page in {"context-diagnostics", "context-diagnostic-detail"} and ctx["scope_descriptor"]:
             from powercontext.server.dashboard.context_diagnostics import load_detail, load_history
 
