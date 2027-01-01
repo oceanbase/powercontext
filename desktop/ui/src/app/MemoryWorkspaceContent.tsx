@@ -171,6 +171,23 @@ function nativeMemoryItem(
   };
 }
 
+const NON_RETRYABLE_READ_CODES = new Set([
+  "forbidden",
+  "unauthorized",
+  "credential_missing",
+  "invalid_credential",
+  "authentication_unavailable",
+  "credential_unavailable",
+  "stale_context",
+  "not_connected",
+  "scope_required",
+]);
+
+function isRetryableTransientReadError(error: unknown): boolean {
+  const code = connectionErrorCode(error);
+  return code === null || !NON_RETRYABLE_READ_CODES.has(code);
+}
+
 const copy = {
   zh: {
     title: "记忆",
@@ -188,6 +205,7 @@ const copy = {
     loaded: (count: number) => `已加载 ${count} 条记忆`,
     retry: "重试",
     restartInventory: "从第一页重新读取",
+    revisionUnavailable: "所选版本已不存在或不可用，未自动切换到最新版本。",
     inventoryUnavailable: "此连接未提供记忆列表",
     savedHere: (count: number) => `本次录入 ${count} 条记忆`,
     active: "使用中",
@@ -299,6 +317,8 @@ const copy = {
       count === 1 ? "1 memory loaded" : `${count} memories loaded`,
     retry: "Retry",
     restartInventory: "Start from the first page",
+    revisionUnavailable:
+      "The requested revision is no longer available. A newer revision was not loaded automatically.",
     inventoryUnavailable: "Memory browsing is unavailable for this connection",
     savedHere: (count: number) =>
       count === 1
@@ -1072,9 +1092,22 @@ export function MemoryWorkspaceContent({
   // Search errors belong to their query. This is the feedback for a detail read.
   const [readAccessError, setReadAccessError] = useState<unknown>(null);
   const [searchRetry, setSearchRetry] = useState(0);
+  const [retryingSearchTerm, setRetryingSearchTerm] = useState<string | null>(
+    null,
+  );
+  const [detailRetry, setDetailRetry] = useState(0);
+  const [retryingDetailId, setRetryingDetailId] = useState<string | null>(null);
   // Responses started before access was denied cannot restore private results.
   const readAccessVersion = useRef(0);
   const searchVersion = useRef(0);
+  const retryingSearchRef = useRef(false);
+  const searchRetryTargetRef = useRef<{ term: string; attempt: number } | null>(
+    null,
+  );
+  const retryingDetailRef = useRef<string | null>(null);
+  const detailRetryTargetRef = useRef<{ id: string; attempt: number } | null>(
+    null,
+  );
 
   function refreshSearchAfterMutation() {
     // Invalidate immediately, including a response racing React effect cleanup.
@@ -1203,8 +1236,14 @@ export function MemoryWorkspaceContent({
     setSavedSelection(undefined);
     setInventoryReload((current) => current + 1);
     setSearch(undefined);
+    retryingSearchRef.current = false;
+    searchRetryTargetRef.current = null;
+    setRetryingSearchTerm(null);
     setReadAccessError(null);
     setDetail(undefined);
+    retryingDetailRef.current = null;
+    detailRetryTargetRef.current = null;
+    setRetryingDetailId(null);
     setSelectedId(null);
     setDetailsExpanded(false);
     setEditing(null);
@@ -1275,7 +1314,10 @@ export function MemoryWorkspaceContent({
       return;
     let current = true;
     const version = searchVersion.current;
-    const timer = window.setTimeout(() => {
+    const isRetry =
+      searchRetryTargetRef.current?.term === searchTerm &&
+      searchRetryTargetRef.current.attempt === searchRetry;
+    const executeSearch = () => {
       const access = readAccessVersion.current;
       void desktopApi.search(generation, searchTerm).then(
         ({ hits }) => {
@@ -1284,6 +1326,9 @@ export function MemoryWorkspaceContent({
             access === readAccessVersion.current &&
             version === searchVersion.current
           ) {
+            retryingSearchRef.current = false;
+            searchRetryTargetRef.current = null;
+            if (mountedRef.current) setRetryingSearchTerm(null);
             setReadAccessDenied(false);
             setReadAccessError(null);
             setSearch({
@@ -1299,14 +1344,25 @@ export function MemoryWorkspaceContent({
           // A superseded denial still revokes cached access, but must not
           // replace a fresh query with an obsolete error.
           const latest = current && version === searchVersion.current;
+          if (latest) {
+            retryingSearchRef.current = false;
+            searchRetryTargetRef.current = null;
+            if (mountedRef.current) setRetryingSearchTerm(null);
+          }
           refreshAfterReadFailure(error, latest);
           if (latest) setSearch({ term: searchTerm, items: [], error });
         },
       );
-    }, 250);
+    };
+    const timer = isRetry ? undefined : window.setTimeout(executeSearch, 250);
+    if (isRetry) executeSearch();
     return () => {
       current = false;
-      window.clearTimeout(timer);
+      if (timer !== undefined) window.clearTimeout(timer);
+      if (searchRetryTargetRef.current?.term !== searchTermRef.current) {
+        retryingSearchRef.current = false;
+        searchRetryTargetRef.current = null;
+      }
     };
   }, [
     canSearch,
@@ -1339,6 +1395,51 @@ export function MemoryWorkspaceContent({
   function restartInventory() {
     setSavedSelection(undefined);
     setInventoryReload((current) => current + 1);
+  }
+
+  function retrySearch() {
+    if (
+      generation === undefined ||
+      !canSearch ||
+      !searchTerm ||
+      readAccessError != null ||
+      !search ||
+      search.term !== searchTerm ||
+      !search.error ||
+      !isRetryableTransientReadError(search.error) ||
+      retryingSearchRef.current
+    ) {
+      return;
+    }
+    const nextAttempt = searchRetry + 1;
+    retryingSearchRef.current = true;
+    searchRetryTargetRef.current = { term: searchTerm, attempt: nextAttempt };
+    setRetryingSearchTerm(searchTerm);
+    setSearchRetry(nextAttempt);
+  }
+
+  function retryDetail() {
+    if (
+      generation === undefined ||
+      !canRead ||
+      !selectedId ||
+      selectedFamily === undefined ||
+      selectedArtifact === undefined ||
+      selectedRevision === undefined ||
+      !detail ||
+      detail.id !== selectedId ||
+      !("error" in detail) ||
+      !isRetryableTransientReadError(detail.error) ||
+      connectionErrorCode(detail.error) === "not_found" ||
+      retryingDetailRef.current === selectedId
+    ) {
+      return;
+    }
+    const nextAttempt = detailRetry + 1;
+    retryingDetailRef.current = selectedId;
+    detailRetryTargetRef.current = { id: selectedId, attempt: nextAttempt };
+    setRetryingDetailId(selectedId);
+    setDetailRetry(nextAttempt);
   }
 
   useEffect(() => {
@@ -1530,7 +1631,10 @@ export function MemoryWorkspaceContent({
       setDetail({ id: selectedId, entry: preloaded });
       return;
     }
-    setDetail(undefined);
+    const isRetry =
+      detailRetryTargetRef.current?.id === selectedId &&
+      detailRetryTargetRef.current.attempt === detailRetry;
+    if (!isRetry) setDetail(undefined);
     let current = true;
     const access = readAccessVersion.current;
     void desktopApi
@@ -1541,12 +1645,21 @@ export function MemoryWorkspaceContent({
       })
       .then(
         (entry) => {
-          if (current && access === readAccessVersion.current)
+          if (current && access === readAccessVersion.current) {
+            retryingDetailRef.current = null;
+            detailRetryTargetRef.current = null;
+            if (mountedRef.current) setRetryingDetailId(null);
             setDetail({ id: selectedId, entry });
+          }
         },
         (error: unknown) => {
           if (access !== readAccessVersion.current) return;
-          if (current) setDetail({ id: selectedId, error });
+          if (current) {
+            retryingDetailRef.current = null;
+            detailRetryTargetRef.current = null;
+            if (mountedRef.current) setRetryingDetailId(null);
+            setDetail({ id: selectedId, error });
+          }
           if (
             refreshAfterReadFailure(error, current) &&
             (current || !searchTermRef.current)
@@ -1556,9 +1669,14 @@ export function MemoryWorkspaceContent({
       );
     return () => {
       current = false;
+      if (detailRetryTargetRef.current?.id !== selectedId) {
+        retryingDetailRef.current = null;
+        detailRetryTargetRef.current = null;
+      }
     };
   }, [
     canRead,
+    detailRetry,
     generation,
     refreshAfterReadFailure,
     selectedArtifact,
@@ -2304,7 +2422,25 @@ export function MemoryWorkspaceContent({
             searchTerm &&
             search?.term === searchTerm &&
             search.error ? (
-            <ErrorFeedback error={search.error} language={language} />
+            <ErrorFeedback
+              error={search.error}
+              language={language}
+              action={
+                canSearch &&
+                isRetryableTransientReadError(search.error) && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={retryingSearchTerm === searchTerm}
+                    aria-busy={retryingSearchTerm === searchTerm}
+                    onClick={retrySearch}
+                  >
+                    {retryingSearchTerm === searchTerm ? t.searching : t.retry}
+                  </Button>
+                )
+              }
+            />
           ) : native &&
             searchTerm &&
             canSearch &&
@@ -2549,7 +2685,29 @@ export function MemoryWorkspaceContent({
                       <ErrorFeedback
                         error={currentDetail.error}
                         language={language}
-                      />
+                        action={
+                          canRead &&
+                          isRetryableTransientReadError(currentDetail.error) &&
+                          connectionErrorCode(currentDetail.error) !==
+                            "not_found" && (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              disabled={retryingDetailId === selectedId}
+                              aria-busy={retryingDetailId === selectedId}
+                              onClick={retryDetail}
+                            >
+                              {retryingDetailId === selectedId
+                                ? t.reading
+                                : t.retry}
+                            </Button>
+                          )
+                        }
+                      >
+                        {connectionErrorCode(currentDetail.error) ===
+                          "not_found" && <p>{t.revisionUnavailable}</p>}
+                      </ErrorFeedback>
                     ) : native ? (
                       <PageFeedback compact kind="loading" title={t.reading} />
                     ) : (
