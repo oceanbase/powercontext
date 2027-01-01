@@ -1229,6 +1229,7 @@ def artifact_processing_queue_options(runtime: RuntimeConfig, database: AsyncDat
     return {
         "queue": open_artifact_processing_queue(runtime, database),
         "queue_limit": runtime.artifact_processing_queue_limit,
+        "retry_cap_seconds": runtime.failure_backoff_max_seconds,
         "scan_interval_seconds": runtime.artifact_processing_scan_interval_seconds,
         "pop_interval_seconds": runtime.artifact_processing_pop_interval_seconds,
     }

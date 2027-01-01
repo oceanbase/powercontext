@@ -40,6 +40,7 @@ from powercontext.builtin.persistence.supervision import database_utc_now
 from powercontext.builtin.persistence.tables import SOURCE_CURSORS_TABLE
 from powercontext.builtin.runtime import RuntimeConfig
 from powercontext.builtin.runtime.application import BuiltinRuntime
+from powercontext.builtin.runtime.artifact_processing import ArtifactProcessingSupervisors
 from powercontext.builtin.runtime.family_processing import FAMILY_BINDINGS
 from powercontext.builtin.runtime.scope_reads import ScopeReadSnapshot
 from powercontext.builtin.sources import SourceCursor
@@ -249,15 +250,15 @@ def test_execution_state_is_read_from_the_intent_row_of_the_scope_and_binding(da
 
     _call(dashboard, seed)
 
-    class LocalScheduler:
-        def observe_scope(self, selected):
+    class LocalScheduler(ArtifactProcessingSupervisors):
+        def observe_scope(self, scope_id):
             # This process's samples only add timing; without them the row still decides the state.
             if observation == "failed_sample":
                 raise RuntimeError("private observer error")  # noqa: TRY003
             return ()
 
     monkeypatch.setattr(
-        runtime, "artifact_processing_supervisor", None if observation == "external" else LocalScheduler()
+        runtime, "artifact_processing_supervisor", None if observation == "external" else LocalScheduler(())
     )
     response = dashboard.get("/dashboard/notes", params={"scope": scope})
     section = _section(response.text)
@@ -457,12 +458,8 @@ def test_runtime_restart_retains_progress_without_local_execution(tmp_path, monk
 
         _call(first, seed)
 
-        class LocalScheduler:
-            def observe_scope(self, selected):
-                return ()
-
         with monkeypatch.context() as patch:
-            patch.setattr(runtime, "artifact_processing_supervisor", LocalScheduler())
+            patch.setattr(runtime, "artifact_processing_supervisor", ArtifactProcessingSupervisors(()))
             before = _section(first.get("/dashboard/notes", params={"scope": scope}).text)
             assert 'data-execution-state="running"' in before
     with TestClient(create_server_app(settings=settings)) as second:

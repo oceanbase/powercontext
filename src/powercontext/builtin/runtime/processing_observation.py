@@ -64,6 +64,8 @@ def schedule_observation(
     now: datetime,
     observed_at: datetime,
     local: Iterable[ProcessingObservation] = (),
+    *,
+    supervisors: ArtifactProcessingSupervisors | None = None,
 ) -> ProcessingObservation:
     """Project the scheduling state of one intent row. Every node gives the same answer.
 
@@ -80,7 +82,12 @@ def schedule_observation(
     )
     next_check = None
     if report is not None:
-        next_check = max(0.0, (next_attempt_at(report, schedule.scope_id) - now).total_seconds())
+        deadline = (
+            supervisors.next_attempt_at(schedule)
+            if supervisors is not None
+            else next_attempt_at(report, schedule.scope_id)
+        )
+        next_check = max(0.0, (deadline - now).total_seconds())
     if claimed:
         state, reason = "running", "executing"
     elif report is not None and report.category == "failure" and next_check:
@@ -177,7 +184,8 @@ async def observe_processing(
         durable = project_processing_observation(row, family, observed_at)
         if supervisors is not None:
             durable = merge_processing_observation(
-                durable, schedule_observation(row, family, now, observed_at, local[row["scope_id"]])
+                durable,
+                schedule_observation(row, family, now, observed_at, local[row["scope_id"]], supervisors=supervisors),
             )
         values[row["scope_id"]][binding] = durable
     return {scope: tuple(rows[key] for key in sorted(rows)) for scope, rows in values.items()}

@@ -151,6 +151,7 @@ def test_settings_load_server_environment(monkeypatch) -> None:
     monkeypatch.setenv("POWERCONTEXT_SERVER_RUNTIME_MEMORY_RERANK_CANDIDATE_LIMIT", "40")
     monkeypatch.setenv("POWERCONTEXT_SERVER_RUNTIME_EXPERIENCE_SCHEDULE_SECONDS", "45")
     monkeypatch.setenv("POWERCONTEXT_SERVER_RUNTIME_TOPIC_MEMORY_SCHEDULE_SECONDS", "30")
+    monkeypatch.setenv("POWERCONTEXT_SERVER_RUNTIME_FAILURE_BACKOFF_MAX_SECONDS", "42.5")
     monkeypatch.setenv("POWERCONTEXT_SERVER_RUNTIME_TOPIC_MEMORY_SOURCE_WINDOW_LIMIT", "7")
     monkeypatch.setenv("POWERCONTEXT_SERVER_RUNTIME_TOPIC_MEMORY_HISTORY_MAX_CANDIDATES", "16")
     monkeypatch.setenv("POWERCONTEXT_SERVER_RUNTIME_TOPIC_MEMORY_HISTORY_RRF_THRESHOLD", "65")
@@ -197,6 +198,7 @@ def test_settings_load_server_environment(monkeypatch) -> None:
     assert settings.runtime.memory_rerank_candidate_limit == 40
     assert settings.runtime.experience_schedule_seconds == 45
     assert settings.runtime.topic_memory_schedule_seconds == 30
+    assert settings.runtime.failure_backoff_max_seconds == 42.5
     assert settings.runtime.topic_memory_source_window_limit == 7
     assert settings.runtime.topic_memory_history_max_candidates == 16
     assert settings.runtime.topic_memory_history_rrf_threshold == 65

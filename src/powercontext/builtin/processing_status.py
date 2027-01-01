@@ -220,6 +220,7 @@ async def _executor(
         await database_utc_now(connection),
         datetime.now(UTC),
         _local_observations(supervisors, row["scope_id"]),
+        supervisors=supervisors,
     )
 
 
