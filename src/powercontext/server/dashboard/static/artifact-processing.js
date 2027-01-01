@@ -16,6 +16,104 @@ limitations under the License.
 (() => {
   const instances = new Map();
   const closing = new WeakMap();
+  const nonNegativeInt = /^\d+$/;
+
+  function parsePosition(raw) {
+    if (typeof raw !== 'string' || !nonNegativeInt.test(raw)) return null;
+    const value = Number(raw);
+    return Number.isSafeInteger(value) ? value : null;
+  }
+
+  function readProgress(snapshot) {
+    if (!snapshot || snapshot.dataset.progressAvailability !== 'available') return null;
+    const cursor = parsePosition(snapshot.dataset.sourceCursor);
+    const head = parsePosition(snapshot.dataset.sourceHead);
+    if (cursor === null || head === null || cursor > head) return null;
+    return {cursor, head};
+  }
+
+  function resetTracking(state) {
+    state.tracking = {target: null, lastValid: null, stale: false, completed: false};
+  }
+
+  function renderTracker(root, state) {
+    const tracker = root.querySelector('[data-batch-tracker]');
+    if (!tracker) return;
+    const trackButton = tracker.querySelector('[data-batch-track]');
+    const resetButton = tracker.querySelector('[data-batch-reset]');
+    const cancelButton = tracker.querySelector('[data-batch-cancel]');
+    const statusBox = tracker.querySelector('[data-batch-status]');
+    const {target, lastValid, stale, completed} = state.tracking;
+    const active = target !== null;
+
+    trackButton.disabled = active || lastValid === null;
+    trackButton.hidden = active;
+    resetButton.hidden = !active;
+    resetButton.disabled = !active || lastValid === null;
+    cancelButton.hidden = !active;
+    statusBox.hidden = !active;
+    if (!active) return;
+
+    tracker.querySelector('[data-batch-cursor]').textContent = lastValid ? String(lastValid.cursor) : '—';
+    tracker.querySelector('[data-batch-target]').textContent = String(target);
+    tracker.querySelector('[data-batch-head]').textContent = lastValid ? String(lastValid.head) : '—';
+
+    const stateNode = tracker.querySelector('[data-batch-state]');
+    if (completed) {
+      const hasNewer = lastValid !== null && lastValid.head > target;
+      stateNode.textContent = hasNewer ? tracker.dataset.stateCompleteNewer : tracker.dataset.stateComplete;
+    } else {
+      stateNode.textContent = tracker.dataset.stateTracking;
+    }
+
+    const lastKnownNode = tracker.querySelector('[data-batch-last-known]');
+    lastKnownNode.hidden = !stale;
+    lastKnownNode.textContent = stale ? tracker.dataset.stateLastKnown : '';
+  }
+
+  function applySnapshotProgress(state, snapshot) {
+    const progress = readProgress(snapshot);
+    if (!progress) {
+      if (state.tracking.target !== null) {
+        state.tracking.stale = true;
+      } else {
+        state.tracking.lastValid = null;
+      }
+      return;
+    }
+    state.tracking.lastValid = progress;
+    state.tracking.stale = false;
+    if (state.tracking.target !== null) {
+      state.tracking.completed = progress.cursor >= state.tracking.target;
+    }
+  }
+
+  function bindTracker(root, state) {
+    const tracker = root.querySelector('[data-batch-tracker]');
+    if (!tracker) return;
+    tracker.querySelector('[data-batch-track]').addEventListener('click', () => {
+      if (!state.tracking.lastValid) return;
+      const {cursor, head} = state.tracking.lastValid;
+      state.tracking.target = head;
+      state.tracking.stale = false;
+      state.tracking.completed = cursor >= head;
+      renderTracker(root, state);
+    });
+    tracker.querySelector('[data-batch-reset]').addEventListener('click', () => {
+      if (state.tracking.target === null || !state.tracking.lastValid) return;
+      const {cursor, head} = state.tracking.lastValid;
+      state.tracking.target = head;
+      state.tracking.completed = state.tracking.stale ? false : cursor >= head;
+      renderTracker(root, state);
+    });
+    tracker.querySelector('[data-batch-cancel]').addEventListener('click', () => {
+      state.tracking.target = null;
+      state.tracking.stale = false;
+      state.tracking.completed = false;
+      renderTracker(root, state);
+    });
+    renderTracker(root, state);
+  }
 
   function closeDrawer(root) {
     const drawer = root.querySelector('[data-processing-drawer]');
@@ -71,6 +169,8 @@ limitations under the License.
         await closeDrawer(root);
         if (!root.isConnected || state.controller !== controller || state.suspended) return;
         result.replaceChildren();
+        resetTracking(state);
+        renderTracker(root, state);
         feedback.textContent = root.dataset.denied;
         return;
       }
@@ -85,6 +185,8 @@ limitations under the License.
       await closeDrawer(root);
       if (!root.isConnected || state.controller !== controller || state.suspended) return;
       result.replaceChildren(content.content);
+      applySnapshotProgress(state, snapshot);
+      renderTracker(root, state);
       feedback.textContent = '';
       const button = root.querySelector('[data-processing-details]');
       const drawer = root.querySelector('[data-processing-drawer]');
@@ -101,6 +203,10 @@ limitations under the License.
       expire(root, state, requestedAt + lifetime);
     } catch {
       if (!root.isConnected || state.controller !== controller || state.suspended) return;
+      if (state.tracking.target !== null) {
+        state.tracking.stale = true;
+        renderTracker(root, state);
+      }
       feedback.textContent = root.dataset.error + (result.childElementCount ? ' ' + root.dataset.previous : '');
     } finally {
       clearTimeout(deadline);
@@ -116,14 +222,22 @@ limitations under the License.
       if (!root.isConnected) {
         state.controller?.abort();
         clearTimeout(state.timer);
+        resetTracking(state);
         void closeDrawer(root);
         instances.delete(root);
       }
     }
     document.querySelectorAll('[data-artifact-processing]').forEach(root => {
       if (instances.has(root)) return;
-      const state = {controller: null, timer: null, suspended: false};
+      const state = {
+        controller: null,
+        timer: null,
+        suspended: false,
+        navigation: null,
+        tracking: {target: null, lastValid: null, stale: false, completed: false},
+      };
       instances.set(root, state);
+      bindTracker(root, state);
       root.querySelector('[data-processing-refresh]').addEventListener('click', () => load(root, state));
       expire(root, state);
       void load(root, state);
@@ -141,6 +255,8 @@ limitations under the License.
       const scopeChanged = url.searchParams.has('scope') && scope !== root.dataset.scope;
       if (url.pathname !== location.pathname || scopeChanged || (family && family !== root.dataset.family)) {
         state.suspended = true;
+        resetTracking(state);
+        renderTracker(root, state);
         root.querySelector('[data-processing-refresh]').disabled = true;
         const navigation = event.detail.xhr;
         state.navigation = navigation;
@@ -169,6 +285,7 @@ limitations under the License.
       state.suspended = true;
       state.controller?.abort();
       clearTimeout(state.timer);
+      resetTracking(state);
       void closeDrawer(root);
       instances.delete(root);
     }
@@ -179,6 +296,8 @@ limitations under the License.
       state.suspended = true;
       state.controller?.abort();
       clearTimeout(state.timer);
+      resetTracking(state);
+      renderTracker(root, state);
       void closeDrawer(root);
       root.querySelector('[data-processing-result]')?.replaceChildren();
     }

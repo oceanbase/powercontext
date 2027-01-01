@@ -14,6 +14,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 <div data-processing-snapshot data-scope="{{ status.scope_id }}" data-family="{{ status.family }}"
+     data-progress-availability="{{ status.availability.progress if status.progress else 'missing' }}"
+     {% if status.progress and status.availability.progress == 'available' %}data-source-cursor="{{ status.progress.source_cursor }}" data-source-head="{{ status.progress.source_head }}"{% endif %}
      {% if status.executor and status.evidence.executor.freshness == 'fresh' %}data-queried="{{ status.queried_at }}" data-expires="{{ status.executor_expires_at }}"{% endif %}>
 {% macro execution() %}{% if not status.executor or status.evidence.executor.freshness == 'unknown' %}{{ t.ps_unknown }}{% elif status.evidence.executor.freshness != 'fresh' %}{{ t.ps_stale }}{% else %}{{ t.get('ps_exec_' ~ status.executor.state, t.ps_unknown) }}{% endif %}{% endmacro %}
 {% set invocation_notice = t['ps_invocation_' ~ status.invocation.state] if status.invocation and status.invocation.state in ['pending', 'dirty'] else none %}
