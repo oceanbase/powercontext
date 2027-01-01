@@ -16,6 +16,7 @@
 
 import asyncio
 from contextlib import asynccontextmanager, nullcontext
+from datetime import UTC, datetime, timedelta
 
 import httpx
 import pytest
@@ -106,6 +107,50 @@ def test_background_leader_refreshes_a_schedule_disabled_during_startup(tmp_path
     monkeypatch.setattr(ConfigManager, "polling", lambda self: nullcontext())
     monkeypatch.setattr(cli, "open_builtin_runtime", edit_before_takeover)
     monkeypatch.setattr("powercontext.server.background_metrics.serve_background_metrics", stop)
+    asyncio.run(cli._run_background_async(settings, ServerTracing.context_only(role="background")))
+
+
+@pytest.mark.parametrize("current_days, expected", [(30, ["old", "new"]), (None, ["older", "old", "new"])])
+def test_background_pruning_rechecks_retention_before_deleting_observations(
+    tmp_path, monkeypatch, current_days, expected
+):
+    from tests.builtin.persistence.test_decision_observation_repository import SCOPE, _observation
+
+    settings = ServerSettings(
+        database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'managed.db'}"),
+        runtime=RuntimeConfig(
+            artifact_processing_families=("memory",),
+            memory_write_gate_enabled=True,
+            decision_observation_retention_days=2,
+        ),
+        inference=InferenceConfig(generation_model="test"),
+    )
+
+    async def serve(app, configured, stopped):
+        observations = app.state.application._provider.repositories.decision_observations
+        dispatched_days = configured.runtime.decision_observation_retention_days
+        assert dispatched_days == 2
+        now = datetime.now(UTC)
+        async with open_configuration(settings) as admin:
+            assert admin is not None
+            async with admin.database.transaction() as connection:
+                for name, days in (("older", 40), ("old", 10)):
+                    await observations.append(
+                        connection, _observation(observation_id=name, created_at=now - timedelta(days=days))
+                    )
+            request = UpdateConfigRequest.model_validate({
+                "items": [{"name": "decision_observation_retention_days", "value": current_days}]
+            })
+            await write_configuration(admin, request, "test-admin")
+            async with admin.database.transaction() as connection:
+                await observations.append_with_retention(
+                    connection, _observation(observation_id="new", created_at=now), dispatched_days
+                )
+                records = await observations.observations(connection, SCOPE)
+                assert [record.observation_id for record in records] == expected
+        stopped.set()
+
+    monkeypatch.setattr("powercontext.server.background_metrics.serve_background_metrics", serve)
     asyncio.run(cli._run_background_async(settings, ServerTracing.context_only(role="background")))
 
 

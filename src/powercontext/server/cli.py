@@ -1038,6 +1038,7 @@ async def _run_background_async(settings: ServerSettings, tracing: Any) -> None:
     try:
         async with AsyncExitStack() as resources:
             async with server_startup_storage(settings):
+                from powercontext.server.configuration_store import read_retention_days
                 from powercontext.server.managed_configuration import open_configuration
 
                 managed = await resources.enter_async_context(
@@ -1072,6 +1073,7 @@ async def _run_background_async(settings: ServerSettings, tracing: Any) -> None:
                         instrumentation=tracing.instrumentation,
                         configuration=(lambda: managed.manager.current.values) if managed else None,
                         refresh_configuration=managed.manager.refresh if managed else None,
+                        read_retention_days=read_retention_days if managed else None,
                         tracing=tracing,
                         worker_security=worker_security,
                         model_usage_observer=None if metrics is None else metrics.observe_model_usage,
