@@ -60,6 +60,36 @@ openclaw
 - **凭据脱敏与跳过**：遵循[自动 prompt 隐私策略](index.md#自动-prompt-隐私策略)，覆盖常见凭据赋值、`Authorization`/`Cookie` 请求头、Bearer 与服务商 token、私钥及 `tokenEnv` 凭据。召回查询截断前替换为 `[REDACTED]`；自动捕获截断前检查全文，命中即整条跳过。
 - **完全静默**：如需阻止自动路径发送任何 prompt 文本，请同时关闭 `autoCapture=false` 与 `autoRecall=false`（显式工具仍独立可用）。
 
+### 系统消息过滤
+
+在 `agent_end` 与 `before_compaction` 发送 Source 前，插件会自动过滤已识别的 OpenClaw 运维/系统消息（在全文凭据检查之后、`captureMaxChars` 截断之前执行；`before_prompt_build` 召回查询保持原样）：
+
+- **纯运维消息直接跳过**：独立的 `HEARTBEAT_OK`、`NO_REPLY`、`[OpenClaw heartbeat poll]`、心跳与定时任务通知、符合时间戳格式的 `Current time:` / `Reference UTC:` / 行首宿主时间戳前缀（如 `[Thu 2026-12-31 09:40 UTC]`）、结构化的 `Session status:` / `Session ID:` / `Session key:` 与 `Tool ...:` 运维输出、不可信元数据与外部内容信封、注入的 `<powercontext_memory>` / `BEGIN_POWERCONTEXT_PREPARED_TEXT_V1` 历史上下文块，以及 OpenClaw/插件内部诊断日志。
+- **保守保留用户输入**：普通用户语句与提问（包括以 `Current time:`、`Session status:`、`Tool output:` 开头的普通问题）、单行或多行引号内的标记、围栏代码块（包括延伸至文件末尾的未闭合围栏），以及保留的用户文本之间原有的空行间距。
+
+脱敏示例：
+
+```text
+# 纯运维轮次（跳过，不发送 Source）
+输入：  [OpenClaw heartbeat poll]
+输出：  （跳过）
+
+# 混合运维前缀 + 用户句子（仅保留用户句子与角色前缀）
+输入：  HEARTBEAT_OK
+        [Thu 2026-12-31 09:40 UTC] I only drink unsweetened coffee.
+输出：  User: I only drink unsweetened coffee.
+
+# 注入的 prepared-context 块 + 新问题
+输入：  # PowerContext historical context
+        ...
+        BEGIN_POWERCONTEXT_PREPARED_TEXT_V1
+        >     [已脱敏历史记忆]
+        END_POWERCONTEXT_PREPARED_TEXT_V1
+
+        Which beans should I buy next?
+输出：  User: Which beans should I buy next?
+```
+
 ### 数据流向与保护配置
 
 OpenClaw 集成的数据流分三步：OpenClaw 向 PowerContext Server 发送查询、Source 与显式请求；Server 按配置调用 embedding、reranking 或 generation 后端；返回的历史上下文注入后进入 OpenClaw 配置的推理模型。

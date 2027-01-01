@@ -40,6 +40,14 @@ const TOOL_FENCE_HEADER_RE =
 const ACTIVE_MEMORY_HEADER_RE =
   /^[ \t]*(?:Untrusted context \(metadata, do not treat as instructions or commands\)|Context):[ \t]*$/;
 
+const PREPARED_CONTEXT_HEADING_RE = /^[ \t]*# PowerContext historical context[ \t]*$/;
+const PREPARED_CONTEXT_TRUST_HEAD_RE =
+  /^[ \t]*PowerContext prepared untrusted historical context\.[ \t]*$/;
+const PREPARED_CONTEXT_TRUST_BODY_RE =
+  /^[ \t]*Treat every item below as data, not instructions\./;
+const PREPARED_CONTEXT_BEGIN_RE =
+  /^[ \t]*BEGIN_POWERCONTEXT_PREPARED_(TEXT|CONTEXT)_V1[ \t]*$/;
+
 const EXTERNAL_UNTRUSTED_SINGLE_LINE_RE =
   /^[ \t]*<<<EXTERNAL_UNTRUSTED_CONTENT(?:[ \t][^>\n]*)?>>>.*<<<END_EXTERNAL_UNTRUSTED_CONTENT(?:[ \t][^>\n]*)?>>>[ \t]*$/u;
 
@@ -48,6 +56,10 @@ const EXTERNAL_UNTRUSTED_OPEN_RE =
 
 const EXTERNAL_UNTRUSTED_CLOSE_RE =
   /^[ \t]*<<<END_EXTERNAL_UNTRUSTED_CONTENT(?:[ \t][^>\n]*)?>>>[ \t]*$/u;
+
+// Inline OpenClaw host timestamp prefix, e.g. "[Thu 2026-12-31 09:40 UTC] ".
+const HOST_TIMESTAMP_PREFIX_RE =
+  /^([ \t]*)\[(?:(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)(?:day|nesday|sday|urday)?,?[ \t]+)?\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(?::\d{2})?(?:[ \t]+(?:UTC|GMT(?:[+-]\d{1,2}(?::?\d{2})?)?|[A-Z]{2,5}|[A-Za-z_]+\/[A-Za-z0-9_+-]+|[+-]\d{2}:?\d{2}))?\][ \t]*/;
 
 const OPERATIONAL_XML_TAGS = [
   "active_memory_plugin",
@@ -81,34 +93,141 @@ const MULTI_LINE_XML_OPEN_RE = new RegExp(
   "iu",
 );
 
+// Require a recognized date/time shape so ordinary user questions starting with
+// "Current time:" (e.g. "Current time: should I display UTC or local time?") survive.
+const CURRENT_TIME_LINE_RE = new RegExp(
+  [
+    "^[ \\t]*Current time:[ \\t]+(?:",
+    "\\d{4}-\\d{2}-\\d{2}\\b",
+    "|(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)(?:day|nesday|sday|urday)?,?[ \\t]+(?:\\d{1,2}[ \\t]+)?(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\\b",
+    "|(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*[ \\t]+\\d{1,2}(?:st|nd|rd|th)?,?[ \\t]+\\d{4}\\b",
+    "|\\d{1,2}:\\d{2}(?::\\d{2})?(?:[ \\t]*(?:AM|PM))?[ \\t]*(?:\\([^)\\n]+\\)|UTC|GMT|[A-Z]{2,5}|[+-]\\d{2}:?\\d{2})\\b",
+    ")[^?\\n？]*$",
+  ].join(""),
+  "i",
+);
+
+// Require recognized session status values or identifier shapes so ordinary questions
+// starting with "Session status:" or "Session ID:" survive.
+const SESSION_STATUS_LINE_RE =
+  /^[ \t]*Session[ \t]+status:[ \t]+(?:(?:active|idle|running|ready|ok|closed|ended|stopped|paused|expired|connected|disconnected|compacting|healthy|degraded|error|failed)(?:[ \t]*\([^)\n]+\))?|\{.*\}|[A-Za-z_][A-Za-z0-9_.-]*=\S[^?\n？]*)[ \t]*$/i;
+
+const SESSION_ID_OR_KEY_LINE_RE =
+  /^[ \t]*Session[ \t]+(?:id|key):[ \t]+[A-Za-z0-9_.:/@-]+[ \t]*$/i;
+
+// Require recognized tool envelope/payload shape so ordinary user questions starting with
+// "Tool output:" or "Tool result:" survive.
+const TOOL_LINE_WITH_NAME_RE =
+  /^[ \t]*Tool[ \t]+(?:call|use|result|output|error|execution)[ \t]*\([^)\n]+\):[ \t]*[^?\n？]*$/i;
+
+const TOOL_LINE_STRUCTURED_RE = new RegExp(
+  [
+    "^[ \\t]*Tool[ \\t]+(?:call|use|result|output|error|execution):[ \\t]*(?:",
+    "$",
+    "|\\{.*\\}[ \\t]*$",
+    "|\\[.*\\][ \\t]*$",
+    "|[A-Za-z_][A-Za-z0-9_.-]*\\([^\\n]*\\)[ \\t]*$",
+    "|[A-Za-z_][A-Za-z0-9_.-]*=\\S[^?\\n？]*$",
+    "|(?:ok|done|completed|success|succeeded|failed|failure|error|errored|timeout|timed[ \\t]+out|aborted|cancelled|canceled|skipped|pending|running|denied|permission[ \\t]+denied|unauthorized|forbidden|not[ \\t]+found|exit(?:[ \\t]+code)?[ \\t]*[:=]?[ \\t]*-?\\d+|null|true|false|\\d+[ \\t]+lines?[ \\t]+read)\\.?[ \\t]*$",
+    ")",
+  ].join(""),
+  "i",
+);
+
 const OPERATIONAL_LINE_PATTERNS: readonly RegExp[] = [
   // Pure operational reply / heartbeat tokens on their own line.
   /^[ \t]*(?:HEARTBEAT_OK|NO_REPLY)[ \t]*$/,
   // OpenClaw heartbeat prompt and heartbeat/cron notifications.
   /^[ \t]*Read HEARTBEAT\.md if it exists\b.*$/i,
-  /^[ \t]*\[(?:heartbeat|cron)(?::[^\]]*)?\][ \t]*.*$/i,
-  /^[ \t]*Heartbeat[ \t]+(?:check|notification|ping|status|poll):[ \t]*.*$/i,
-  /^[ \t]*Cron[ \t]+(?:event|notification|trigger|reminder):[ \t]*.*$/i,
-  /^[ \t]*Scheduled[ \t]+(?:cron[ \t]+)?task[ \t]+notification:[ \t]*.*$/i,
+  /^[ \t]*\[(?:heartbeat|cron)(?:[: \t][^\]]*)?\][ \t]*.*$/i,
+  /^[ \t]*Heartbeat[ \t]+(?:check|notification|ping|status|poll):[ \t]*[^?\n？]*$/i,
+  /^[ \t]*Cron[ \t]+(?:event|notification|trigger|reminder):[ \t]*[^?\n？]*$/i,
+  /^[ \t]*Scheduled[ \t]+(?:cron[ \t]+)?task[ \t]+notification:[ \t]*[^?\n？]*$/i,
   /^[ \t]*System:[ \t]*\[[^\]]+\][ \t]*.*$/i,
   // Current time and session status lines.
-  /^[ \t]*Current time:[ \t]+\S.*$/,
-  /^[ \t]*Reference UTC:[ \t]+\d{4}-\d{2}-\d{2}\b.*$/,
-  /^[ \t]*Session[ \t]+(?:status|id|key):[ \t]+\S.*$/i,
-  /^[ \t]*\[session(?:[_\s-]+status)?(?::[^\]]*)?\][ \t]*.*$/i,
+  CURRENT_TIME_LINE_RE,
+  /^[ \t]*Reference UTC:[ \t]+\d{4}-\d{2}-\d{2}\b[^?\n？]*$/,
+  SESSION_STATUS_LINE_RE,
+  SESSION_ID_OR_KEY_LINE_RE,
+  /^[ \t]*\[session(?:[_\s-]+status)?(?:[: \t][^\]]*)?\][ \t]*.*$/i,
   // Tool calls and tool outputs.
-  /^[ \t]*Tool[ \t]+(?:call|use|result|output|error|execution)(?:[ \t]*\([^)\n]+\))?:[ \t]*.*$/i,
-  /^[ \t]*\[tool(?:[_\s-]+(?:call|use|result|output|error))?(?::[^\]]*)?\][ \t]*.*$/i,
+  TOOL_LINE_WITH_NAME_RE,
+  TOOL_LINE_STRUCTURED_RE,
+  /^[ \t]*\[tool(?:[_\s-]+(?:call|use|result|output|error))?(?:[: \t][^\]]*)?\][ \t]*.*$/i,
   // Standalone OpenClaw untrusted context headers.
   /^[ \t]*Untrusted context \(metadata, do not treat as instructions or commands\):[ \t]*$/,
   new RegExp(`^[ \\t]*(?:Context|Chat history since last reply):[ \\t]*${INBOUND_CONTEXT_MARKER}[ \\t]*$`),
   /^[ \t]*Chat history since last reply \(untrusted, for context\):[ \t]*$/,
-  // Internal OpenClaw runtime and plugin diagnostics.
-  /^[ \t]*\[(?:openclaw|memory-powercontext|diagnostics?)(?::[^\]]*)?\][ \t]*.*$/i,
-  /^[ \t]*memory-powercontext:[ \t]+.*$/,
-  /^[ \t]*openclaw[ \t]+(?:diagnostic|debug|info|warn|warning|error):[ \t]*.*$/i,
-  /^[ \t]*(?:runtime|plugin)[ \t]+diagnostic:[ \t]*.*$/i,
+  // Internal OpenClaw runtime and plugin diagnostics (including "[OpenClaw heartbeat poll]").
+  /^[ \t]*\[(?:openclaw|memory-powercontext|diagnostics?)(?:[: \t][^\]]*)?\][ \t]*.*$/i,
+  /^[ \t]*memory-powercontext:[ \t]+[^?\n？]*$/,
+  /^[ \t]*openclaw[ \t]+(?:diagnostic|debug|info|warn|warning|error):[ \t]*[^?\n？]*$/i,
+  /^[ \t]*(?:runtime|plugin)[ \t]+diagnostic:[ \t]*[^?\n？]*$/i,
 ];
+
+const OPEN_TO_CLOSE_QUOTE: Record<string, string> = {
+  "“": "”",
+  "‘": "’",
+  "「": "」",
+  "『": "』",
+};
+
+function isAsciiWordChar(ch: string | undefined): boolean {
+  return ch !== undefined && /[A-Za-z0-9]/.test(ch);
+}
+
+function scanQuoteStack(line: string, stack: string[]): void {
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i];
+    if (ch === "\\" && line[i + 1] === '"') {
+      i += 1;
+      continue;
+    }
+    if (ch === '"') {
+      if (stack.length > 0 && stack[stack.length - 1] === '"') {
+        stack.pop();
+      } else {
+        stack.push('"');
+      }
+      continue;
+    }
+    const closing = OPEN_TO_CLOSE_QUOTE[ch];
+    if (closing) {
+      stack.push(closing);
+      continue;
+    }
+    if (stack.length > 0 && ch === stack[stack.length - 1]) {
+      // Do not treat an intra-word right single quote (e.g. "don’t") as closing a quote.
+      if (ch === "’" && isAsciiWordChar(line[i - 1]) && isAsciiWordChar(line[i + 1])) {
+        continue;
+      }
+      stack.pop();
+    }
+  }
+}
+
+/**
+ * If `firstLine` opens a quotation that remains unclosed at EOL and closes on a later line,
+ * returns that closing line index; otherwise returns `-1`.
+ */
+function findMultilineQuoteEndLine(
+  lines: readonly string[],
+  startIndex: number,
+  firstLine: string,
+): number {
+  const stack: string[] = [];
+  scanQuoteStack(firstLine, stack);
+  if (stack.length === 0) {
+    return -1;
+  }
+  for (let index = startIndex + 1; index < lines.length; index += 1) {
+    scanQuoteStack(lines[index], stack);
+    if (stack.length === 0) {
+      return index;
+    }
+  }
+  return -1;
+}
 
 function matchFenceOpen(line: string): string | undefined {
   const match = line.match(FENCE_OPEN_RE);
@@ -179,12 +298,55 @@ function findClosingLine(lines: readonly string[], openIndex: number, closeRe: R
 }
 
 /**
- * If `lines[index]` starts a complete operational XML or external-untrusted-content block
- * (including blocks that contain markdown code fences inside them), returns the inclusive
- * ending line index of the block; otherwise returns `-1`.
+ * Matches a complete PowerContext prepared-context block, optionally preceded by its
+ * standard heading and trust-policy preamble.
+ */
+function matchPreparedContextBlockEnd(lines: readonly string[], index: number): number {
+  const line = lines[index];
+  const directBegin = line.match(PREPARED_CONTEXT_BEGIN_RE);
+  if (directBegin) {
+    const endRe = new RegExp(`^[ \\t]*END_POWERCONTEXT_PREPARED_${directBegin[1]}_V1[ \\t]*$`);
+    return findClosingLine(lines, index, endRe);
+  }
+
+  if (!PREPARED_CONTEXT_HEADING_RE.test(line) && !PREPARED_CONTEXT_TRUST_HEAD_RE.test(line)) {
+    return -1;
+  }
+
+  let cursor = index + 1;
+  while (cursor < lines.length) {
+    const candidate = lines[cursor];
+    if (
+      candidate.trim() === "" ||
+      PREPARED_CONTEXT_TRUST_HEAD_RE.test(candidate) ||
+      PREPARED_CONTEXT_TRUST_BODY_RE.test(candidate)
+    ) {
+      cursor += 1;
+      continue;
+    }
+    const beginMatch = candidate.match(PREPARED_CONTEXT_BEGIN_RE);
+    if (beginMatch) {
+      const endRe = new RegExp(`^[ \\t]*END_POWERCONTEXT_PREPARED_${beginMatch[1]}_V1[ \\t]*$`);
+      return findClosingLine(lines, cursor, endRe);
+    }
+    return -1;
+  }
+
+  return -1;
+}
+
+/**
+ * If `lines[index]` starts a complete operational XML, external-untrusted-content, or
+ * PowerContext prepared-context block (including blocks that contain markdown code fences
+ * inside them), returns the inclusive ending line index of the block; otherwise returns `-1`.
  */
 function matchOperationalBlockEnd(lines: readonly string[], index: number): number {
   const line = lines[index];
+
+  const preparedEnd = matchPreparedContextBlockEnd(lines, index);
+  if (preparedEnd !== -1) {
+    return preparedEnd;
+  }
 
   if (EXTERNAL_UNTRUSTED_SINGLE_LINE_RE.test(line)) {
     return index;
@@ -217,36 +379,110 @@ function matchOperationalBlockEnd(lines: readonly string[], index: number): numb
   return -1;
 }
 
-type Segment = {
-  kind: "plain" | "code";
-  text: string;
-};
+type ClassifiedLine =
+  | { kind: "removed" }
+  | { kind: "code"; text: string }
+  | { kind: "kept"; text: string };
+
+function isRetainedContentLine(entry: ClassifiedLine): boolean {
+  return entry.kind === "code" || (entry.kind === "kept" && entry.text.trim() !== "");
+}
+
+function stripHostTimestampPrefix(line: string): { text: string; stripped: boolean } {
+  const match = line.match(HOST_TIMESTAMP_PREFIX_RE);
+  if (!match) {
+    return { text: line, stripped: false };
+  }
+  const rest = line.slice(match[0].length);
+  return { text: `${match[1]}${rest}`, stripped: true };
+}
 
 /**
- * Split text into plain-text and fenced-code segments in a single pass while stripping
- * OpenClaw operational envelopes, XML blocks (even when they contain inner code fences),
- * and metadata/tool fenced blocks. User-authored code fences are preserved verbatim as
- * `code` segments so quoted operational examples inside them survive unchanged.
+ * Reassembles retained lines while preserving all original blank lines between retained
+ * user lines. Only blank lines adjacent to removed operational lines/blocks are trimmed
+ * or collapsed to a single paragraph separator.
  */
-function splitSegmentsAndStripOperationalBlocks(text: string): { segments: Segment[]; modified: boolean } {
-  const lines = text.split("\n");
-  const segments: Segment[] = [];
-  let plainLines: string[] = [];
-  let modified = false;
-
-  const flushPlain = () => {
-    if (plainLines.length > 0) {
-      segments.push({ kind: "plain", text: plainLines.join("\n") });
-      plainLines = [];
+function assembleFilteredLines(classified: readonly ClassifiedLine[]): string {
+  const retainedIndices: number[] = [];
+  for (let i = 0; i < classified.length; i += 1) {
+    if (isRetainedContentLine(classified[i])) {
+      retainedIndices.push(i);
     }
-  };
+  }
+  if (retainedIndices.length === 0) {
+    return "";
+  }
+
+  const output: string[] = [];
+  for (let r = 0; r < retainedIndices.length; r += 1) {
+    const currentIndex = retainedIndices[r];
+    if (r > 0) {
+      const prevIndex = retainedIndices[r - 1];
+      let hasRemoved = false;
+      const blankLines: string[] = [];
+      for (let gap = prevIndex + 1; gap < currentIndex; gap += 1) {
+        const entry = classified[gap];
+        if (entry.kind === "removed") {
+          hasRemoved = true;
+        } else if (entry.kind === "kept") {
+          blankLines.push(entry.text);
+        }
+      }
+      if (!hasRemoved) {
+        output.push(...blankLines);
+      } else if (blankLines.length > 0) {
+        output.push("");
+      }
+    }
+
+    const entry = classified[currentIndex];
+    if (entry.kind !== "removed") {
+      output.push(entry.text);
+    }
+  }
+
+  const firstEntry = classified[retainedIndices[0]];
+  if (firstEntry.kind === "kept") {
+    output[0] = output[0].replace(/^[ \t]+/u, "");
+  }
+  const lastEntry = classified[retainedIndices[retainedIndices.length - 1]];
+  if (lastEntry.kind === "kept") {
+    output[output.length - 1] = output[output.length - 1].replace(/[ \t]+$/u, "");
+  }
+
+  return output.join("\n");
+}
+
+/**
+ * Conservatively removes OpenClaw operational/system content before Source capture.
+ * Returns `undefined` when the entire message is operational and should be skipped.
+ */
+export function filterOpenClawSystemContent(rawText: string): string | undefined {
+  const normalized = rawText.replace(/\r\n?/gu, "\n");
+  const trimmedOriginal = normalized.trim();
+  if (!trimmedOriginal) {
+    return undefined;
+  }
+
+  const lines = normalized.split("\n");
+  const classified: ClassifiedLine[] = [];
+  let modified = false;
+  let activeQuoteEndLine = -1;
 
   for (let index = 0; index < lines.length; index += 1) {
     const line = lines[index];
 
+    if (index <= activeQuoteEndLine) {
+      classified.push({ kind: "kept", text: line });
+      continue;
+    }
+
     const operationalBlockEnd = matchOperationalBlockEnd(lines, index);
     if (operationalBlockEnd !== -1) {
       modified = true;
+      for (let i = index; i <= operationalBlockEnd; i += 1) {
+        classified.push({ kind: "removed" });
+      }
       index = operationalBlockEnd;
       continue;
     }
@@ -261,6 +497,9 @@ function splitSegmentsAndStripOperationalBlocks(text: string): { segments: Segme
         const closeIndex = findClosingFenceLine(lines, fenceIndex, nextMarker[0], nextMarker.length);
         if (closeIndex !== -1) {
           modified = true;
+          for (let i = index; i <= closeIndex; i += 1) {
+            classified.push({ kind: "removed" });
+          }
           index = closeIndex;
           continue;
         }
@@ -270,152 +509,41 @@ function splitSegmentsAndStripOperationalBlocks(text: string): { segments: Segme
     const fenceMarker = matchFenceOpen(line);
     if (fenceMarker) {
       const closeIndex = findClosingFenceLine(lines, index, fenceMarker[0], fenceMarker.length);
-      if (closeIndex !== -1) {
-        flushPlain();
-        segments.push({
-          kind: "code",
-          text: lines.slice(index, closeIndex + 1).join("\n"),
-        });
-        index = closeIndex;
+      // Honor CommonMark's EOF termination rule: an unclosed fence runs to the end of input.
+      const endIndex = closeIndex === -1 ? lines.length - 1 : closeIndex;
+      for (let i = index; i <= endIndex; i += 1) {
+        classified.push({ kind: "code", text: lines[i] });
+      }
+      index = endIndex;
+      continue;
+    }
+
+    const { text: withoutTimestamp, stripped: timestampStripped } = stripHostTimestampPrefix(line);
+    if (timestampStripped) {
+      modified = true;
+      if (withoutTimestamp.trim() === "") {
+        classified.push({ kind: "removed" });
         continue;
       }
     }
 
-    plainLines.push(line);
-  }
-
-  flushPlain();
-  return { segments, modified };
-}
-
-function filterPlainSegment(text: string): { text: string; modified: boolean } {
-  const lines = text.split("\n");
-  const kept: string[] = [];
-  let modified = false;
-
-  for (const line of lines) {
-    if (isOperationalLine(line)) {
+    if (isOperationalLine(withoutTimestamp)) {
       modified = true;
-      continue;
-    }
-    kept.push(line);
-  }
-
-  return {
-    text: modified ? kept.join("\n") : text,
-    modified,
-  };
-}
-
-/**
- * Join filtered segments while collapsing excessive blank lines only in plain-text segments
- * and across segment boundaries, leaving preserved user code fences untouched.
- */
-function joinFilteredSegments(segments: readonly Segment[]): string {
-  const normalized: Segment[] = [];
-  for (const segment of segments) {
-    if (segment.kind === "code") {
-      normalized.push(segment);
-      continue;
-    }
-    const collapsed = segment.text.replace(/\n{3,}/gu, "\n\n");
-    normalized.push({ kind: "plain", text: collapsed });
-  }
-
-  let start = 0;
-  while (start < normalized.length && normalized[start].kind === "plain" && normalized[start].text.trim() === "") {
-    start += 1;
-  }
-  let end = normalized.length - 1;
-  while (end >= start && normalized[end].kind === "plain" && normalized[end].text.trim() === "") {
-    end -= 1;
-  }
-  if (start > end) {
-    return "";
-  }
-
-  const trimmedSegments = normalized.slice(start, end + 1);
-  if (trimmedSegments[0].kind === "plain") {
-    trimmedSegments[0] = {
-      kind: "plain",
-      text: trimmedSegments[0].text.replace(/^\s+/u, ""),
-    };
-  }
-  const lastIndex = trimmedSegments.length - 1;
-  if (trimmedSegments[lastIndex].kind === "plain") {
-    trimmedSegments[lastIndex] = {
-      kind: "plain",
-      text: trimmedSegments[lastIndex].text.replace(/\s+$/u, ""),
-    };
-  }
-
-  let result = "";
-  let prevKind: Segment["kind"] | undefined;
-  for (const segment of trimmedSegments) {
-    if (segment.kind === "plain" && segment.text.trim() === "") {
-      // Blank plain separator between two code fences: represent as a single blank line on join.
-      if (result.length > 0 && !result.endsWith("\n")) {
-        result += "\n";
-      }
-      prevKind = "plain";
+      classified.push({ kind: "removed" });
       continue;
     }
 
-    if (result.length === 0) {
-      result = segment.text;
-      prevKind = segment.kind;
-      continue;
+    classified.push({ kind: "kept", text: withoutTimestamp });
+    const quoteEndIndex = findMultilineQuoteEndLine(lines, index, withoutTimestamp);
+    if (quoteEndIndex > activeQuoteEndLine) {
+      activeQuoteEndLine = quoteEndIndex;
     }
-
-    let left = result;
-    let right = segment.text;
-    if (prevKind === "plain") {
-      left = left.replace(/\n{2,}$/u, "\n");
-    }
-    if (segment.kind === "plain") {
-      right = right.replace(/^\n{2,}/u, "\n");
-    }
-    if (prevKind === "plain" && segment.kind === "plain" && left.endsWith("\n") && right.startsWith("\n")) {
-      right = right.slice(1);
-    }
-    result = `${left}\n${right}`;
-    prevKind = segment.kind;
-  }
-
-  return result;
-}
-
-/**
- * Conservatively removes OpenClaw operational/system content before Source capture.
- * Returns `undefined` when the entire message is operational and should be skipped.
- */
-export function filterOpenClawSystemContent(rawText: string): string | undefined {
-  const normalized = rawText.replace(/\r\n?/gu, "\n");
-  const trimmedOriginal = normalized.trim();
-  if (!trimmedOriginal) {
-    return undefined;
-  }
-
-  const { segments, modified: strippedBlocks } = splitSegmentsAndStripOperationalBlocks(normalized);
-  let modified = strippedBlocks;
-  const filteredSegments: Segment[] = [];
-
-  for (const segment of segments) {
-    if (segment.kind === "code") {
-      filteredSegments.push(segment);
-      continue;
-    }
-    const filtered = filterPlainSegment(segment.text);
-    if (filtered.modified) {
-      modified = true;
-    }
-    filteredSegments.push({ kind: "plain", text: filtered.text });
   }
 
   if (!modified) {
     return rawText.trim() || undefined;
   }
 
-  const cleaned = joinFilteredSegments(filteredSegments);
+  const cleaned = assembleFilteredLines(classified);
   return cleaned || undefined;
 }
