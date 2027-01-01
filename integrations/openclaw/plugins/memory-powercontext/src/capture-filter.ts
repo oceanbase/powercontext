@@ -53,6 +53,9 @@ const OPERATIONAL_LINE_RES = [
   /^\[(?:openclaw|memory-powercontext)\]\s+(?:runtime|plugin|diagnostic)\b/i,
 ];
 
+const QUOTE_PAIRS: Record<string, string> = { '"': '"', "'": "'", "“": "”", "‘": "’", "「": "」", "『": "』" };
+const INDENTED_CODE_RE = /^(?: {4}| {0,3}\t)/;
+
 type Fence = { marker: string; length: number };
 type Line = { body: string; ending: string; offset: number };
 
@@ -116,15 +119,15 @@ function quotedUntil(raw: string, line: Line, from: number): number {
   const end = line.offset + line.body.length;
   for (let i = Math.max(from, line.offset); i < end; i++) {
     const ch = raw[i];
-    if (!["`", '"', "'", "“", "‘"].includes(ch) || escaped(raw, i)) continue;
-    let closer = ch;
+    let closer = QUOTE_PAIRS[ch];
+    if ((!closer && ch !== "`") || escaped(raw, i)) continue;
     let length = 1;
     if (ch === "`") {
       while (raw[i + length] === "`") length++;
       closer = "`".repeat(length);
-    } else {
-      if (/[\p{L}\p{N}]/u.test(raw[i - 1] ?? "")) continue;
-      closer = ch === "“" ? "”" : ch === "‘" ? "’" : ch;
+    } else if (ch === closer && /[\p{L}\p{N}]/u.test(raw[i - 1] ?? "")) {
+      // Exclude word-internal apostrophes and inch marks. Paired quotes can directly follow Chinese prose.
+      continue;
     }
     const close = findLiteralClose(raw, i + length, closer);
     if (close > end) return close;
@@ -202,6 +205,12 @@ export function filterOpenClawCaptureText(rawText: string): string | undefined {
     // A timestamp may prefix a wrapper or fence on the same line.
     const body = line.body.replace(TIMESTAMP_PREFIX_RE, "");
     const text = body.trim();
+    if (!kept.length && !text) continue;
+    // Protect code before trimming or interpreting its contents as a host wrapper.
+    if (INDENTED_CODE_RE.test(body)) {
+      kept.push(body + line.ending);
+      continue;
+    }
     const opening = parseFence(body);
     if (opening) {
       fence = opening;
@@ -231,5 +240,6 @@ export function filterOpenClawCaptureText(rawText: string): string | undefined {
     kept.push(body + line.ending);
     literalEnd = quotedUntil(rawText, line, line.offset + line.body.length - body.length);
   }
-  return kept.join("").trim() || undefined;
+  const result = kept.join("").trimEnd();
+  return INDENTED_CODE_RE.test(result) ? result : result.trimStart() || undefined;
 }

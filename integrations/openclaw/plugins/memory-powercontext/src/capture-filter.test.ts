@@ -71,6 +71,19 @@ const reviewerCases: Array<{ name: string; input: string; expected?: string }> =
   { name: "fenced history", input: "```text\n" + preparedHistory + "\n```\nNO_REPLY", expected: "```text\n" + preparedHistory + "\n```" },
   { name: "incomplete wrapper", input: "# PowerContext historical context\nBEGIN_POWERCONTEXT_PREPARED_TEXT_V1\nThis is user text.", expected: "# PowerContext historical context\nBEGIN_POWERCONTEXT_PREPARED_TEXT_V1\nThis is user text." },
   { name: "balanced curly quote", input: "Translate “start\nHEARTBEAT_OK\nend”\nNO_REPLY", expected: "Translate “start\nHEARTBEAT_OK\nend”" },
+  { name: "Chinese quote after prose", input: "他说“\nHEARTBEAT_OK\n”\nNO_REPLY", expected: "他说“\nHEARTBEAT_OK\n”" },
+  { name: "corner quotes", input: "请看「\r\nNO_REPLY\r\n」\r\nHEARTBEAT_OK", expected: "请看「\r\nNO_REPLY\r\n」" },
+  { name: "double corner quotes", input: "示例『\nHEARTBEAT_OK\n』", expected: "示例『\nHEARTBEAT_OK\n』" },
+  { name: "curly single quotes", input: "他写‘\nNO_REPLY\n’", expected: "他写‘\nNO_REPLY\n’" },
+  { name: "apostrophes in prose", input: "Don't\nNO_REPLY\nit's fine", expected: "Don't\nit's fine" },
+  { name: "inch marks", input: '5" screen\nNO_REPLY\n6" screen', expected: '5" screen\n6" screen' },
+  { name: "unpaired Chinese quote", input: "他说“\nHEARTBEAT_OK", expected: "他说“" },
+  {
+    name: "indented examples followed by a real heartbeat",
+    input: "Examples:\n\n    HEARTBEAT_OK\n\tNO_REPLY\nHEARTBEAT_OK",
+    expected: "Examples:\n\n    HEARTBEAT_OK\n\tNO_REPLY",
+  },
+  { name: "code at the start of the turn", input: "    HEARTBEAT_OK\nNO_REPLY", expected: "    HEARTBEAT_OK" },
   { name: "balanced ASCII quotation", input: 'Translate "start\nNO_REPLY\nend"\nHEARTBEAT_OK', expected: 'Translate "start\nNO_REPLY\nend"' },
   { name: "inline backticks", input: "```HEARTBEAT_OK``` is a token.\nNO_REPLY", expected: "```HEARTBEAT_OK``` is a token." },
   { name: "unchanged interior whitespace", input: "HEARTBEAT_OK\nA\n\n\n\nB", expected: "A\n\n\n\nB" },
@@ -79,6 +92,11 @@ const reviewerCases: Array<{ name: string; input: string; expected?: string }> =
 ];
 
 describe("OpenClaw capture filter", () => {
+  it("retains leading code indentation in structured text blocks", () => {
+    const content = [{ type: "text", text: "    NO_REPLY" }, { type: "text", text: "HEARTBEAT_OK" }];
+    expect(captureTranscript([{ role: "user", content }], 4000)).toBe("User:     NO_REPLY");
+  });
+
   it.each(reviewerCases)("preserves or removes exactly the $name", ({ input, expected }) => {
     expect(filterOpenClawCaptureText(input)).toBe(expected);
     expect(captureTranscript([{ role: "user", content: input }], 4000)).toBe(

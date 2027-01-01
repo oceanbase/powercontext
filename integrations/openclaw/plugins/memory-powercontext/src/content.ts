@@ -29,8 +29,8 @@ function textBlocks(message: unknown): { role: string; text: string } | undefine
     return undefined;
   }
   if (typeof record.content === "string") {
-    const text = record.content.trim();
-    return text ? { role, text } : undefined;
+    const text = record.content;
+    return text.trim() ? { role, text } : undefined;
   }
   if (!Array.isArray(record.content)) {
     return undefined;
@@ -40,16 +40,15 @@ function textBlocks(message: unknown): { role: string; text: string } | undefine
       const value = asOptionalRecord(block);
       return value?.type === "text" && typeof value.text === "string" ? [value.text] : [];
     })
-    .join("\n")
-    .trim();
-  return text ? { role, text } : undefined;
+    .join("\n");
+  return text.trim() ? { role, text } : undefined;
 }
 
 export function latestUserText(messages: unknown[], fallback?: string): string | undefined {
   for (let index = messages.length - 1; index >= 0; index--) {
     const part = textBlocks(messages[index]);
     if (part?.role === "user") {
-      return part.text;
+      return part.text.trim();
     }
   }
   const value = fallback?.trim();
