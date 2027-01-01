@@ -87,6 +87,19 @@ export const messages = {
     chooseSpace: "选择记忆空间",
     chooseSpaceHint: "请使用顶部的空间选择器继续。",
     restartScopeSearch: "从第一页重新查找",
+    searchScopesLabel: "按名称搜索记忆空间",
+    searchScopesPlaceholder: "输入空间名称的一部分",
+    searchingScopes: "正在搜索空间…",
+    retryScopeList: "重试",
+    loadMoreScopes: "加载更多空间",
+    currentScopeGroup: "当前空间",
+    matchingScopesGroup: "匹配的空间",
+    noMatchingScopes: (query: string) => `没有名称包含“${query}”的空间。`,
+    matchingScopeCount: (count: number, more: boolean) =>
+      more
+        ? `已显示 ${count} 个匹配的空间，还有更多结果。`
+        : `找到 ${count} 个匹配的空间。`,
+    scopeListNotPermitted: "当前权限不允许列出空间。",
     operationPending: "操作正在进行，请稍候…",
     connectionsEmptyHint:
       "填写右侧配置并保存，再显式检查和启用连接。保存配置不会激活连接。",
@@ -324,6 +337,19 @@ export const messages = {
     chooseSpace: "Choose a memory space",
     chooseSpaceHint: "Use the space picker above to continue.",
     restartScopeSearch: "Search again from the first page",
+    searchScopesLabel: "Search memory spaces by name",
+    searchScopesPlaceholder: "Type part of a space name",
+    searchingScopes: "Searching spaces…",
+    retryScopeList: "Try again",
+    loadMoreScopes: "Load more spaces",
+    currentScopeGroup: "Current space",
+    matchingScopesGroup: "Matching spaces",
+    noMatchingScopes: (query: string) => `No space names contain “${query}”.`,
+    matchingScopeCount: (count: number, more: boolean) =>
+      more
+        ? `Showing ${count} matching spaces. More results are available.`
+        : `${count} matching ${count === 1 ? "space" : "spaces"} found.`,
+    scopeListNotPermitted: "Your permissions do not include listing spaces.",
     operationPending: "An operation is in progress. Please wait…",
     connectionsEmptyHint:
       "Fill in and save a configuration, then explicitly check and activate it. Saving does not activate a connection.",

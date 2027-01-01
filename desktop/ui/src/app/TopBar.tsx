@@ -14,7 +14,14 @@
  * limitations under the License.
  */
 
-import { useEffect, useId, useRef, useState } from "react";
+import {
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type PointerEvent as ReactPointerEvent,
+  type RefObject,
+} from "react";
 import {
   Dialog,
   DialogBody,
@@ -26,23 +33,20 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Field, FieldError, FieldLabel } from "@/components/ui/field";
-import { Input } from "@/components/ui/input";
+import { Input, InputIcon } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
-import { Check, ChevronsUpDown, Pencil, Plus } from "lucide-react";
+import { Check, ChevronsUpDown, Pencil, Plus, Search } from "lucide-react";
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuLabel,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import type {
-  DesktopState,
-  ScopeDescriptor,
-  ScopePage,
-} from "../generated/ipc";
+import type { DesktopState, ScopeDescriptor } from "../generated/ipc";
 import { desktopApi } from "../shared/ipc";
 import { connectionError, connectionErrorCode } from "./connection-messages";
 import {
@@ -98,6 +102,7 @@ export function TopBar({
   >(null);
   const wrap = useRef<HTMLDivElement>(null);
   const scopeTrigger = useRef<HTMLButtonElement>(null);
+  const scopeSearch = useRef<HTMLInputElement>(null);
   const openingScopeDialog = useRef(false);
   const active = state?.active;
   const activeProfile = state?.profiles.find(
@@ -255,6 +260,22 @@ export function TopBar({
                 <DropdownMenuContent
                   align="start"
                   className="context-menu min-w-[260px] max-w-[360px]"
+                  onKeyDown={(event) => {
+                    // Arrow Up from the first item returns to the search field.
+                    const search = scopeSearch.current;
+                    if (event.key !== "ArrowUp" || !search) return;
+                    const first = event.currentTarget.querySelector(
+                      '[role^="menuitem"]:not([data-disabled])',
+                    );
+                    if (first && event.target === first) {
+                      event.preventDefault();
+                      search.focus();
+                    }
+                  }}
+                  onEscapeKeyDown={(event) => {
+                    // Escape cancels an IME composition, not the menu.
+                    if (isComposingKey(event)) event.preventDefault();
+                  }}
                   onCloseAutoFocus={(event) => {
                     if (openingScopeDialog.current) {
                       event.preventDefault();
@@ -266,7 +287,9 @@ export function TopBar({
                     key={active.generation}
                     active={active.scope}
                     generation={active.generation}
+                    canList={canListSpaces}
                     list={canListSpaces && open === "scope"}
+                    searchInput={scopeSearch}
                     canCreate={canCreateSpace && !!onCreateScope}
                     canRename={canUpdateSpace && !!onRenameScope}
                     preview={preview}
@@ -278,6 +301,7 @@ export function TopBar({
                         (error) => onScopeError?.(error),
                       );
                     }}
+                    onClose={() => setOpen(null)}
                     onSelectById={
                       canSelectById
                         ? () => {
@@ -409,6 +433,15 @@ function ConnectionMenu({
   );
 }
 
+/**
+ * True while a key event belongs to an IME composition. WebKit can report
+ * `isComposing` as false on the keydown that commits a composition, so the
+ * legacy keyCode 229 is checked as well.
+ */
+function isComposingKey(event: KeyboardEvent) {
+  return event.isComposing || event.keyCode === 229;
+}
+
 function appendScopes(
   previous: ScopeDescriptor[],
   next: ScopeDescriptor[],
@@ -423,50 +456,114 @@ function appendScopes(
   return items;
 }
 
+/** Wait for a pause in typing before asking the Server for title matches. */
+const SCOPE_SEARCH_DELAY_MS = 200;
+
+type ScopeRequest = {
+  /** Trimmed title fragment. An empty query lists spaces without a filter. */
+  query: string;
+  cursor: string | null;
+  /** True when the user restarted an exhausted or expired pagination. */
+  restart: boolean;
+  /** Distinguishes retries of an otherwise identical request. */
+  attempt: number;
+};
+
+type ScopeResults = {
+  query: string;
+  items: ScopeDescriptor[];
+  nextCursor: string | null;
+};
+
 function ScopeMenu({
   active,
   generation,
+  canList,
   list,
+  searchInput,
   canCreate,
   canRename,
   preview,
   language,
   onState,
   onSelect,
+  onClose,
   onSelectById,
   onCreate,
   onRename,
 }: {
   active: ScopeDescriptor | null;
   generation: number;
+  canList: boolean;
   list: boolean;
+  searchInput: RefObject<HTMLInputElement | null>;
   canCreate: boolean;
   canRename: boolean;
   preview: boolean;
   language: Language;
   onState?: (state: DesktopState) => void;
   onSelect: (scopeId: string) => void;
+  onClose: () => void;
   onSelectById?: () => void;
   onCreate: () => void;
   onRename: (scope: ScopeDescriptor) => void;
 }) {
-  const [request, setRequest] = useState<{ cursor: string | null }>();
+  const t = messages[language];
+  const searchable = list && !preview;
+  const groupId = useId();
+  const [text, setText] = useState("");
+  // Text committed outside an IME composition; only it is searched.
+  const [searchText, setSearchText] = useState("");
+  const composing = useRef(false);
+  // The Server trims the title query and rejects a blank one.
+  const query = searchText.trim();
+  const [request, setRequest] = useState<ScopeRequest>({
+    query: "",
+    cursor: null,
+    restart: false,
+    attempt: 0,
+  });
   const [paginationPending, setPaginationPending] = useState(false);
-  const [page, setPage] = useState<ScopePage>();
+  const [results, setResults] = useState<ScopeResults>();
   const [error, setError] = useState<unknown>(null);
+
+  useEffect(() => {
+    // Start in the name search. Focus inside the menu keeps Radix from
+    // moving it to the menu container.
+    if (searchable) searchInput.current?.focus();
+  }, [searchable, searchInput]);
+
+  useEffect(() => {
+    if (query === request.query) return;
+    // Every edit starts again from the first page; clearing is immediate.
+    const timer = window.setTimeout(
+      () => {
+        setPaginationPending(false);
+        setRequest({ query, cursor: null, restart: false, attempt: 0 });
+      },
+      query ? SCOPE_SEARCH_DELAY_MS : 0,
+    );
+    return () => window.clearTimeout(timer);
+  }, [query, request.query]);
+
   useEffect(() => {
     if (!list || preview) return;
+    // A newer request, a new connection generation, or closing the menu
+    // retires this response before it can replace the current results.
     let current = true;
-    const cursor = request?.cursor ?? null;
+    const { query: requested, cursor } = request;
     setError(null);
-    void desktopApi.scopes(generation, "", cursor).then(
+    void desktopApi.scopes(generation, requested, cursor).then(
       (next) => {
         if (!current) return;
-        setPage((previous) =>
-          cursor && previous
-            ? { ...next, items: appendScopes(previous.items, next.items) }
-            : next,
-        );
+        setResults((previous) => ({
+          query: requested,
+          items: appendScopes(
+            cursor && previous?.query === requested ? previous.items : [],
+            next.items,
+          ),
+          nextCursor: next.next_cursor ?? null,
+        }));
         setPaginationPending(false);
       },
       (reason: unknown) => {
@@ -482,79 +579,245 @@ function ScopeMenu({
     };
   }, [request, generation, list, onState, preview]);
 
-  const nextCursor = page?.next_cursor;
+  const settled = request.query === query;
+  const page = searchable && results?.query === query ? results : undefined;
+  const failure = settled ? error : null;
+  const loading = searchable && !page && failure == null;
+  const nextCursor = page?.nextCursor ?? null;
   // Keep page-one recovery available if the restart itself also fails.
   const restart =
-    connectionErrorCode(error) === "cursor_expired" ||
-    (request?.cursor === null && (paginationPending || error != null));
+    connectionErrorCode(failure) === "cursor_expired" ||
+    (request.restart && (paginationPending || failure != null));
+  // Retrying cannot grant a permission the Server has refused.
+  const retry =
+    !restart &&
+    failure != null &&
+    request.cursor === null &&
+    connectionErrorCode(failure) !== "forbidden";
+  const searching = searchable && query !== "";
+
   const scopes = preview ? previewScopes(language) : (page?.items ?? []);
-  let choices = scopes;
-  if (active) {
-    choices = scopes.some((scope) => scope.scope_id === active.scope_id)
-      ? scopes.map((scope) =>
-          scope.scope_id === active.scope_id ? active : scope,
-        )
-      : [active, ...scopes];
-  }
+  const activeListed =
+    !!active && scopes.some((scope) => scope.scope_id === active.scope_id);
+  const listed = active
+    ? scopes.map((scope) =>
+        scope.scope_id === active.scope_id ? active : scope,
+      )
+    : scopes;
+  // While searching, an active space outside the results is shown on its own
+  // and never counts as a match.
+  const separateActive = searching && !activeListed ? active : null;
+  const choices =
+    !searching && active && !activeListed ? [active, ...listed] : listed;
+  const status = !searching
+    ? ""
+    : loading
+      ? t.searchingScopes
+      : failure != null || !page
+        ? ""
+        : choices.length === 0
+          ? t.noMatchingScopes(query)
+          : t.matchingScopeCount(choices.length, !!nextCursor);
   const showRename = !!active && canRename;
   const showActions = showRename || canCreate;
 
+  // Radix moves focus to a hovered item and back to the menu when the pointer
+  // leaves it. While the search field has focus, keep it there so typing is
+  // not redirected; CSS shows the hover highlight instead.
+  function keepSearchFocus(event: ReactPointerEvent) {
+    if (event.currentTarget.ownerDocument.activeElement === searchInput.current)
+      event.preventDefault();
+  }
+  const hover = searchable
+    ? { onPointerMove: keepSearchFocus, onPointerLeave: keepSearchFocus }
+    : {};
+
+  function firstItem(selector: string) {
+    return searchInput.current
+      ?.closest('[role="menu"]')
+      ?.querySelector<HTMLElement>(`${selector}:not([data-disabled])`);
+  }
+
+  function renderScope(scope: ScopeDescriptor, match: boolean) {
+    return (
+      <DropdownMenuRadioItem
+        {...hover}
+        key={scope.scope_id}
+        value={scope.scope_id}
+        className="menu-item"
+        data-scope-match={match || undefined}
+      >
+        <span className="min-w-0">
+          <span className="block [overflow-wrap:anywhere]">{scope.title}</span>
+          {!preview && (
+            <small className="block break-all text-muted-foreground">
+              {scope.scope_id}
+            </small>
+          )}
+        </span>
+      </DropdownMenuRadioItem>
+    );
+  }
+
   return (
     <>
+      {searchable && (
+        <div className="scope-search" role="none">
+          <div className="relative">
+            <InputIcon>
+              <Search />
+            </InputIcon>
+            <Input
+              ref={searchInput}
+              type="search"
+              adornment="leading"
+              value={text}
+              maxLength={256}
+              autoComplete="off"
+              spellCheck={false}
+              placeholder={t.searchScopesPlaceholder}
+              aria-label={t.searchScopesLabel}
+              onChange={(event) => {
+                setText(event.target.value);
+                const native = event.nativeEvent as InputEvent;
+                if (!composing.current && !native.isComposing) {
+                  setSearchText(event.target.value);
+                }
+              }}
+              onCompositionStart={() => {
+                composing.current = true;
+              }}
+              onCompositionEnd={(event) => {
+                composing.current = false;
+                setSearchText(event.currentTarget.value);
+              }}
+              onKeyDown={(event) => {
+                // Keys that drive an IME composition must not act on the menu.
+                if (isComposingKey(event.nativeEvent)) {
+                  event.stopPropagation();
+                  return;
+                }
+                if (event.key === "Escape" || event.key === "Tab") return;
+                // Keep typed characters out of the menu's typeahead.
+                event.stopPropagation();
+                if (event.key === "ArrowDown") {
+                  event.preventDefault();
+                  firstItem('[role^="menuitem"]')?.focus();
+                } else if (event.key === "Enter") {
+                  event.preventDefault();
+                  // Select directly only when the match is unambiguous;
+                  // otherwise move to the first match to choose by ID.
+                  if (
+                    searching &&
+                    page &&
+                    !nextCursor &&
+                    choices.length === 1
+                  ) {
+                    onSelect(choices[0].scope_id);
+                    onClose();
+                  } else {
+                    firstItem("[data-scope-match]")?.focus();
+                  }
+                }
+              }}
+            />
+          </div>
+          <p role="status" className="sr-only">
+            {status}
+          </p>
+        </div>
+      )}
+      {separateActive && (
+        <DropdownMenuRadioGroup
+          value={separateActive.scope_id}
+          onValueChange={onSelect}
+          aria-labelledby={`${groupId}-current`}
+        >
+          <DropdownMenuLabel id={`${groupId}-current`}>
+            {t.currentScopeGroup}
+          </DropdownMenuLabel>
+          {renderScope(separateActive, false)}
+        </DropdownMenuRadioGroup>
+      )}
+      {separateActive && <DropdownMenuSeparator className="menu-separator" />}
       <DropdownMenuRadioGroup
         value={active?.scope_id ?? ""}
         onValueChange={onSelect}
+        aria-labelledby={
+          separateActive && choices.length > 0
+            ? `${groupId}-matches`
+            : undefined
+        }
       >
-        {choices.map((scope) => (
-          <DropdownMenuRadioItem
-            key={scope.scope_id}
-            value={scope.scope_id}
-            className="menu-item"
-          >
-            <span className="min-w-0">
-              <span className="block">{scope.title}</span>
-              {!preview && (
-                <small className="block break-all">{scope.scope_id}</small>
-              )}
-            </span>
-          </DropdownMenuRadioItem>
-        ))}
+        {separateActive && choices.length > 0 && (
+          <DropdownMenuLabel id={`${groupId}-matches`}>
+            {t.matchingScopesGroup}
+          </DropdownMenuLabel>
+        )}
+        {choices.map((scope) => renderScope(scope, searching))}
       </DropdownMenuRadioGroup>
-      {error != null && (
-        <DropdownMenuItem disabled>
-          {connectionError(error, language)}
+      {!canList && !preview && (
+        <DropdownMenuItem {...hover} disabled>
+          {t.scopeListNotPermitted}
         </DropdownMenuItem>
       )}
-      {!preview && list && !page && error == null && (
-        <DropdownMenuItem disabled>
-          {messages[language].loadingScopes}
+      {failure != null && (
+        <DropdownMenuItem {...hover} disabled>
+          {connectionError(failure, language)}
         </DropdownMenuItem>
       )}
-      {(restart || nextCursor) && (
+      {loading && (
+        <DropdownMenuItem {...hover} disabled>
+          {searching ? t.searchingScopes : t.loadingScopes}
+        </DropdownMenuItem>
+      )}
+      {searching && page && choices.length === 0 && failure == null && (
+        <DropdownMenuItem {...hover} disabled>
+          {t.noMatchingScopes(query)}
+        </DropdownMenuItem>
+      )}
+      {retry && (
         <DropdownMenuItem
+          {...hover}
+          onSelect={(event) => {
+            event.preventDefault();
+            setRequest({ ...request, attempt: request.attempt + 1 });
+          }}
+        >
+          {t.retryScopeList}
+        </DropdownMenuItem>
+      )}
+      {settled && (restart || nextCursor) && (
+        <DropdownMenuItem
+          {...hover}
           disabled={paginationPending}
           aria-busy={paginationPending}
           onSelect={(event) => {
             event.preventDefault();
             if (paginationPending) return;
             setPaginationPending(true);
-            setRequest({ cursor: restart ? null : (nextCursor ?? null) });
+            setRequest({
+              query: request.query,
+              cursor: restart ? null : nextCursor,
+              restart,
+              attempt: request.attempt + 1,
+            });
           }}
         >
-          {restart
-            ? messages[language].restartScopeSearch
-            : language === "zh"
-              ? "加载更多空间"
-              : "Load more spaces"}
+          {restart ? t.restartScopeSearch : t.loadMoreScopes}
         </DropdownMenuItem>
       )}
       {onSelectById && (
         <>
-          {(choices.length > 0 || list) && (
+          {(choices.length > 0 || list || !canList) && (
             <DropdownMenuSeparator className="menu-separator" />
           )}
-          <DropdownMenuItem className="menu-item" onSelect={onSelectById}>
-            {messages[language].selectScopeById}
+          <DropdownMenuItem
+            {...hover}
+            className="menu-item"
+            onSelect={onSelectById}
+          >
+            {t.selectScopeById}
           </DropdownMenuItem>
         </>
       )}
@@ -563,6 +826,7 @@ function ScopeMenu({
           <DropdownMenuSeparator className="menu-separator" />
           {showRename && active && (
             <DropdownMenuItem
+              {...hover}
               className="menu-item context-menu-action"
               onSelect={() => onRename(active)}
             >
@@ -572,6 +836,7 @@ function ScopeMenu({
           )}
           {canCreate && (
             <DropdownMenuItem
+              {...hover}
               className="menu-item context-menu-action"
               onSelect={onCreate}
             >

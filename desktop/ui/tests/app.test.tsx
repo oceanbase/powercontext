@@ -1038,6 +1038,13 @@ test.each(["forbidden", "unavailable", "unqualified"] as const)(
     const exactAction = await screen.findByRole("menuitem", {
       name: "Select space by ID",
     });
+    if (listing === "unavailable") {
+      // A failed list offers a retry before the exact-ID action.
+      await user.tab();
+      expect(document.activeElement).toBe(
+        screen.getByRole("menuitem", { name: "Try again" }),
+      );
+    }
     await user.tab();
     expect(document.activeElement).toBe(exactAction);
     await user.keyboard("{Enter}");
