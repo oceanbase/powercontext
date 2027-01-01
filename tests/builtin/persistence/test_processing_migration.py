@@ -261,6 +261,9 @@ def test_sdk_lease_upgrade_requires_offline_maintenance_and_preserves_current_te
                 await bootstrap_processing_schema(connection, MANIFEST)
                 old = await leases.start_single_process_term(connection, "old-holder")
                 await connection.exec_driver_sql("ALTER TABLE pc_artifact_processing_leases DROP COLUMN recovery_state")
+                await connection.exec_driver_sql(
+                    "CREATE INDEX lease_by_holder ON pc_artifact_processing_leases(holder_id)"
+                )
                 with pytest.raises(ProcessingSchemaNotReadyError, match="recovery_state"):
                     await assert_processing_schema_ready(connection, MANIFEST)
                 assert (await plan_processing_migration(connection, config_manifest=MANIFEST)).required
@@ -273,15 +276,23 @@ def test_sdk_lease_upgrade_requires_offline_maintenance_and_preserves_current_te
     asyncio.run(scenario())
 
 
-def test_unknown_lease_layout_blocks_preflight_before_a_mode_change():
+@pytest.mark.parametrize("incompatible", ["wrong-type", "unique-index"])
+def test_unknown_lease_layout_blocks_preflight_before_a_mode_change(incompatible):
     async def scenario():
         async with (
             SQLiteProfile.open(SQLiteConfig(), tables=SHARED_TABLES) as profile,
             profile.database.transaction() as connection,
         ):
             await bootstrap_processing_schema(connection, MANIFEST)
-            await connection.exec_driver_sql("ALTER TABLE pc_artifact_processing_leases DROP COLUMN recovery_state")
-            await connection.exec_driver_sql("ALTER TABLE pc_artifact_processing_leases ADD COLUMN recovery_state BLOB")
+            if incompatible == "wrong-type":
+                await connection.exec_driver_sql("ALTER TABLE pc_artifact_processing_leases DROP COLUMN recovery_state")
+                await connection.exec_driver_sql(
+                    "ALTER TABLE pc_artifact_processing_leases ADD COLUMN recovery_state BLOB"
+                )
+            else:
+                await connection.exec_driver_sql(
+                    "CREATE UNIQUE INDEX lease_by_holder ON pc_artifact_processing_leases(holder_id)"
+                )
             dedicated = {**MANIFEST, "mode": "dedicated"}
             assert (await plan_processing_migration(connection, config_manifest=dedicated)).unsupported_schema
             with pytest.raises(ProcessingSchemaNotReadyError, match="lease format"):

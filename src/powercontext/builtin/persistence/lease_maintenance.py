@@ -61,7 +61,7 @@ def lease_layout(connection: Connection, *, inventory: dict[str, Any] | None = N
     else:
         ddl = connection.exec_driver_sql("SHOW CREATE TABLE pc_artifact_processing_leases").one()[1]
         _, table = _parse_table(ddl)
-    actual = {LEASES.name: table}
+    actual = {LEASES.name: _lease_write_contract(connection, table)}
     if recovery_matches(actual, recovery_shape("leases_v1", dialect), dialect):
         return "leases_v1"
     if not recovery_matches(actual, recovery_shape("leases_v0", dialect), dialect):
@@ -70,3 +70,17 @@ def lease_layout(connection: Connection, *, inventory: dict[str, Any] | None = N
     if connection.scalar(reserved) is not None:
         raise MigrationError("incompatible_schema", "A legacy supervisor occupies a reserved dependency key.")
     return "leases_v0"
+
+
+def _lease_write_contract(connection: Connection, table: dict[str, Any]) -> dict[str, Any]:
+    """Both lease layouts allow extra ordinary indexes, while unique keys can reject valid writes."""
+
+    if connection.dialect.name == "sqlite" and table["index_sql"]:
+        # SQLite also lists unique expression indexes that SQLAlchemy cannot reflect.
+        indexes = connection.exec_driver_sql("PRAGMA index_list(pc_artifact_processing_leases)").mappings()
+        if not any(index["unique"] and index["origin"] != "pk" for index in indexes):
+            return {**table, "indexes": [], "index_sql": []}
+    elif connection.dialect.name == "mysql" and table["indexes"]:
+        required = {name: index for name, index in table["indexes"].items() if index["unique"] or index.get("kind")}
+        return {**table, "indexes": required}
+    return table
