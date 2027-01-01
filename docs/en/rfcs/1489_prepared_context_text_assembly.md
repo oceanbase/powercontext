@@ -260,6 +260,7 @@ Entries have the following fixed structure. Configuration cannot hide exact cita
 | Heading | `Memory N` or `Experience N`, using the included-entry number. |
 | Scope | Explicit source `scope_id` for both local and cross-Scope entries. |
 | Artifact | Complete family, Artifact ID, and revision. |
+| Times | Immediately after Artifact, show known times on separate lines labeled `Revision created at`, `Published at`, or `Source effective at`. A missing line means that time is unknown. |
 | Memory Entry | Additional entry ID and entry version ID. |
 | Optional metadata | When requested, Confidence precedes Recall rank; raw retrieval scores are not shown. |
 | Truncation | Always `Truncated: yes` or `Truncated: no`. |

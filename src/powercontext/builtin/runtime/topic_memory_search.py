@@ -66,12 +66,14 @@ class TopicMemorySearcher:
         self,
         *,
         search: Callable[..., Awaitable[TopicMemorySearchResult]],
+        prepare_search: Callable[..., Awaitable[TopicMemorySearchResult]] | None = None,
         embedding_model: EmbeddingModel | None = None,
         observer: Callable[[str, bool], None] | None = None,
         capabilities: TopicMemoryCapabilities | None = None,
         vector_readiness: VectorReadiness | None = None,
     ) -> None:
         self._search = search
+        self._prepare_search = prepare_search or search
         self._embedding = embedding_model
         self._observer = observer
         self._capabilities = capabilities
@@ -135,6 +137,7 @@ class TopicMemorySearcher:
         query_embedding: MemoryQueryEmbedding | None = None,
         embedding_timeout_seconds: float | None = None,
         allow_embedding: bool = True,
+        for_prepare: bool = False,
         execution_context: ArtifactSearchExecutionContext | None = None,
     ) -> TopicMemorySearchResult:
         embedding = self._embedding
@@ -149,6 +152,7 @@ class TopicMemorySearcher:
             query_embedding=query_embedding,
             embedding_timeout_seconds=embedding_timeout_seconds,
             allow_embedding=allow_embedding,
+            for_prepare=for_prepare,
             embedding_model=embedding,
             execution_context=execution_context,
         )
@@ -166,6 +170,7 @@ class TopicMemorySearcher:
         query_embedding: MemoryQueryEmbedding | None = None,
         embedding_timeout_seconds: float | None = None,
         allow_embedding: bool = True,
+        for_prepare: bool = False,
         artifact_request: TopicArtifactSearchRequest | None = None,
         plan: TopicSearchPlan | None = None,
         execution_context: ArtifactSearchExecutionContext | None = None,
@@ -179,6 +184,7 @@ class TopicMemorySearcher:
         # Disallowing embedding stops new provider requests; a matching cached vector needs none.
         if not allow_embedding and not reusable:
             embedding = None
+        search = self._prepare_search if for_prepare else self._search
         keywords: dict[str, Any] = {"limit": limit}
         if admission is not None:
             keywords["admission"] = admission
@@ -187,11 +193,11 @@ class TopicMemorySearcher:
         if execution_context is not None:
             keywords["execution_context"] = execution_context
         if embedding is None:
-            result = await self._search(scope_id, query, mode="fts", **keywords)
+            result = await search(scope_id, query, mode="fts", **keywords)
             return result.model_copy(update={"embedding_calls": 0}), None
         mode = "hybrid" if plan is None else plan.mode
         if query_embedding is not None and reusable:
-            result = await self._search(
+            result = await search(
                 scope_id,
                 query,
                 mode=mode,
@@ -209,14 +215,14 @@ class TopicMemorySearcher:
         )
         waited = asyncio.get_running_loop().time() - started
         if embedded is None:
-            result = await self._search(scope_id, query, mode="fts", **keywords)
+            result = await search(scope_id, query, mode="fts", **keywords)
             return (
                 result.model_copy(
                     update={"embedding_calls": 1, "embedding_fallback": fallback, "embedding_wait_seconds": waited}
                 ),
                 fallback,
             )
-        result = await self._search(
+        result = await search(
             scope_id,
             query,
             mode=mode,

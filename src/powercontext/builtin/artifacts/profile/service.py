@@ -51,6 +51,7 @@ from powercontext.builtin.persistence.database import SELECTION_BATCH_SIZE, Asyn
 from powercontext.builtin.persistence.errors import GenerationConflictError, RepositoryNotFoundError
 from powercontext.builtin.persistence.processing_intents import ArtifactProcessingIntentRepository
 from powercontext.builtin.persistence.profile import ProfilePolicyRepository
+from powercontext.builtin.persistence.revision_meta import attach_revision_meta, meta_from_row
 from powercontext.builtin.persistence.sources import SourceRepository
 from powercontext.builtin.persistence.tables import ARTIFACT_HEADS_TABLE, PROFILE_POLICIES_TABLE
 from powercontext.builtin.processing_diagnostics import (
@@ -241,11 +242,13 @@ class RelationalProfileService:
                 rows = (await connection.execute(statement, {"scope_ids": batch})).mappings()
                 for row in rows:
                     if row["content"] is not None:
-                        profiles[row["scope_id"]] = Profile(
+                        profile = Profile(
                             artifact_id=PROFILE_ARTIFACT_ID,
                             revision=row["revision"],
                             content=cast(ProfileContent, self.artifacts.decode_content(row)),
                         )
+                        attach_revision_meta(profile, meta_from_row(row))
+                        profiles[row["scope_id"]] = profile
         return profiles
 
     async def latest(self, connection, scope_id):

@@ -21,6 +21,7 @@ import json
 from collections import Counter
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, replace
+from datetime import UTC, datetime
 from itertools import chain
 from typing import Literal, TypeVar
 
@@ -31,6 +32,7 @@ from powercontext.artifacts import ArtifactAddress, ArtifactLineage, ArtifactRef
 from powercontext.builtin.artifacts.experience import Experience, ExperienceSearchHit, render_experience
 from powercontext.builtin.artifacts.profile.models import Profile
 from powercontext.builtin.artifacts.topic_memory import TopicMemory, TopicMemorySearchHit
+from powercontext.builtin.persistence.revision_meta import revision_meta
 from powercontext.builtin.runtime.atomic_memory import AtomicMemoryDependencySelection, AtomicMemorySearchHit
 from powercontext.builtin.runtime.errors import PreparedContextInvariantError
 from powercontext.builtin.runtime.models import (
@@ -76,6 +78,20 @@ class _PreparedContextEntry:
     citation: dict[str, object]
     content: str
     truncated: bool
+    times: tuple[tuple[str, str], ...] = ()
+
+
+def _revision_times(
+    *, created_at: datetime | None = None, published_at: datetime | None = None, source_effective_at: str | None = None
+) -> tuple[tuple[str, str], ...]:
+    """Format only the cited revision's evidence, preserving the Source's own precision."""
+    times = []
+    for name, instant in (("revision_created_at", created_at), ("published_at", published_at)):
+        if instant is not None:
+            times.append((name, instant.astimezone(UTC).isoformat().replace("+00:00", "Z")))
+    if source_effective_at is not None:
+        times.append(("source_effective_at", source_effective_at))
+    return tuple(times)
 
 
 @dataclass(frozen=True)
@@ -701,6 +717,7 @@ class PreparedContextBuilder:
                     citation={"artifact": origin.model_dump(mode="json")},
                     content=candidate.profile.content.content,
                     truncated=False,
+                    times=_revision_times(created_at=revision_meta(candidate.profile).created_at),
                 )
             )
         return tuple(entries)
@@ -737,6 +754,9 @@ class PreparedContextBuilder:
                     citation=citation,
                     content=hit.text,
                     truncated=False,
+                    times=_revision_times(
+                        created_at=candidate.revision_created_at, source_effective_at=candidate.source_effective_at
+                    ),
                 )
             )
         return tuple(entries)
@@ -780,6 +800,7 @@ class PreparedContextBuilder:
                     citation=citation,
                     content=body,
                     truncated=False,
+                    times=_revision_times(published_at=hit.published_at),
                 )
             )
         return tuple(topic_entries)
@@ -814,6 +835,7 @@ class PreparedContextBuilder:
                     citation=rendered_citation,
                     content=render_experience(hit.content),
                     truncated=False,
+                    times=_revision_times(created_at=hit.revision_created_at),
                 )
             )
         return tuple(experience_entries)
@@ -843,14 +865,7 @@ class PreparedContextBuilder:
                         for rank, remaining in enumerate(ordered[index:], start=index + 1)
                     )
                 break
-            fit = self._fit_entry(
-                entries,
-                origin=candidate.origin,
-                kind=candidate.kind,
-                citation=candidate.citation,
-                text=candidate.content,
-                max_bytes=request.max_bytes,
-            )
+            fit = self._fit_entry(entries, candidate, max_bytes=request.max_bytes)
             if budget_ledger is not None:
                 budget_ledger.append(
                     _BudgetVisit(
@@ -877,11 +892,8 @@ class PreparedContextBuilder:
     def _fit_entry(
         self,
         entries: Sequence[_PreparedContextEntry],
+        entry: _PreparedContextEntry,
         *,
-        origin: PreparedContextOrigin,
-        kind: str,
-        citation: dict[str, object],
-        text: str,
         max_bytes: int,
     ) -> _EntryFit:
         """Fit one entry into the remaining budget, reporting why it was dropped if it was.
@@ -891,15 +903,12 @@ class PreparedContextBuilder:
         ``no-fitting-truncation`` means no shortened rendering fitted at all.
         """
 
+        text = entry.content
         source_bytes = len(text.encode("utf-8"))
         entry_budget = min(source_bytes, self.max_entry_content_bytes)
-        candidate = _PreparedContextEntry(
-            origin=origin,
-            kind=kind,
-            citation=citation,
-            content=text if source_bytes <= entry_budget else _truncate_utf8(text, entry_budget),
-            truncated=source_bytes > entry_budget,
-        )
+        candidate = entry
+        if source_bytes > entry_budget:
+            candidate = replace(entry, content=_truncate_utf8(text, entry_budget), truncated=True)
         if _rendered_bytes((*entries, candidate)) <= max_bytes:
             return _EntryFit(entry=candidate)
         if source_bytes < _MIN_TRUNCATED_CONTENT_BYTES:
@@ -910,13 +919,7 @@ class PreparedContextBuilder:
         best: _PreparedContextEntry | None = None
         while lower <= upper:
             byte_budget = (lower + upper) // 2
-            candidate = _PreparedContextEntry(
-                origin=origin,
-                kind=kind,
-                citation=citation,
-                content=_truncate_utf8(text, byte_budget),
-                truncated=True,
-            )
+            candidate = replace(entry, content=_truncate_utf8(text, byte_budget), truncated=True)
             if len(candidate.content.encode("utf-8")) < _MIN_TRUNCATED_CONTENT_BYTES:
                 lower = byte_budget + 1
                 continue
@@ -983,7 +986,7 @@ def _render(entries: Sequence[_PreparedContextEntry]) -> str:
 def _text_item(entry: _PreparedContextEntry) -> ContextTextItem:
     origin = entry.origin
     if isinstance(origin, ArtifactAddress):
-        return ContextTextItem(artifact=origin, content=entry.content, recall_rank=0)
+        return ContextTextItem(artifact=origin, content=entry.content, recall_rank=0, times=entry.times)
     raise PreparedContextInvariantError("text-scope-missing")
 
 
@@ -1019,6 +1022,7 @@ def _count_text_omission(omitted: Counter[tuple[str, str]] | None, kind: str, re
 def _render_entry(entry: _PreparedContextEntry) -> dict[str, object]:
     rendered: dict[str, object] = {
         "citation": entry.citation,
+        **dict(entry.times),
         "content": entry.content,
         "truncated": entry.truncated,
     }

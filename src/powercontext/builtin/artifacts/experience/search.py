@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Literal
 
 from pydantic import BaseModel, Field
@@ -57,6 +58,7 @@ class ExperienceSearchHit(BaseModel):
 
     artifact_ref: ArtifactRef
     content: ExperienceContent
+    revision_created_at: datetime | None = Field(default=None, exclude=True)
     retrieval_score: float | None = None
     channel_scores: dict[str, ChannelScore] | None = None
 

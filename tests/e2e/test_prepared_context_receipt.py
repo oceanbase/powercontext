@@ -46,7 +46,9 @@ from powercontext.builtin.runtime.receipt_builder import ReceiptEvidence
 from powercontext.builtin.scope import ScopeDraft
 from powercontext.http import (
     AtomicMemoryLifecycleRequest,
+    CreateArtifactRequest,
     CreateScopeRequest,
+    ListArtifactsRequest,
     PrepareContextRequest,
     RememberMemoryRequest,
     ReplaceArtifactRequest,
@@ -168,6 +170,82 @@ def test_http_and_sdk_receipt_matches_injected_memory_and_empty_query(tmp_path, 
                 scope_id, ref["family"], ref["artifact_id"], ref["revision"]
             )
             assert historical.content == original.content
+            assert historical.created_at == original.created_at
+            (item,) = json.loads(ordinary.json()["content"].splitlines()[-2])["items"]
+            assert original.created_at and item["revision_created_at"] == original.created_at.isoformat().replace(
+                "+00:00", "Z"
+            )
+
+    asyncio.run(scenario())
+
+
+def test_http_and_sdk_revision_times_are_part_of_the_exact_receipt_fragments(tmp_path):
+    async def scenario():
+        async with _server(tmp_path) as (_, transport, client):
+            scope = await client.create_scope(
+                CreateScopeRequest(title="Policy", summary="Rollback guidance", idempotency_key="times")
+            )
+            scope_id = scope.scope_id
+            query = "Alpha rollback policy"
+            bodies = {
+                "atomic-memory": {"kind": "fact", "text": f"{query} changed on 2026-05-01. 自动回滚"},
+                "topic-memory": {"title": query, "summary": "Ask the operator", "detail": "Confirm before rollback"},
+                "experience": {"situation": query, "action": "Check", "outcome": "Done", "lesson": "Verify exceptions"},
+                "profile": {"content": f"{query} reviewer"},
+            }
+            expected = {}
+            for family, body in bodies.items():
+                created = await client.create_artifact(
+                    scope_id, CreateArtifactRequest.model_validate({"family": family, "content": body})
+                )
+                if family == "topic-memory":
+                    page = await client.list_artifacts(scope_id, family, ListArtifactsRequest())
+                    instant = page.items[0].published_at
+                else:
+                    instant = (await client.get_artifact_revision(scope_id, family, created.artifact_id, 1)).created_at
+                assert instant
+                expected[family] = (created.artifact_id, instant.isoformat().replace("+00:00", "Z"))
+
+            sections = [{"family": name, "limit": 1} for name in ("memory", "topic-memory", "experience", "profile")]
+            for options in ({}, {"assembly": {"sections": sections}}):
+                params = {"scope_id": scope_id, "query": query, "include_receipt": True, **options}
+                response = await transport.post("/v1/context/prepare", json=params)
+                assert response.status_code == 200
+                result = response.json()
+                sdk = await client.prepare_context(PrepareContextRequest.model_validate(params))
+                assert sdk.content and sdk.content == result["content"] and sdk.receipt
+                receipt = result["receipt"]
+                assert (
+                    len(sdk.content.encode()) == sdk.content_bytes == result["content_bytes"] == receipt["used_bytes"]
+                )
+                assert (
+                    sdk.receipt.content_digest
+                    == receipt["content_digest"]
+                    == "sha256:" + hashlib.sha256(sdk.content.encode()).hexdigest()
+                )
+                assert sdk.receipt.model_dump(mode="json", exclude_none=True)["selected"] == receipt["selected"]
+                families = list(bodies) if options else list(bodies)[:3]
+                assert [entry["kind"] for entry in receipt["selected"]] == families
+                assert "自动回滚" in sdk.content and "Ask the operator" in sdk.content
+                for index, entry in enumerate(receipt["selected"]):
+                    family = entry["kind"]
+                    identity, timestamp = expected[family]
+                    ref = {"family": family, "artifact_id": identity, "revision": 1}
+                    assert entry["artifact_address"] == {"scope_id": scope_id, "artifact": ref}
+                    key = "published_at" if family == "topic-memory" else "revision_created_at"
+                    if options:
+                        fragment = (
+                            sdk.content.split("\n\n## ")[index + 1].split("\n\n", 1)[1].split("\n\nEND_POWERCONTEXT")[0]
+                        )
+                        assert f'family="{family}", id="{identity}", revision=1' in fragment
+                        assert f"{key.replace('_', ' ').capitalize()}: {timestamp}" in fragment
+                        assert "Source effective at" not in fragment
+                    else:
+                        item = json.loads(sdk.content.splitlines()[-2])["items"][index]
+                        assert item["citation"] == {"artifact_ref": ref}
+                        assert item[key] == timestamp and "source_effective_at" not in item
+                        fragment = json.dumps(item, ensure_ascii=False, separators=(",", ":"))
+                    assert len(fragment.encode()) == entry["rendered_bytes"]
 
     asyncio.run(scenario())
 

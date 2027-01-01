@@ -35,6 +35,7 @@ from powercontext.builtin.artifacts.atomic_memory.reconciliation import (
 )
 from powercontext.builtin.artifacts.atomic_memory.temporal import (
     preserves_time_literals,
+    source_effective_at,
     source_time_literals,
     text_time_literals,
 )
@@ -64,6 +65,28 @@ from powercontext.sources import SourceRef
 )
 def test_retained_time_keeps_the_supplied_instant_and_precision(provided, retained, accepted):
     assert preserves_time_literals(f"The policy applies from {retained}.", (provided,)) is accepted
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"event_at": "2026-05-01"},
+        {"recorded_at": "2026-05-01"},
+        {"metadata": {"effective_at": "2026-05-01"}},
+        {"effective_at": "2026-05-01T09:00:00Z"},
+        {"effective_at": "2026-02-30"},
+        {"effective_at": "2026-05-01", "statement": "The port is 5432."},
+    ],
+)
+def test_only_a_matching_effective_date_can_qualify_a_statement(fields):
+    content = {"statement": "The port is 6432.", **fields}
+    assert source_effective_at(content, "Effective 2026-05-01, The port is 6432.", "2026-05-01") is None
+
+
+def test_one_retained_date_does_not_qualify_an_additional_fact():
+    content = {"statement": "The port is 6432.", "effective_at": "2026-05-01"}
+    text = "Effective 2026-05-01, The port is 6432. The previous port was 5432."
+    assert source_effective_at(content, text, "2026-05-01") is None
 
 
 @pytest.mark.parametrize("carrier", ["object", "json", "native"])

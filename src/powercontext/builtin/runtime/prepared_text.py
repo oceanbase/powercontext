@@ -45,6 +45,7 @@ class ContextTextItem:
     entry_id: str | None = None
     entry_version_id: str | None = None
     truncated: bool = False
+    times: tuple[tuple[str, str], ...] = ()
 
 
 # Plugin families are titled with their family name.
@@ -171,6 +172,8 @@ def _metadata(item: ContextTextItem, assembly: ContextAssembly) -> str:
         f"Scope: {_quoted(item.artifact.scope_id)}",
         f"Artifact: family={_quoted(artifact.family)}, id={_quoted(artifact.artifact_id)}, revision={artifact.revision}",
     ]
+    for name, value in item.times:
+        lines.append(f"{name.replace('_', ' ').capitalize()}: {value}")
     if item.entry_id is not None and item.entry_version_id is not None:
         lines.append(f"Entry: id={_quoted(item.entry_id)}, version={_quoted(item.entry_version_id)}")
     if "confidence" in assembly.show:

@@ -213,6 +213,7 @@ class TopicMemorySearchHit(BaseModel):
     snippet: str | None = None
     score: float = Field(ge=0.0, allow_inf_nan=False)
     matched_by: tuple[TopicMemoryMatchedBy, ...]
+    published_at: datetime | None = Field(default=None, exclude=True)
     retrieval_score: float | None = Field(default=None, ge=0, le=1, allow_inf_nan=False, exclude=True)
     channel_scores: dict[str, ChannelScore] | None = Field(default=None, exclude=True)
     relevance: float | None = Field(default=None, ge=-1.0, le=1.0, allow_inf_nan=False, exclude=True)

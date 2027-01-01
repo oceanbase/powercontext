@@ -233,6 +233,7 @@ prepare 不触发新主题生成；完整详情通过已有的精确读取操作
 | 标题 | `Memory N` 或 `Experience N`，使用实际输出编号。 |
 | Scope | 本地和跨 Scope 条目都显式输出来源 `scope_id`。 |
 | Artifact | 输出完整 family、artifact ID、revision。 |
+| 时间 | 紧跟 Artifact 行，每个已知时间单独一行，标签为 `Revision created at`、`Published at` 或 `Source effective at`。缺少某一行表示对应时间未知。 |
 | Memory Entry | 额外输出 entry ID、entry version ID。 |
 | 可选信息 | 请求时先输出 Confidence，再输出 Recall rank；不显示原始检索 score。 |
 | 截断 | 始终输出 `Truncated: yes` 或 `Truncated: no`。 |

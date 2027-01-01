@@ -35,7 +35,7 @@
 - **Fewer tokens:** help agents find the right code and read the right lines, with fewer round trips to finish a task. [See the benchmark →](#fewer-tokens)
 - **Multi-agent collaboration:** agents, sessions, and teammates share memory in one Scope and pick up work through handoffs. [See use cases →](#use-cases)
 - **Self-improvement:** Dream proposes memory and prompt revisions from past evidence, applied after your review. [About Dream →](https://powercontext.oceanbase.io/en/docs/workflows/review-dream-revisions/)
-- **Traceable:** every memory traces back to its source evidence and exact revision. [Learn more →](#traceable-and-governed)
+- **Traceable:** every memory traces back to its source evidence and exact revision. Prepared context shows when that revision was recorded, if known. [Learn more →](#traceable-and-governed)
 - **Per-Scope rules:** every team, project, or user can have its own memory rules, with revisions. [Learn more →](#memory-rules-for-every-scope)
 - **Governed:** Scopes isolate data and access, and generated experiences and skills are recalled only after review. [Learn more →](#traceable-and-governed)
 

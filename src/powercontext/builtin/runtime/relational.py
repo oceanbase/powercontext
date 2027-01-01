@@ -1238,6 +1238,7 @@ class RelationalContexts:
         admission: AdmissionFloor | None = None,
         query_embedding: MemoryQueryEmbedding | None = None,
         artifact_request: TopicArtifactSearchRequest | None = None,
+        include_publication_times: bool = False,
         execution_context: ArtifactSearchExecutionContext | None = None,
     ) -> TopicMemorySearchResult:
         """Search current active Topic projections in this deployment."""
@@ -1288,6 +1289,7 @@ class RelationalContexts:
                 query_vector=query_vector,
                 embedding_profile=embedding_profile,
                 admission=admission,
+                include_publication_times=include_publication_times,
                 **({} if artifact_request is None else {"artifact_request": artifact_request}),
             )
 
