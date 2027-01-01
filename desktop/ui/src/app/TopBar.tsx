@@ -21,6 +21,7 @@ import {
   useRef,
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
 } from "react";
 import {
   Dialog,
@@ -474,6 +475,26 @@ function ScopeMenu({
   const menuContainerRef = useRef<HTMLDivElement>(null);
   const paginationRef = useRef<HTMLDivElement>(null);
   const focusScopeId = useRef<string | null>(null);
+  const pointer = useRef<{ x: number; y: number } | null>(null);
+  const keyboardNavigation = useRef(false);
+
+  function trackPointer(event: ReactPointerEvent<HTMLDivElement>) {
+    if (event.pointerType !== "mouse") return;
+    const { clientX: x, clientY: y } = event;
+    if (
+      event.type !== "pointerdown" &&
+      keyboardNavigation.current &&
+      pointer.current?.x === x &&
+      pointer.current.y === y
+    ) {
+      // WebKit can move the menu under a stationary pointer during keyboard scrolling.
+      event.preventDefault();
+      return;
+    }
+    pointer.current = { x, y };
+    keyboardNavigation.current = false;
+  }
+
   const requestIdRef = useRef(0);
   const showSearch = !preview && list;
   const trimmedQuery = searchQuery.trim();
@@ -650,7 +671,16 @@ function ScopeMenu({
   const isZh = language === "zh";
 
   return (
-    <div ref={menuContainerRef} onKeyDown={handleContainerKeyDown}>
+    <div
+      ref={menuContainerRef}
+      onKeyDown={handleContainerKeyDown}
+      onKeyDownCapture={() => {
+        keyboardNavigation.current = true;
+      }}
+      onPointerMoveCapture={trackPointer}
+      onPointerDownCapture={trackPointer}
+      onPointerOutCapture={trackPointer}
+    >
       {showSearch && (
         <div
           role="presentation"

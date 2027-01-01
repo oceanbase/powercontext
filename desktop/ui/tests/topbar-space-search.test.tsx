@@ -16,6 +16,7 @@
 
 import {
   cleanup,
+  fireEvent,
   render,
   screen,
   waitFor,
@@ -460,4 +461,65 @@ test("keeps keyboard focus on the first new match when the last page replaces Lo
   expect(document.activeElement).toBe(target);
   await user.keyboard("{Enter}");
   expect(onSelectScope).toHaveBeenCalledWith(1, "scope-51");
+});
+
+test("retains keyboard focus when scrolling moves items under a stationary pointer and permits real movement", async () => {
+  const matches = Array.from({ length: 51 }, (_, i) =>
+    makeScope("scope-" + (i + 1), "Release Assistant"),
+  );
+  vi.mocked(desktopApi.scopes).mockImplementation(
+    async (_gen, _query, cursor) =>
+      cursor
+        ? { items: matches.slice(50), next_cursor: null }
+        : { items: matches.slice(0, 50), next_cursor: "next" },
+  );
+  const user = userEvent.setup();
+  const onSelectScope = vi.fn(async () => undefined);
+  render(
+    <TopBar
+      state={makeState()}
+      language="en"
+      onManageConnections={() => undefined}
+      onSelectScope={onSelectScope}
+    />,
+  );
+  await user.click(
+    screen.getByRole("button", { name: /Current memory space/ }),
+  );
+  const input = await screen.findByRole("searchbox");
+  await user.type(input, "Release");
+  const more = await screen.findByRole("menuitem", {
+    name: "Load more spaces",
+  });
+  function mouse(
+    element: Element,
+    type: string,
+    x: number,
+    relatedTarget?: Element,
+  ) {
+    const event = new MouseEvent(type, {
+      bubbles: true,
+      cancelable: true,
+      clientX: x,
+      clientY: 21,
+      relatedTarget,
+    });
+    Object.defineProperty(event, "pointerType", { value: "mouse" });
+    fireEvent(element, event);
+  }
+  mouse(input, "pointermove", 13);
+  await user.keyboard("{ArrowDown>52/}");
+  expect(document.activeElement).toBe(more);
+  await user.keyboard("{Enter}");
+  const target = await screen.findByRole("menuitemradio", { name: /scope-51/ });
+  const underPointer = screen.getByRole("menuitemradio", { name: /scope-42/ });
+  const previous = screen.getByRole("menuitemradio", { name: /scope-41/ });
+  expect(document.activeElement === target).toBe(true);
+  mouse(previous, "pointerout", 13, underPointer);
+  mouse(underPointer, "pointermove", 13);
+  expect(document.activeElement === target).toBe(true);
+  mouse(underPointer, "pointermove", 14);
+  expect(document.activeElement === underPointer).toBe(true);
+  await user.click(underPointer);
+  expect(onSelectScope).toHaveBeenCalledWith(1, "scope-42");
 });
