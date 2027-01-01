@@ -92,6 +92,19 @@ def test_query_truncation_suggestion_filtering_and_non_color_diff() -> None:
     assert all(r["marker"] == "=" for r in same["rows"])
 
 
+@pytest.mark.parametrize(
+    ("left", "right", "endings"),
+    [("a\r\nb", "a\nb", ["CRLF", "LF"]), ("a\r", "a", ["CR", "EOF"]), ("a", "a\n", ["EOF", "LF"])],
+)
+def test_diff_exposes_changed_line_endings(left: str, right: str, endings: list[str]) -> None:
+    diff = compute_line_diff(left, right)
+    assert diff["identical"] is False
+    changed = [row for row in diff["rows"] if row["marker"] != "="]
+    assert [row["marker"] for row in changed] == ["-", "+"]
+    assert [row["ending"] for row in changed] == endings
+    assert changed[0]["left"] == changed[1]["right"] == "a"
+
+
 def test_similar_memories_end_to_end_scope_isolation_revision_pin_and_errors(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -208,6 +221,32 @@ def test_similar_memories_end_to_end_scope_isolation_revision_pin_and_errors(
                 )
                 assert cmp_same.status_code == 200
                 assert cmp_same.json()["identical"] is True
+
+                crlf_text = text_311.replace("\n", "\r\n")
+                crlf_id = (
+                    await api_client.post(
+                        "/v1/memory/remember", json={"scope_id": scope_a, "kind": "fact", "text": crlf_text}
+                    )
+                ).json()["records"][0]["artifact"]["artifact_id"]
+                endings = await browser.get(
+                    "/dashboard/notes/compare",
+                    params={
+                        "scope": scope_a,
+                        "left_artifact": mem_a,
+                        "left_revision": "1",
+                        "right_artifact": crlf_id,
+                        "right_revision": "1",
+                    },
+                )
+                assert endings.status_code == 200
+                data = endings.json()
+                assert data["left"]["text"] == text_311 and data["right"]["text"] == crlf_text
+                assert data["identical"] is False
+                assert [(r["marker"], r.get("ending")) for r in data["rows"]] == [
+                    ("-", "LF"),
+                    ("+", "CRLF"),
+                    ("=", None),
+                ]
 
                 # 5. Updating mem_b to rev 2 after search still compares selected rev 1.
                 head_b = await api_client.get(f"/v1/scopes/{scope_a}/artifacts/atomic-memory/{mem_b}")
@@ -433,13 +472,14 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
   const diff = {
     ok: true, status: 200, json: async () => ({
       left: {artifact_id: 'A1', revision: 1}, right: {artifact_id: 'B1', revision: 1},
-      rows: [{marker: '+', left: 'before', right: 'after'}],
+      rows: [{marker: '+', left: '', right: 'after', ending: 'CRLF'}],
     }),
   };
   fetchQueue.push(diff);
   compare();
   await flush();
   assert.equal(diffBody.children.length, 1);
+  assert.equal(diffBody.children[0].children[0].textContent, '+ CRLF');
   let finish;
   fetchQueue.push(() => new Promise(resolve => { finish = resolve; }));
   compare();

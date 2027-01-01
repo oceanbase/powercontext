@@ -94,6 +94,22 @@ def filter_suggestions(
     return suggestions
 
 
+def _diff_row(line: str, marker: str, status: str) -> dict[str, str]:
+    # A keepends=True line is nonempty, even when its only content is a line break.
+    body = line.splitlines()[0]
+    row = {
+        "marker": marker,
+        "status": status,
+        "left": "" if marker == "+" else body,
+        "right": "" if marker == "-" else body,
+    }
+    if marker != "=":
+        ending = line[len(body) :]
+        labels = {"": "EOF", "\r\n": "CRLF", "\n": "LF", "\r": "CR"}
+        row["ending"] = labels[ending] if ending in labels else f"U+{ord(ending):04X}"
+    return row
+
+
 def _append_diff_opcode(
     rows: list[dict[str, str]],
     tag: str,
@@ -101,12 +117,12 @@ def _append_diff_opcode(
     right_slice: list[str],
 ) -> None:
     if tag == "equal":
-        rows.extend({"marker": "=", "status": "same", "left": line, "right": line} for line in left_slice)
+        rows.extend(_diff_row(line, "=", "same") for line in left_slice)
         return
     if tag in {"delete", "replace"}:
-        rows.extend({"marker": "-", "status": "removed", "left": line, "right": ""} for line in left_slice)
+        rows.extend(_diff_row(line, "-", "removed") for line in left_slice)
     if tag in {"insert", "replace"}:
-        rows.extend({"marker": "+", "status": "added", "left": "", "right": line} for line in right_slice)
+        rows.extend(_diff_row(line, "+", "added") for line in right_slice)
 
 
 def compute_line_diff(left_text: str, right_text: str) -> dict[str, Any]:
@@ -116,8 +132,8 @@ def compute_line_diff(left_text: str, right_text: str) -> dict[str, Any]:
             "identical": True,
             "rows": [{"marker": "=", "status": "same", "left": line, "right": line} for line in left_text.splitlines()],
         }
-    left_lines = left_text.splitlines()
-    right_lines = right_text.splitlines()
+    left_lines = left_text.splitlines(keepends=True)
+    right_lines = right_text.splitlines(keepends=True)
     matcher = difflib.SequenceMatcher(a=left_lines, b=right_lines, autojunk=False)
     rows: list[dict[str, str]] = []
     for tag, i1, i2, j1, j2 in matcher.get_opcodes():

@@ -98,7 +98,7 @@ limitations under the License.
       status.textContent = data.identical ? root.dataset.identical : root.dataset.diffNote;
       for (const item of data.rows || []) {
         const row = document.createElement('tr');
-        appendCell(row, item.marker);
+        appendCell(row, item.ending ? `${item.marker} ${item.ending}` : item.marker);
         appendCell(row, item.left, true);
         appendCell(row, item.right, true);
         body.appendChild(row);
