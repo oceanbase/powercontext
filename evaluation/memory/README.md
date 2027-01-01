@@ -1,6 +1,6 @@
 # Memory quality evaluation
 
-These suites measure conversation memory, retrieval, and answer quality against labeled datasets.
+These suites measure conversation memory, retrieval, and answer quality using datasets and saved observations.
 Run their commands from the repository root. LoCoMo suites use the root Python environment; LongMemEval-V2 uses
 the shared `evaluation/` environment.
 
@@ -13,6 +13,7 @@ the shared `evaluation/` environment.
 | [Memory write gate](write_gate/README.md) | Offline evidence-sufficiency calibration, held-out checks, and promotion decision. |
 | [Capture ownership](capture_ownership/README.md) | WorkBuddy joined-prompt evidence ownership, candidate contamination and current-fact retention. |
 | [Source poisoning observation](source_poisoning/README.md) | Versioned synthetic inputs, immutable citations, and actual host answers from a bounded live-model run. |
+| [Atomic Memory selections](receipt_analysis/README.md) · [中文](receipt_analysis/README.zh.md) | Offline rankings, revision breakdowns and byte-share changes from one or two windows of prepare receipts. |
 | [Prepared-context budget](prepared_context_budget/README.md) | Per-candidate budget dispositions and an offline comparison of the production allocator with an evaluation-only alternative. |
 
 Add dataset-specific Memory quality suites here. Put latency, throughput, storage, and capacity measurements in
