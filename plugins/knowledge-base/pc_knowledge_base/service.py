@@ -50,7 +50,7 @@ from pc_knowledge_base.content import (
     recover_table_continuations,
     relative_path,
 )
-from pc_knowledge_base.embedding import Embedding
+from pc_knowledge_base.embedding import DEFAULT_MODEL, Embedding
 from pc_knowledge_base.models import ChunkEdit, Chunking, Retrieve, canonical, identity
 from pc_knowledge_base.parser_contract import can_reuse_parse, context_locator, parse_locator
 from pc_knowledge_base.sources import FileEvidence, ProcessEvidence
@@ -63,6 +63,11 @@ from powercontext.plugins import (
     Rendering,
     SearchHit,
     SearchResult,
+)
+
+_PROFILE_CONFLICT = (
+    "Embedding profile changed. Restore the original POWERCONTEXT_KB_MODEL and FastEmbed version, "
+    "or start with fresh plugin storage."
 )
 
 
@@ -274,6 +279,8 @@ class KnowledgeBase:
         await self.ctx.require("server.admin")
         body = request.body
         await self.visible_space(body.space_scope_id)
+        if not await self.store.bind_embedding_profile(self.embedding.profile):
+            fail(_PROFILE_CONFLICT)
         key = identity("kb-create-v1", self.ctx.caller.principal_id, body.space_scope_id, body.idempotency_key)
         scope = await self.ctx.scopes.create(title=body.title, summary=body.summary, idempotency_key=key)
         value = {
@@ -302,7 +309,7 @@ class KnowledgeBase:
         if row is None:
             fail("Knowledge base is not registered", 404)
         if row["value"]["embedding_profile"] != self.embedding.profile:
-            fail("Embedding profile changed; restore the configured model. Online model switching is not supported")
+            fail(_PROFILE_CONFLICT)
         return row
 
     async def settings_get(self, request):
@@ -1866,7 +1873,7 @@ async def setup(ctx):
     root = os.environ.get("POWERCONTEXT_KB_DATA_DIR")
     if not root:
         raise RuntimeError("Set POWERCONTEXT_KB_DATA_DIR to a shared local directory for Server and Workers")  # noqa: TRY003
-    embedding = Embedding(os.environ.get("POWERCONTEXT_KB_MODEL", "BAAI/bge-small-zh-v1.5"), str(Path(root) / "models"))
+    embedding = Embedding(os.environ.get("POWERCONTEXT_KB_MODEL", DEFAULT_MODEL), str(Path(root) / "models"))
     store = Store(ctx.storage, embedding.dimension)
     await store.initialize()
     roots = os.environ.get("POWERCONTEXT_KB_IMPORT_ROOTS", "").split(os.pathsep)

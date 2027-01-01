@@ -97,8 +97,11 @@ the same Python environment, plugin files, and local filesystem.
    Set `POWERCONTEXT_KB_DATA_DIR` to the same absolute path in the Server and Worker environment files or service
    definitions, and set `POWERCONTEXT_SERVER_PLUGINS_DIR` there to the plugin directory from step 3. Keep the data directory
    writable by both processes and preserve it across restarts: it holds the uploaded snapshots and embedding model cache.
-   If the plugin already has data, keep its existing data directory. For containers, mount the same persistent local
-   directory at the same path in both. Restart the existing Server and all Workers so they pick up the environment changes.
+   In containers, mount that directory at the same path for the Server and all Workers.
+   When upgrading, reuse the plugin database and data directory. Keep the same
+   [local embedding model](#choose-a-local-embedding-model) and FastEmbed version.
+
+   Restart the existing Server and all Workers to apply the environment changes.
    A shell export or a plugin rescan does not update the environment of a running process.
 
 5. Verify plugin discovery and a working plugin request on the original Server address. Use the deployment's admin token,
@@ -121,9 +124,11 @@ the same Python environment, plugin files, and local filesystem.
 
 ## Install and start a local demo
 
-Run from a repository checkout. These commands create a separate local instance, install optional model/OCR dependencies,
-and bind the Server to loopback. The first embedding call downloads the pinned public model; provision its cache before
-using an offline deployment. Server and Worker must use the same Python environment, plugin code and local data directory.
+Run from a repository checkout with an unused `.powercontext/kb-demo` directory. These commands set a
+dedicated `POWERCONTEXT_HOME` for the plugin database, install optional model/OCR dependencies and bind the
+Server to loopback. For an existing index, keep the original `POWERCONTEXT_HOME` and plugin data directory.
+The first embedding call downloads the pinned public model. Prepare its cache before deploying offline.
+Server and Worker must use the same Python environment, plugin code and local data directory.
 The plugin uses `.pluginignore` to keep `frontend/` out of plugin discovery, fingerprinting and the runtime snapshot.
 You can stage the whole `plugins/knowledge-base/` directory as below, or point the Server directly at the checkout's
 `plugins/` during development; deploy from a clean checkout or exclude `node_modules` when copying.
@@ -132,6 +137,7 @@ You can stage the whole `plugins/knowledge-base/` directory as below, or point t
 uv sync --locked --extra knowledge-base --extra server --extra cli
 mkdir -p "$PWD/.powercontext/kb-demo/plugins/knowledge-base"
 cp -R plugins/knowledge-base/. "$PWD/.powercontext/kb-demo/plugins/knowledge-base/"
+export POWERCONTEXT_HOME="$PWD/.powercontext/kb-demo/home"
 export POWERCONTEXT_KB_DATA_DIR="$PWD/.powercontext/kb-demo/data"
 export POWERCONTEXT_KB_IMPORT_ROOTS="$PWD/docs"
 export POWERCONTEXT_SERVER_PLUGINS_DIR="$PWD/.powercontext/kb-demo/plugins"
@@ -307,9 +313,44 @@ Synchronous chunk edits also check the governance version at publication, so for
 
 `PATCH P/scopes/{s}/settings` accepts `{version,chunking:{max_chars,overlap,table_row_mode,max_chunks_per_doc}}` (partial updates preserve omitted chunking options; `table_row_mode` accepts `packed` or `per_row`, and `max_chunks_per_doc` accepts 100–20,000); existing documents change only after reprocessing.
 If reference links cannot fit within the chunk size, parsing fails without replacing the published document. Increase `max_chars` and retry the failed processing request.
-The deployment owns an independent, pinned `BAAI/bge-small-zh-v1.5` 512-dimensional embedding profile. It does not inherit core models.
-This release does not switch models online; a mismatched profile fails closed. Additional parsers can implement the internal parser
-contract and register extensions in `pc_knowledge_base/content.py` without adding another Artifact plugin.
+Additional parsers can implement the internal parser contract and register extensions in
+`pc_knowledge_base/content.py` without adding another Artifact plugin.
+
+### Choose a local embedding model
+
+Set `POWERCONTEXT_KB_MODEL` identically on the Server and every Worker before starting them. The plugin runs
+FastEmbed locally, independently of the Server's model configuration. An unsupported name prevents plugin
+setup. If the API reports `plugin_unavailable`, check the Server log for `POWERCONTEXT_KB_MODEL` and use one
+of the exact names below.
+
+| `POWERCONTEXT_KB_MODEL` | Pinned Hugging Face snapshot | Dimensions |
+| --- | --- | --- |
+| Unset or `BAAI/bge-small-zh-v1.5` | [Qdrant/bge-small-zh-v1.5](https://huggingface.co/Qdrant/bge-small-zh-v1.5/tree/46fbe35fd4374a00fee7de77dfddaeb6dd6a2c59) | 512 |
+| `BAAI/bge-small-en-v1.5` | [Qdrant/bge-small-en-v1.5-onnx-Q](https://huggingface.co/Qdrant/bge-small-en-v1.5-onnx-Q/tree/aa8f8b060edb00e03bfdd08813a2949946c8ba55) | 384 |
+
+For English manuals, use a fresh deployment with isolated plugin storage. Set this variable before following
+the [local demo](#install-and-start-a-local-demo) on a new instance.
+
+```bash
+export POWERCONTEXT_KB_MODEL=BAAI/bge-small-en-v1.5
+```
+
+The first knowledge-base registration reserves one embedding profile for the whole plugin database.
+Creating another space or knowledge base still shares the index. With SQLite, the index lives in the
+PowerContext data directory at `plugins/knowledge-base.sqlite3`. Changing only the core database or
+`POWERCONTEXT_KB_DATA_DIR` leaves that index in place. For a different model, use a fresh deployment with a
+separate `POWERCONTEXT_HOME` for SQLite, an isolated SeekDB instance or a separate OceanBase tenant.
+
+Keep the original model and FastEmbed version when upgrading a populated index. The default retains its
+existing fingerprint. A profile mismatch blocks new knowledge bases, publication and all search modes, even
+at equal dimensions. On SeekDB and OceanBase, an incompatible vector column prevents plugin setup.
+Restore the original configuration and restart all processes. The plugin never converts vectors, resizes
+native columns or falls back to a different model.
+
+The first embedding downloads the pinned files under `$POWERCONTEXT_KB_DATA_DIR/models`. Both models accept
+512 tokens including special tokens. Only the added path, title and section prefix can be shortened. If the
+body or query exceeds the limit, reduce the chunk size or shorten the query. Full-text search with a matching
+profile works without loading the model.
 
 ## Read, edit and forget
 
@@ -414,7 +455,20 @@ uv run --locked --extra knowledge-base pytest tests/knowledge_base tests/e2e/tes
 ```
 
 The default end-to-end test uses deterministic embeddings only in its temporary plugin copy; the installed plugin has no mock
-embedding fallback. Set `POWERCONTEXT_TEST_KB_MODELS` to a prepared local data directory to also run real embedding acceptance.
+embedding fallback. To exercise both real models, point `POWERCONTEXT_TEST_KB_MODELS` (Chinese) and
+`POWERCONTEXT_TEST_KB_EN_MODELS` (English) at separate local data directories. The following test starts a Server
+and Worker for each model with fresh SQLite storage, indexes two documents, restarts and checks the exact
+sources returned by full-text, vector and hybrid search. The first run needs network access unless both caches are ready.
+
+```bash
+POWERCONTEXT_TEST_KB_MODELS="$(mktemp -d)" POWERCONTEXT_TEST_KB_EN_MODELS="$(mktemp -d)" \
+  uv run --locked --extra knowledge-base pytest -q tests/e2e/test_knowledge_base_models.py
+```
+
+To also run the English case on a fresh embedded SeekDB instance, set `POWERCONTEXT_TEST_MIGRATION_SEEKDB=1`
+and add `--extra seekdb` to the `uv run` options above. This checks that the native column rejects an incompatible
+model and the original configuration still retrieves the same sources.
+
 Set `POWERCONTEXT_TEST_KB_SQL` to an isolated OceanBase/SeekDB configuration for native projection tests, and
 `POWERCONTEXT_TEST_KB_SERVER_DATABASE` to an isolated core database configuration for the full Server/Worker workflow.
 

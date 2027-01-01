@@ -202,7 +202,7 @@ without changing existing core schemas. Originals stay in local OpenDAL director
 | --- | --- |
 | pc_knowledge_base_spaces | Primary key space_scope_id; title, kind, personal_owner_id, created_by, creation_key, request_digest, version; unique personal owner and creation key |
 | pc_knowledge_base_space_defaults | Primary key principal_id; space_scope_id, version; one default mapping per authenticated user |
-| pc_knowledge_base_resources | Primary key (scope_id, resource_kind, resource_key); fixed scope/document/request kinds; one scope configuration row with indexed space_scope_id; bounded payload, request_digest, source_ref, document_id, latest observations and timestamps |
+| pc_knowledge_base_resources | Primary key (scope_id, resource_kind, resource_key); fixed deployment/scope/document/request kinds; one scope configuration row with indexed space_scope_id; bounded payload, request_digest, source_ref, document_id, latest observations and timestamps |
 | pc_knowledge_base_chunks | Primary key (scope_id, document_id, result_id, chunk_id); ordinal unique within a result; text, text_length, content_digest, heading_path, source_locator, origin, edit_metadata |
 
 There are four plugin domain tables; spaces/defaults do not invent core scope_id values. Validate space references in plugin
@@ -210,21 +210,29 @@ transactions and use version preconditions for default updates. Register the det
 mapping; unique keys and idempotent retries repair interruption between these writes without replacing an existing default. Explicit space-creation keys are scoped to their creator; changed parameters conflict. Reuse the scope
 resource row for membership without an additional relationship table or core schema changes.
 
-Resources is a fixed-purpose register, not a generic task framework: scope rows hold configuration/version, document rows stable
-file identities, and request rows immutable accepted inputs, receipts, and latest attempt observations. No leases, execution
-tokens, claiming queue, or cleanup cursors; do not copy the Artifact publication pointer or lifecycle. Request results may refer
-to exact revisions for reconciliation, but core determines success. Full-text/vector auxiliary structures are derived indexes,
-not additional domain tables.
+Resources is a fixed-purpose register. The deployment row holds the shared embedding profile. Scope rows hold
+configuration and version, document rows hold stable file identities, and request rows hold immutable accepted
+inputs, receipts and the latest attempt observations. The register has no leases, execution tokens, claiming queue
+or cleanup cursors. Do not copy the Artifact publication pointer or lifecycle. Request results may refer to exact
+revisions for reconciliation, but core determines success. Full-text/vector auxiliary structures are derived indexes.
 
 Document content holds only title, original SourceRef, file identity, result_id, chunk count/digest, configuration fingerprints,
 manual-edit markers, and applied_request_id. Neither bodies nor unbounded chunk-ID lists belong in the manifest. Result IDs
 derive from canonical complete results, never from a predicted uncommitted revision number.
 
 The plugin independently configures and creates model clients. Deployment supplies credentials; Sources/Artifacts do not store
-them. Do not automatically follow ctx.models or Server model changes. Initially one fixed embedding profile serves the plugin,
+them. Do not automatically follow ctx.models or Server model changes. One fixed embedding profile serves the deployment,
 including model identity/version, dimensions, complete input rules, and normalization version. Equal dimensions do not establish
-model compatibility. If existing indexes disagree with deployment configuration, reject vector queries and new publication and
-require controlled migration; do not silently replace configuration or mix spaces. Online model switching is not included.
+model compatibility. A different model requires fresh plugin storage. The plugin does not switch models online,
+migrate vectors or resize an existing vector column.
+
+Before creating a core Scope, reserve the profile under the unique resources key `("", "deployment", "embedding")`.
+The empty scope key denotes plugin deployment metadata. On an installation without this record, check all existing
+knowledge-base settings for a matching profile before reserving it. Concurrent first registrations must agree on
+the stored profile. Check the Scope profile before search, vector reuse and publication. If profiles differ,
+reject the operation until the original configuration is restored. Full-text search checks the profile without
+embedding the query.
+
 Same-profile index repair reads committed chunks. Parsing/chunking configuration may vary by Scope and is pinned in each request.
 
 The framework SQL namespace is plugin-name based, not core-database based. Independent deployments sharing a SQL tenant must

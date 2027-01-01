@@ -342,6 +342,17 @@ class Store:
                     FULLTEXT INDEX kb_tokens_v2(tokens) WITH PARSER SPACE PARSER_PROPERTIES=(min_token_size=1),
                     KEY kb_scope(scope_id))""")
                 )
+                vector_type = await c.scalar(
+                    text(
+                        "SELECT data_type FROM information_schema.columns WHERE table_schema = DATABASE() "
+                        "AND table_name = 'kb_search' AND column_name = 'embedding'"
+                    )
+                )
+                if str(vector_type).upper() != f"VECTOR({self.dimension})":
+                    raise ValueError(  # noqa: TRY003
+                        f"POWERCONTEXT_KB_MODEL requires VECTOR({self.dimension}), which does not match the "
+                        "existing column. Restore the original model or start with fresh plugin storage."
+                    )
                 await c.execute(
                     text(
                         "CREATE FULLTEXT INDEX IF NOT EXISTS kb_tokens_v2 ON kb_search(tokens) "
@@ -513,6 +524,22 @@ class Store:
             dict(**keys, space_scope_id=space, version=1, value=value, created_at_ms=time.time_ns() // 1_000_000),
             keys,
         )
+
+    async def bind_embedding_profile(self, profile: str) -> bool:
+        """Reserve one profile for this plugin database before creating a core Scope."""
+        # An empty scope key is reserved for deployment metadata. The primary key arbitrates
+        # concurrent first registrations, including two Servers with different settings.
+        row = await self.resource("", "deployment", "embedding")
+        if row is None:
+            # Only the first registration on a legacy deployment needs to check existing
+            # Scope settings. Never infer compatibility from vector dimensions alone.
+            settings = select(resources.c.value).filter_by(resource_kind="scope", resource_key="settings")
+            async with self.engine.connect() as c, c.stream_scalars(settings) as rows:
+                async for value in rows:
+                    if value["embedding_profile"] != profile:
+                        return False
+            row = await self.add_resource("", "deployment", "embedding", {"embedding_profile": profile})
+        return row["value"]["embedding_profile"] == profile
 
     async def recent_requests(self, scope, limit=50):
         statement = (

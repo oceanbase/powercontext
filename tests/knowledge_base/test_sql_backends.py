@@ -123,6 +123,12 @@ def test_native_indexes_and_plugin_storage_isolation(tmp_path, index_state):
             assert hybrid[0]["score"] == pytest.approx(2 / 61)
             vector_hits = await store.candidates(["scope"], "", [1.0, 0.0], "vector", 10)
             assert [hit["result_id"] for hit in vector_hits] == ["r1"]
+            # A fresh plugin process may use another model, but cannot reshape this deployment's column.
+            with pytest.raises(ValueError, match="POWERCONTEXT_KB_MODEL"):
+                await Store(storage, 3).initialize()
+            await store.initialize()
+            restored = await store.candidates(["scope"], "", [1.0, 0.0], "vector", 10)
+            assert restored == vector_hits
             async with store.engine.connect() as connection:
                 assert (await connection.execute(select(chunks))).mappings().all() == original
             assert len(await store.blocks("scope", "document", "r1")) == 1
