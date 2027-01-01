@@ -393,6 +393,70 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
   assert.equal(tab2.statusBox.hidden, true);
   assert.equal(tab2.trackBtn.disabled, true);
   assert.equal(tab2.feedback.textContent, 'DENIED');
+  // A failed read before Track or followed by Cancel cannot produce a new completion.
+  const first = makePanel('S1');
+  const panels = [first];
+  const ok = (cursor, head, scope = 'S1') => ({
+    ok: true, status: 200, text: async () => makeSnapshotHtml(scope, 'available', cursor, head),
+  });
+  const reads = [ok(60, 60), {ok: false, status: 503}, ok(40, 60), {ok: false, status: 503}, ok(40, 60)];
+  const page = loadContext(panels, async () => reads.shift()).document;
+  page.dispatch('DOMContentLoaded');
+  await flush();
+  first.refreshBtn.click();
+  await flush();
+  assert.equal(first.trackBtn.disabled, true, 'failed refresh must block Track');
+  first.trackBtn.click();
+  assert.equal(first.statusBox.hidden, true);
+  first.refreshBtn.click();
+  await flush();
+  first.trackBtn.click();
+  first.refreshBtn.click();
+  await flush();
+  assert.equal(first.resetBtn.disabled, true);
+  first.cancelBtn.click();
+  assert.equal(first.trackBtn.disabled, true);
+  first.refreshBtn.click();
+  await flush();
+  assert.equal(first.trackBtn.disabled, false);
+  first.trackBtn.click();
+
+  // Match the note selector's outerHTML swap, including HTMX history cleanup.
+  function select(scope) {
+    const previous = panels[0];
+    const target = {id: 'notes-browser', contains: el => el === previous.root};
+    const xhr = {};
+    page.dispatch('htmx:beforeSwap', {xhr, target, shouldSwap: true});
+    page.dispatch('htmx:beforeHistorySave');
+    page.dispatch('htmx:beforeCleanupElement', {elt: target});
+    previous.root.isConnected = false;
+    const next = panels[0] = makePanel(scope);
+    const elt = {id: 'notes-browser', contains: el => el === next.root};
+    page.dispatch('htmx:afterSwap', {xhr, elt});
+    page.dispatch('htmx:load');
+    return next;
+  }
+  reads.push(ok(50, 70));
+  const same = select('S1');
+  assert.equal(same.targetNode.textContent, '60', 'target must survive same-Scope selection');
+  assert.equal(same.resetBtn.disabled, true);
+  await flush();
+  assert.equal(same.cursorNode.textContent, '50');
+  assert.equal(same.headNode.textContent, '70');
+  assert.equal(same.targetNode.textContent, '60');
+  assert.equal(same.stateNode.textContent, 'TRACKING');
+  reads.push(ok(80, 80, 'S2'));
+  const other = select('S2');
+  await flush();
+  assert.equal(other.statusBox.hidden, true);
+  other.trackBtn.click();
+  reads.push({ok: false, status: 401});
+  other.refreshBtn.click();
+  await flush();
+  reads.push(ok(85, 90, 'S2'));
+  const restored = select('S2');
+  await flush();
+  assert.equal(restored.statusBox.hidden, true);
   console.log('ALL_BATCH_TRACKER_JS_ASSERTIONS_PASSED');
 })().catch(err => { console.error(err); process.exit(1); });
 """

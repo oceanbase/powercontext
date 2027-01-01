@@ -16,6 +16,7 @@ limitations under the License.
 (() => {
   const instances = new Map();
   const closing = new WeakMap();
+  const swapTargets = new WeakMap();
   const nonNegativeInt = /^\d+$/;
 
   function parsePosition(raw) {
@@ -46,10 +47,10 @@ limitations under the License.
     const {target, lastValid, stale, completed} = state.tracking;
     const active = target !== null;
 
-    trackButton.disabled = active || lastValid === null;
+    trackButton.disabled = active || stale || lastValid === null;
     trackButton.hidden = active;
     resetButton.hidden = !active;
-    resetButton.disabled = !active || lastValid === null;
+    resetButton.disabled = !active || stale || lastValid === null;
     cancelButton.hidden = !active;
     statusBox.hidden = !active;
     if (!active) return;
@@ -92,7 +93,7 @@ limitations under the License.
     const tracker = root.querySelector('[data-batch-tracker]');
     if (!tracker) return;
     tracker.querySelector('[data-batch-track]').addEventListener('click', () => {
-      if (!state.tracking.lastValid) return;
+      if (state.tracking.target !== null || state.tracking.stale || !state.tracking.lastValid) return;
       const {cursor, head} = state.tracking.lastValid;
       state.tracking.target = head;
       state.tracking.stale = false;
@@ -100,15 +101,14 @@ limitations under the License.
       renderTracker(root, state);
     });
     tracker.querySelector('[data-batch-reset]').addEventListener('click', () => {
-      if (state.tracking.target === null || !state.tracking.lastValid) return;
+      if (state.tracking.target === null || state.tracking.stale || !state.tracking.lastValid) return;
       const {cursor, head} = state.tracking.lastValid;
       state.tracking.target = head;
-      state.tracking.completed = state.tracking.stale ? false : cursor >= head;
+      state.tracking.completed = cursor >= head;
       renderTracker(root, state);
     });
     tracker.querySelector('[data-batch-cancel]').addEventListener('click', () => {
       state.tracking.target = null;
-      state.tracking.stale = false;
       state.tracking.completed = false;
       renderTracker(root, state);
     });
@@ -203,10 +203,8 @@ limitations under the License.
       expire(root, state, requestedAt + lifetime);
     } catch {
       if (!root.isConnected || state.controller !== controller || state.suspended) return;
-      if (state.tracking.target !== null) {
-        state.tracking.stale = true;
-        renderTracker(root, state);
-      }
+      state.tracking.stale = true;
+      renderTracker(root, state);
       feedback.textContent = root.dataset.error + (result.childElementCount ? ' ' + root.dataset.previous : '');
     } finally {
       clearTimeout(deadline);
@@ -277,6 +275,30 @@ limitations under the License.
       state.navigation = null;
       state.suspended = false;
       void load(root, state);
+    }
+  });
+  // A note selection replaces the entire browser. Carry only its fixed target
+  // through this one swap, never the reading, completion flag or a history entry.
+  document.addEventListener('htmx:beforeSwap', event => {
+    const {target, xhr, shouldSwap} = event.detail;
+    if (!shouldSwap || !xhr || target?.id !== 'notes-browser') return;
+    for (const [root, state] of instances) {
+      if (state.suspended || state.tracking.target === null || !target.contains(root)) continue;
+      const {scope, family} = root.dataset;
+      swapTargets.set(xhr, {scope, family, target: state.tracking.target});
+      break;
+    }
+  });
+  document.addEventListener('htmx:afterSwap', event => {
+    const {xhr, elt} = event.detail;
+    const saved = swapTargets.get(xhr);
+    if (!saved || elt?.id !== 'notes-browser') return;
+    swapTargets.delete(xhr);
+    mount();
+    for (const [root, state] of instances) {
+      if (!elt.contains(root) || root.dataset.scope !== saved.scope || root.dataset.family !== saved.family) continue;
+      state.tracking.target = saved.target;
+      renderTracker(root, state);
     }
   });
   document.addEventListener('htmx:beforeCleanupElement', event => {
