@@ -108,7 +108,7 @@ Build it from the Linux archives of a published Release. Verification runs the e
 not Linux on the same architecture, run it inside a Linux container of the target platform:
 
 ```bash
-version=1.6.3
+version=1.6.5
 git fetch https://github.com/oceanbase/powercontext.git tag "powercontext-v${version}"
 commit=$(git rev-parse "powercontext-v${version}^{commit}")
 gh release download "powercontext-v${version}" --repo oceanbase/powercontext --dir dist/gateway-release \
