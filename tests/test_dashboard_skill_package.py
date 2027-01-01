@@ -20,10 +20,13 @@ import asyncio
 import base64
 import hashlib
 import io
+import shutil
+import subprocess
 import zipfile
 from pathlib import Path
 
 import httpx
+import pytest
 
 from powercontext.server.dashboard.api import DashboardAPI
 from powercontext.server.dashboard.routes import router as dashboard_router
@@ -157,6 +160,16 @@ def test_skill_package_preview_revision_switch_download_and_digest_guard(tmp_pat
                 )
                 assert p2.status_code == 200, p2.text
                 assert 'data-package-status="ready"' in p2.text
+                assert 'hx-boost="false" download data-skill-package-download' in p2.text
+                assert "/dashboard/static/skill-package.js" in p2.text
+                dl2 = await browser.get(
+                    "/dashboard/skill-package-download",
+                    params={"scope": scope_id, "artifact": skill_id, "revision": str(ref2["revision"])},
+                )
+                assert dl2.status_code == 200
+                assert "attachment" in dl2.headers["content-disposition"]
+                with zipfile.ZipFile(io.BytesIO(dl2.content)) as zf:
+                    assert script_path in zf.namelist()
                 assert script_path in p2.text
                 assert chinese_ref in p2.text
                 assert "Executable" in p2.text
@@ -169,6 +182,7 @@ def test_skill_package_preview_revision_switch_download_and_digest_guard(tmp_pat
                 )
                 assert p1.status_code == 200, p1.text
                 assert chinese_ref in p1.text
+                assert 'hx-boost="false" download data-skill-package-download' in p1.text
                 assert script_path not in p1.text
                 assert f"Download ZIP (revision {ref1['revision']})" in p1.text
 
@@ -249,3 +263,46 @@ def test_skill_package_preview_revision_switch_download_and_digest_guard(tmp_pat
                 assert denied_dl.status_code == 403
 
     asyncio.run(scenario())
+
+
+def test_skill_history_cancels_old_restores_and_clears_denied_manifest() -> None:
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node is required to test Dashboard history events")
+    script = Path(__file__).resolve().parents[1] / "src/powercontext/server/dashboard/static/skill-package.js"
+    harness = r"""
+const assert = require('node:assert/strict');
+const listeners = new Map();
+const panel = {dataset: {denied: 'DENIED', error: 'UNAVAILABLE'}, textContent: 'r1 files and link'};
+global.document = {
+  addEventListener: (key, handler) => listeners.set(key, handler),
+  querySelector: selector => selector === '[data-skill-package]' ? panel : null,
+};
+global.location = {href: 'https://example.test/dashboard/skill?scope=a&artifact=b&revision=1'};
+require(process.argv[1]);
+const emit = (key, detail) => listeners.get('htmx:' + key)({detail});
+function restore(revision) {
+  const xhr = {aborted: false, abort() { this.aborted = true; }, addEventListener() {}};
+  emit('historyCacheMiss', {path: '/dashboard/skill?scope=a&artifact=b&revision=' + revision, xhr});
+  return xhr;
+}
+const back = restore(2);
+assert.equal(panel.textContent, '');
+const forward = restore(1);
+assert.equal(back.aborted, true);
+assert.equal(forward.aborted, false);
+panel.textContent = 'r1 files and link';
+back.status = 401;
+emit('historyCacheMissLoadError', {xhr: back});
+assert.equal(panel.textContent, 'r1 files and link');
+for (const status of [401, 403, 503]) {
+  const xhr = restore(2);
+  xhr.status = status;
+  emit('historyCacheMissLoadError', {xhr});
+  assert.equal(panel.textContent, status === 503 ? 'UNAVAILABLE' : 'DENIED');
+}
+const pending = restore(1);
+emit('beforeRequest', {target: {id: 'workspace'}});
+assert.equal(pending.aborted, true);
+"""
+    subprocess.run([node, "-e", harness, str(script)], check=True)
