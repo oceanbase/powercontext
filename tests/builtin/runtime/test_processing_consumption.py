@@ -33,6 +33,7 @@ from redis.asyncio import Redis
 from sqlalchemy import event
 from sqlalchemy.exc import DBAPIError
 
+from powercontext.builtin.persistence.cursors import SourceCursorRepository
 from powercontext.builtin.persistence.errors import (
     ArtifactProcessingClaimLostError,
     ArtifactProcessingLeadershipLostError,
@@ -49,6 +50,7 @@ from powercontext.builtin.runtime.processing_contracts import (
 from powercontext.builtin.runtime.processing_database_queue import DatabaseArtifactProcessingQueue
 from powercontext.builtin.runtime.processing_queue import InMemoryArtifactProcessingQueue, QueuedScope
 from powercontext.builtin.runtime.processing_redis_queue import RedisArtifactProcessingQueue
+from powercontext.builtin.sources import SourceCursor
 from tests.builtin.runtime.test_processing_scheduler import (
     _elapse,
     _Handle,
@@ -205,6 +207,215 @@ def test_nodes_sharing_a_queue_each_run_different_scopes(tmp_path, monkeypatch, 
             for scope in scopes:
                 row = await _schedule(profile.database, BINDING, scope)
                 assert row.handled_generation == 1 and row.claim_token is None
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("kind", ["database", "redis"])
+def test_leader_catches_up_when_only_a_peer_finishes_a_window(tmp_path, monkeypatch, kind):
+    server = fakeredis.FakeServer()
+    monkeypatch.setattr(
+        Redis, "from_url", lambda *_, **__: fakeredis.FakeAsyncRedis(server=server, decode_responses=True)
+    )
+
+    async def scenario():
+        async with _profile(tmp_path, f"peer-catchup-{kind}") as profile:
+            hold = asyncio.Event()
+            leader = _Launcher(profile.database, gates={"busy": hold})
+
+            async def leave_input(work):
+                if work.claimed_request_generation == 1:
+                    async with profile.database.transaction() as connection:
+                        await ArtifactProcessingIntentRepository().acknowledge(
+                            connection, work.scope_id, BINDING, 1, claim_token=work.worker_id
+                        )
+                    return ArtifactProcessingWorkerCompletion()
+                return None
+
+            peer = _Launcher(profile.database, on_work=leave_input)
+
+            def node(launcher):
+                return _supervisor(
+                    profile,
+                    launcher,
+                    lease_mode="oceanbase",
+                    queue=DatabaseArtifactProcessingQueue(profile.database)
+                    if kind == "database"
+                    else RedisArtifactProcessingQueue("redis://queue.test"),
+                    binding=ArtifactProcessingBinding(
+                        BINDING,
+                        "memory",
+                        launcher,
+                        automatic_processing_interval=timedelta(hours=1),
+                        catchup_interval=timedelta(milliseconds=100),
+                    ),
+                )
+
+            await _request(profile.database, BINDING, "busy")
+            async with node(leader) as master:
+                await _wait(lambda: bool(leader.assignments))
+                await _request(profile.database, BINDING, "partial")
+                async with node(peer) as standby:
+                    await _wait(lambda: standby.family_status["memory"]["completed"] == 2)
+                    assert master.family_status["memory"]["completed"] == 0
+                    assert standby.family_status["memory"]["supervisor_role"] == "standby"
+                    assert [(work.scope_id, work.claimed_request_generation) for work in peer.assignments] == [
+                        ("partial", 1),
+                        ("partial", 2),
+                    ]
+                    hold.set()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("kind", ["database", "redis"])
+def test_leader_stops_the_catch_up_when_a_peer_returns_without_progress(tmp_path, monkeypatch, kind):
+    """A peer that finds nothing to do must not be re-scheduled at the catch-up rate.
+
+    The leader reads a Scope that leaves the pending round as work a peer handled, and it
+    re-admits the Scope so the peer can finish it. A peer whose run found nothing to do leaves
+    the Scope dirty, so the leader keeps re-admitting it and the peer runs again. Without an end
+    to that catch-up, the peer is re-scheduled at the discovery rate instead of the normal
+    interval, and every run starts a Worker that has nothing to do.
+    """
+    server = fakeredis.FakeServer()
+    monkeypatch.setattr(
+        Redis, "from_url", lambda *_, **__: fakeredis.FakeAsyncRedis(server=server, decode_responses=True)
+    )
+
+    async def scenario():
+        async with _profile(tmp_path, f"peer-no-progress-{kind}") as profile:
+            hold = asyncio.Event()
+            leader = _Launcher(profile.database, gates={"busy": hold})
+
+            async def without_progress(work):
+                # The run found nothing to do: the request is acknowledged, the Scope stays dirty.
+                async with profile.database.transaction() as connection:
+                    await ArtifactProcessingIntentRepository().acknowledge(
+                        connection,
+                        work.scope_id,
+                        BINDING,
+                        work.claimed_request_generation,
+                        claim_token=work.worker_id,
+                    )
+                return ArtifactProcessingWorkerCompletion(noop=True)
+
+            peer = _Launcher(profile.database, on_work=without_progress)
+
+            def node(launcher):
+                return _supervisor(
+                    profile,
+                    launcher,
+                    lease_mode="oceanbase",
+                    queue=DatabaseArtifactProcessingQueue(profile.database)
+                    if kind == "database"
+                    else RedisArtifactProcessingQueue("redis://queue.test"),
+                    binding=ArtifactProcessingBinding(
+                        BINDING,
+                        "memory",
+                        launcher,
+                        automatic_processing_interval=timedelta(milliseconds=500),
+                        catchup_interval=timedelta(milliseconds=20),
+                    ),
+                )
+
+            await _request(profile.database, BINDING, "busy")
+            await _request(profile.database, BINDING, "stuck")
+            async with node(leader):
+                # The leader's only Worker slot is taken, so the peer runs the Scope.
+                await _wait(lambda: bool(leader.assignments))
+                async with node(peer):
+                    await _wait(lambda: len(peer.assignments) >= 1)
+                    before = len(peer.assignments)
+                    await asyncio.sleep(1.5)
+                    after = len(peer.assignments)
+                    # The normal interval admits the Scope about twice in that window. The catch-up
+                    # would admit it on every discovery pass, tens of times.
+                    assert after - before <= 15
+                    # The Scope is still re-admitted, so its work is not abandoned.
+                    assert after - before >= 1
+                    hold.set()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("kind", ["database", "redis"])
+def test_leader_keeps_the_catch_up_after_a_peer_makes_partial_progress(tmp_path, monkeypatch, kind):
+    """A peer that consumed part of the work must keep the catch-up enabled.
+
+    A successful partial window reports remaining work, so the clean generation stays behind, but
+    the source cursor moved. The leader must read that cursor movement as progress, or the later
+    windows of the backlog wait for the full normal interval.
+    """
+    server = fakeredis.FakeServer()
+    monkeypatch.setattr(
+        Redis, "from_url", lambda *_, **__: fakeredis.FakeAsyncRedis(server=server, decode_responses=True)
+    )
+
+    async def scenario():
+        async with _profile(tmp_path, f"peer-partial-progress-{kind}") as profile:
+            hold = asyncio.Event()
+            leader = _Launcher(profile.database, gates={"busy": hold})
+            cursors = SourceCursorRepository()
+            generation = 0
+            sequence = 0
+
+            async def with_progress(work):
+                # The run consumed one window and reports remaining work: the cursor moves while
+                # the clean generation stays behind, like a partial Atomic Memory backlog.
+                nonlocal generation, sequence
+                sequence += 1
+                async with profile.database.transaction() as connection:
+                    saved = await cursors.save(
+                        connection,
+                        work.scope_id,
+                        BINDING,
+                        SourceCursor(sequence=sequence),
+                        expected_generation=generation or None,
+                    )
+                    generation = saved.generation
+                    await ArtifactProcessingIntentRepository().acknowledge(
+                        connection,
+                        work.scope_id,
+                        BINDING,
+                        work.claimed_request_generation,
+                        claim_token=work.worker_id,
+                    )
+                return ArtifactProcessingWorkerCompletion()
+
+            peer = _Launcher(profile.database, on_work=with_progress)
+
+            def node(launcher):
+                return _supervisor(
+                    profile,
+                    launcher,
+                    lease_mode="oceanbase",
+                    queue=DatabaseArtifactProcessingQueue(profile.database)
+                    if kind == "database"
+                    else RedisArtifactProcessingQueue("redis://queue.test"),
+                    binding=ArtifactProcessingBinding(
+                        BINDING,
+                        "memory",
+                        launcher,
+                        automatic_processing_interval=timedelta(seconds=2),
+                        catchup_interval=timedelta(milliseconds=20),
+                    ),
+                )
+
+            await _request(profile.database, BINDING, "busy")
+            await _request(profile.database, BINDING, "partial")
+            async with node(leader):
+                # The leader's only Worker slot is taken, so the peer runs the Scope.
+                await _wait(lambda: bool(leader.assignments))
+                async with node(peer):
+                    await _wait(lambda: len(peer.assignments) >= 1)
+                    before = len(peer.assignments)
+                    await asyncio.sleep(1.5)
+                    after = len(peer.assignments)
+                    # The catch-up admits the Scope on every discovery pass while the backlog is
+                    # consumed. The normal interval would admit it once in that window.
+                    assert after - before >= 8
+                    hold.set()
 
     asyncio.run(scenario())
 
@@ -716,6 +927,15 @@ class _LingeringHandle:
         self.launcher.alive.discard(self.assignment.worker_id)
 
 
+async def _wait_for_replacement_to_drain(supervisor, queue):
+    # Discovery may have read the pending row before the replacement claimed it.
+    # Let the consumer discard that overlapping hint after acknowledgement.
+    await _wait(lambda: supervisor.family_status["memory"]["completed"] == 1)
+    async with asyncio.timeout(5):
+        while await queue.size(BINDING) != 0:  # noqa: ASYNC110 - observe the shared queue
+            await asyncio.sleep(0.005)
+
+
 async def _wait_handled(database, scope, generation):
     for _ in range(500):
         if (await _intent(database, BINDING, scope)).handled_generation >= generation:
@@ -923,10 +1143,7 @@ def test_shared_queue_stops_inflight_discovery_before_handing_off(tmp_path, end)
                         await supervisor.close()
                     assert stopped.is_set()
                 if end == "replacement":
-                    await _wait(lambda: supervisor.family_status["memory"]["completed"] == 1)
-                    async with asyncio.timeout(5):
-                        while await queue.size(BINDING) != 0:  # noqa: ASYNC110 - drain any overlapping discovery hint
-                            await asyncio.sleep(0.005)
+                    await _wait_for_replacement_to_drain(supervisor, queue)
                     assert [work.scope_id for work in successor.assignments] == ["pending"]
                 assert not launcher.assignments
                 assert await queue.size(BINDING) == 0
@@ -1606,7 +1823,8 @@ def test_replace_binding_completes_when_discovery_times_out_in_cleanup(tmp_path)
                 release_cleanup.set()
                 await asyncio.wait_for(starter, timeout=2.0)
                 await asyncio.wait_for(replacing, timeout=2.0)
-                await _wait(lambda: len(replacement.assignments) == 1)
+                await _wait_for_replacement_to_drain(supervisor, queue)
+                assert [work.scope_id for work in replacement.assignments] == ["pending"]
                 assert not rescanned.is_set()
                 assert not original.assignments
                 assert await queue.size(BINDING) == 0

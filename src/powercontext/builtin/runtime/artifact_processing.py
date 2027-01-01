@@ -57,6 +57,7 @@ from powercontext.builtin.inference.observability import (
     ProviderObservationReport,
     bind_provider_observer,
 )
+from powercontext.builtin.persistence.cursors import SourceCursorRepository
 from powercontext.builtin.persistence.database import AsyncDatabase
 from powercontext.builtin.persistence.errors import (
     ArtifactProcessingClaimLostError,
@@ -136,6 +137,9 @@ _CLAIM_GRACE_SECONDS = 60.0
 _CONTROL_CONFLICT_RETRY_SECONDS = 0.1
 _DISCOVERY_PAGE_SIZE = 100
 _PENDING_OBSERVATION_LIMIT = 1000
+# The admitted Scopes whose clean generation the leader remembers, so it can recognize a Scope
+# that comes back without progress. Bounded like the observations it belongs to.
+_ADMITTED_WORK_LIMIT = 1000
 _DISCOVERY_PAGE_DELAY_SECONDS = 0.01
 _DISCOVERY_TIMEOUT_SECONDS = 2.0
 _DISCOVERY_DEGRADE_THRESHOLD = 3
@@ -188,7 +192,9 @@ class ArtifactProcessingBinding:
     work_failure: Callable[[AsyncConnection, str, str, str], Awaitable[None]] | None = None
     worker_provider_observer: Callable[[ProviderObservationReport | None], None] | None = None
 
-    def __post_init__(self) -> None:
+    catchup_interval: timedelta | None = None
+
+    def __post_init__(self) -> None:  # noqa: C901
         if not self.binding_name or self.binding_name != self.binding_name.strip():
             raise ValueError("binding_name must be nonempty and trimmed")  # noqa: TRY003
         if re.fullmatch(r"[a-z][a-z0-9-]*", self.artifact_family) is None:
@@ -206,6 +212,8 @@ class ArtifactProcessingBinding:
                 raise ValueError("automatic interval must be positive")  # noqa: TRY003
             if self.cron is not None:
                 raise ValueError("interval and cron cannot both be enabled")  # noqa: TRY003
+        if self.catchup_interval is not None and self.catchup_interval.total_seconds() <= 0:
+            raise ValueError("catchup interval must be positive")  # noqa: TRY003
         if self.cron is not None:
             CronTrigger.from_crontab(self.cron, timezone=ZoneInfo(self.timezone))
 
@@ -856,6 +864,15 @@ class ProcessingObservationSnapshot:
     admission_blocks: int
 
 
+@dataclass(frozen=True, slots=True)
+class _AdmittedWork:
+    """The work state one admitted Scope was admitted with."""
+
+    clean_generation: int
+    cursor_generation: int
+    unfinished: bool
+
+
 @dataclass(slots=True)
 class _FamilyState:
     binding: ArtifactProcessingBinding
@@ -886,11 +903,17 @@ class _FamilyState:
     requested_after: int = 0
     scan_after: int = 0
     scan_generation: int = 0
+    scan_admitted: bool = False
     scan_in_progress: bool = False
     reconcile_after: str | None = None
     reconcile_complete: bool = False
     notification_at_start: int = 0
     discovery_pending: bool = True
+    catchup_active: bool = False
+    # The work state each admitted Scope was admitted with: the clean generation it had then, and
+    # whether the run that handled it left the work unfinished. A Scope that comes back with the
+    # same clean generation was handled without progress, so the catch-up does not re-schedule it.
+    admitted_work: dict[str, _AdmittedWork] = field(default_factory=dict)
     next_schedule_at: float | None = None
     next_discovery_at: float = 0.0
     degraded: bool = False
@@ -1566,22 +1589,40 @@ class ArtifactProcessingSupervisor:
             state.queue_size = await self._queue.size(binding.binding_name)
             self._log_queued(binding, ready)
         if len(rows) < limit or state.requested_after >= upper:
-            # One pass over the pending Scopes is complete; the next scan starts over, at once if a conflict hold
-            # ended while this pass was beyond its Scope.
-            state.requested_after = 0
-            state.round_upper = None
-            state.next_discovery_at = min((state.next_discovery_at, *state.conflict_holds))
-            state.scan_counts, state.round_counts = state.round_counts, {}
-            retained = {key for key, seen in state.pending_round.items() if seen == state.scan_round}
-            retained |= state.running.keys()
-            state.scan_round += 1
-            state.pending_observed = {key: seen for key, seen in state.pending_observed.items() if key in retained}
-            state.pending_since = {key: since for key, since in state.pending_since.items() if key in retained}
-            state.pending_round = {key: seen for key, seen in state.pending_round.items() if key in retained}
+            self._finish_request_round(state)
         else:
             state.next_discovery_at = loop.time() + self._discovery_page_delay_seconds
             if not self._queue.shared:
                 self._wake.set()
+
+    def _finish_request_round(self, state: _FamilyState) -> None:
+        # One pass over the pending Scopes is complete; the next scan starts over, at once if a conflict hold
+        # ended while this pass was beyond its Scope.
+        state.requested_after = 0
+        state.round_upper = None
+        state.next_discovery_at = min((state.next_discovery_at, *state.conflict_holds))
+        state.scan_counts, state.round_counts = state.round_counts, {}
+        retained = {key for key, seen in state.pending_round.items() if seen == state.scan_round}
+        retained |= state.running.keys()
+        # Only the leader scans. A peer's acknowledgement removes its request from
+        # the next complete round, even when no local worker has finished. Use that
+        # progress as a scheduling hint; the dirty scan still decides admission.
+        dropped = [scope for scope in state.pending_round if scope not in retained]
+        # A Scope that comes back unfinished is not progress: re-scheduling it would run the same
+        # Worker again. A Scope the leader never admitted is not known to be unfinished.
+        if (
+            self._queue.shared
+            and state.binding.catchup_interval is not None
+            and dropped
+            and any(scope not in state.admitted_work or not state.admitted_work[scope].unfinished for scope in dropped)
+        ):
+            state.catchup_active = True
+            state.automatic_pending = True
+            state.discovery_pending = True
+        state.scan_round += 1
+        state.pending_observed = {key: seen for key, seen in state.pending_observed.items() if key in retained}
+        state.pending_since = {key: since for key, since in state.pending_since.items() if key in retained}
+        state.pending_round = {key: seen for key, seen in state.pending_round.items() if key in retained}
 
     def _claim_in_flight(self, state: _FamilyState, row: StoredProcessingSchedule, now: datetime) -> bool:
         if row.claim_token is not None and row.claim_expires_at is not None and row.claim_expires_at > now:
@@ -1635,6 +1676,7 @@ class ArtifactProcessingSupervisor:
         # rows on the next discovery pass of this same persisted generation.
         scan_after = state.scan_after
         scan_generation = state.scan_generation
+        scan_admitted = state.scan_admitted
         scan_in_progress = False
         next_schedule_at = state.next_schedule_at
         next_discovery_at = state.next_discovery_at
@@ -1651,7 +1693,7 @@ class ArtifactProcessingSupervisor:
                 now = await database_utc_now(connection)
                 if persisted is None or not persisted.scan_in_progress:
                     checkpoint = None if persisted is None else persisted.last_schedule_checkpoint_at
-                    due, next_time = _schedule_deadline(binding, checkpoint, now)
+                    due, next_time = _schedule_deadline(binding, checkpoint, now, catchup=state.catchup_active)
                     next_schedule_at = asyncio.get_running_loop().time() + max(0, (next_time - now).total_seconds())
                     if due is not None:
                         persisted = await self._binding_states.start_scan(connection, binding.binding_name, due)
@@ -1660,6 +1702,7 @@ class ArtifactProcessingSupervisor:
                     scan_in_progress = True
                     if scan_generation != persisted.scan_generation:
                         scan_generation = persisted.scan_generation
+                        scan_admitted = False
                         scan_after = 0
                     rows = await self._intents.scan(
                         connection,
@@ -1669,10 +1712,12 @@ class ArtifactProcessingSupervisor:
                         dirty_only=True,
                         upper_sequence=persisted.scan_upper_pending_sequence,
                     )
+                    clean_generations = {row.scope_id: row.clean_generation for row in rows}
                     candidates = tuple(
                         row.scope_id
                         for row in rows
                         if row.scope_id not in state.running
+                        and (binding.catchup_interval is None or row.requested_generation == row.handled_generation)
                         and row.last_auto_scan_generation != persisted.scan_generation
                     )
                     if candidates and binding.automatic_scope_filter is not None:
@@ -1680,6 +1725,14 @@ class ArtifactProcessingSupervisor:
                         candidates = tuple(scope for scope in candidates if scope in eligible)
                     if candidates:
                         await self._intents.admit_many(connection, candidates, binding.binding_name, scan_generation)
+                        scan_admitted = True
+                        cursors = await SourceCursorRepository().load_many(connection, candidates, binding.binding_name)
+                        self._observe_admitted_work(
+                            state,
+                            clean_generations,
+                            {scope: cursor.generation for scope, cursor in cursors.items()},
+                            candidates,
+                        )
                     # Advance past the whole page even when no Scope qualified.
                     if rows:
                         scan_after = rows[-1].pending_sequence
@@ -1687,21 +1740,65 @@ class ArtifactProcessingSupervisor:
                     if not scan_in_progress:
                         await self._binding_states.finish_scan(connection, binding.binding_name)
                         scan_after = 0
+                        if not scan_admitted:
+                            state.catchup_active = False
                         # Starting a scan established its checkpoint, so a
                         # completed page must not restart the interval here.
-                        _, next_time = _schedule_deadline(binding, persisted.last_schedule_checkpoint_at, now)
+                        _, next_time = _schedule_deadline(
+                            binding, persisted.last_schedule_checkpoint_at, now, catchup=state.catchup_active
+                        )
                         next_schedule_at = asyncio.get_running_loop().time() + max(0, (next_time - now).total_seconds())
                     else:
                         next_discovery_at = asyncio.get_running_loop().time() + self._discovery_page_delay_seconds
         state.scan_after = scan_after
         state.scan_generation = scan_generation
+        state.scan_admitted = scan_admitted
         state.scan_in_progress = scan_in_progress
+        if state.catchup_active and next_schedule_at is not None and not scan_in_progress:
+            next_discovery_at = min(next_discovery_at, next_schedule_at)
         state.next_schedule_at = next_schedule_at
         # Reaping a conflicting Worker may have brought the next scan forward during the transaction.
         state.next_discovery_at = min(state.next_discovery_at, next_discovery_at)
         state.automatic_pending = False
         if scan_in_progress and not self._queue.shared:
             self._wake.set()
+
+    @staticmethod
+    def _observe_admitted_work(
+        state: _FamilyState,
+        clean_generations: dict[str, int],
+        cursor_generations: dict[str, int],
+        candidates: Sequence[str],
+    ) -> None:
+        """Recognize a Scope that a peer handled without finishing its work.
+
+        The Scope was admitted before and comes back with the same clean generation and the same
+        source cursor generation, so the run that handled it consumed neither its work nor its
+        input. Admitting it again would only schedule that same run again, so the catch-up ends
+        and the Scope waits for the normal interval.
+
+        A successful partial window reports remaining work, so the clean generation stays behind,
+        but the source cursor moved. That is progress the catch-up must keep serving, or the
+        later windows of a backlog wait for the full normal interval.
+        """
+        for scope in candidates:
+            clean = clean_generations[scope]
+            cursor = cursor_generations.get(scope, 0)
+            previous = state.admitted_work.get(scope)
+            # Nothing moved, so the run that handled the Scope consumed nothing.
+            unfinished = (
+                previous is not None and previous.clean_generation == clean and previous.cursor_generation == cursor
+            )
+            if scope not in state.admitted_work and len(state.admitted_work) >= _ADMITTED_WORK_LIMIT:
+                state.admitted_work.pop(next(iter(state.admitted_work)), None)
+            # The most recently admitted Scope is kept last, so the bound drops the oldest one.
+            state.admitted_work.pop(scope, None)
+            state.admitted_work[scope] = _AdmittedWork(
+                clean_generation=clean, cursor_generation=cursor, unfinished=unfinished
+            )
+        if any(state.admitted_work[scope].unfinished for scope in candidates):
+            # The catch-up would only re-schedule a Scope that made no progress.
+            state.catchup_active = False
 
     @staticmethod
     def _observe_pending(state: _FamilyState, scope: str, generation: int) -> None:
@@ -2289,6 +2386,11 @@ class ArtifactProcessingSupervisor:
                 state.pending_observed.pop(scope, None)
                 state.pending_since.pop(scope, None)
                 state.pending_round.pop(scope, None)
+                if not completion.noop and state.binding.catchup_interval is not None:
+                    state.catchup_active = True
+                    state.automatic_pending = True
+                elif completion.noop:
+                    state.catchup_active = False
             except ArtifactProcessingClaimLostError:
                 # A successor holds the row. It owns the outcome; this node only frees its slot.
                 observed_outcome = "leadership_lost"
@@ -2368,6 +2470,8 @@ class ArtifactProcessingSupervisor:
                     state.running.pop(scope, None)
                     # A freed slot may take another message, and the Scope may already be due again.
                     state.consume_pending = True
+                    if observed_outcome != "success":
+                        state.catchup_active = False
                     if observed_outcome == "conflict":
                         # Its claim is held briefly: scan for it when that ends, not at once.
                         held_until = asyncio.get_running_loop().time() + _CONTROL_CONFLICT_RETRY_SECONDS
@@ -2647,12 +2751,19 @@ class ArtifactProcessingSupervisor:
 
 
 def _schedule_deadline(
-    binding: ArtifactProcessingBinding, checkpoint: datetime | None, now: datetime
+    binding: ArtifactProcessingBinding,
+    checkpoint: datetime | None,
+    now: datetime,
+    *,
+    catchup: bool = False,
 ) -> tuple[datetime | None, datetime]:
     if checkpoint is None:
         return now, now
     if binding.automatic_processing_interval is not None:
-        next_time = checkpoint + binding.automatic_processing_interval
+        interval = binding.automatic_processing_interval
+        if catchup and binding.catchup_interval is not None and binding.catchup_interval < interval:
+            interval = binding.catchup_interval
+        next_time = checkpoint + interval
         return (now if now >= next_time else None), next_time
     if binding.cron is None:
         return None, now

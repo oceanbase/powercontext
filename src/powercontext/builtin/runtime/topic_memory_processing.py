@@ -2331,6 +2331,9 @@ async def _topic_memory_processor(
                 cursors=contexts.repositories.cursors,
                 commit_authorizer=commit_authorizer,
                 source_window_limit=config.runtime.topic_memory_source_window_limit,
+                max_window_limit=(
+                    config.runtime.topic_memory_max_window_limit if config.runtime.adaptive_catchup_enabled else None
+                ),
             )
         finally:
             # A completed window leaves its own usage readable, matching the

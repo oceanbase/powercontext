@@ -29,6 +29,7 @@ from powercontext.builtin.persistence.errors import ArtifactProcessingClaimLostE
 from powercontext.builtin.persistence.processing import ArtifactProcessingPendingRepository, lock_source_head
 from powercontext.builtin.persistence.processing_intents import ArtifactProcessingIntentRepository
 from powercontext.builtin.persistence.tables import SOURCE_JOURNAL_HEADS_TABLE, TOPIC_MEMORY_PROCESSING_TARGETS_TABLE
+from powercontext.builtin.persistence.topic_memory_budget import load_topic_memory_work_budget
 from powercontext.builtin.persistence.topic_memory_recovery import observe_topic_memory_block
 from powercontext.builtin.processing_diagnostics import (
     attach_diagnostics,
@@ -115,8 +116,11 @@ class TopicMemoryScopeProcessor:
         pending: ArtifactProcessingPendingRepository | None = None,
         commit_authorizer: TopicMemoryCommitAuthorizer | None = None,
         source_window_limit: int = MAX_TOPIC_MEMORY_WINDOW_SOURCES,
+        max_window_limit: int | None = None,
     ) -> None:
         if type(source_window_limit) is not int or source_window_limit < 1:
+            raise TopicMemoryGenerationError("invalid_window")
+        if max_window_limit is not None and (type(max_window_limit) is not int or max_window_limit < 1):
             raise TopicMemoryGenerationError("invalid_window")
         self._database = database
         self._processor = processor
@@ -126,6 +130,11 @@ class TopicMemoryScopeProcessor:
         self._pending = ArtifactProcessingPendingRepository() if pending is None else pending
         self._commit_authorizer = commit_authorizer
         self._source_window_limit = min(source_window_limit, MAX_TOPIC_MEMORY_WINDOW_SOURCES)
+        self._max_window_limit = (
+            None
+            if max_window_limit is None
+            else min(max(max_window_limit, self._source_window_limit), MAX_TOPIC_MEMORY_WINDOW_SOURCES)
+        )
 
     async def process(self, assignment: ArtifactProcessingWorkAssignment, /) -> ArtifactProcessingWorkerCompletion:
         if (
@@ -245,6 +254,8 @@ class TopicMemoryScopeProcessor:
         self, assignment: ArtifactProcessingWorkAssignment, target: TopicMemoryProcessingTarget
     ) -> ArtifactProcessingWorkerCompletion:
         did_work = False
+        window_limit = self._max_window_limit or self._source_window_limit
+        first_window = True
         while True:
             async with self._database.transaction() as connection:
                 cursor = await self._cursors.load(connection, assignment.scope_id, assignment.binding_name)
@@ -259,7 +270,19 @@ class TopicMemoryScopeProcessor:
                 # Nothing else is locked here. Stop before selecting a window and calling a model for a
                 # Scope that another invocation has taken.
                 await self._require_claim(connection, assignment)
-            ceiling = min(target.source_through, source_after + self._source_window_limit)
+                # A new worker may resume a failed expanded window. The persisted frontier
+                # survives the handoff. Keep the normal ceiling for the rest of this run.
+                if (
+                    first_window
+                    and window_limit > self._source_window_limit
+                    and await load_topic_memory_work_budget(
+                        connection, assignment.scope_id, assignment.binding_name, source_after
+                    )
+                    is not None
+                ):
+                    window_limit = self._source_window_limit
+                first_window = False
+            ceiling = min(target.source_through, source_after + window_limit)
             through = await self._selector.select(assignment.scope_id, source_after, ceiling)
             if not isinstance(through, int) or isinstance(through, bool) or not source_after < through <= ceiling:
                 raise TopicMemoryGenerationError("invalid_window")

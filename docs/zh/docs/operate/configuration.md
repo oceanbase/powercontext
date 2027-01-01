@@ -152,7 +152,10 @@ Server 环境变量统一使用 `POWERCONTEXT_SERVER_` 前缀。
 | `POWERCONTEXT_SERVER_RUNTIME_RECALL_EMBEDDING_TIMEOUT_SECONDS` | `0.5` | 单次上下文准备等待查询 embedding 的共享总预算（上限 `60` 秒）；超时记 `embedding_fallback` 并改用词法匹配，应小于宿主 prepare 超时 |
 | `POWERCONTEXT_SERVER_RUNTIME_MEMORY_SCHEDULE_SECONDS` | 未设置 | Memory 自动准入间隔（兼容别名 `POWERCONTEXT_SERVER_RUNTIME_SCHEDULE_SECONDS`） |
 | `POWERCONTEXT_SERVER_RUNTIME_TOPIC_MEMORY_SCHEDULE_SECONDS` | 未设置 | Topic Memory 自动准入间隔 |
-| `POWERCONTEXT_SERVER_RUNTIME_TOPIC_MEMORY_SOURCE_WINDOW_LIMIT` | `10` | 单 Topic Window 的 Source 数量上限（硬上限 `100`） |
+| `POWERCONTEXT_SERVER_RUNTIME_TOPIC_MEMORY_SOURCE_WINDOW_LIMIT` | `10` | Topic Memory 每个窗口的常规 Source 数量上限，最高为 100。一次 Scope 调用可处理多个窗口。 |
+| `POWERCONTEXT_SERVER_RUNTIME_ADAPTIVE_CATCHUP_ENABLED` | `false` | 对所有设有自动处理间隔的 Family 启用加速调度，并允许扩大 Topic Memory 窗口。只要成功处理了工作，即使没有积压也会触发加速。持续采集时批次可能变小，付费模型调用可能增加。 |
+| `POWERCONTEXT_SERVER_RUNTIME_CATCHUP_INTERVAL_SECONDS` | `1.0` | 加速期间自动扫描的间隔秒数，不超过常规间隔。一次完整扫描未接纳新工作时结束加速。 |
+| `POWERCONTEXT_SERVER_RUNTIME_TOPIC_MEMORY_MAX_WINDOW_LIMIT` | `25` | 启用加速且 Source 充足时，Topic Memory 默认窗口从 10 条扩大到最多 25 条。有效上限不低于常规上限且不超过 100。重试已尝试过的处理位置时，本次目标剩余窗口均采用常规上限。 |
 | `POWERCONTEXT_SERVER_RUNTIME_TOPIC_MEMORY_HISTORY_MAX_CANDIDATES` | `20` | 历史 Topic 候选上限 |
 | `POWERCONTEXT_SERVER_RUNTIME_TOPIC_MEMORY_HISTORY_RRF_THRESHOLD` | `70` | 归一化到 `0..100` 的 RRF 接受阈值 |
 | `POWERCONTEXT_SERVER_RUNTIME_TOPIC_MEMORY_HISTORY_MIN_CANDIDATES` | `5` | 历史召回保底数量 |

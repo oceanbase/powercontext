@@ -529,6 +529,72 @@ def test_automatic_scan_is_bounded_and_excludes_new_registration_until_next_sche
     asyncio.run(scenario())
 
 
+def test_catchup_stops_after_a_scan_of_already_requested_scopes(tmp_path):
+    async def scenario():
+        async with _profile(tmp_path, "queued-catchup") as profile:
+            binding = "memory-binding"
+            for scope in ("a", "b", "c"):
+                await _request(profile.database, binding, scope)
+            gate = asyncio.Event()
+            launcher = _Launcher(profile.database, gates={"b": gate})
+            observed = _ObservedIntents()
+            async with ArtifactProcessingSupervisor(
+                database=profile.database,
+                bindings=(
+                    ArtifactProcessingBinding(
+                        binding,
+                        "memory",
+                        launcher,
+                        automatic_processing_interval=timedelta(hours=1),
+                        catchup_interval=timedelta(milliseconds=200),
+                    ),
+                ),
+                lease_mode="single-process",
+                intents=observed,
+                scan_interval_seconds=0.05,
+            ):
+                await _wait(lambda: len(launcher.assignments) == 2)
+                await _wait(lambda: len(observed.scans) >= 2)
+                await _wait_scan_finished(profile.database, binding)
+                await observed.more_request_scans(8)
+                waiting = await _intent(profile.database, binding, "c")
+                assert (waiting.requested_generation, waiting.handled_generation) == (1, 0)
+                assert waiting.last_auto_scan_generation == 0
+                assert len(observed.scans) == 2
+                gate.set()
+
+    asyncio.run(scenario())
+
+
+def test_catchup_discovers_new_work_before_the_next_regular_scan(tmp_path):
+    async def scenario():
+        async with _profile(tmp_path, "catchup") as profile:
+            await _request(profile.database, "memory-binding", "first", requested=False)
+            gate = asyncio.Event()
+            launcher = _Launcher(profile.database, gates={"first": gate})
+            async with ArtifactProcessingSupervisor(
+                database=profile.database,
+                bindings=(
+                    ArtifactProcessingBinding(
+                        "memory-binding",
+                        "memory",
+                        launcher,
+                        automatic_processing_interval=timedelta(hours=1),
+                        catchup_interval=timedelta(seconds=1),
+                    ),
+                ),
+                lease_mode="single-process",
+                scan_interval_seconds=60,
+            ):
+                await _wait(lambda: bool(launcher.assignments))
+                await _request(profile.database, "memory-binding", "late", requested=False)
+                gate.set()
+                await _wait(lambda: len(launcher.assignments) == 2)
+                assert launcher.assignments[-1].scope_id == "late"
+
+    asyncio.run(scenario())
+
+
 def test_worker_timeout_reclaims_slot_and_preserves_durable_intent(tmp_path):
     async def scenario():
         async with _profile(tmp_path, "timeout") as profile:
