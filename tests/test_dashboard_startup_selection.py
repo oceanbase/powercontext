@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+import pytest
 
 from powercontext.server.dashboard.api import DashboardAPI
 from powercontext.server.dashboard.routes import router as dashboard_router
@@ -282,6 +283,71 @@ def test_startup_selection_add_remove_conflict_permissions_and_bootstrap(tmp_pat
                     headers={"Origin": _ORIGIN},
                 )
                 assert "startup_result=forbidden" in ro_post.headers["location"]
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("change", ["drop_tag", "revise"])
+@pytest.mark.parametrize("action", ["add", "remove"])
+def test_startup_selection_detects_changes_before_readback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, action: str, change: str
+) -> None:
+    async def scenario() -> None:
+        async with _server(tmp_path) as (app, client, _access):
+            app.include_router(dashboard_router, prefix="/dashboard")
+            client.headers["Authorization"] = "Bearer admin"
+            scope = await _scope(client)
+            created = await client.post(
+                "/v1/memory/remember", json={"scope_id": scope, "kind": "fact", "text": "Use make test."}
+            )
+            artifact = created.json()["records"][0]["artifact"]["artifact_id"]
+            path = f"/v1/scopes/{scope}/artifacts/atomic-memory/{artifact}"
+            tags_path = f"{path}/tags"
+            initial = ["testing"] if action == "add" else ["testing", "bootstrap-context"]
+            seeded = await client.put(
+                tags_path, json={"tags": initial}, headers={"If-Match": (await client.get(tags_path)).headers["etag"]}
+            )
+            assert seeded.status_code == 200
+            original_send = DashboardAPI.send
+
+            async def concurrent_edit(self, method, url, payload=None, headers=None):
+                response = await original_send(self, method, url, payload, headers)
+                if method == "PUT" and url == tags_path:
+                    assert response.status_code == 200
+                    if change == "drop_tag":
+                        edited = await client.put(
+                            tags_path,
+                            json={"tags": ["bootstrap-context"] if action == "add" else []},
+                            headers={"If-Match": response.headers["etag"]},
+                        )
+                    else:
+                        edited = await client.put(
+                            path,
+                            json={"content": {"kind": "fact", "text": "Use make check."}},
+                            headers={"If-Match": (await client.get(path)).headers["etag"]},
+                        )
+                    assert edited.status_code == 200
+                return response
+
+            monkeypatch.setattr(DashboardAPI, "send", concurrent_edit)
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app),
+                base_url=_ORIGIN,
+                cookies={"powercontext_dashboard_token": "admin"},
+            ) as browser:
+                result = await browser.post(
+                    "/dashboard/notes/startup-selection",
+                    data={
+                        "scope": scope,
+                        "artifact_id": artifact,
+                        "revision": "1",
+                        "expected_etag": seeded.headers["etag"],
+                        "action": action,
+                    },
+                    headers={"Origin": _ORIGIN},
+                )
+                assert result.status_code == 303
+                assert "startup_result=verify_failed" in result.headers["location"]
 
     asyncio.run(scenario())
 

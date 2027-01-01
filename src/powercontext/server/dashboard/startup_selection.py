@@ -161,7 +161,9 @@ def startup_return_url(
     })
 
 
-async def _verify_after_write(api: DashboardAPI, scope: str, artifact_id: str, action: str) -> bool:
+async def _verify_after_write(
+    api: DashboardAPI, scope: str, artifact_id: str, revision: int, expected_tags: list[str]
+) -> bool:
     try:
         verify = await api.send("GET", _tags_path(scope, artifact_id))
     except ReadError:
@@ -174,8 +176,16 @@ async def _verify_after_write(api: DashboardAPI, scope: str, artifact_id: str, a
         return False
     if not isinstance(tags, list) or not all(isinstance(tag, str) for tag in tags):
         return False
-    present = has_bootstrap_tag(tags)
-    return present if action == "add" else not present
+    # The server may reorder labels, but every ordinary display label must survive verbatim.
+    if sorted(tags) != sorted(expected_tags):
+        return False
+    # Tag ETags do not cover the content revision or lifecycle state.
+    try:
+        state = await api.read(f"/v1/scopes/{segment(scope)}/artifacts/atomic-memory/{segment(artifact_id)}/state")
+    except (ReadError, ValueError):
+        return False
+    expected = {"family": "atomic-memory", "artifact_id": artifact_id, "revision": revision}
+    return isinstance(state, dict) and state.get("state") == "active" and state.get("artifact") == expected
 
 
 async def submit_startup_selection(api: DashboardAPI, request: Request) -> str:  # noqa: C901
@@ -247,6 +257,6 @@ async def submit_startup_selection(api: DashboardAPI, request: Request) -> str: 
         return redirect_with("forbidden")
     if put_response.status_code != 200:
         return redirect_with("failed")
-    if not await _verify_after_write(api, scope, artifact_id, action):
+    if not await _verify_after_write(api, scope, artifact_id, revision, next_tags):
         return redirect_with("verify_failed")
     return redirect_with("added" if action == "add" else "removed")
