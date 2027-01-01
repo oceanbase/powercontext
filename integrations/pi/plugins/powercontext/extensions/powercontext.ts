@@ -111,7 +111,7 @@ export default function powercontextPi(pi: ExtensionAPI): void {
     pi.on('input', (event, ctx) => {
       // Streaming inputs are queued (steer/followUp) or rejected. They do not start an agent.
       if (event.streamingBehavior || !ctx.isIdle()) return
-      submissions.receive(ctx.sessionManager.getSessionId(), event.text)
+      return submissions.receive(ctx.sessionManager.getSessionId(), event)
     })
   }
 
@@ -133,7 +133,7 @@ export default function powercontextPi(pi: ExtensionAPI): void {
       systemPrompt,
       cwd: ctx.cwd,
       sessionId,
-      capturePaused: submissions?.takePause(sessionId, event.prompt) ?? false,
+      capturePaused: submissions?.takePause(sessionId, event.images) ?? false,
       branch: ctx.sessionManager.getBranch(),
       signal: ctx.signal,
       runtime,
@@ -241,7 +241,6 @@ export default function powercontextPi(pi: ExtensionAPI): void {
   })
 
   pi.on('session_shutdown', async (_event, ctx) => {
-    submissions?.close()
     await runtime?.flushPending?.('session_shutdown', ctx.signal)
   })
 }

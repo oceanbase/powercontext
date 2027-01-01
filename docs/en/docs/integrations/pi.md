@@ -99,8 +99,13 @@ can still finish and flush. Resuming during compaction or recall never backfills
 
 For Pi RPC, wait for each command or prompt response before sending the next item. A preceding extension
 can delay delivery of a prompt to PowerContext while an independent `resume` command runs. The pause applies
-when PowerContext receives the input. If identical or rewritten inputs overlap and Pi cannot distinguish
-which was paused, the plugin skips automatic capture for those ambiguous turns.
+when PowerContext receives the input. A prompt consumed by another extension does not decide whether a later
+prompt with the same text is saved, even if that text comes from a template or a rewrite.
+
+Pi 0.82.1 has no shared submission ID for the two prompt events. When outstanding inputs have different
+pause settings, a later extension may see an empty image list on a text-only prompt. PowerContext leaves
+the text and image blocks unchanged. If another extension replaces the list and the plugin can no longer
+identify which input was paused, it skips automatic capture. Recall continues as configured.
 
 Repeating `pause` or `resume` leaves the setting unchanged. `/pc capture status` works even when the Server is
 offline. A new session starts with the configured default. Switching back to a paused session in the same Pi

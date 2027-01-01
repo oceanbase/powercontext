@@ -14,8 +14,8 @@
  * limitations under the License.
  */
 
-import { AsyncLocalStorage } from 'node:async_hooks'
 import { createHash } from 'node:crypto'
+import type { InputEvent } from '@earendil-works/pi-coding-agent'
 import type { PowerContextClient } from './client.ts'
 import type { ResolvedConfig } from './config.ts'
 import { InvalidResponseError } from './errors.ts'
@@ -26,43 +26,44 @@ export { containsSecret }
 
 export const MAX_SOURCE_BYTES = 200_000
 
-type Submission = { sessionId: string; key: string; paused: boolean }
+type CaptureDecision = { sessionId: string; paused: boolean }
 
-// Input handlers can overlap while Pi compacts or expands a prompt. The input and
-// before_agent_start events have no shared ID. Keep the decision with the async
-// submission and use a fingerprint if another extension breaks that association.
+// Pi does not report inputs consumed by a later extension. Group outstanding submissions
+// with the same decision so handled inputs never leave a per-prompt record in memory.
 export function createCaptureDecisions(pausedSessions: Set<string>) {
-  const submission = new AsyncLocalStorage<Submission | undefined>()
-  const pending = new Set<Submission>()
-  const keyFor = (text: string) => createHash('sha256').update(text).digest('hex')
+  let group: (CaptureDecision & { count: number }) | undefined
+  let conflicts = 0
+  const decisions = new WeakMap<NonNullable<InputEvent['images']>, CaptureDecision>()
   return {
-    receive(sessionId: string, text: string) {
-      const decision = { sessionId, key: keyFor(text), paused: pausedSessions.has(sessionId) }
-      pending.add(decision)
-      submission.enterWith(decision)
+    receive(sessionId: string, event: InputEvent) {
+      const paused = pausedSessions.has(sessionId)
+      group ??= { sessionId, paused, count: 0 }
+      const same = group.sessionId === sessionId && group.paused === paused
+      if (same) group.count++
+      else conflicts++
+      if (same && !event.images) return
+
+      // Pi 0.82 forwards the public transform's image list through text rewrites and
+      // template expansion. Only key on our own copies: extensions can reuse input arrays.
+      // The blocks and text are unchanged, and the weak keys do not retain attachments.
+      const images = event.images?.slice() ?? []
+      decisions.set(images, same ? group : { sessionId, paused })
+      return { action: 'transform' as const, text: event.text, images }
     },
-    takePause(sessionId: string, prompt: string): boolean {
-      const local = submission.getStore()
-      submission.enterWith(undefined)
-      const key = keyFor(prompt)
-      if (local?.sessionId === sessionId && local.key === key && pending.delete(local)) return local.paused
-
-      const candidates = [...pending].filter((item) => item.sessionId === sessionId)
-      if (!candidates.length) return pausedSessions.has(sessionId)
-      const exact = candidates.filter((item) => item.key === key)
-      if (!exact.length && local?.sessionId === sessionId && pending.delete(local)) return local.paused
-
-      // Repeated or rewritten inputs can be indistinguishable. If one of them
-      // was paused, do not allow the other turns to publish it on its behalf.
-      const possible = exact.length ? exact : candidates
-      const paused = possible.some((item) => item.paused)
-      if (paused) for (const item of possible) item.paused = true
-      pending.delete(possible[0])
+    takePause(sessionId: string, images: InputEvent['images']): boolean {
+      const decision = images && decisions.get(images)
+      if (images) decisions.delete(images)
+      if (decision && decision !== group) {
+        conflicts--
+        return decision.sessionId !== sessionId || decision.paused
+      }
+      // Pi preserves a supplied list when a transform omits images. A replacement list
+      // can lose that association. With conflicting decisions, skip instead of guessing.
+      if (conflicts && images && !decision) return true
+      if (!group) return conflicts > 0 || pausedSessions.has(sessionId)
+      const paused = group.sessionId !== sessionId || group.paused
+      if (--group.count === 0) group = undefined
       return paused
-    },
-    close() {
-      submission.disable()
-      pending.clear()
     },
   }
 }

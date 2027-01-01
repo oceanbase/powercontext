@@ -36,11 +36,14 @@ class PiHost:
         environment: dict[str, str],
         *,
         session_dir: Path | None = None,
+        extensions: tuple[Path, ...] = (),
+        prompt_template: Path | None = None,
     ) -> None:
         self.messages: queue.Queue[dict[str, Any] | None] = queue.Queue()
         self.events: list[dict[str, Any]] = []
         self.confirmations: list[str] = []
         self.allowed = {"create_work_contract", "capture_content_source", "handoff_current_work", "commit_handoff"}
+        paths = extensions or (plugin / "extensions/powercontext.ts",)
         self.process = subprocess.Popen(
             [
                 node,
@@ -58,8 +61,8 @@ class PiHost:
                 "fixture",
                 "--thinking",
                 "off",
-                "-e",
-                str(plugin / "extensions/powercontext.ts"),
+                *(arg for path in paths for arg in ("-e", str(path))),
+                *(["--prompt-template", str(prompt_template)] if prompt_template is not None else []),
             ],
             cwd=workspace,
             env=environment,

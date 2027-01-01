@@ -322,6 +322,86 @@ def test_pi_capture_pause_skips_one_prompt_and_stays_local_to_the_session(pi_sta
     assert queries == [first, skipped, last, second, private]
 
 
+@pytest.mark.parametrize(
+    ("earlier_hook", "submission"),
+    [(False, "/proposal"), (True, "/proposal"), (True, "Expand the draft"), (True, "literal")],
+)
+def test_pi_capture_pause_after_handled_input(
+    pi_stack: PiStack, tmp_path: Path, earlier_hook: bool, submission: str
+) -> None:
+    text = "What if we moved to Thursday?"
+    template = tmp_path / "proposal.md"
+    template.write_text(text, encoding="utf-8")
+    # The first literal never starts an agent. Pi can then reach the same text by expansion,
+    # a later input transform or a fresh submission of the literal.
+    later = tmp_path / "consume.ts"
+    later.write_text(
+        f"""export default function (pi) {{
+  const text = {json.dumps(text)}
+  let first = true
+  pi.on('input', event => {{
+    if (first && event.text === text) {{
+      first = false
+      return {{ action: 'handled' }}
+    }}
+    if (event.text === 'Expand the draft') return {{ action: 'transform', text }}
+  }})
+}}""",
+        encoding="utf-8",
+    )
+    extensions = [PI_PLUGIN / "extensions/powercontext.ts", later]
+    if earlier_hook:
+        earlier = tmp_path / "earlier.ts"
+        earlier.write_text(
+            """import { setImmediate } from 'node:timers/promises'
+export default pi => pi.on('input', async () => {
+  await setImmediate()
+  return { action: 'continue' }
+})""",
+            encoding="utf-8",
+        )
+        extensions.insert(0, earlier)
+    host = PiHost(
+        pi_stack.node,
+        PI_CLI,
+        PI_PLUGIN,
+        pi_stack.workspace,
+        pi_stack.environment,
+        extensions=tuple(extensions),
+        prompt_template=template,
+    )
+    try:
+        retry = submission == "literal"
+        if retry:
+            assert "paused" in _pc_command(host, "capture pause")
+        host.request("prompt", message=text)
+        assert not pi_stack.model.requests
+        if not retry:
+            assert "paused" in _pc_command(host, "capture pause")
+            host.prompt(submission)
+            assert pi_stack.sources() == []
+            assert "/v1/sources/content" not in pi_stack.wire.received_paths
+            assert "/v1/memory/flush" not in pi_stack.wire.received_paths
+        assert "enabled" in _pc_command(host, "capture resume")
+        if retry:
+            host.prompt(text)
+        host.prompt(text if retry else submission)
+    finally:
+        host.close()
+
+    # Both turns have identical content, so checking Source content alone can hide a write for the wrong turn.
+    expected = [("1", text), ("2", text)] if retry else [("2", text)]
+    sent = [item["request"] for item in pi_stack.wire.arrivals if item["path"] == "/v1/sources/content"]
+    response = pi_stack.server.get(f"/v1/scopes/{pi_stack.scope_id}/sources")
+    response.raise_for_status()
+    for sources in (sent, response.json()["items"]):
+        assert [(item["metadata"]["turn_id"], item["content"]) for item in sources] == expected
+    assert [item["request"]["query"] for item in pi_stack.wire.arrivals if item["path"] == "/v1/context/prepare"] == [
+        text,
+        text,
+    ]
+
+
 def test_pi_capture_pause_survives_resume_during_prompt_compaction(pi_stack: PiStack) -> None:
     # Leave a large measured context in the session, then enable Pi's pre-prompt compaction.
     pi_stack.model.streamed_prompt_tokens = 60_000
