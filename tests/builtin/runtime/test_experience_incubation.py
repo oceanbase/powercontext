@@ -28,7 +28,6 @@ from powercontext.builtin.artifacts.experience import (
     LLMExperienceCandidatePipeline,
 )
 from powercontext.builtin.artifacts.experience.incubation import (
-    MAX_EXPERIENCE_INCUBATION_SOURCE_CHARS,
     MAX_EXPERIENCE_INCUBATION_SOURCES,
 )
 from powercontext.builtin.inference import GenerationResult, InferenceUnavailableError
@@ -303,10 +302,10 @@ class _BudgetRejectingPipeline(_TaskOutcomePipeline):
             raise InferenceBudgetExceededError(
                 hard_limit_decision(
                     operation="experience.incubate",
-                    dimension="input_bytes",
-                    estimated_value=MAX_EXPERIENCE_INCUBATION_SOURCE_CHARS + 1,
-                    limit_value=MAX_EXPERIENCE_INCUBATION_SOURCE_CHARS,
-                    unit="characters",
+                    dimension="input_tokens",
+                    estimated_value=101,
+                    limit_value=100,
+                    unit="tokens",
                 )
             )
         return await super().incubate(sources)
@@ -455,7 +454,7 @@ def test_incubation_handles_the_outcomes_before_one_that_never_fits() -> None:
             experience_pipeline=LLMExperienceCandidatePipeline(generator),
         ) as runtime:
             scope = await _create_scope(runtime, "oversized-experience")
-            oversized = "x" * (MAX_EXPERIENCE_INCUBATION_SOURCE_CHARS + 1)
+            oversized = "x" * 64_001
             names = await _capture_outcomes(runtime, scope, ["passed", "passed", "passed", oversized, "passed"])
 
             cursor = 0
@@ -463,7 +462,7 @@ def test_incubation_handles_the_outcomes_before_one_that_never_fits() -> None:
                 while True:
                     cursor = (await runtime.experience.for_scope(scope).incubate()).current_cursor
 
-            assert rejected.value.decision.dimension == "input_bytes"
+            assert rejected.value.decision.dimension == "context_tokens"
             assert cursor == 3
             assert [name for call in generator.answered for name in call] == names[:3]
 

@@ -22,7 +22,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from pydantic_ai.messages import ModelResponse, TextPart
+from pydantic_ai.messages import ModelResponse, TextPart, UserPromptPart
 from pydantic_ai.models.function import FunctionModel
 from pydantic_ai.usage import RequestUsage
 
@@ -42,8 +42,8 @@ from powercontext.builtin.runtime.config import (
     InferenceConfig,
     RuntimeConfig,
 )
-from powercontext.builtin.sources import BUILTIN_SOURCE_REGISTRY
-from powercontext.sources import SourceRef
+from powercontext.builtin.sources import BUILTIN_SOURCE_REGISTRY, ContentSource
+from powercontext.sources import SourceMaterialization, SourceRef
 
 
 def _value() -> AtomicMemoryExtractionInput:
@@ -100,6 +100,68 @@ def test_atomic_extraction_rejects_before_dispatch_when_the_payload_does_not_fit
     asyncio.run(scenario())
 
     assert sent == []
+
+
+@pytest.mark.parametrize("input_tokens_limit", [1_000, 100_000], ids=["reject-before-dispatch", "fits-in-full"])
+def test_experience_incubation_uses_the_token_budget_for_large_task_outcomes(monkeypatch, input_tokens_limit) -> None:
+    sent: list[Any] = []
+    content = "Verified observation. " * 4_000
+
+    async def respond(messages, info):
+        sent.append(messages)
+        return ModelResponse(parts=[TextPart('{"candidates":[]}')], usage=RequestUsage(input_tokens=1, output_tokens=1))
+
+    async def open_model(*args, **kwargs):
+        model = FunctionModel(respond)
+        return model, model
+
+    monkeypatch.setattr(composition, "_open_pydantic_ai_model", open_model)
+
+    async def scenario() -> None:
+        async with AsyncExitStack() as resources:
+            pipelines = await composition._generation_pipelines(
+                InferenceConfig(
+                    generation_model="test",
+                    generation_operation_budgets={
+                        "experience.incubate": GenerationOperationBudgetConfig(input_tokens_limit=input_tokens_limit)
+                    },
+                ),
+                RuntimeConfig(),
+                resources,
+                None,
+                BUILTIN_SOURCE_REGISTRY,
+            )
+            pipeline = pipelines[2]
+            assert pipeline is not None
+            sources = (
+                ContentSource(
+                    name="large-outcome",
+                    materialization=SourceMaterialization.CAPTURED,
+                    content=content,
+                    metadata={"kind": "task-outcome"},
+                ),
+            )
+            if input_tokens_limit == 1_000:
+                with pytest.raises(InferenceBudgetExceededError) as rejected:
+                    await pipeline.incubate(sources)
+                assert rejected.value.decision.operation == "experience.incubate"
+                assert rejected.value.decision.dimension == "input_tokens"
+                assert rejected.value.decision.limit_value == input_tokens_limit
+                assert rejected.value.requests_sent == 0
+            else:
+                assert await pipeline.incubate(sources) == ()
+
+    asyncio.run(scenario())
+
+    if input_tokens_limit == 1_000:
+        assert sent == []
+    else:
+        assert len(sent) == 1
+        assert any(
+            isinstance(part, UserPromptPart) and isinstance(part.content, str) and content in part.content
+            for message in sent[0]
+            for part in message.parts
+        )
 
 
 class _BudgetedProfileGenerator:

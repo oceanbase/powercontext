@@ -54,6 +54,8 @@ powercontext skill generate \
   --reason "Create a Skill from the approved operating procedure."
 ```
 
+Selected Source and Artifact evidence is serialized in full, without a 64,000-character cap per item. The complete model request must fit the configured token budget; otherwise generation is rejected before dispatch, without shortening or dropping evidence or creating a Candidate.
+
 Generation can return `pending`, `no_op`, or `approved`. When automatic approval is enabled for the Scope, a new Skill derived from approved Experience can proceed directly to export.
 
 ## 2. Review and approve the Candidate

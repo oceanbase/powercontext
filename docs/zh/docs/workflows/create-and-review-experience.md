@@ -42,6 +42,8 @@ powercontext experience generate \
   --reason "从已完成任务中提取可复用经验。"
 ```
 
+选中的 Source 和 Artifact 证据会完整序列化，不设单条 64,000 字符上限。完整模型请求必须符合配置的令牌预算；否则生成会在发送请求前被拒绝，不截短、不丢弃证据，也不创建 Candidate。
+
 Proposal 需要更多证据时，可以重复使用 `--source-ref` 或 `--artifact-ref`。响应有以下结果：
 
 - `status: approved`，表示 Scope 配置已自动批准新版本；
@@ -111,6 +113,9 @@ powercontext server run
 该 job 处理有界的 Content Source window，并且只考虑 metadata 包含 `"kind": "task-outcome"` 的 Source。每次
 activation 最多检查 100 条 Source。待处理的 Task Outcome 一次模型请求放不下时，先处理放得下的前几条，
 其余由下一次 activation 继续处理。普通 Prompt Source 会被忽略。
+
+每条 Task Outcome 都完整传入，孵化不再使用固定字符上限。完整模型请求必须满足配置的 token 预算。
+如果单条 Task Outcome 仍然放不下，会在发送前拒绝，cursor 停留在该条之前。
 
 定时孵化同样遵循该 Scope 的 Experience 自动审批配置，默认进入 Review Inbox。
 

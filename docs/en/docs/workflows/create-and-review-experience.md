@@ -38,6 +38,8 @@ powercontext experience generate \
   --reason "Extract a reusable lesson from the completed task."
 ```
 
+Selected Source and Artifact evidence is serialized in full, without a 64,000-character cap per item. The complete model request must fit the configured token budget; otherwise generation is rejected before dispatch, without shortening or dropping evidence or creating a Candidate.
+
 Repeat `--source-ref` or `--artifact-ref` when the proposal needs more evidence. The response is one of:
 
 - `status: approved`, with the new revision published under the Scope configuration;
@@ -108,6 +110,10 @@ The job processes bounded Content Source windows and considers only Sources whos
 `"kind": "task-outcome"`. Each activation inspects at most 100 Sources. If the waiting Task Outcomes do not fit into one
 model request, it handles the first ones that fit, and the next activation continues with the rest. Ordinary prompt
 Sources are ignored.
+
+Each Task Outcome is passed in full, without a fixed character limit for incubation. The complete model request must
+fit the configured token budget. If a single Task Outcome does not fit, it is rejected before dispatch and the cursor
+stays before it.
 
 Scheduled incubation follows the same Scope setting for automatic Experience approval. By default, candidates enter the Review Inbox.
 

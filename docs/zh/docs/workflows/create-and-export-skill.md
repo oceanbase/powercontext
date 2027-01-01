@@ -53,6 +53,8 @@ powercontext skill generate \
   --reason "根据已批准的操作规程创建 Skill。"
 ```
 
+选中的 Source 和 Artifact 证据会完整序列化，不设单条 64,000 字符上限。完整模型请求必须符合配置的令牌预算；否则生成会在发送请求前被拒绝，不截短、不丢弃证据，也不创建 Candidate。
+
 响应可为 `pending`、`no_op`（没有 Candidate）或 `approved`。Scope 开启自动审批时，由已批准 Experience 生成的新 Skill 可以直接进入导出步骤。生成操作不会自动安装、导出或执行 Skill。
 
 ## 2. 检查并批准 Candidate
