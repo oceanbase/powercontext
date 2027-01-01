@@ -163,17 +163,25 @@ PreparedContext 是临时、只读数据。当前用户指令、授权、实时�
 
 ## 4. 把上下文发送给模型
 
-参考 [OpenAI Python SDK 示例](https://github.com/oceanbase/powercontext/tree/master/examples/openai_sdk)，了解 `PowerContextClient` 与 `AsyncOpenAI` 的完整集成。
+参考 [OpenAI Python SDK 示例](https://github.com/oceanbase/powercontext/tree/master/examples/openai_sdk)和
+[Anthropic Python SDK 示例](https://github.com/oceanbase/powercontext/tree/master/examples/anthropic_sdk)，了解
+`PowerContextClient` 与供应商异步客户端的完整集成。
 
-示例调用 `prepare_context`，将 `ready` 内容加入 system 消息后发起对话（为空时直接发送不带历史的请求）。保持第 1 步 Server 运行，在仓库目录执行：
+两个示例都调用 `prepare_context`，将 `ready` 内容原样加入 system 提示后发起一次请求（为空时直接发送不带历史的请求）。保持第 1 步 Server 运行，在仓库目录执行：
 
 ```bash
 export OPENAI_API_KEY=replace-with-a-secret-store-value
 uv run python -m examples.openai_sdk.chat --seed
 ```
 
-示例读取相同的 `POWERCONTEXT_URL`、`POWERCONTEXT_TOKEN` 和 `POWERCONTEXT_SCOPE` 变量。其 README 列出了模型配置、
-预期输出，以及无需凭据的离线测试。
+```bash
+export ANTHROPIC_API_KEY=replace-with-a-secret-store-value
+uv run python -m examples.anthropic_sdk.chat --seed
+```
+
+两个示例读取相同的 `POWERCONTEXT_URL`、`POWERCONTEXT_TOKEN` 和 `POWERCONTEXT_SCOPE` 变量。其 README 列出了模型配置、
+预期输出，以及无需凭据的离线测试。通用接入方式、PreparedContext 契约、凭据与 Scope 处理以及离线测试见
+[使用原生模型 SDK](native-sdk.md)。
 
 ## 后续工作流
 
