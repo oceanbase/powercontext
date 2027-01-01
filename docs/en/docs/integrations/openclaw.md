@@ -87,6 +87,44 @@ Sources remain pending when extraction is unavailable. Changing switches does no
 revisions, traces or provider-retained records. Preparation, checkpoint acknowledgement, host injection, actual model
 use and answer correctness are distinct outcomes. Boundary acknowledgement is described below.
 
+### System-message filtering
+
+Before `agent_end` and `before_compaction` send a Source to PowerContext, the plugin filters out recognized OpenClaw
+operational/system content (always enabled, after the full-input credential check and before `captureMaxChars`
+truncation; `before_prompt_build` recall queries are left unchanged):
+
+- **Skipped when purely operational**: standalone `HEARTBEAT_OK`, `NO_REPLY`, `[OpenClaw heartbeat poll]`, heartbeat
+  and cron prompts/notifications, recognized `Current time:` / `Reference UTC:` / inline host timestamp prefixes
+  (`[Thu 2026-12-31 09:40 UTC]`), structured `Session status:` / `Session ID:` / `Session key:` and `Tool ...:`
+  operational lines, untrusted metadata / external-content envelopes, injected `<powercontext_memory>` /
+  `BEGIN_POWERCONTEXT_PREPARED_TEXT_V1` blocks, and internal OpenClaw/plugin diagnostics.
+- **Preserved conservatively**: ordinary user sentences and questions (including questions starting with
+  `Current time:`, `Session status:`, or `Tool output:`), markers inside quotations or multiline quotations, fenced
+  code blocks (including unclosed fences running to EOF), and original blank lines between retained user lines.
+
+Redacted capture demo:
+
+```text
+# Pure operational turn (skipped — 0 Source posts)
+Input:  [OpenClaw heartbeat poll]
+Output: (skipped)
+
+# Mixed operational + user turn (only user sentence captured)
+Input:  HEARTBEAT_OK
+        [Thu 2026-12-31 09:40 UTC] I only drink unsweetened coffee.
+Output: User: I only drink unsweetened coffee.
+
+# Injected prepared-context block + next question
+Input:  # PowerContext historical context
+        ...
+        BEGIN_POWERCONTEXT_PREPARED_TEXT_V1
+        >     [redacted prior memory]
+        END_POWERCONTEXT_PREPARED_TEXT_V1
+
+        Which beans should I buy next?
+Output: User: Which beans should I buy next?
+```
+
 ### Recall and explicit tools
 
 When automatic recall is enabled, before OpenClaw builds a prompt the plugin calls `POST /v1/context/prepare` once with an 8000-byte default budget.

@@ -17,6 +17,7 @@
 
 import { createHash, type Hash } from "node:crypto";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { filterOpenClawSystemContent } from "./system-message-filter.js";
 
 function textBlocks(message: unknown): { role: string; text: string } | undefined {
   const record = asOptionalRecord(message);
@@ -61,7 +62,11 @@ export function captureTranscript(messages: unknown[], maxChars: number): string
     if (!part || part.role !== "user") {
       continue;
     }
-    const value = `User: ${part.text}`;
+    const filtered = filterOpenClawSystemContent(part.text);
+    if (!filtered) {
+      return undefined;
+    }
+    const value = `User: ${filtered}`;
     return value.length > maxChars ? value.slice(0, maxChars) : value;
   }
   return undefined;
