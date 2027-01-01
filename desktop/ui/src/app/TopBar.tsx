@@ -512,6 +512,7 @@ function ScopeMenu({
   const [error, setError] = useState<unknown>(null);
 
   const requestIdRef = useRef(0);
+  const discardedRequestRef = useRef(false);
   const currentContextRef = useRef({ generation, query: searchQuery });
   currentContextRef.current = { generation, query: searchQuery };
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -527,11 +528,12 @@ function ScopeMenu({
 
   useEffect(() => {
     if (!list || preview) return;
-    if (searchQuery === request.query) return;
+    if (searchQuery === request.query && !discardedRequestRef.current) return;
     setError(null);
     setPaginationPending(false);
     setRestarting(false);
     if (searchQuery === "") {
+      discardedRequestRef.current = false;
       setRequest((prev) => ({
         query: "",
         cursor: null,
@@ -540,6 +542,7 @@ function ScopeMenu({
       return;
     }
     const timer = window.setTimeout(() => {
+      discardedRequestRef.current = false;
       setRequest((prev) => ({
         query: searchQuery,
         cursor: null,
@@ -553,6 +556,7 @@ function ScopeMenu({
     if (!list || preview) return;
     let activeEffect = true;
     const requestId = ++requestIdRef.current;
+    discardedRequestRef.current = false;
     const reqGeneration = generation;
     const reqQuery = request.query;
     const reqCursor = request.cursor;
@@ -568,6 +572,15 @@ function ScopeMenu({
           reqGeneration !== currentContextRef.current.generation ||
           reqQuery !== currentContextRef.current.query
         ) {
+          if (
+            activeEffect &&
+            requestId === requestIdRef.current &&
+            reqGeneration === currentContextRef.current.generation &&
+            reqQuery !== currentContextRef.current.query &&
+            reqCursor == null
+          ) {
+            discardedRequestRef.current = true;
+          }
           return;
         }
         setResults((previous) => {
@@ -592,6 +605,15 @@ function ScopeMenu({
           reqGeneration !== currentContextRef.current.generation ||
           reqQuery !== currentContextRef.current.query
         ) {
+          if (
+            activeEffect &&
+            requestId === requestIdRef.current &&
+            reqGeneration === currentContextRef.current.generation &&
+            reqQuery !== currentContextRef.current.query &&
+            reqCursor == null
+          ) {
+            discardedRequestRef.current = true;
+          }
           return;
         }
         setError(reason);

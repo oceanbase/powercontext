@@ -555,6 +555,10 @@ main {
 .scope-search-input::placeholder {
   color: var(--muted);
 }
+.scope-search-input::-webkit-search-cancel-button {
+  -webkit-appearance: none;
+  appearance: none;
+}
 .scope-search-input:focus {
   border-color: var(--accent);
 }

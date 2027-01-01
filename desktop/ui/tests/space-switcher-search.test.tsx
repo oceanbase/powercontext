@@ -804,3 +804,79 @@ test("renders localized Chinese search labels, empty state, and missing-permissi
     }),
   ).toBeTruthy();
 });
+
+test("re-issues search when returning to a query whose prior response was discarded before debounce", async () => {
+  const activeScope = makeScope("scope-origin", "Original space");
+  const alphaScope = makeScope("scope-alpha", "Alpha match");
+
+  const firstAlphaDeferred = deferred<ScopePage>();
+  const secondAlphaDeferred = deferred<ScopePage>();
+  let alphaCalls = 0;
+
+  vi.mocked(desktopApi.scopes).mockImplementation((gen, query) => {
+    if (gen === 1 && query === "") {
+      return Promise.resolve({ items: [activeScope], next_cursor: null });
+    }
+    if (gen === 1 && query === "Alpha") {
+      alphaCalls += 1;
+      return alphaCalls === 1
+        ? firstAlphaDeferred.promise
+        : secondAlphaDeferred.promise;
+    }
+    return Promise.resolve({ items: [], next_cursor: null });
+  });
+
+  const user = userEvent.setup({ delay: null });
+  const state = makeConnectedState({ generation: 1, scope: activeScope });
+
+  render(
+    <TopBar
+      state={state}
+      language="en"
+      onManageConnections={vi.fn()}
+      onSelectScope={vi.fn().mockResolvedValue(undefined)}
+    />,
+  );
+
+  await user.click(
+    screen.getByRole("button", {
+      name: "Current memory space: Original space",
+    }),
+  );
+  const searchInput = screen.getByRole("searchbox", {
+    name: "Search memory spaces by title",
+  });
+
+  // Start an "Alpha" request.
+  await user.type(searchInput, "Alpha");
+  await waitFor(() => expect(alphaCalls).toBe(1));
+
+  // Type "x" ("Alphax"), resolve "Alpha" while the field reads "Alphax" (discarded),
+  // then backspace back to "Alpha" before the 150 ms debounce fires.
+  await user.type(searchInput, "x");
+  expect((searchInput as HTMLInputElement).value).toBe("Alphax");
+
+  await act(async () => {
+    firstAlphaDeferred.resolve({ items: [alphaScope], next_cursor: null });
+  });
+  expect(
+    screen.queryByRole("menuitemradio", { name: /Alpha match/ }),
+  ).toBeNull();
+
+  await user.keyboard("{Backspace}");
+  expect((searchInput as HTMLInputElement).value).toBe("Alpha");
+  expect(desktopApi.scopes).not.toHaveBeenCalledWith(1, "Alphax", null);
+
+  // Returning to "Alpha" must issue a fresh request instead of staying stuck loading.
+  await waitFor(() => expect(alphaCalls).toBe(2));
+
+  await act(async () => {
+    secondAlphaDeferred.resolve({ items: [alphaScope], next_cursor: null });
+  });
+  expect(
+    await screen.findByRole("menuitemradio", { name: /Alpha match/ }),
+  ).toBeTruthy();
+  expect(
+    screen.queryByRole("menuitem", { name: "Loading spaces..." }),
+  ).toBeNull();
+});
