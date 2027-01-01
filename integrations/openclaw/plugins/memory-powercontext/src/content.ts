@@ -17,6 +17,26 @@
 
 import { createHash, type Hash } from "node:crypto";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { filterOpenClawCaptureText } from "./capture-filter.js";
+import { containsSecret } from "./prompt-privacy.js";
+
+function extractContentText(content: unknown): string | undefined {
+  if (typeof content === "string") {
+    const text = content.trim();
+    return text || undefined;
+  }
+  if (!Array.isArray(content)) {
+    return undefined;
+  }
+  const text = content
+    .flatMap((block) => {
+      const value = asOptionalRecord(block);
+      return value?.type === "text" && typeof value.text === "string" ? [value.text] : [];
+    })
+    .join("\n")
+    .trim();
+  return text || undefined;
+}
 
 function textBlocks(message: unknown): { role: string; text: string } | undefined {
   const record = asOptionalRecord(message);
@@ -27,20 +47,7 @@ function textBlocks(message: unknown): { role: string; text: string } | undefine
   if (role !== "user" && role !== "assistant") {
     return undefined;
   }
-  if (typeof record.content === "string") {
-    const text = record.content.trim();
-    return text ? { role, text } : undefined;
-  }
-  if (!Array.isArray(record.content)) {
-    return undefined;
-  }
-  const text = record.content
-    .flatMap((block) => {
-      const value = asOptionalRecord(block);
-      return value?.type === "text" && typeof value.text === "string" ? [value.text] : [];
-    })
-    .join("\n")
-    .trim();
+  const text = extractContentText(record.content);
   return text ? { role, text } : undefined;
 }
 
@@ -55,16 +62,34 @@ export function latestUserText(messages: unknown[], fallback?: string): string |
   return value || undefined;
 }
 
-export function captureTranscript(messages: unknown[], maxChars: number): string | undefined {
+/** Stop at the latest user role even if it has no user-authored text. */
+export function latestUserCaptureText(messages: unknown[]): string | undefined {
   for (let index = messages.length - 1; index >= 0; index--) {
-    const part = textBlocks(messages[index]);
-    if (!part || part.role !== "user") {
+    const record = asOptionalRecord(messages[index]);
+    if (record?.role !== "user") {
       continue;
     }
-    const value = `User: ${part.text}`;
-    return value.length > maxChars ? value.slice(0, maxChars) : value;
+    const kind = asOptionalRecord(record.provenance)?.kind;
+    if (kind === "internal_system" || kind === "inter_session") {
+      return undefined;
+    }
+    return extractContentText(record.content);
   }
   return undefined;
+}
+
+export function captureTranscript(messages: unknown[], maxChars: number, authorization?: string): string | undefined {
+  const raw = latestUserCaptureText(messages);
+  // Credentials inside wrappers or beyond maxChars still suppress capture.
+  if (!raw || containsSecret(raw, authorization)) {
+    return undefined;
+  }
+  const cleaned = filterOpenClawCaptureText(raw);
+  if (!cleaned) {
+    return undefined;
+  }
+  const value = `User: ${cleaned}`;
+  return value.length > maxChars ? value.slice(0, maxChars) : value;
 }
 
 function updateCanonicalHash(digest: Hash, value: unknown, ancestors = new Set<object>()): void {

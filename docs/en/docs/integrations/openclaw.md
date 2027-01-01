@@ -55,20 +55,29 @@ both default to `true` and operate independently; restart the gateway after conf
 | Event/entry | Data sent | Direct recipient | Default/trigger | Disable | Effect when disabled |
 | --- | --- | --- | --- | --- | --- |
 | `before_prompt_build` | Latest user text (or prompt fallback) with recognized credentials replaced by `[REDACTED]`, then trimmed; when longer than 8192 characters or 8192 UTF-8 bytes, cut to its most recent text within both bounds; plus Scope and prepare budget | Configured PowerContext Server; returned context enters the host model request | `autoRecall=true`, eligible private session | `autoRecall=false` | Automatic preparation/injection stops; capture and explicit tools remain independent |
-| Successful `agent_end` | Latest user text prefixed with `User:`, deterministic Source ID and origin metadata; nothing when the text contains a recognized credential | Configured PowerContext Server | `autoCapture=true`, eligible private session | `autoCapture=false` | New automatic Sources stop; recall and explicit writes remain available |
+| Successful `agent_end` | Filtered latest user text prefixed with `User:`, deterministic Source ID and origin metadata. Skipped if the original text contains a recognized credential or no user text remains | Configured PowerContext Server | `autoCapture=true`, eligible private session | `autoCapture=false` | New automatic Sources stop; recall and explicit writes remain available |
 | `before_compaction` | Same bounded latest-user Source when capture is enabled; Scope for bounded flush | Configured PowerContext Server | Best-effort boundary event | `autoCapture=false` disables new capture, not pending flush | Previously accepted positions can still be flushed; compaction is not blocked |
 | `session_end` / `gateway_stop` | Scope for flushing already accepted pending positions; no new transcript | Configured PowerContext Server | Pending positions and available extraction | No separate flush-off setting | Turning off capture prevents new Sources, but does not cancel existing pending work |
 | Explicit search/get/store/revise/retire | Requested query, reference, or mutation payload | Configured PowerContext Server | Explicit tool execution subject to host controls and access checks | Do not invoke, or restrict the tools in OpenClaw | Automatic recall/capture switches do not disable explicit tools |
 
-Automatic capture excludes group, channel and incognito sessions. `captureMaxChars` defaults to `4000`
-(range `128`–`20000`): the latest user text including the `User: ` prefix is **truncated**, not rejected,
-using JavaScript string length/slicing. This is not a UTF-8 byte limit or complete transcript synchronization.
+Automatic capture excludes group, channel and incognito sessions. On `agent_end` and `before_compaction`, the
+plugin checks only the latest user message. It skips internal and inter-session turns and recognized cron and
+heartbeat runs. For strings and text blocks, it removes recognized metadata, tool traces, injected memory and
+lines that contain only `HEARTBEAT_OK` or `NO_REPLY` markers. For example, a message with a `HEARTBEAT_OK` line
+followed by an `I like coffee.` line becomes `User: I like coffee.` Sentences that mention a marker, such as
+`Explain the meaning of NO_REPLY` or `HEARTBEAT_OK is the expected response.`, stay intact, as do markers in
+quotations and fenced code. If no user text remains, the plugin skips capture without falling back to an earlier message.
+
+`captureMaxChars` defaults to `4000` (range `128`–`20000`): the filtered latest user text including the `User: `
+prefix is **truncated**, not rejected, using JavaScript string length/slicing. This is not a UTF-8 byte limit or
+complete transcript synchronization.
 Automatic recall and capture follow the [automatic prompt privacy](index.md#automatic-prompt-privacy) policy.
 Recognized credentials are credential assignments such as `api_key=…` or `password: …`, `Authorization` and
 `Cookie` headers, bearer and provider tokens, private keys, and the token in the configured `tokenEnv` variable.
-The recall query replaces them with `[REDACTED]` before it is bounded, and a latest user text that contains any of
-them is not captured; the check reads the whole text before `captureMaxChars` truncation. Ordinary words that only
-contain a marker, such as `token budgets`, are not credentials. The rule recognizes common shapes, not every secret.
+The recall query replaces them with `[REDACTED]` before it is bounded and does not apply the capture filter, and a
+latest user text that contains any of them is not captured; the check reads the whole text before capture filtering
+and `captureMaxChars` truncation. Ordinary words that only contain a marker, such as `token budgets`, are not
+credentials. The rule recognizes common shapes, not every secret.
 Session eligibility and truncation are not secret filtering. To stop these automatic paths from sending prompt text
 to the Server, set both `autoCapture=false` and `autoRecall=false`, or exclude the session. Explicit tools remain
 independent and can still send their arguments.

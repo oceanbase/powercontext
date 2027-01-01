@@ -87,6 +87,9 @@ Eligible user prompts from direct/private sessions are captured separately as Co
 source id, so repeated captures are idempotent. Group, channel, and incognito sessions are excluded. The plugin never
 synchronizes the complete OpenClaw transcript. Recall, capture, and boundary flushing fail open: an unavailable
 Server, timeout, redirect, or invalid response leaves the prompt unchanged and never blocks ordinary work.
+On `agent_end` and `before_compaction`, the plugin checks the latest user message for credentials, then removes
+recognized OpenClaw operational content and injected memory. If the message contains a credential or no user text
+remains, the plugin skips capture without using an earlier turn.
 
 The public `before_compaction` hook provides best-effort checkpointing. Capture and flush use one resolved Scope,
 the deterministic Source ID uses the public `runId` for `agent_end` and a streaming canonical hash of the complete

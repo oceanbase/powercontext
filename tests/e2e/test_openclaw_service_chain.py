@@ -400,6 +400,18 @@ def test_openclaw_prompt_is_recalled_in_a_later_session(openclaw_stack: OpenClaw
     assert openclaw_stack.queries() == [FACT, QUESTION]
 
 
+def test_openclaw_capture_filters_operational_content_but_not_recall(openclaw_stack: OpenClawStack) -> None:
+    marker = "HEARTBEAT_OK"
+    mixed = "HEARTBEAT_OK\nCurrent time: 2026-04-07 09:00 UTC\nThe user likes coffee.\nTool result: completed"
+    literal = "Why does it return HEARTBEAT_OK?"
+    with openclaw_stack.open() as gateway:
+        for session, text in (("marker", marker), ("mixed", mixed), ("literal", literal)):
+            gateway.turn(session, text)
+        openclaw_stack.wait_for_sources(["The user likes coffee.", literal])
+
+    assert openclaw_stack.queries() == [marker, mixed, literal]
+
+
 def test_openclaw_scope_follows_explicit_selection_then_durable_bindings(openclaw_stack: OpenClawStack) -> None:
     agent_scope = _create_scope(openclaw_stack.server, "OpenClaw agent")
     project_scope = _create_scope(openclaw_stack.server, "OpenClaw project")
