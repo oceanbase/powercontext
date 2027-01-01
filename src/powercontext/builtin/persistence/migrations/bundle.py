@@ -99,8 +99,11 @@ class MigrationBundle:
             raise MigrationError("invalid_bundle", "A registered source must start its linear revision chain.")
         self.gateway_state = gateway_state
         if gateway_state:
-            gateway_revision = manifest["gateway_state"]["revision"]
-            manifest["sqlite_fingerprints"][gateway_revision] = [manifest["gateway_state"]["sqlite_fingerprint"]]
+            gateway = manifest["gateway_state"]
+            gateway_revision = gateway["revision"]
+            manifest["sqlite_fingerprints"][gateway_revision] = [gateway["sqlite_fingerprint"]]
+            for revision, fingerprint in gateway.get("sqlite_fingerprints", {}).items():
+                manifest["sqlite_fingerprints"][revision] = [fingerprint]
             manifest["affected_objects"].extend(("pc_gateway_conversations", "ix_pc_gateway_expiry"))
         self.vector_profile = (
             ServerVectorProfile(self.snapshot_directory, embedding_profile) if embedding_profile is not None else None

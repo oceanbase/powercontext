@@ -83,7 +83,10 @@
   ],
   "gateway_state": {
     "revision": "v1_6_5",
-    "sqlite_fingerprint": "d2b1c61fb4b2caa95440758e0b7a681b8ff22fe0a08c3a4594638d9e59b6eaa5"
+    "sqlite_fingerprint": "d2b1c61fb4b2caa95440758e0b7a681b8ff22fe0a08c3a4594638d9e59b6eaa5",
+    "sqlite_fingerprints": {
+      "000": "265ed8cf01ddb92be787a98fb05d6c0aeb4c8af3044b17b59fc903d455a18112"
+    }
   },
   "sqlite_baselines": {
     "11e8770068a5fe32dfb25681564dbbe586ba0fd0238ed01adf1b09dde8a49f22": "s1300"
@@ -141,8 +144,7 @@
       "a28b28efe84918a60d2e3f00508a83343cda2e12d926dae01622b115e79aa075"
     ],
     "000": [
-      "107fa266966c9c0c722fece674d682c4b143a696759f26a8b5ceee119aaae685",
-      "265ed8cf01ddb92be787a98fb05d6c0aeb4c8af3044b17b59fc903d455a18112"
+      "107fa266966c9c0c722fece674d682c4b143a696759f26a8b5ceee119aaae685"
     ]
   },
   "affected_objects": [
