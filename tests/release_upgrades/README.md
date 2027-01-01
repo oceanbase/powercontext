@@ -6,9 +6,9 @@ embedded seekDB Code configurations. Missing full migration integration (#2154) 
 
 ## Reviewed sources and current target
 
-The declared target release is **1.6.4**. Public migration output maps the two source baselines to
+The declared target release is **1.6.5**. Public migration output maps the two source baselines to
 `v1_3_0_000` / `v1_4_0_000` and the shared steps to `v1_4_1_001`–`v1_4_1_006`, followed by
-`v1_5_0_001`–`v1_5_0_006`, `v1_6_0`, `v1_6_3` and `v1_6_4`. The suite checks the first three `v1_4_1_*` display names while retaining
+`v1_5_0_001`–`v1_5_0_006`, `v1_6_0`, `v1_6_3`, `v1_6_4` and `v1_6_5`. The suite checks the first three `v1_4_1_*` display names while retaining
 the original revision IDs in execution and recovery evidence.
 
 The `automatic_sources` policy uses `strategy: "fixed-version"` and `source_version: "1.3.0"`.
@@ -53,7 +53,9 @@ This is not a production upgrade procedure.
 `backend`, `configuration`, and `suite`; overlapping cases fail. Optional features that create persistent objects
 require additional profiles. The fixed CI baseline and advertised upgrade support must stay consistent.
 
-PR/master and publication CI start an isolated OceanBase CE container using the image and MySQL tenant setup from
+When upgrade checks run on a PR or a push to master, they select only the four SQLite cases, even with `ci:full`.
+They cannot authorize publication. Nightly Main and standard Release runs select all twelve configurations.
+OceanBase cases start an isolated CE container using the image and MySQL tenant setup from
 the existing E2E workflow. They wait for SQL readiness and adequate datafile capacity before testing, save diagnostics,
 and remove the container even when a check fails. No external database credentials are needed. Embedded seekDB
 runs directly in a temporary runner directory. A backend startup failure fails the job instead of skipping it.
@@ -68,15 +70,15 @@ PR and publication CI use the same reusable workflow, `upgrade-release.yml`:
    Every job downloads the same prepared artifacts and verifies their hashes. Each OceanBase job owns a separate
    container; SQLite and embedded seekDB run in their own runners. `fail-fast: false` allows other cases to finish
    after a failure. There is no second serial execution of the matrix.
-3. **Collect once:** require exactly one passing result for every planned case, revalidate JUnit phases, installed
+3. **Collect once:** require exactly one passing result for every selected case, revalidate JUnit phases, installed
    versions and backend evidence, and reject duplicate, missing, skipped, failed or mixed-plan reports. The plan
    binds the workflow run, checkout, reviewed policy and distribution hashes. A new preparation gets a new identity;
    rerunning only failed cases can reuse the unchanged prepared plan and the other cases' results from that run.
-4. **Gate publication:** require all case jobs, including cleanup and artifact upload, to succeed. Only the accepted automatic
-   distribution snapshot can reach PyPI or GitHub Release assets. `upgrade-required` still blocks publication.
+4. **Gate publication:** both `upgrade-required` and `supported-upgrades` require the full matrix to pass,
+   including cleanup and artifact upload. The standard Release workflow publishes only the validated distributions.
 
-Main and Release automatically require all 12 configurations, including embedded seekDB `full-server-code`
-and `full-server-vector-code`. The project requires exactly `pylibseekdb==1.4.0.post2`, and `uv.lock` pins
+The full matrix includes embedded seekDB `full-server-code` and `full-server-vector-code`.
+The project requires exactly `pylibseekdb==1.4.0.post2`, and `uv.lock` pins
 the same version, which contains the recovered-transaction lock fix from seekdb#1499.
 Both `full` (the default) and `automatic` select the complete matrix.
 

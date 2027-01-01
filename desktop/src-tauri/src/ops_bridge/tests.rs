@@ -205,12 +205,29 @@ elif action=='agent_verify':
  if behavior=='slow':
   try: time.sleep(30)
   finally: (root/'stopped').write_text('done')
- rows=[dict(id=i,status='ok',code=c) for i,c in [('host_binary','host_found'),('plugin','plugin_installed'),('plugin_enabled','plugin_enabled'),('mcp_configuration','mcp_configured'),('authorization','no_credential'),('mcp_tools','tools_discovered'),('server_liveness','server_live')]]
+ rows=[dict(id=i,status='ok',code=c) for i,c in [('host_binary','host_found'),('plugin','plugin_installed'),('plugin_enabled','plugin_enabled'),('mcp_configuration','mcp_configured'),('authorization','no_credential'),('mcp_tools','tools_discovered'),('server_liveness','server_live'),('mcp_access','mcp_anonymous')]]
  rows[5]['count']=63
  if behavior=='raw': rows[5]['stdout']='private'
  if behavior=='malformed': rows[1]['code']='private'
  if behavior=='missing': rows.pop()
- print(json.dumps(dict(protocol_version=2,request_id=request['request_id'],type='result',outcome='succeeded',host_id='codex',instance_ref='a'*64 if behavior=='stale' else request['instance_ref'],host_version='0.174.0',plugin_version='1.1.0',verification_status='verified',checks=rows,diagnostic_code=None,repairable=False,repair_codes=[])))
+ if behavior=='wrong_auth': rows[-1]['code']='mcp_authorized'
+ if behavior=='configured': rows[4]['code']='credential_configured'
+ if behavior=='accepted':
+  rows[4]['code']='credential_configured'
+  rows[-1]['code']='mcp_authorized'
+ if behavior=='private_header': rows[-1]['authorization']='secret'
+ diagnostic=None
+ if behavior in ('mcp_unauthorized','mcp_forbidden','mcp_unverified'):
+  rows[4]['code']='credential_configured'
+  rows[-1].update(code=behavior,status='failed')
+  if behavior=='mcp_unauthorized':
+   rows[5]=dict(id='mcp_tools',status='failed',code='native_failed')
+  diagnostic=behavior
+ if behavior=='offline':
+  rows.pop()
+  rows[-1].update(code='server_unavailable',status='failed')
+  diagnostic='server_unavailable'
+ print(json.dumps(dict(protocol_version=2,request_id=request['request_id'],type='result',outcome='succeeded',host_id='codex',instance_ref='a'*64 if behavior=='stale' else request['instance_ref'],host_version='0.174.0',plugin_version='1.1.0',verification_status='failed' if diagnostic else 'verified',checks=rows,diagnostic_code=diagnostic,repairable=False,repair_codes=[])))
 elif action=='inspect':
  emit(outcome='succeeded',components=components)
 elif action=='config_validate':
@@ -2065,7 +2082,36 @@ async fn agent_verify_binds_reply_to_target_and_accepts_only_structured_checks()
     assert!(!fixture.support.join("verifying").exists());
     let reply = host.agent_verify(verify_input()).await.unwrap();
     assert_eq!(reply.checks[5].count, Some(63));
-    for behavior in ["raw", "malformed", "missing", "stale"] {
+    assert_eq!(
+        reply.checks.last().unwrap().code,
+        AgentCheckCode::McpAnonymous
+    );
+    fixture.behavior("accepted");
+    let reply = host.agent_verify(verify_input()).await.unwrap();
+    assert_eq!(
+        reply.checks.last().unwrap().code,
+        AgentCheckCode::McpAuthorized
+    );
+    for (behavior, diagnostic) in [
+        ("mcp_unauthorized", AgentCheckCode::McpUnauthorized),
+        ("mcp_forbidden", AgentCheckCode::McpForbidden),
+        ("mcp_unverified", AgentCheckCode::McpUnverified),
+        ("offline", AgentCheckCode::ServerUnavailable),
+    ] {
+        fixture.behavior(behavior);
+        let reply = host.agent_verify(verify_input()).await.unwrap();
+        assert_eq!(reply.diagnostic_code, Some(diagnostic));
+        assert!(!reply.checks.last().unwrap().ok);
+    }
+    for behavior in [
+        "raw",
+        "malformed",
+        "missing",
+        "stale",
+        "wrong_auth",
+        "configured",
+        "private_header",
+    ] {
         fixture.behavior(behavior);
         assert_eq!(
             host.agent_verify(verify_input()).await.unwrap_err(),

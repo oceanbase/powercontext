@@ -35,6 +35,8 @@ INSTALL_REFERENCES = (r"powercontext\[[^\]\n]+\]==", r"powercontext-v")
 REFERENCE_PREFIXES = {
     "release/upgrade-support.json": (r'^  "target_version": "',),
     "openapi/powercontext.yaml": (r"^  version: ",),
+    "docker/.env.example": (r"^PC_VERSION=",),
+    "docker/README.md": (r"^version=",),
     "README.md": (*INSTALL_REFERENCES, r"PowerContext "),
     "README_CN.md": (*INSTALL_REFERENCES, r"PowerContext "),
     "README_JP.md": (*INSTALL_REFERENCES, r"PowerContext "),
