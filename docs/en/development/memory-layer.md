@@ -71,6 +71,15 @@ qualifiers and ISO date/time literals from selected Artifact facts. It does not 
 time or choose the largest date. A complete newer correction may cite only its new Source; the consumed predecessor
 still remains in exact Artifact lineage, without copying all earlier dates into each new text.
 
+An ISO date in generated text requires at least one recognizable calendar date across the cited Source bodies,
+structured content, metadata or cited memory facts. JSON text carriers are decoded. One-pass writes also count the
+memories they revise. Server capture time, proposal text and unrelated memories cannot supply an anchor.
+This allows relative dates and timezone conversions, but can admit invented dates alongside real ones.
+
+If only this check fails after correction, extraction skips the affected candidates and reconciliation keeps the
+proposal. One-pass processing skips unsupported writes and keeps the created items if a recheck batch fails.
+Other valid candidates can publish and the cursor can advance. Existing memories are unchanged.
+
 Omitted time qualifiers are returned to the model within the configured request budget. If correction fails, neither
 publication nor cursor advancement occurs. Equivalent ISO instants are accepted; midnight UTC may use its ISO date,
 while other time precision must remain. Values finer than microseconds or outside the supported UTC year range must

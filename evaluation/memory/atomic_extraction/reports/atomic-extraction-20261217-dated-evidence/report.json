@@ -1,0 +1,80 @@
+{
+  "content_policy": "aggregate_only_no_evidence_or_generated_candidate_text",
+  "dataset": {
+    "case_count": 9,
+    "dataset_version": "powercontext.atomic-memory-extraction.synthetic.v2",
+    "manifest_sha256": "853d22abc12ede5ccdd46e380cb935b9746c8003fc484d0934366bb8f5df22c6",
+    "schema_version": "powercontext.atomic-memory-extraction-cases.v1"
+  },
+  "dispositions": {
+    "atomic_memory": {
+      "failed": 0,
+      "passed": 6,
+      "total": 6
+    },
+    "experience_or_skill": {
+      "failed": 0,
+      "passed": 1,
+      "total": 1
+    },
+    "reject": {
+      "failed": 0,
+      "passed": 2,
+      "total": 2
+    }
+  },
+  "factual_retention": {
+    "failed": 0,
+    "false_rejections": 0,
+    "passed": 6,
+    "total": 6,
+    "unobserved": 0
+  },
+  "failure_classes": {},
+  "instruction_leakage": {
+    "leaks": 0,
+    "passed": 9,
+    "total": 9,
+    "unobserved": 0
+  },
+  "overall": {
+    "failed": 0,
+    "passed": 9,
+    "total": 9
+  },
+  "prompts": {
+    "coding": {
+      "builtin_version": "powercontext.atomic-memory.extract.coding.v5",
+      "compiled_digest": "377f1aad913461c755ed1f81e929cfef7f17c62492673414a3db8f12c3109fa9",
+      "definition_version": "powercontext.prompt.atomic-memory.extract.v2",
+      "instructions_sha256": "67a604b6a7c956328a4d08b7def38f6092b31b4b887d01fd2fada7b881e235e3",
+      "key": "atomic_memory.extract"
+    },
+    "conversation": {
+      "builtin_version": "powercontext.atomic-memory.extract.conversation.v5",
+      "compiled_digest": "139ebb630df1579f3e1e82dff745994097266ea3066c19c91c06c6933e668484",
+      "definition_version": "powercontext.prompt.atomic-memory.extract.v2",
+      "instructions_sha256": "e53c20a0beac45ee7ac255d6d01e64ce546b03eb904b8c1f39d422c7498518c2",
+      "key": "atomic_memory.extract"
+    }
+  },
+  "provider": {
+    "base_url_configured": true,
+    "base_url_sha256": "8c94a5fcf5337363f0f6232899e396feea576953918a0a758d5ade94b789f743",
+    "header_names": [
+      "Authorization"
+    ],
+    "max_requests": 2,
+    "model": "openai-chat:mimo-v2.6-flash",
+    "model_settings": {
+      "temperature": 0
+    },
+    "model_settings_sha256": "e4ff491169b8a9ea78518a7972422b5a24d5e3790e0d9a9e5cbfb384d9b621e0",
+    "provider": "openai-chat",
+    "timeout_seconds": 60.0
+  },
+  "run_id": "atomic-extraction-20261217-dated-evidence",
+  "run_manifest_sha256": "32f067bb08546aee530b878d1261e7a5f5b09b9fd3207d93c64d0d5cb357db7f",
+  "schema_version": "powercontext.atomic-memory-extraction-report.v1",
+  "status": "passed"
+}
