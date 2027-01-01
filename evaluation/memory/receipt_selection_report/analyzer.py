@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import json
 from collections import defaultdict
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -244,14 +244,18 @@ def _parse_window_line(raw_line: str, *, label: str, line_number: int) -> tuple[
 def load_window(path: Path, *, label: str) -> ParsedWindow:
     """Read and validate one JSONL observation window without echoing raw contents on errors."""
     try:
-        content = path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError) as error:
+        with path.open("rb") as source:
+            return _parse_window_lines(source, label=label)
+    except OSError as error:
         raise AnalysisError(f"{label}: unable to read UTF-8 JSONL input file") from error  # noqa: TRY003
-    return parse_window_text(content, label=label)
 
 
 def parse_window_text(content: str, *, label: str) -> ParsedWindow:
     """Parse JSONL window text, deduplicating identical receipts and rejecting conflicts."""
+    return _parse_window_lines(content.split("\n"), label=label)
+
+
+def _parse_window_lines(lines: Iterable[str | bytes], *, label: str) -> ParsedWindow:
     total_rows = 0
     duplicate_rows_skipped = 0
     missing_receipts = 0
@@ -259,7 +263,11 @@ def parse_window_text(content: str, *, label: str) -> ParsedWindow:
     seen_receipts: dict[str, ParsedReceipt] = {}
     ordered_receipts: list[ParsedReceipt] = []
 
-    for line_number, raw_line in enumerate(content.splitlines(), start=1):
+    for line_number, line in enumerate(lines, start=1):
+        try:
+            raw_line = line.decode("utf-8") if isinstance(line, bytes) else line
+        except UnicodeDecodeError as error:
+            raise AnalysisError(f"{label} line {line_number}: invalid UTF-8") from error  # noqa: TRY003
         if not raw_line.strip():
             continue
         total_rows += 1

@@ -288,3 +288,26 @@ def test_cli_writes_json_and_markdown_reports(tmp_path: Path) -> None:
     md = md_out.read_text(encoding="utf-8")
     assert report["comparison"]["entries"][0]["delta_rendered_bytes"] == -20
     assert "-20 B" in md
+
+
+def test_invalid_utf8_has_physical_line_number_and_no_payload(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = tmp_path / "bad.jsonl"
+    prefix = (_row("scope", "r1") + "\r\n").encode("utf-8")
+    path.write_bytes(prefix * 4 + b"private-payload\xff\n")
+    assert cli_main([str(path)]) == 2
+    captured = capsys.readouterr()
+    assert "window-1 line 5" in captured.err
+    assert "UTF-8" in captured.err
+    assert "private-payload" not in captured.err
+    assert not captured.out
+
+
+@pytest.mark.parametrize("separator", ["\u2028", "\u2029", "\u0085"])
+def test_embedded_unicode_separator_is_not_a_jsonl_boundary(tmp_path: Path, separator: str) -> None:
+    row = json.dumps({"scope_id": f"left{separator}right", "receipt": None}, ensure_ascii=False)
+    path = tmp_path / "physical.jsonl"
+    path.write_bytes((row + "\r\n" + row).encode("utf-8"))
+    assert parse_window_text(row + "\n" + row, label="window-1").total_rows == 2
+    assert analyze_windows([path]).window_1.total_rows == 2
