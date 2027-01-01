@@ -1,0 +1,693 @@
+{
+  "schema_version": "powercontext.memory-selection-concentration-report.v1",
+  "request_scope": "S1",
+  "limitations": [
+    "The report counts observed Atomic Memory selections and the rendered_bytes their receipts recorded.",
+    "Byte share divides by the sum of rendered_bytes over the included selections, not by the prepared context size.",
+    "These measurements cannot establish relevance, delivery to an agent, or actual token savings.",
+    "Aliases are assigned in first-appearance order for this run only."
+  ],
+  "windows": [
+    {
+      "window": 1,
+      "measured_requests": 4,
+      "empty_selection_requests": 1,
+      "missing_receipts": 0,
+      "duplicate_rows_ignored": 0,
+      "non_atomic_selections_ignored": 0,
+      "selections": 7,
+      "rendered_bytes": 1593,
+      "truncated_selections": 0,
+      "distinct_memories": 4,
+      "distinct_revisions": 4,
+      "top_by_selections": [
+        {
+          "rank": 1,
+          "memory": "M2",
+          "source_scope": "S2",
+          "selections": 2,
+          "distinct_requests": 2,
+          "rendered_bytes": 544,
+          "byte_share_percent": 34.15,
+          "truncated_selections": 0,
+          "request_coverage_percent": 50.0
+        },
+        {
+          "rank": 2,
+          "memory": "M1",
+          "source_scope": "S1",
+          "selections": 2,
+          "distinct_requests": 2,
+          "rendered_bytes": 426,
+          "byte_share_percent": 26.74,
+          "truncated_selections": 0,
+          "request_coverage_percent": 50.0
+        },
+        {
+          "rank": 3,
+          "memory": "M3",
+          "source_scope": "S1",
+          "selections": 2,
+          "distinct_requests": 2,
+          "rendered_bytes": 420,
+          "byte_share_percent": 26.37,
+          "truncated_selections": 0,
+          "request_coverage_percent": 50.0
+        },
+        {
+          "rank": 4,
+          "memory": "M4",
+          "source_scope": "S1",
+          "selections": 1,
+          "distinct_requests": 1,
+          "rendered_bytes": 203,
+          "byte_share_percent": 12.74,
+          "truncated_selections": 0,
+          "request_coverage_percent": 25.0
+        }
+      ],
+      "top_by_byte_share": [
+        {
+          "rank": 1,
+          "memory": "M2",
+          "source_scope": "S2",
+          "selections": 2,
+          "distinct_requests": 2,
+          "rendered_bytes": 544,
+          "byte_share_percent": 34.15,
+          "truncated_selections": 0,
+          "request_coverage_percent": 50.0
+        },
+        {
+          "rank": 2,
+          "memory": "M1",
+          "source_scope": "S1",
+          "selections": 2,
+          "distinct_requests": 2,
+          "rendered_bytes": 426,
+          "byte_share_percent": 26.74,
+          "truncated_selections": 0,
+          "request_coverage_percent": 50.0
+        },
+        {
+          "rank": 3,
+          "memory": "M3",
+          "source_scope": "S1",
+          "selections": 2,
+          "distinct_requests": 2,
+          "rendered_bytes": 420,
+          "byte_share_percent": 26.37,
+          "truncated_selections": 0,
+          "request_coverage_percent": 50.0
+        },
+        {
+          "rank": 4,
+          "memory": "M4",
+          "source_scope": "S1",
+          "selections": 1,
+          "distinct_requests": 1,
+          "rendered_bytes": 203,
+          "byte_share_percent": 12.74,
+          "truncated_selections": 0,
+          "request_coverage_percent": 25.0
+        }
+      ],
+      "memories": [
+        {
+          "memory": "M1",
+          "source_scope": "S1",
+          "selections": 2,
+          "distinct_requests": 2,
+          "rendered_bytes": 426,
+          "byte_share_percent": 26.74,
+          "truncated_selections": 0,
+          "request_coverage_percent": 50.0,
+          "revisions": [
+            {
+              "revision": 1,
+              "selections": 2,
+              "distinct_requests": 2,
+              "rendered_bytes": 426,
+              "byte_share_percent": 26.74,
+              "truncated_selections": 0
+            }
+          ]
+        },
+        {
+          "memory": "M2",
+          "source_scope": "S2",
+          "selections": 2,
+          "distinct_requests": 2,
+          "rendered_bytes": 544,
+          "byte_share_percent": 34.15,
+          "truncated_selections": 0,
+          "request_coverage_percent": 50.0,
+          "revisions": [
+            {
+              "revision": 1,
+              "selections": 2,
+              "distinct_requests": 2,
+              "rendered_bytes": 544,
+              "byte_share_percent": 34.15,
+              "truncated_selections": 0
+            }
+          ]
+        },
+        {
+          "memory": "M3",
+          "source_scope": "S1",
+          "selections": 2,
+          "distinct_requests": 2,
+          "rendered_bytes": 420,
+          "byte_share_percent": 26.37,
+          "truncated_selections": 0,
+          "request_coverage_percent": 50.0,
+          "revisions": [
+            {
+              "revision": 1,
+              "selections": 2,
+              "distinct_requests": 2,
+              "rendered_bytes": 420,
+              "byte_share_percent": 26.37,
+              "truncated_selections": 0
+            }
+          ]
+        },
+        {
+          "memory": "M4",
+          "source_scope": "S1",
+          "selections": 1,
+          "distinct_requests": 1,
+          "rendered_bytes": 203,
+          "byte_share_percent": 12.74,
+          "truncated_selections": 0,
+          "request_coverage_percent": 25.0,
+          "revisions": [
+            {
+              "revision": 1,
+              "selections": 1,
+              "distinct_requests": 1,
+              "rendered_bytes": 203,
+              "byte_share_percent": 12.74,
+              "truncated_selections": 0
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "window": 2,
+      "measured_requests": 4,
+      "empty_selection_requests": 1,
+      "missing_receipts": 0,
+      "duplicate_rows_ignored": 0,
+      "non_atomic_selections_ignored": 0,
+      "selections": 8,
+      "rendered_bytes": 7696,
+      "truncated_selections": 3,
+      "distinct_memories": 4,
+      "distinct_revisions": 4,
+      "top_by_selections": [
+        {
+          "rank": 1,
+          "memory": "M1",
+          "source_scope": "S1",
+          "selections": 3,
+          "distinct_requests": 3,
+          "rendered_bytes": 6525,
+          "byte_share_percent": 84.78,
+          "truncated_selections": 3,
+          "request_coverage_percent": 75.0
+        },
+        {
+          "rank": 2,
+          "memory": "M2",
+          "source_scope": "S2",
+          "selections": 2,
+          "distinct_requests": 2,
+          "rendered_bytes": 544,
+          "byte_share_percent": 7.07,
+          "truncated_selections": 0,
+          "request_coverage_percent": 50.0
+        },
+        {
+          "rank": 3,
+          "memory": "M3",
+          "source_scope": "S1",
+          "selections": 2,
+          "distinct_requests": 2,
+          "rendered_bytes": 420,
+          "byte_share_percent": 5.46,
+          "truncated_selections": 0,
+          "request_coverage_percent": 50.0
+        },
+        {
+          "rank": 4,
+          "memory": "M5",
+          "source_scope": "S1",
+          "selections": 1,
+          "distinct_requests": 1,
+          "rendered_bytes": 207,
+          "byte_share_percent": 2.69,
+          "truncated_selections": 0,
+          "request_coverage_percent": 25.0
+        }
+      ],
+      "top_by_byte_share": [
+        {
+          "rank": 1,
+          "memory": "M1",
+          "source_scope": "S1",
+          "selections": 3,
+          "distinct_requests": 3,
+          "rendered_bytes": 6525,
+          "byte_share_percent": 84.78,
+          "truncated_selections": 3,
+          "request_coverage_percent": 75.0
+        },
+        {
+          "rank": 2,
+          "memory": "M2",
+          "source_scope": "S2",
+          "selections": 2,
+          "distinct_requests": 2,
+          "rendered_bytes": 544,
+          "byte_share_percent": 7.07,
+          "truncated_selections": 0,
+          "request_coverage_percent": 50.0
+        },
+        {
+          "rank": 3,
+          "memory": "M3",
+          "source_scope": "S1",
+          "selections": 2,
+          "distinct_requests": 2,
+          "rendered_bytes": 420,
+          "byte_share_percent": 5.46,
+          "truncated_selections": 0,
+          "request_coverage_percent": 50.0
+        },
+        {
+          "rank": 4,
+          "memory": "M5",
+          "source_scope": "S1",
+          "selections": 1,
+          "distinct_requests": 1,
+          "rendered_bytes": 207,
+          "byte_share_percent": 2.69,
+          "truncated_selections": 0,
+          "request_coverage_percent": 25.0
+        }
+      ],
+      "memories": [
+        {
+          "memory": "M1",
+          "source_scope": "S1",
+          "selections": 3,
+          "distinct_requests": 3,
+          "rendered_bytes": 6525,
+          "byte_share_percent": 84.78,
+          "truncated_selections": 3,
+          "request_coverage_percent": 75.0,
+          "revisions": [
+            {
+              "revision": 2,
+              "selections": 3,
+              "distinct_requests": 3,
+              "rendered_bytes": 6525,
+              "byte_share_percent": 84.78,
+              "truncated_selections": 3
+            }
+          ]
+        },
+        {
+          "memory": "M2",
+          "source_scope": "S2",
+          "selections": 2,
+          "distinct_requests": 2,
+          "rendered_bytes": 544,
+          "byte_share_percent": 7.07,
+          "truncated_selections": 0,
+          "request_coverage_percent": 50.0,
+          "revisions": [
+            {
+              "revision": 1,
+              "selections": 2,
+              "distinct_requests": 2,
+              "rendered_bytes": 544,
+              "byte_share_percent": 7.07,
+              "truncated_selections": 0
+            }
+          ]
+        },
+        {
+          "memory": "M3",
+          "source_scope": "S1",
+          "selections": 2,
+          "distinct_requests": 2,
+          "rendered_bytes": 420,
+          "byte_share_percent": 5.46,
+          "truncated_selections": 0,
+          "request_coverage_percent": 50.0,
+          "revisions": [
+            {
+              "revision": 1,
+              "selections": 2,
+              "distinct_requests": 2,
+              "rendered_bytes": 420,
+              "byte_share_percent": 5.46,
+              "truncated_selections": 0
+            }
+          ]
+        },
+        {
+          "memory": "M5",
+          "source_scope": "S1",
+          "selections": 1,
+          "distinct_requests": 1,
+          "rendered_bytes": 207,
+          "byte_share_percent": 2.69,
+          "truncated_selections": 0,
+          "request_coverage_percent": 25.0,
+          "revisions": [
+            {
+              "revision": 1,
+              "selections": 1,
+              "distinct_requests": 1,
+              "rendered_bytes": 207,
+              "byte_share_percent": 2.69,
+              "truncated_selections": 0
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "comparison": {
+    "request_scope": "S1",
+    "receipts_in_both_windows": 0,
+    "totals": [
+      {
+        "measure": "measured_requests",
+        "window_1": 4,
+        "window_2": 4,
+        "delta": 0
+      },
+      {
+        "measure": "empty_selection_requests",
+        "window_1": 1,
+        "window_2": 1,
+        "delta": 0
+      },
+      {
+        "measure": "missing_receipts",
+        "window_1": 0,
+        "window_2": 0,
+        "delta": 0
+      },
+      {
+        "measure": "selections",
+        "window_1": 7,
+        "window_2": 8,
+        "delta": 1
+      },
+      {
+        "measure": "rendered_bytes",
+        "window_1": 1593,
+        "window_2": 7696,
+        "delta": 6103
+      },
+      {
+        "measure": "truncated_selections",
+        "window_1": 0,
+        "window_2": 3,
+        "delta": 3
+      }
+    ],
+    "memories": [
+      {
+        "memory": "M1",
+        "source_scope": "S1",
+        "presence": "both",
+        "window_1": {
+          "selections": 2,
+          "distinct_requests": 2,
+          "rendered_bytes": 426,
+          "byte_share_percent": 26.74,
+          "truncated_selections": 0
+        },
+        "window_2": {
+          "selections": 3,
+          "distinct_requests": 3,
+          "rendered_bytes": 6525,
+          "byte_share_percent": 84.78,
+          "truncated_selections": 3
+        },
+        "selections_delta": 1,
+        "rendered_bytes_delta": 6099,
+        "byte_share_delta_pp": 58.04,
+        "truncated_selections_delta": 3,
+        "revisions": [
+          {
+            "revision": 1,
+            "presence": "window_1_only",
+            "window_1": {
+              "selections": 2,
+              "distinct_requests": 2,
+              "rendered_bytes": 426,
+              "byte_share_percent": 26.74,
+              "truncated_selections": 0
+            },
+            "window_2": {
+              "selections": 0,
+              "distinct_requests": 0,
+              "rendered_bytes": 0,
+              "byte_share_percent": 0.0,
+              "truncated_selections": 0
+            },
+            "selections_delta": -2,
+            "rendered_bytes_delta": -426,
+            "byte_share_delta_pp": -26.74,
+            "truncated_selections_delta": 0
+          },
+          {
+            "revision": 2,
+            "presence": "window_2_only",
+            "window_1": {
+              "selections": 0,
+              "distinct_requests": 0,
+              "rendered_bytes": 0,
+              "byte_share_percent": 0.0,
+              "truncated_selections": 0
+            },
+            "window_2": {
+              "selections": 3,
+              "distinct_requests": 3,
+              "rendered_bytes": 6525,
+              "byte_share_percent": 84.78,
+              "truncated_selections": 3
+            },
+            "selections_delta": 3,
+            "rendered_bytes_delta": 6525,
+            "byte_share_delta_pp": 84.78,
+            "truncated_selections_delta": 3
+          }
+        ]
+      },
+      {
+        "memory": "M2",
+        "source_scope": "S2",
+        "presence": "both",
+        "window_1": {
+          "selections": 2,
+          "distinct_requests": 2,
+          "rendered_bytes": 544,
+          "byte_share_percent": 34.15,
+          "truncated_selections": 0
+        },
+        "window_2": {
+          "selections": 2,
+          "distinct_requests": 2,
+          "rendered_bytes": 544,
+          "byte_share_percent": 7.07,
+          "truncated_selections": 0
+        },
+        "selections_delta": 0,
+        "rendered_bytes_delta": 0,
+        "byte_share_delta_pp": -27.08,
+        "truncated_selections_delta": 0,
+        "revisions": [
+          {
+            "revision": 1,
+            "presence": "both",
+            "window_1": {
+              "selections": 2,
+              "distinct_requests": 2,
+              "rendered_bytes": 544,
+              "byte_share_percent": 34.15,
+              "truncated_selections": 0
+            },
+            "window_2": {
+              "selections": 2,
+              "distinct_requests": 2,
+              "rendered_bytes": 544,
+              "byte_share_percent": 7.07,
+              "truncated_selections": 0
+            },
+            "selections_delta": 0,
+            "rendered_bytes_delta": 0,
+            "byte_share_delta_pp": -27.08,
+            "truncated_selections_delta": 0
+          }
+        ]
+      },
+      {
+        "memory": "M3",
+        "source_scope": "S1",
+        "presence": "both",
+        "window_1": {
+          "selections": 2,
+          "distinct_requests": 2,
+          "rendered_bytes": 420,
+          "byte_share_percent": 26.37,
+          "truncated_selections": 0
+        },
+        "window_2": {
+          "selections": 2,
+          "distinct_requests": 2,
+          "rendered_bytes": 420,
+          "byte_share_percent": 5.46,
+          "truncated_selections": 0
+        },
+        "selections_delta": 0,
+        "rendered_bytes_delta": 0,
+        "byte_share_delta_pp": -20.91,
+        "truncated_selections_delta": 0,
+        "revisions": [
+          {
+            "revision": 1,
+            "presence": "both",
+            "window_1": {
+              "selections": 2,
+              "distinct_requests": 2,
+              "rendered_bytes": 420,
+              "byte_share_percent": 26.37,
+              "truncated_selections": 0
+            },
+            "window_2": {
+              "selections": 2,
+              "distinct_requests": 2,
+              "rendered_bytes": 420,
+              "byte_share_percent": 5.46,
+              "truncated_selections": 0
+            },
+            "selections_delta": 0,
+            "rendered_bytes_delta": 0,
+            "byte_share_delta_pp": -20.91,
+            "truncated_selections_delta": 0
+          }
+        ]
+      },
+      {
+        "memory": "M4",
+        "source_scope": "S1",
+        "presence": "window_1_only",
+        "window_1": {
+          "selections": 1,
+          "distinct_requests": 1,
+          "rendered_bytes": 203,
+          "byte_share_percent": 12.74,
+          "truncated_selections": 0
+        },
+        "window_2": {
+          "selections": 0,
+          "distinct_requests": 0,
+          "rendered_bytes": 0,
+          "byte_share_percent": 0.0,
+          "truncated_selections": 0
+        },
+        "selections_delta": -1,
+        "rendered_bytes_delta": -203,
+        "byte_share_delta_pp": -12.74,
+        "truncated_selections_delta": 0,
+        "revisions": [
+          {
+            "revision": 1,
+            "presence": "window_1_only",
+            "window_1": {
+              "selections": 1,
+              "distinct_requests": 1,
+              "rendered_bytes": 203,
+              "byte_share_percent": 12.74,
+              "truncated_selections": 0
+            },
+            "window_2": {
+              "selections": 0,
+              "distinct_requests": 0,
+              "rendered_bytes": 0,
+              "byte_share_percent": 0.0,
+              "truncated_selections": 0
+            },
+            "selections_delta": -1,
+            "rendered_bytes_delta": -203,
+            "byte_share_delta_pp": -12.74,
+            "truncated_selections_delta": 0
+          }
+        ]
+      },
+      {
+        "memory": "M5",
+        "source_scope": "S1",
+        "presence": "window_2_only",
+        "window_1": {
+          "selections": 0,
+          "distinct_requests": 0,
+          "rendered_bytes": 0,
+          "byte_share_percent": 0.0,
+          "truncated_selections": 0
+        },
+        "window_2": {
+          "selections": 1,
+          "distinct_requests": 1,
+          "rendered_bytes": 207,
+          "byte_share_percent": 2.69,
+          "truncated_selections": 0
+        },
+        "selections_delta": 1,
+        "rendered_bytes_delta": 207,
+        "byte_share_delta_pp": 2.69,
+        "truncated_selections_delta": 0,
+        "revisions": [
+          {
+            "revision": 1,
+            "presence": "window_2_only",
+            "window_1": {
+              "selections": 0,
+              "distinct_requests": 0,
+              "rendered_bytes": 0,
+              "byte_share_percent": 0.0,
+              "truncated_selections": 0
+            },
+            "window_2": {
+              "selections": 1,
+              "distinct_requests": 1,
+              "rendered_bytes": 207,
+              "byte_share_percent": 2.69,
+              "truncated_selections": 0
+            },
+            "selections_delta": 1,
+            "rendered_bytes_delta": 207,
+            "byte_share_delta_pp": 2.69,
+            "truncated_selections_delta": 0
+          }
+        ]
+      }
+    ],
+    "window_1_only": [
+      "M4"
+    ],
+    "window_2_only": [
+      "M5"
+    ]
+  }
+}
