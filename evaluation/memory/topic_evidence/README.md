@@ -34,7 +34,8 @@ restart or OS-spawned live-worker acceptance are claimed.
 
 Each window runs three times per arm. Model ID is deepseek-flash; temperature 0.7, thinking disabled, 2,048 maximum
 output tokens, 90 seconds, at most two requests per stage generation and concurrency two. Arms alternate by
-case/trial. Provider weights are not immutable. `baseline.py` pins the reference bytes with a fixed SHA-256 and
+case/trial. The generation and review clients disable OpenAI SDK retries, so the request limit and recorded provider
+request totals cover every attempt. Provider weights are not immutable. `baseline.py` pins the reference bytes with a fixed SHA-256 and
 supplies the same reference to generation and reporting, without fetching Git history or calling a provider.
 Git attributes keep the frozen reference in LF form, including checkouts with automatic CRLF conversion. Reports
 compare the full baseline stage/version/text object and its declared base to this reference; matching self-declared hashes or a v3 name alone are insufficient.

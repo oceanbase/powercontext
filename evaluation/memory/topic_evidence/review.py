@@ -19,14 +19,12 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
-import os
 from pathlib import Path
 from typing import Any
 
 from pydantic import BaseModel
-from pydantic_ai.models.openai import OpenAIChatModel
-from pydantic_ai.providers.openai import OpenAIProvider
 
+from evaluation.memory.topic_evidence.client import evaluation_model
 from evaluation.memory.topic_evidence.report import fingerprint, validate_run
 from powercontext.builtin.inference.pydantic_ai import InferenceLimits, PydanticAIStructuredGenerator
 
@@ -82,10 +80,7 @@ async def main() -> None:
     (destination / "manifest.json").write_text(
         json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
     )
-    model = OpenAIChatModel(
-        "deepseek-flash",
-        provider=OpenAIProvider(base_url="https://api.deepseek.com", api_key=os.environ["DEEPSEEK_API_KEY"]),
-    )
+    model = evaluation_model("deepseek-flash")
     generator = PydanticAIStructuredGenerator(
         model=model,
         instructions=INSTRUCTIONS,

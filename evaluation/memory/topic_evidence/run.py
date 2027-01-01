@@ -19,18 +19,16 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
-import os
 import runpy
 from hashlib import sha256
 from pathlib import Path
 from typing import Any, cast
 
 from pydantic import BaseModel
-from pydantic_ai.models.openai import OpenAIChatModel
-from pydantic_ai.providers.openai import OpenAIProvider
 from pydantic_ai.settings import ModelSettings
 
 from evaluation.memory.topic_evidence.baseline import BASE, baseline_prompts
+from evaluation.memory.topic_evidence.client import evaluation_model
 from powercontext.builtin.artifacts.prompt.builtin import builtin_prompt_definitions
 from powercontext.builtin.inference import character_token_estimator
 from powercontext.builtin.inference.pydantic_ai import InferenceLimits, PydanticAIStructuredGenerator
@@ -84,10 +82,7 @@ async def main() -> None:
                 "scope": "production TopicMemoryProcessor; fresh SQLite; synthetic Note Source; exact publication readback",
             },
         )
-    model = OpenAIChatModel(
-        CONTROLS["model"],
-        provider=OpenAIProvider(base_url="https://api.deepseek.com", api_key=os.environ["DEEPSEEK_API_KEY"]),
-    )
+    model = evaluation_model(CONTROLS["model"])
     semaphore = asyncio.Semaphore(2)
 
     async def observe(arm: str, case: dict[str, Any], trial: int) -> None:
