@@ -33,6 +33,7 @@ from powercontext.http import (
     CaptureContentSourceRequest,
     CreateScopeRequest,
     ListSourceSubscriptionsRequest,
+    ScopeDescriptor,
     SourceSubscriptionRule,
     SourceSubscriptionTarget,
     StopSourceSubscriptionRequest,
@@ -72,7 +73,7 @@ def test_scope_processing_survives_legacy_updates_and_creation_replay(tmp_path: 
     draft = {"title": "Group", "summary": "Shared journal", "idempotency_key": "group"}
     with TestClient(_app(tmp_path)) as client:
         default = client.post("/v1/scopes", json=draft)
-        assert default.status_code == 201 and default.json()["processing_enabled"] is True
+        assert default.status_code == 201 and "processing_enabled" not in default.json()
         replay = client.post("/v1/scopes", json={**draft, "processing_enabled": True})
         assert replay.json()["scope_id"] == default.json()["scope_id"]
         disabled = {**draft, "processing_enabled": False}
@@ -91,7 +92,34 @@ def test_scope_processing_survives_legacy_updates_and_creation_replay(tmp_path: 
         updated = client.put(
             path, json={**update, "expected_version": changed.json()["version"], "processing_enabled": True}
         )
-        assert updated.json()["processing_enabled"] is True
+        assert updated.status_code == 200 and "processing_enabled" not in updated.json()
+
+
+def test_enabled_scope_responses_keep_the_legacy_wire_shape(tmp_path: Path) -> None:
+    with TestClient(_app(tmp_path)) as client:
+        draft = {"title": "Normal", "summary": "Enabled", "idempotency_key": "normal", "processing_enabled": True}
+        created = client.post("/v1/scopes", json=draft).json()
+        scope_id = created["scope_id"]
+        path = f"/v1/scopes/{scope_id}"
+        updated = client.put(path, json={"title": "New", "summary": "Enabled", "expected_version": created["version"]})
+        for response in (
+            created,
+            updated.json(),
+            client.get(path).json(),
+            client.put("/v1/scopes/default", json={"scope_id": scope_id}).json(),
+            client.get("/v1/scopes/default").json(),
+            client.post("/v1/scope-bindings/resolve", json={"explicit_scope_id": scope_id}).json(),
+        ):
+            assert response["scope_id"] == scope_id and "processing_enabled" not in response
+            assert ScopeDescriptor.model_validate(response).processing_enabled is True
+        selection = {"selection": {"mode": "exact", "scope_ids": [scope_id]}}
+        for page in (
+            client.get("/v1/scopes").json(),
+            client.get("/v1/scopes?limit=100").json(),
+            client.post("/v1/scopes/selection/resolve", json=selection).json(),
+        ):
+            assert scope_id in {item["scope_id"] for item in page["items"]}
+            assert all("processing_enabled" not in item for item in page["items"])
 
 
 def test_client_shares_one_origin_and_purges_without_reviving_it(tmp_path: Path) -> None:

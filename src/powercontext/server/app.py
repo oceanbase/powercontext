@@ -1681,14 +1681,14 @@ def create_app(
     _add_route(app, MERGE_ARTIFACTS, merge_artifacts)
     _add_route(app, FORGET_ARTIFACT, forget_artifact)
     _add_route(app, RESTORE_ARTIFACT, restore_artifact)
-    _add_route(app, LIST_SCOPES, list_scopes)
-    _add_route(app, CREATE_SCOPE, create_scope)
-    _add_route(app, GET_DEFAULT_SCOPE, get_default_scope)
-    _add_route(app, SET_DEFAULT_SCOPE, set_default_scope)
-    _add_route(app, GET_SCOPE, get_scope)
-    _add_route(app, UPDATE_SCOPE, update_scope)
-    _add_route(app, RESOLVE_SCOPE_SELECTION, resolve_scope_selection)
-    _add_route(app, RESOLVE_SCOPE_BINDING, resolve_scope_binding)
+    _add_route(app, LIST_SCOPES, list_scopes, response_model_exclude_unset=True)
+    _add_route(app, CREATE_SCOPE, create_scope, response_model_exclude_unset=True)
+    _add_route(app, GET_DEFAULT_SCOPE, get_default_scope, response_model_exclude_unset=True)
+    _add_route(app, SET_DEFAULT_SCOPE, set_default_scope, response_model_exclude_unset=True)
+    _add_route(app, GET_SCOPE, get_scope, response_model_exclude_unset=True)
+    _add_route(app, UPDATE_SCOPE, update_scope, response_model_exclude_unset=True)
+    _add_route(app, RESOLVE_SCOPE_SELECTION, resolve_scope_selection, response_model_exclude_unset=True)
+    _add_route(app, RESOLVE_SCOPE_BINDING, resolve_scope_binding, response_model_exclude_unset=True)
     _add_route(app, SET_SCOPE_BINDING, set_scope_binding)
     _add_route(app, CLEAR_SCOPE_BINDING, clear_scope_binding)
     _add_route(app, PUBLISH_ARTIFACT, publish_artifact)
@@ -2706,7 +2706,7 @@ async def list_scopes(
     hidden = None if request.external_reference_kind == PLUGIN_SCOPE_REFERENCE_KIND else PLUGIN_SCOPE_REFERENCE_KIND
     if not pagination_requested:
         listed = await scopes.list(exclude_external_reference_kind=hidden)
-        return ScopePage(items=[_scope_descriptor_response(scope) for scope in listed])
+        return ScopePage(items=[_scope_descriptor_response(scope) for scope in listed], next_cursor=None)
 
     principal = current_principal()
     caller = "anonymous" if principal is None else f"{principal.type}:{principal.id}"
@@ -2808,7 +2808,10 @@ async def resolve_scope_selection(
     scopes: Annotated[ScopeApplication, Depends(_require_scope_application)],
 ) -> ScopePage:
     selection = _domain_scope_selection(request.selection)
-    return ScopePage(items=[_scope_descriptor_response(scope) for scope in await scopes.resolve_selection(selection)])
+    return ScopePage(
+        items=[_scope_descriptor_response(scope) for scope in await scopes.resolve_selection(selection)],
+        next_cursor=None,
+    )
 
 
 async def resolve_scope_binding(
@@ -6681,7 +6684,9 @@ def _binding_administrative_check(
 
 
 def _scope_descriptor_response(value: DomainScopeDescriptor) -> ScopeDescriptor:
-    return ScopeDescriptor.model_validate(value.model_dump(mode="json"))
+    # Keep ordinary Scope responses readable by strict clients released before the pause switch.
+    exclude = {"processing_enabled"} if value.processing_enabled else None
+    return ScopeDescriptor.model_validate(value.model_dump(mode="json", exclude=exclude))
 
 
 def _domain_binding_key(value: ScopeBindingKey) -> DomainScopeBindingKey:

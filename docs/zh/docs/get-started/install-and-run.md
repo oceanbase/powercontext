@@ -344,7 +344,7 @@ powercontext capabilities
 - **完成全量数据库迁移**：单纯替换程序包不会迁移数据库。升级已有数据库需按[数据库迁移](../operate/database-migrations.md)执行全量迁移，并确认 `state=ready` 与 `server_ready=true`（[Artifact 处理迁移](../operate/artifact-processing-migration.md)和 [Atomic Memory 迁移](../operate/atomic-memory-migration.md)仅覆盖各自局部数据，升级矩阵详见[准备发布](../../development/releasing.md)）。
 - **检查 Dream 与 Candidate 路由**：升级前请先查看 [Dream 协调升级要求](../workflows/review-dream-revisions.md#协调升级)。新版将 `/v1/artifact-candidates/*` 统一替换为 `/v1/candidates/*`，Dream 客户端需升级到契约 2，并在排空未完成任务后执行显式迁移。
 - **同步升级客户端与 CLI**：包含[上下文复用与最终准入](../operate/context-protection.md)的 Server 会在 `/v1/capabilities` 中返回 `context_protection` 字段（关闭保护开关时同样返回），旧版 Python SDK 的 `get_capabilities()` 与 CLI 会因未知字段而失败。升级 Server 时，请同步将连接的 Python SDK 和 CLI 升级到匹配的发布版本或 Git ref。
-- **Scope 与 Source 响应的兼容性**。如果新 Server 的 Scope 响应包含 `processing_enabled`、Source 响应包含存储信息，请先把 Python SDK、相关适配器和 Desktop 升级到匹配的发布版本或 Git ref。**未使用共享功能的部署也受影响。** 创建、列举、读取或解析 Scope 时，1.6.4 Python SDK 会抛出 `InvalidResponseError`，可能导致集成无法召回或采集。Desktop 1.6.4 也会拒绝未知的 Scope 字段。
+- **Scope 与 Source 响应的兼容性**。Scope 响应省略 `processing_enabled` 的默认值 `true`，HTTP 客户端应按此默认值读取。1.6.4 Python SDK 仍可创建、列举、读取、更新或解析加工已开启的 Scope。暂停的 Scope 会返回 `processing_enabled` 为 `false`。即使列表里只有一个暂停的 Scope，该 SDK 也会抛出 `InvalidResponseError`。Desktop 1.6.4 同样会拒绝未知的 Scope 字段。暂停加工或读取带有新增存储字段的 Source 响应前，请升级 SDK、适配器和 Desktop。
 - **原子记忆检索的 SDK 兼容性**：`POST /v1/atomic-memory/search` 默认保留 1.6.4 Python SDK 可读取的响应格式。若需要 `fusion`、`reranked` 和 `hits[].scores`，请使用支持 `include_scores` 的 Server 和 SDK，并将其设为 `true`。连接 1.6.4 Server 时，请省略 `include_scores` 和 `min_similarity`。新版 SDK 默认省略这两个字段。显式传入任一字段（包括 `include_scores: false`）都会使 1.6.4 Server 返回 HTTP 422。
 
 安装 1.6.5 到独立环境以试用新建部署：
