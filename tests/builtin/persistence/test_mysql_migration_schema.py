@@ -882,6 +882,32 @@ def test_portable_integrity_queries_reject_preexisting_invalid_rows(schema: MySQ
             schema.validate_data(connection, "p0003")
 
 
+def test_server_checks_orphans_after_physical_keys_drop_before_and_after_stamp(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from powercontext.builtin.persistence.migrations import mysql_schema
+
+    server_schema = MySQLSchema(server_bundle(), logical_references=True)
+    source = "v1_6_5"
+    target = server_schema.bundle.pending(source)[0]
+    inventory = server_schema.required(target)
+    assert not any(table["foreign_keys"] for table in inventory["tables"].values())
+    assert server_schema.recovery(inventory, source).completed_revision == target
+    monkeypatch.setattr(mysql_schema, "mysql_inventory", lambda _connection: inventory)
+    # Run the portable checks on empty tables with the registered column names,
+    # as if the native DDL committed but the version row had not yet advanced.
+    with create_engine("sqlite://").connect() as connection:
+        for name, table in inventory["tables"].items():
+            columns = ", ".join(f"`{column}`" for column in table["columns"])
+            connection.exec_driver_sql(f"CREATE TABLE `{name}` ({columns})")
+        connection.exec_driver_sql(
+            "INSERT INTO pc_scope_context_references (scope_id, referenced_scope_id) VALUES ('a', 'missing')"
+        )
+        for revision in (source, target):
+            with pytest.raises(MigrationError, match=r"data_integrity_error.*foreign key"):
+                server_schema.validate_data(connection, revision)
+
+
 @pytest.mark.skipif(os.environ.get("POWERCONTEXT_TEST_MIGRATION_SEEKDB") != "1", reason="real seekdb probe not enabled")
 def test_real_seekdb_frozen_schema_reflection_and_revision_recovery(short_tmp_path: Path) -> None:
     pytest.importorskip("pylibseekdb")

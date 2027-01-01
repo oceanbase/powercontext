@@ -58,6 +58,7 @@ class MigrationPlan(BaseModel):
     source_revision: str | None
     target_revision: str
     schema_fingerprint: str
+    native_ddl_digest: str | None = None
     bundle_checksum: str
     configuration_digest: str
     state: Literal["uninitialized", "migration_required", "ready", "recovery_required"]
@@ -82,7 +83,7 @@ class MigrationPlan(BaseModel):
 class MigrationResult(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    state: Literal["ready"] = "ready"
+    state: Literal["ready", "awaiting_ddl"] = "ready"
     revision: str
     changed: bool
     backup_ref: str | None = None

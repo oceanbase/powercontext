@@ -44,16 +44,11 @@ RELEASE_ID = re.compile(r"v(0|[1-9][0-9]*)_(0|[1-9][0-9]*)_(0|[1-9][0-9]*)")
 DRAFT_TOKEN = re.compile(r"(?<![A-Za-z0-9])000(?![A-Za-z0-9])")
 
 
-def bundles(root: Path):
+def _add_profile_bundles(result):
     from powercontext.builtin.artifacts.memory import EmbeddingProfile
     from powercontext.builtin.persistence.migrations import MigrationBundle
     from powercontext.builtin.persistence.migrations.vector_profile import ServerVectorProfile
 
-    with warnings.catch_warnings():
-        warnings.filterwarnings("error", message="Revision .* is present more than once")
-        result = {"server": MigrationBundle(root / SERVER)}
-        for manifest in sorted((root / SOURCES).glob("*/manifest.json")):
-            result[manifest.parent.name] = MigrationBundle(root / SERVER, source_directory=manifest.parent)
     # A fixed representative embedding space exercises the profile-dependent
     # checksum inputs; the full template is hashed regardless of dimension.
     embedding = EmbeddingProfile(profile_id="schema-check", model="schema-check", dimension=3)
@@ -62,6 +57,26 @@ def bundles(root: Path):
             result[f"{source}:vector"] = MigrationBundle(
                 bundle.directory, source_directory=bundle.source_directory, embedding_profile=embedding
             )
+    for source, bundle in list(result.items()):
+        manifest = json.loads((bundle.snapshot_directory / "manifest.json").read_text(encoding="utf-8"))
+        if "gateway_state" in manifest:
+            result[f"{source}:gateway"] = MigrationBundle(
+                bundle.directory,
+                source_directory=bundle.source_directory,
+                embedding_profile=embedding if bundle.vector_profile else None,
+                gateway_state=True,
+            )
+
+
+def bundles(root: Path):
+    from powercontext.builtin.persistence.migrations import MigrationBundle
+
+    with warnings.catch_warnings():
+        warnings.filterwarnings("error", message="Revision .* is present more than once")
+        result = {"server": MigrationBundle(root / SERVER)}
+        for manifest in sorted((root / SOURCES).glob("*/manifest.json")):
+            result[manifest.parent.name] = MigrationBundle(root / SERVER, source_directory=manifest.parent)
+    _add_profile_bundles(result)
     heads = {bundle.head for bundle in result.values()}
     if len(heads) != 1:
         message = "All registered Server source paths must reach the same head"
@@ -92,13 +107,95 @@ def validate_native_operations(bundle) -> None:
     for resource in [*manifest.get("mysql_state_layouts", []), *manifest.get("mysql_layouts", [])]:
         layout = json.loads((bundle.snapshot_directory / resource).read_text(encoding="utf-8"))
         for entry in layout["revisions"].values():
-            statements = entry["statements"] if isinstance(entry, dict) else entry
+            statements = (
+                [*entry["statements"], *entry.get("logical_reference_indexes", [])]
+                if isinstance(entry, dict)
+                else entry
+            )
             for statement in statements:
                 if statement.startswith("@"):
                     module, separator, operation = statement[1:].partition(":")
                     if not separator or not operation or module not in bundle.resources or not module.endswith(".py"):
                         message = f"Invalid conditional MySQL operation: {statement}"
                         raise ValueError(message)
+
+
+def validate_logical_references(schema) -> None:
+    """Compare the offline integrity checks with the write-time constraints."""
+    from powercontext.builtin.persistence.tables import SHARED_METADATA
+
+    registered = sorted(
+        (name, key["columns"], key["referred_table"], key["referred_columns"], key["ondelete"], key["onupdate"])
+        for name, keys in schema.logical_keys.items()
+        for key in keys
+    )
+    runtime = sorted(
+        (
+            table.name,
+            list(key.column_keys),
+            key.referred_table.name,
+            [item.column.name for item in key.elements],
+            (key.ondelete or "RESTRICT").lower(),
+            (key.onupdate or "RESTRICT").lower(),
+        )
+        for table in SHARED_METADATA.tables.values()
+        for key in table.foreign_key_constraints
+    )
+    if registered != runtime:
+        message = "Managed MySQL logical references differ from the application constraints"
+        raise ValueError(message)
+
+
+def validate_initialization(bundle, *, embedded_code: bool, logical_references: bool = False) -> None:
+    """Compare the installation artifact with the cumulative upgrade target."""
+    from powercontext.builtin.persistence.migrations.mysql_native import Table, initialization_sql
+    from powercontext.builtin.persistence.migrations.mysql_schema import MySQLSchema, _tokens
+
+    schema = MySQLSchema(bundle, embedded_code=embedded_code, logical_references=logical_references)
+    resources = schema.native_resources.get(bundle.head, {})
+    if resources.keys() != {"comments", "initialize"}:
+        message = f"MySQL initialization and comment resources must be registered for {bundle.head}"
+        raise ValueError(message)
+    statements = initialization_sql(schema)
+    catalog = json.loads((bundle.snapshot_directory / resources["comments"]).read_text(encoding="utf-8"))["tables"]
+    if not statements.keys() <= catalog.keys() or (
+        bundle.vector_profile is not None
+        and bundle.gateway_state
+        and embedded_code
+        and statements.keys() != catalog.keys()
+    ):
+        message = f"MySQL initialization and comment inventory differ from {bundle.head}"
+        raise ValueError(message)
+
+    # TABLE_MODE affects compaction but is intentionally optional in live schema checks.
+    modes = {
+        _tokens(sql)[2]: Table.reflect(sql).mode
+        for revision in schema.revisions
+        for sql in schema.statements(revision)
+        if "TABLE_MODE" in sql.upper() and sql.upper().startswith("CREATE TABLE ")
+    }
+    target = schema.required(bundle.head)["tables"]
+    tables = {}
+    for name, sql in statements.items():
+        table = Table.reflect(sql)
+        if _tokens(sql)[2] != name or table.mode != modes.get(name, ""):
+            message = f"Unexpected table name or TABLE_MODE in MySQL initialization for {name}"
+            raise ValueError(message)
+        expected = {"": catalog[name]["comment"], **catalog[name]["columns"]}
+        if table.comments != expected or any(not text.strip() for text in table.comments.values()):
+            message = f"Missing or inconsistent MySQL table or column comments for {name}"
+            raise ValueError(message)
+        # Upgrade checks allow local columns and indexes. A generated release
+        # must contain exactly the managed objects, including the control table.
+        if name in target and (
+            table.columns.keys() != target[name]["columns"].keys()
+            or table.layout["indexes"].keys() != target[name]["indexes"].keys()
+        ):
+            message = f"Generated MySQL columns or indexes differ from the migration target for {name}"
+            raise ValueError(message)
+        tables[name] = table.layout
+    schema.verify({"tables": tables, "views": [], "triggers": []}, bundle.head)
+    validate_logical_references(schema)
 
 
 def native_checksums(bundle):
@@ -199,6 +296,11 @@ def check(root: Path, *, base_ref: str | None = None, release: bool = False):
     if release and any(bundle.head == DRAFT for bundle in current.values()):
         message = "Release contains mutable 000; run make schema-freeze VERSION=X.Y.Z"
         raise ValueError(message)
+    for bundle in current.values():
+        if bundle.readiness_scope == "server" and any(name.startswith("schemas/mysql-") for name in bundle.resources):
+            for logical in (False, True):
+                validate_initialization(bundle, embedded_code=False, logical_references=logical)
+                validate_initialization(bundle, embedded_code=True, logical_references=logical)
     if base_ref is not None:
         with tempfile.TemporaryDirectory(prefix="pc-schema-base-") as temporary:
             base = Path(temporary)

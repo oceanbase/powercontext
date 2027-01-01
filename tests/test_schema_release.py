@@ -336,6 +336,54 @@ def test_freeze_preserves_historical_f_strings(draft):
     assert path.read_text() == content
 
 
+@pytest.mark.parametrize("drift", ["comment", "TABLE_MODE"])
+def test_generated_schema_must_preserve_upgrade_metadata(drift):
+    bundle = MigrationBundle(schema.ROOT / schema.SERVER)
+    path = bundle.snapshot_directory / MySQLSchema(bundle).native_resources[bundle.head]["initialize"]
+    resource = json.loads(path.read_text(encoding="utf-8"))
+    statements = resource["tables"]
+    if drift == "comment":
+        name = "pc_schema_revision"
+        statements[name] = statements[name].replace("COMMENT '", "COMMENT 'stale ", 1)
+    else:
+        name = "pc_artifact_processing_queue"
+        statements[name] = statements[name].replace("TABLE_MODE = 'EXTREME'", "TABLE_MODE = 'NORMAL'")
+    write_json(path, resource)
+    with pytest.raises(ValueError, match=f"{drift}.*{name}"):
+        schema.validate_initialization(bundle, embedded_code=False)
+
+
+def test_shared_column_change_survives_both_foreign_key_modes(tmp_path):
+    """A reference lookup index or FK removal must keep later shared columns."""
+    from powercontext.builtin.persistence.migrations.mysql_native import initialization_sql, upgrade_operations
+
+    root = tmp_path / "resources"
+    shutil.copytree(schema.ROOT / schema.SERVER, root)
+    original = MySQLSchema(MigrationBundle(root))
+    head = original.bundle.head
+    before = initialization_sql(original)
+    scopes = original.required(head)["tables"]["pc_scopes"]
+    # Extend the common revision once, as a contributor would for a new field.
+    column = "priority INT NOT NULL DEFAULT 0 COMMENT 'priority'"
+    scopes["columns"].update(_parse_table(f"CREATE TABLE example ({column})")[1]["columns"])
+    path = root / json.loads((root / "manifest.json").read_text())["mysql_state_layouts"][-1]
+    layout = json.loads(path.read_text())
+    revision = layout["revisions"][head]
+    statement = f"ALTER TABLE pc_scopes ADD COLUMN {column}"
+    revision["statements"].append(statement)
+    revision["changes"].append({"pc_scopes": scopes})
+    write_json(path, layout)
+
+    extended = MigrationBundle(root)
+    for logical in (False, True):
+        target = MySQLSchema(extended, logical_references=logical)
+        planned = upgrade_operations(target, head, before, "sample", len(original.statements(head)))
+        assert [op.sql for op in planned if "ADD COLUMN" in op.sql] == [statement]
+        result = target.required(head)["tables"]["pc_scopes"]
+        assert result["columns"]["priority"] == scopes["columns"]["priority"]
+        assert bool(result["foreign_keys"]) is not logical
+
+
 @pytest.mark.parametrize("source", ["server", "1.4.0"])
 def test_vector_profile_history_cannot_be_rewritten(tmp_path, source):
     for directory in (schema.SERVER, schema.SOURCES):

@@ -1,0 +1,23 @@
+{
+  "format": "powercontext.mysql-state-layouts.v1",
+  "revisions": {
+    "000": {
+      "statements": [],
+      "changes": [],
+      "logical_reference_indexes": [
+        "CREATE INDEX ix_pc_artifact_handles_revision ON pc_artifact_handles (scope_id, family, artifact_id, revision)",
+        "CREATE INDEX ix_pc_artifact_lineage_upstream ON pc_artifact_lineage_artifacts (scope_id, upstream_family, upstream_artifact_id, upstream_revision)",
+        "CREATE INDEX ix_pc_artifact_lineage_source ON pc_artifact_lineage_sources (scope_id, source_type, source_id)",
+        "CREATE INDEX ix_pc_artifact_publications_source ON pc_artifact_publications (source_scope_id, source_family, source_artifact_id, source_revision)",
+        "CREATE INDEX ix_pc_candidate_heads_result ON pc_candidate_heads (scope_id, result_family, result_artifact_id, result_revision)",
+        "CREATE INDEX ix_pc_candidate_versions_target ON pc_candidate_versions (scope_id, target_family, target_artifact_id, target_revision)",
+        "CREATE INDEX ix_pc_context_bootstrap_receipts_scope ON pc_context_bootstrap_receipts (scope_id)",
+        "CREATE INDEX ix_pc_scope_bindings_scope ON pc_scope_bindings (scope_id)",
+        "CREATE INDEX ix_pc_scope_context_references_target ON pc_scope_context_references (referenced_scope_id)",
+        "CREATE INDEX ix_pc_scope_creation_requests_scope ON pc_scope_creation_requests (scope_id)",
+        "CREATE INDEX ix_pc_scope_settings_scope ON pc_scope_settings (scope_id)",
+        "CREATE INDEX ix_pc_scopes_parent ON pc_scopes (parent_scope_id)"
+      ]
+    }
+  }
+}

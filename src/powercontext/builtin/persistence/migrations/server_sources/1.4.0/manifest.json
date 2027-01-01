@@ -71,6 +71,12 @@
     "v1_6_5": [
       "schemas/sqlite-v1_6_5.json",
       "schemas/mysql-v1_6_5.json"
+    ],
+    "000": [
+      "schemas/sqlite-000.json",
+      "schemas/mysql-000.json",
+      "schemas/mysql-comments-000.json",
+      "schemas/mysql-initialize-000.json"
     ]
   },
   "sqlite_vector_upgrades": [
@@ -78,7 +84,12 @@
   ],
   "gateway_state": {
     "revision": "v1_6_5",
-    "sqlite_fingerprint": "d2b1c61fb4b2caa95440758e0b7a681b8ff22fe0a08c3a4594638d9e59b6eaa5"
+    "sqlite_fingerprint": "d2b1c61fb4b2caa95440758e0b7a681b8ff22fe0a08c3a4594638d9e59b6eaa5",
+    "sqlite_fingerprints": {
+      "000": [
+        "d2b1c61fb4b2caa95440758e0b7a681b8ff22fe0a08c3a4594638d9e59b6eaa5"
+      ]
+    }
   },
   "sqlite_baselines": {
     "374ad3217e4dc286c3942708da52cc8262e30581e2b836bedd0c4e693f1b75bc": "r1400"
@@ -133,6 +144,9 @@
       "a756eb998a68645131db2d1ad7f0d48cb74a1af4bbd59fad4f7e845b2c3dc08c"
     ],
     "v1_6_5": [
+      "a28b28efe84918a60d2e3f00508a83343cda2e12d926dae01622b115e79aa075"
+    ],
+    "000": [
       "a28b28efe84918a60d2e3f00508a83343cda2e12d926dae01622b115e79aa075"
     ]
   },
@@ -490,6 +504,11 @@
       "vector_backfill",
       "portable_storage",
       "atomic_memory_evidence_projection"
+    ],
+    "000": [
+      "vector_backfill",
+      "portable_storage",
+      "atomic_memory_evidence_projection"
     ]
   },
   "retained_fingerprints": {
@@ -517,7 +536,8 @@
     "schemas/mysql-v1_5_0_006.json",
     "schemas/mysql-v1_6_3.json",
     "schemas/mysql-v1_6_4.json",
-    "schemas/mysql-v1_6_5.json"
+    "schemas/mysql-v1_6_5.json",
+    "schemas/mysql-000.json"
   ],
   "mysql_history": "mysql",
   "mysql_schema_extensions": {

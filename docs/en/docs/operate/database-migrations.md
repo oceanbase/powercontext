@@ -22,7 +22,7 @@ The full Server framework uses two normalization checkpoints before its shared m
 
 Application release numbers and schema revisions are distinct. The 1.4.0 release is not the `s1400` checkpoint:
 its existing Candidate schema is current, but its Topic attempt storage still needs the registered bridge.
-Both source paths preserve existing references and history and reach the same managed target. Their original
+For the same configuration, both source paths preserve existing references and history and reach the same managed target. Their original
 resource checksums remain independently verifiable, including after a later registered revision is appended.
 Unmanaged historical databases are admitted by their actual storage requirements and data state, including databases
 created by early releases and evolved through several upgrades. SQL formatting, column order, independent tables and
@@ -32,7 +32,8 @@ conversion run only when their data state requires them. The normalized database
 before the framework stamps a checkpoint and continues the shared chain. Unknown destructive conversions, conflicting
 constraints and incomplete domain state still produce an actionable error instead of silently discarding data.
 
-Independent tables and their rows are preserved during registered upgrades and initialization recovery. Adding an
+Independent tables and their rows are preserved during registered upgrades and initialization recovery.
+On seekdb and OceanBase, a local table with a foreign key to a managed table is not independent. Adding an
 independent table to a recognized 1.3.0 or 1.4.0 source does not schedule historical conversion. This does not authorize
 arbitrary layouts: required managed structure, domain state, vector configuration and recovery evidence must still pass
 validation. An extra required column must have a usable default; SQL `DEFAULT NULL` cannot satisfy `NOT NULL`, whereas
@@ -152,6 +153,69 @@ See [Deploy the Server](deploy-server.md) for service deployment.
 conversion for unmanaged legacy Memory layouts. Decision files for that conversion cannot modify the registered Server
 chain. The compatibility command returns the shared Server plan/result for managed storage; an already-ready apply is a
 read-only no-op. See [Migrate to Atomic Memory](atomic-memory-migration.md).
+
+## Enterprise schema compatibility after `v1_6_5`
+
+The unpublished `000` revision follows `v1_6_5`. Rehearse on a copy and use a released build containing
+the change for production upgrades. The upgrade examples keep the vector, Code and Gateway settings from 1.6.5.
+Earlier supported versions first run the frozen prerequisites. In particular, `v1_6_5` adds the Dream
+history and access relationship indexes and, when enabled, the vector backfill and Gateway state tables.
+
+| Scenario | Migration behavior |
+| --- | --- |
+| Existing OceanBase in MySQL mode or embedded seekdb, `native` (default) | Add missing comments. Retain existing indexes and all 32 foreign keys on 24 tables. The database enforces references for all writers, including direct SQL. |
+| Existing OceanBase in MySQL mode or embedded seekdb, `logical` | Add missing comments and retain existing indexes. Create 12 lookup indexes before dropping the 32 foreign keys. Managed transactions check references and enforce cascading or restricted deletes. Migration stops on orphaned records. |
+| New MySQL-compatible database | Create the configured layout directly. Only `native` creates foreign keys. The default layout has 74 business tables plus `pc_schema_revision`. Vectors add four tables, embedded Code adds three and Gateway session state adds two. Enabling all three gives 84 tables and 728 columns. |
+| SQLite | Advance the revision without changing the tables, indexes or native foreign keys. |
+
+**Check local extensions before upgrading.** A seekdb or OceanBase database that works on 1.6.4 or 1.6.5 can fail
+`db-migrate plan` in both `native` and `logical` modes. Check for local tables with foreign keys to managed
+tables, and for additional columns with `ON UPDATE CURRENT_TIMESTAMP(3)`, generated columns or extra
+`FULLTEXT` indexes on managed tables. Nullable columns with these modifiers are also affected.
+
+For these objects, `extension_conflict` identifies the table and the foreign key columns, column or index.
+Planning stops before applying DDL. Preserve the data and review the named extension with your DBA on a
+copy of the database. Run `plan` again after resolving the conflict. Keep the original maintenance evidence.
+
+**Choose the mode before planning.** On managed seekdb and OceanBase, omit the setting or use
+`POWERCONTEXT_SERVER_DATABASE_FOREIGN_KEYS=native` to keep foreign keys. If the deployment prohibits them,
+set `POWERCONTEXT_SERVER_DATABASE_FOREIGN_KEYS=logical` in the environment file used with `--env-file`.
+Use the same mode for every maintenance command, Server process and SDK client. Unmanaged storage does not
+support `logical`. SQLite keeps its existing boolean `foreign_keys` option.
+
+For OceanBase SDK access in `logical` mode, pass an `OceanBaseConfig` with `foreign_keys="logical"` to
+`OceanBaseProfile.open()` or `OceanBaseProfile.open_existing()`. For caller-owned engines,
+`OceanBaseProfile.attach()` supports only `native` mode.
+
+In `logical` mode, a direct SQL insert can leave a child row without a parent. Restrict direct writes and run
+`verify` after imports. Verification reports orphaned rows without deleting them. Parent lookups can add
+network round trips, so compare representative writes on a copy before rollout.
+
+Direct upgrades from `v1_6_5` with unchanged storage settings require no business data transfer or backfill.
+MySQL-compatible databases receive missing managed table and column comments with the two exceptions below.
+Existing descriptions and compatible local extensions stay in place. Existing `DATETIME` and `DATETIME(6)` columns
+retain their precision. Separate audit columns may use `DATETIME(3)`. Creating indexes and changing comments may
+lock tables or trigger an internal rebuild. Measure duration and temporary space on a copy.
+
+**Comment exceptions for existing vector columns.** The non-null `embedding` columns on
+`pc_topic_memory_vector_topics` and `pc_topic_memory_vector_chunks` stay unchanged. Missing comments on these
+columns stay absent. The migrator neither copies nor replaces vector tables to add comments and does not recompute
+embeddings. It adds missing table comments and comments on the remaining columns as usual. New installations
+include comments on every managed table and column.
+
+**To upgrade existing storage**, use `status` and `plan` from the target build to review the source, target and backup
+policy. Stop writers on every node, including workers and SDK clients, and disable automatic restarts. Follow
+[Backup choices](#backup-choices) to preserve the database and its maintenance evidence. Run `apply` with the latest
+plan after writes stop, then run `verify`. Resume writes on the new version only when `state=ready` and `server_ready=true`.
+For rollback, restore the pre-upgrade database, configuration and evidence together. Never drop foreign keys by hand,
+edit the revision table or run fresh installation SQL over an existing database.
+
+**To switch from `native` to `logical` at the current revision**, stop writers and back up the database,
+configuration and evidence. Select `logical` and use the original evidence directory. Check that
+`db-migrate plan` lists `logical_references` in `domain_steps` even though the source and target revisions
+are the same. Run `apply` and `verify` as above. If you also need to enable vectors for the first time, do that separately
+after completing the switch. Startup rejects a layout that differs from the configured mode. The migrator
+cannot automatically restore foreign keys. To undo the switch, restore the pre-switch backup, configuration and evidence.
 
 ## Migration names and software versions
 
@@ -275,6 +339,26 @@ Only upgrades between supported released versions are promised. Databases and pl
 unpublished `000` are disposable. Rebuild development databases when `000` changes or is frozen;
 do not replay the edited draft on an already-stamped database or stamp `000` as a release. No
 compatibility bridge from a development draft to the frozen release is provided.
+
+#### Generate installation SQL from the shared migration
+
+For new tables or column changes, merge the MySQL steps and their recovery layouts into `schemas/mysql-000.json`.
+Describe each table and column in `schemas/mysql-comments-000.json`. Keep the source and profile registrations above
+in sync. Fresh installations and upgrades use those definitions. DBA audit columns stay local to the deployment,
+so there is only one migration to maintain.
+
+```bash
+uv run --locked --extra seekdb python scripts/schema_mysql_initialize.py --write
+uv run --locked --extra seekdb python scripts/schema_mysql_initialize.py
+make schema-check
+```
+
+The first command replays migrations and domain tasks from an empty, isolated temporary seekdb and verifies each
+step before generating the registered `schemas/mysql-initialize-000.json`. Only `--write` on an unpublished `000` can
+replace the artifact. Never edit it by hand. The second command independently replays and compares the file.
+`make schema-check` statically compares fresh and upgraded targets in 32 combinations of two source paths
+(default and 1.4.0 bridge), both foreign key modes, vectors, embedded Code and Gateway session state.
+It checks columns, indexes, comments, table modes and relationships. Real backend upgrades still need separate acceptance.
 
 ### Transition existing schema PRs
 
@@ -532,6 +616,72 @@ powercontext server db-migrate apply --env-file deployment.env --backup manual \
 `--shared-database` binds shared-database responsibilities to the plan and does not enable cross-host SQLite deployment.
 When the bundle is already verified and no persistent change is needed, `apply` returns `changed=false` without backup or
 service lifecycle actions. Switching the application version remains a separate deployment operation.
+
+## Review and execute MySQL DDL one statement at a time
+
+These options cover full Server migrations to `000` in both foreign key modes, including new installations,
+direct upgrades from `v1_6_5` and a switch to `logical` at the current revision.
+Earlier supported sources must follow the existing process for frozen prerequisites. SQLite keeps its existing commands.
+`plan --export-sql NEW_FILE` writes all actual pending DDL in the current plan to a new file. Each statement ends in a
+semicolon, with a blank line between statements. Use the file for review. Never run it as a batch. Choose a writable
+path that does not already exist.
+
+When enabling vectors for the first time on an existing full-text database, the migrator also creates vector storage. The runtime backfills historical vectors. This operation does not support `--export-sql`, `--reviewed-sql` or `--external-ddl`. If the DBA must approve each upgrade statement, complete the upgrade with the full-text configuration first and schedule vector enablement separately.
+
+### Append audit columns on a new installation
+
+This Bash example uses the fixed OceanBase maintenance host. For embedded seekdb, use `db=(--env-file seekdb.env)`.
+Both procedures below share the same `db` argument array.
+
+```bash
+db=(--env-file oceanbase.env --evidence-dir /var/lib/powercontext/migration-state --lock-coordination single-host)
+powercontext server db-migrate plan "${db[@]}" --backup auto --export-sql installation.sql
+cp installation.sql reviewed.sql
+```
+
+`--reviewed-sql FILE` permits compatible extra columns only on registered business tables being created during
+installation or a later upgrade. With unchanged storage settings, the upgrade from `v1_6_5` to `000` creates
+no business tables. In `reviewed.sql`,
+add a comma after the last item of a new business table and append column definitions before the closing parenthesis. Preserve existing definitions, table
+options, statement order and separators. Do not change `pc_schema_revision`. For example, append these four columns
+to `pc_scopes`.
+
+```sql
+  dba_created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT 'Creation time',
+  dba_created_by VARCHAR(64) NULL COMMENT 'Creator',
+  dba_updated_at DATETIME(3) NULL COMMENT 'Update time',
+  dba_updated_by VARCHAR(64) NULL COMMENT 'Updater'
+```
+
+Allowed types are `VARCHAR(n)`, `DATETIME(3)`, `INT` and `BIGINT`. Columns must be nullable or have a usable non-null
+default. The example automatically populates only the creation time. The deployment must supply actor identities
+and update times. Plan again with the complete file and replace `PLAN_ID` with the new `plan_id`.
+
+```bash
+powercontext server db-migrate plan "${db[@]}" --backup auto --reviewed-sql reviewed.sql
+powercontext server db-migrate apply "${db[@]}" --backup auto --reviewed-sql reviewed.sql \
+  --plan-id PLAN_ID --maintenance-confirmed --yes
+powercontext server db-migrate verify "${db[@]}"
+```
+
+For an existing database, the DBA adds any audit columns separately before planning the upgrade. Startup checks
+still reject incompatible changes to managed types, constraints or timestamp precision.
+
+### Delegate each statement to a DBA
+
+Use `apply --external-ddl NEW_FILE` when the DBA must execute DDL. Keep writers stopped throughout. This mode cannot
+be combined with `--manage-service`. The first step below assumes a manual backup of an existing `v1_6_5` database.
+Reuse `db` from the previous example and replace `PLAN_ID` with the ID from this plan.
+
+```bash
+powercontext server db-migrate plan "${db[@]}" --backup manual --export-sql upgrade.sql
+powercontext server db-migrate apply "${db[@]}" --backup manual --backup-confirmed \
+  --plan-id PLAN_ID --maintenance-confirmed --yes --external-ddl step-001.sql
+```
+
+1. `state=awaiting_ddl` and `server_ready=false` mean maintenance is incomplete. The DBA executes only the authorized statement in `step-001.sql` and waits for the database to finish.
+2. Run `plan` again with the same backup and coordination options. You may omit `--export-sql`. Use the latest `plan_id` for the next `apply` and specify a new filename such as `--external-ddl step-002.sql`. For a new installation, retain its backup policy. If you selected `--reviewed-sql`, supply the same file in each round.
+3. After the final DDL, run `plan` again, then run `apply` with `--external-ddl` once more so the migrator can verify the result and complete maintenance. A mode switch alone leaves the revision unchanged. Then run `verify`. If execution stops or the layout differs, preserve maintenance evidence and follow the recovery procedure. Never skip steps or switch execution modes.
 
 ## Target configuration and external evidence
 

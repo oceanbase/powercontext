@@ -8,8 +8,13 @@ embedded seekDB Code configurations. Missing full migration integration (#2154) 
 
 The declared target release is **1.6.5**. Public migration output maps the two source baselines to
 `v1_3_0_000` / `v1_4_0_000` and the shared steps to `v1_4_1_001`–`v1_4_1_006`, followed by
-`v1_5_0_001`–`v1_5_0_006`, `v1_6_0`, `v1_6_3`, `v1_6_4` and `v1_6_5`. The suite checks the first three `v1_4_1_*` display names while retaining
-the original revision IDs in execution and recovery evidence.
+`v1_5_0_001`–`v1_5_0_006`, `v1_6_0`, `v1_6_3`, `v1_6_4` and `v1_6_5`. Development builds also exercise the
+shared draft `000` when present. SQLite advances to this head even when its physical layout stays unchanged.
+The suite checks the first three `v1_4_1_*` display names while retaining the original revision IDs in
+execution and recovery evidence.
+
+The installed-release matrix uses the default `native` foreign keys on embedded seekdb and OceanBase.
+The optional `logical` layout and a switch from `native` to `logical` at the same revision require separate validation.
 
 The `automatic_sources` policy uses `strategy: "fixed-version"` and `source_version: "1.3.0"`.
 Explicit `cases` are empty. The catalog retains twelve configurations of the 1.3.0 source across SQLite,

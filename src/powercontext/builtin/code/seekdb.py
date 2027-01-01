@@ -341,12 +341,17 @@ class SeekDBGraphStore:
                 )
                 encoded = json_bytes(row)
                 size += len(encoded)
-                cursor.execute("INSERT INTO pc_code_edges VALUES (%s, %s, %s, %s, %s, %s, %s)", (reference["id"], *row))
+                cursor.execute(
+                    f"INSERT INTO pc_code_edges (generation_id, {_EDGE_COLUMNS}) "  # noqa: S608 - constant column names.
+                    "VALUES (%s, %s, %s, %s, %s, %s, %s)",
+                    (reference["id"], *row),
+                )
             checksum, node_count, edge_count = self._checksum(SeekDBGraphReader(connection, reference["id"], deadline))
             if (node_count, edge_count) != (len(nodes), len(edges)):
                 raise CodeError("index_integrity_failed")
             cursor.execute(
-                "INSERT INTO pc_code_generations VALUES (%s, %s, %s, %s, %s, %s)",
+                "INSERT INTO pc_code_generations (id, binding, content_hash, node_count, edge_count, payload_bytes) "
+                "VALUES (%s, %s, %s, %s, %s, %s)",
                 (reference["id"], reference["binding"], checksum, len(nodes), len(edges), size),
             )
             check_deadline(deadline)

@@ -725,6 +725,7 @@ jobs:
               tests/builtin/persistence/test_database_migration_connections.py \
               tests/e2e/test_topic_memory_recovery_migration.py \
               tests/builtin/persistence/test_mysql_migration_checks.py \
+              tests/builtin/persistence/test_native_schema.py \
               tests/builtin/persistence/test_mysql_migration_schema.py -k seekdb \
               2>&1 | tee seekdb-migrations.log
           fi

@@ -99,8 +99,11 @@ class MigrationBundle:
             raise MigrationError("invalid_bundle", "A registered source must start its linear revision chain.")
         self.gateway_state = gateway_state
         if gateway_state:
-            gateway_revision = manifest["gateway_state"]["revision"]
-            manifest["sqlite_fingerprints"][gateway_revision] = [manifest["gateway_state"]["sqlite_fingerprint"]]
+            gateway = manifest["gateway_state"]
+            # The first Gateway revision registered a single fingerprint. Later revisions
+            # need their own entries even when only MySQL-backed storage changes.
+            manifest["sqlite_fingerprints"][gateway["revision"]] = [gateway["sqlite_fingerprint"]]
+            manifest["sqlite_fingerprints"].update(gateway.get("sqlite_fingerprints", {}))
             manifest["affected_objects"].extend(("pc_gateway_conversations", "ix_pc_gateway_expiry"))
         self.vector_profile = (
             ServerVectorProfile(self.snapshot_directory, embedding_profile) if embedding_profile is not None else None

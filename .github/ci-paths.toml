@@ -230,8 +230,8 @@ kimi = [
 upgrade = [
   "scripts/oceanbase_ci.py",
   "scripts/run_atomic_memory_clean_migration.py", "scripts/build_ops_bundle.py",
-  "release/**", "scripts/schema_release.py", "tests/test_schema*.py", "scripts/upgrade_*.py",
-  "scripts/*upgrade_release_gate*", "scripts/database_migration_probe.py",
+  "release/**", "scripts/schema_release.py", "scripts/schema_mysql_initialize.py", "tests/test_schema*.py",
+  "scripts/upgrade_*.py", "scripts/*upgrade_release_gate*", "scripts/database_migration_probe.py",
   "scripts/release_version.py", "scripts/ci_verify_*_release.py",
   "scripts/ci_legacy_upgrade_rejection.py",
   "scripts/ci_release_smoke.py", "scripts/ci_ops_bundle_smoke.py", "scripts/capture_release_schema.py",

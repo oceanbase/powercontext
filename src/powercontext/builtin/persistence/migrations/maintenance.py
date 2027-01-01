@@ -57,6 +57,7 @@ class ManagedMaintenanceRunner:
         source_bundles: tuple[MigrationBundle, ...] = (),
     ) -> None:
         self.connections = connections
+        self.logical_references = connections.config.foreign_keys == "logical"
         self.bundle = bundle
         self.sources = MigrationSources(bundle, source_bundles)
         self.configuration = json.loads(json.dumps(configuration))
@@ -236,7 +237,7 @@ class ManagedMaintenanceRunner:
                 raise MigrationError("plan_changed", "Maintenance state changed before the write transaction.")
             self._apply_operation(connection, guard)
             guard()
-            check_server_schema(connection)
+            check_server_schema(connection, logical_references=self.logical_references)
             self.bundle.domains.validate(
                 connection, self.bundle.head, backend=identity.product, configuration=self.configuration
             )

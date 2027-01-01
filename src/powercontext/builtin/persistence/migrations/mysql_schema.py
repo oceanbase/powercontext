@@ -26,6 +26,7 @@ import copy
 import json
 import re
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from sqlalchemy import Connection
@@ -70,7 +71,9 @@ class MySQLRecovery:
         return self.revision if not self.pending_statements else None
 
 
-def mysql_inventory(connection: Connection, *, exclude: frozenset[str] = frozenset()) -> dict[str, Any]:
+def mysql_inventory(
+    connection: Connection, *, exclude: frozenset[str] = frozenset(), definitions: dict[str, str] | None = None
+) -> dict[str, Any]:
     """Reflect tables, views and triggers on the caller's existing connection.
 
     SHOW CREATE preserves constraints, index prefixes and enforcement that a
@@ -84,7 +87,7 @@ def mysql_inventory(connection: Connection, *, exclude: frozenset[str] = frozens
         if not isinstance(database, str) or not database:
             raise MigrationError("incompatible_schema", "A current database must be selected for schema reflection.")
         inventory = _empty_inventory()
-        _reflect_tables(connection, database, exclude, inventory)
+        _reflect_tables(connection, database, exclude, inventory, definitions)
         # Do not hide a trigger merely because it writes an excluded version
         # table: it would still change the migration's authoritative state.
         inventory["triggers"] = sorted(
@@ -122,7 +125,13 @@ def mysql_inventory(connection: Connection, *, exclude: frozenset[str] = frozens
         return inventory
 
 
-def _reflect_tables(connection: Connection, database: str, exclude: frozenset[str], inventory: dict[str, Any]) -> None:
+def _reflect_tables(
+    connection: Connection,
+    database: str,
+    exclude: frozenset[str],
+    inventory: dict[str, Any],
+    definitions: dict[str, str] | None,
+) -> None:
     for name, kind in connection.exec_driver_sql("SHOW FULL TABLES"):
         if kind == "VIEW":
             inventory["views"].append(name)
@@ -140,6 +149,8 @@ def _reflect_tables(connection: Connection, database: str, exclude: frozenset[st
             if reflected_name != name:
                 raise MigrationError("incompatible_schema", "A reflected table identity is inconsistent.")
             inventory["tables"][name] = table
+            if definitions is not None:
+                definitions[name] = row[1]
 
 
 def read_revision(
@@ -159,14 +170,28 @@ class MySQLSchema:
     """Validate source, intermediate and post-DDL shapes from frozen resources."""
 
     def __init__(  # noqa: C901 -- Keep ordered admission checks with their operation.
-        self, bundle: MigrationBundle, *, embedded_code: bool = False
+        self, bundle: MigrationBundle, *, embedded_code: bool = False, logical_references: bool = False
     ) -> None:
         self.bundle = bundle
+        self.logical_references = logical_references
+        self.logical_start: int | None = None
         self.revisions = bundle.revisions
         manifest = json.loads((bundle.snapshot_directory / "manifest.json").read_text())
         self.optional_table_options = {}
+        self.native_resources = {
+            revision: {
+                Path(name).stem.split("-")[1]: name
+                for name in resources
+                if name.startswith(("schemas/mysql-comments-", "schemas/mysql-initialize-"))
+            }
+            for revision, resources in manifest.get("revision_resources", {}).items()
+            if any(name.startswith("schemas/mysql-comments-") for name in resources)
+        }
+        self.logical_keys: dict[str, list[dict[str, Any]]] = {}
         self.affected_objects = bundle.affected_objects
         self.vector_tables: dict[str, str] = {}
+        # The generated base layout excludes profile-specific CREATE statements.
+        self.optional_tables: dict[str, str] = {}
         self._removed_tables: set[str] = set()
         self._removed_columns: dict[str, set[str]] = {}
         if "mysql_state_layouts" in manifest:
@@ -175,6 +200,13 @@ class MySQLSchema:
                 self._extend_embedded_code(manifest)
             if bundle.vector_profile is not None:
                 self._extend_vectors()
+            if self.native_resources:
+                origin = next(revision for revision in self.revisions if revision in self.native_resources)
+                self.logical_keys = {
+                    name: table["foreign_keys"]
+                    for name, table in self._prefixes[origin][0]["tables"].items()
+                    if table["foreign_keys"]
+                }
             return
         if embedded_code:
             raise MigrationError("invalid_bundle", "Embedded Code needs a registered complete Server layout.")
@@ -253,12 +285,13 @@ class MySQLSchema:
             if self.bundle.gateway_state and "gateway_state" in entry:
                 for statement in entry["gateway_state"]:
                     name, table = _parse_table(statement)
+                    self.optional_tables[name] = statement
                     statements.append(statement)
                     changes.append({name: table})
                     if name not in self.affected_objects:
                         self.affected_objects = (*self.affected_objects, name)
             if (
-                (not statements and "gateway_state" not in entry)
+                (not statements and "gateway_state" not in entry and revision not in self.native_resources)
                 or len(statements) != len(changes)
                 or any(not isinstance(sql, str) or not sql.strip() for sql in statements)
             ):
@@ -285,6 +318,12 @@ class MySQLSchema:
                                 self._removed_columns.setdefault(name, set()).update(removed)
                         inventory["tables"][name] = table
                 prefixes.append(_layout_snapshot(inventory))
+            # The shared prefix is also the complete native layout at this
+            # revision. Derive the optional steps from that exact layout.
+            if self.logical_references and "logical_reference_indexes" in entry:
+                if revision == self.bundle.head:
+                    self.logical_start = len(selected)
+                _append_logical_steps(inventory, entry["logical_reference_indexes"], selected, prefixes)
             self._statements[revision] = tuple(selected)
             self._prefixes[revision] = prefixes
             self._schemas[revision] = _layout_snapshot(inventory)
@@ -301,6 +340,48 @@ class MySQLSchema:
         else:
             statement = self._constraint_name(connection, self._column_encoding(statement, revision), revision)
             execute_registered_ddl(connection, statement)
+
+    def transition(self, revision: str, position: int) -> tuple[dict[str, Any], dict[str, Any]]:
+        states = self._prefixes[revision]
+        return states[position]["tables"], states[position + 1]["tables"]
+
+    def check_local_extensions(self, inventory: dict[str, Any], revision: str | None) -> None:
+        """Distinguish unsupported local objects from an interrupted registered change."""
+        if revision is not None and self.bundle.readiness_scope == "server":
+            conflict = _extension_conflict(inventory["tables"], self._schemas[revision]["tables"])
+            if conflict:
+                raise MigrationError("extension_conflict", conflict)
+
+    def preflight_extensions(self, inventory: dict[str, Any], revision: str) -> None:
+        """An extension cannot implicitly satisfy a later migration or be lost in a destructive step."""
+        live = inventory["tables"]
+        for target in self.bundle.pending(revision):
+            for position in range(len(self._statements[target])):
+                before, after = self.transition(target, position)
+                for name in live.keys() & (before.keys() | after.keys()):
+                    if before.get(name) is after.get(name):
+                        continue
+                    table = live[name]
+                    if name not in before:
+                        raise MigrationError("extension_conflict", f"Rename the local table {name} before upgrading.")
+                    for field in ("columns", "indexes"):
+                        extra = table[field].keys() - before[name][field].keys()
+                        collision = extra & after.get(name, {}).get(field, {}).keys()
+                        if collision or (extra and name not in after):
+                            item = min(collision or extra)
+                            raise MigrationError(
+                                "extension_conflict", f"Preserve and rename or move {name}.{item} before upgrading."
+                            )
+                    changed = {
+                        key
+                        for key, value in before[name]["columns"].items()
+                        if value != after.get(name, {}).get("columns", {}).get(key)
+                    }
+                    for index in table["indexes"].keys() - before[name]["indexes"].keys():
+                        if changed.intersection(col[0] for col in table["indexes"][index]["columns"]):
+                            raise MigrationError(
+                                "extension_conflict", f"Review dependent index {name}.{index} before upgrading."
+                            )
 
     def _constraint_name(self, connection: Connection, statement: str, revision: str) -> str:
         """Resolve semantic CHECK matches to the name required by native DDL."""
@@ -364,6 +445,7 @@ class MySQLSchema:
         state = copy.deepcopy(self._schemas[revision])
         for statement in statements:
             name, table = _parse_table(statement)
+            self.optional_tables[name] = statement
             state["tables"][name] = table
             self._prefixes[revision].append(copy.deepcopy(state))
         self._statements[revision] += tuple(statements)
@@ -409,11 +491,14 @@ class MySQLSchema:
             source_state["tables"][name] = copy.deepcopy(table)
             self._prefixes[source].append(copy.deepcopy(source_state))
             self._statements[source] += (definitions[name],)
+            self.optional_tables[name] = definitions[name]
         declaration_sql = profile.layout["mysql_profile_table"]
         declaration_name, declaration = _parse_table(declaration_sql)
         self._schemas[target]["tables"][declaration_name] = copy.deepcopy(declaration)
         self._prefixes[target].append(copy.deepcopy(self._schemas[target]))
         self._statements[target] += (declaration_sql,)
+        self.optional_tables[declaration_name] = declaration_sql
+        self.optional_tables.update(self.vector_tables)
         for revision in later:
             for state in [*self._prefixes[revision], self._schemas[revision]]:
                 state["tables"][declaration_name] = copy.deepcopy(declaration)
@@ -486,12 +571,26 @@ class MySQLSchema:
         if not pending:
             raise MigrationError("incompatible_schema", "There is no registered next MySQL revision to recover.")
         target = pending[0]
-        for position in reversed(range(len(self._prefixes[target]))):
-            expected = self._prefixes[target][position]
-            if self._matches(inventory, expected):
-                while position > 0 and self._prefixes[target][position] == self._prefixes[target][position - 1]:
+        position = self._prefix_position(inventory, target, 0)
+        return MySQLRecovery(target, self._statements[target][position:])
+
+    def logical_position(self, inventory: dict[str, Any]) -> int:
+        """Recognize native, partial and logical layouts at the current revision.
+
+        As with revision recovery, the caller must check the original journal
+        before accepting a partial state.
+        """
+        if self.logical_start is None:
+            raise MigrationError("incompatible_schema", "No logical reference transition at this revision.")
+        return self._prefix_position(_business_inventory(inventory), self.bundle.head, self.logical_start)
+
+    def _prefix_position(self, inventory: dict[str, Any], target: str, start: int) -> int:
+        states = self._prefixes[target]
+        for position in reversed(range(start, len(states))):
+            if self._matches(inventory, states[position]):
+                while position > start and states[position] == states[position - 1]:
                     position -= 1
-                return MySQLRecovery(target, self._statements[target][position:])
+                return position
         raise MigrationError("incompatible_schema", "Actual MySQL schema is not a controlled next-revision DDL state.")
 
     def validate_data(self, connection: Connection, revision: str) -> None:
@@ -506,6 +605,12 @@ class MySQLSchema:
             raise MigrationError("incompatible_schema", "Cannot validate data for an unknown MySQL revision.")
         if self.bundle.readiness_scope == "server":
             expected = _business_inventory(mysql_inventory(connection))
+        # The recorded revision lags committed DDL. Historical renames need
+        # the reflected prefix's keys. Starting with the predecessor of the
+        # native transition, some physical keys may already have been dropped.
+        use_logical_keys = any(
+            self.revisions.index(revision) >= self.revisions.index(target) - 1 for target in self.native_resources
+        )
         for name, table in expected["tables"].items():
             for check in table["checks"].values():
                 expression = _expression_sql(check["expression"])
@@ -516,7 +621,10 @@ class MySQLSchema:
                 ).first()
                 if violation is not None:
                     raise MigrationError("data_integrity_error", "Existing rows violate a registered CHECK constraint.")
-            for foreign_key in table["foreign_keys"]:
+            keys = table["foreign_keys"]
+            if use_logical_keys:
+                keys = self.logical_keys.get(name, keys)
+            for foreign_key in keys:
                 columns = foreign_key["columns"]
                 referred = foreign_key["referred_columns"]
                 nonnull = " AND ".join(f"s.{_quote(column)} IS NOT NULL" for column in columns)
@@ -532,6 +640,36 @@ class MySQLSchema:
                 ).first()
                 if violation is not None:
                     raise MigrationError("data_integrity_error", "Existing rows violate a registered foreign key.")
+
+
+def _foreign_key_label(name: str, position: int) -> str:
+    return _quote(f"fk_{name}_{position}")
+
+
+def _append_logical_steps(
+    inventory: dict[str, Any], indexes: list[str], statements: list[str], prefixes: list[dict[str, Any]]
+) -> None:
+    """Keep one immutable recovery prefix per lookup index and foreign key."""
+    tables = inventory["tables"]
+    for statement in indexes:
+        tokens = _tokens(statement)
+        if tokens[:2] != ["create", "index"] or tokens[3:4] != ["on"] or tokens[4] not in tables:
+            raise MigrationError("invalid_bundle", "Invalid logical reference index.")
+        name = tokens[4]
+        table = tables[name]
+        tables[name] = {**table, "indexes": table["indexes"].copy()}
+        _apply_statement(inventory, statement)
+        statements.append(statement)
+        prefixes.append(_layout_snapshot(inventory))
+
+    # The frozen layout fixes key order. The planner resolves each semantic
+    # removal against the actual local constraint name before exporting SQL.
+    for name in sorted(tables):
+        keys = tables[name]["foreign_keys"]
+        for position in range(1, len(keys) + 1):
+            tables[name] = {**tables[name], "foreign_keys": keys[position:]}
+            statements.append(f"ALTER TABLE {_quote(name)} DROP FOREIGN KEY {_foreign_key_label(name, position)}")
+            prefixes.append(_layout_snapshot(inventory))
 
 
 def _layout_snapshot(inventory: dict[str, Any]) -> dict[str, Any]:
@@ -705,6 +843,14 @@ def _validate_physical_value(option: str, value: str) -> None:
 
 
 def _table_options(tokens: list[str]) -> tuple[dict[str, str | None], str | None]:
+    if "comment" in tokens:
+        start = tokens.index("comment")
+        position = start + 1
+        if tokens[position : position + 1] == ["="]:
+            position += 1
+        if position >= len(tokens) or not tokens[position].startswith("'"):
+            raise MigrationError("incompatible_schema", "A table comment must be a string literal.")
+        tokens = tokens[:start] + tokens[position + 1 :]
     positions = [position for position, option in enumerate(tokens) if option == "auto_increment_mode"]
     if not positions:
         return _physical(tokens), None
@@ -780,12 +926,19 @@ def _column_default(tokens: list[str], position: int, kind: str) -> tuple[list[A
         default = ["number", int(literal)] if kind in {"int", "bigint"} and literal.isdigit() else ["literal", literal]
     elif value.isdigit():
         default = ["number", int(value)]
+    elif (
+        value == "current_timestamp"
+        and kind in {"datetime", "timestamp"}
+        and tokens[position + 1 : position + 4] == ["(", "3", ")"]
+    ):
+        return ["current_timestamp", 3], position + 4
     else:
         raise MigrationError("incompatible_schema", "An unsupported column default was discovered.")
     return default, position + 1
 
 
 def _column_modifiers(tokens: list[str], position: int, column: dict[str, Any]) -> None:
+    commented = False
     while position < len(tokens):
         lexeme = tokens[position]
         if lexeme == "not" and tokens[position + 1 : position + 2] == ["null"]:
@@ -798,6 +951,16 @@ def _column_modifiers(tokens: list[str], position: int, column: dict[str, Any]) 
             column[option] = value
         elif lexeme == "default":
             column["default"], position = _column_default(tokens, position, column["type"][0])
+            if column["default"] == ["current_timestamp", 3] and column["type"][1] != ["3"]:
+                raise MigrationError("incompatible_schema", "An audit timestamp must match its default precision.")
+        elif (
+            lexeme == "comment"
+            and not commented
+            and position + 1 < len(tokens)
+            and tokens[position + 1].startswith("'")
+        ):
+            position += 2
+            commented = True
         else:
             column["extra"].append(lexeme)
             position += 1
@@ -1081,6 +1244,30 @@ def _table_matches(table: dict[str, Any], expected: dict[str, Any]) -> bool:
     return normalized == expected
 
 
+def _extension_conflict(tables: dict[str, Any], managed: dict[str, Any]) -> str | None:
+    for name, table in tables.items():
+        if name not in managed:
+            for key in table["foreign_keys"]:
+                parent = key["referred_table"]
+                if parent in managed:
+                    columns = ", ".join(key["columns"])
+                    return f"Local table {name} has an unsupported foreign key ({columns}) to managed table {parent}."
+            continue
+        target = managed[name]
+        for column in table["columns"].keys() - target["columns"].keys():
+            definition = table["columns"][column]
+            if definition["extra"]:
+                return f"Local column {name}.{column} has unsupported modifiers or a generated expression."
+            if not definition["nullable"] and definition["default"] is None:
+                return f"Local column {name}.{column} is required but has no usable default."
+        for index in table["indexes"].keys() - target["indexes"].keys():
+            spec = table["indexes"][index]
+            if spec["unique"] or spec.get("kind") is not None:
+                kind = "UNIQUE" if spec["unique"] else spec["kind"].upper()
+                return f"Local {kind} index {name}.{index} is unsupported on a managed table."
+    return None
+
+
 def compatible_inventory(actual: dict[str, Any], expected: dict[str, Any]) -> bool:
     """Require managed semantics while allowing independently owned objects."""
     names = expected["tables"].keys()
@@ -1093,25 +1280,19 @@ def compatible_inventory(actual: dict[str, Any], expected: dict[str, Any]) -> bo
     }
     if any(value != expected[key] for key, value in observed.items() if key != "tables"):
         return False
+    if _extension_conflict(actual["tables"], expected["tables"]):
+        return False
     for name, target in expected["tables"].items():
         table = actual["tables"][name]
         columns = target["columns"].keys()
         if not columns <= table["columns"].keys():
             return False
-        for column in table["columns"].keys() - columns:
-            definition = table["columns"][column]
-            if not definition["nullable"] and definition["default"] is None:
-                return False
         # Normalize only the maps used by the comparison; recovery checks many
         # prefixes and must not copy or mutate the complete reflected inventory.
         observed = {
             **table,
             "columns": {column: table["columns"][column] for column in columns},
-            "indexes": {
-                index: definition
-                for index, definition in table["indexes"].items()
-                if index in target["indexes"] or definition["unique"]
-            },
+            "indexes": {index: spec for index, spec in table["indexes"].items() if index in target["indexes"]},
             "checks": {digest(value): value for value in table["checks"].values()},
         }
         # Constraint labels do not affect enforcement; expression trees do.

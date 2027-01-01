@@ -48,7 +48,11 @@ VALID_URL = "mysql+aoceanbase://root%40tenant:secret@127.0.0.1:2881/powercontext
 
 
 async def _skip_dream_preflight(
-    _engine: AsyncEngine, *, _archive_recovery: bool = False, _spawned_worker: bool = False
+    _engine: AsyncEngine,
+    *,
+    logical_references: bool = False,
+    _archive_recovery: bool = False,
+    _spawned_worker: bool = False,
 ) -> None:
     """These profile unit tests use engine doubles; read-only preflight has integration coverage."""
 

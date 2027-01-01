@@ -49,6 +49,7 @@ from powercontext.builtin.persistence.migrations.connections import BackendIdent
 from powercontext.builtin.persistence.migrations.deployment import deployment_runner, production_bundle, server_bundle
 from powercontext.builtin.persistence.migrations.models import MigrationError, MigrationPlan
 from powercontext.builtin.persistence.migrations.mysql import MySQLMigrationRunner
+from powercontext.builtin.persistence.migrations.mysql_native import Table
 from powercontext.builtin.persistence.migrations.mysql_schema import execute_registered_ddl, mysql_inventory
 from powercontext.builtin.persistence.migrations.topic_memory_recovery import TopicMemoryRecoveryMigrationRunner
 from powercontext.builtin.persistence.oceanbase import OceanBaseConfig
@@ -810,8 +811,13 @@ def test_mysql_vector_upgrade_preserves_space_and_registered_indexes(
 
     def verify(connection, _identity, _guard):
         check_server_schema(connection)
-        inventory = mysql_inventory(connection)
+        definitions = {}
+        inventory = mysql_inventory(connection, definitions=definitions)
         for name in ("pc_atomic_memory_current", "pc_topic_memory_vector_topics", "pc_topic_memory_vector_chunks"):
+            comments = Table.reflect(definitions[name]).comments
+            missing = {column for column, value in comments.items() if not value}
+            existing_topic = origin == "released" and name != "pc_atomic_memory_current"
+            assert missing == ({"embedding"} if existing_topic else set())
             table = inventory["tables"][name]
             assert table["columns"]["embedding"]["type"] == ["vector", [str(dimension)]]
             assert any(index.get("kind") == "vector" for index in table["indexes"].values())
@@ -925,8 +931,9 @@ def test_embedded_code_migration_preserves_registered_tables_and_reopens_server(
     backend.connections().run(damage)
     with pytest.raises(MigrationError):
         prepare_server_storage(settings)
-    with pytest.raises(MigrationError):
+    with pytest.raises(MigrationError, match="incompatible_schema") as damaged:
         backend.connections().run(read)
+    assert "POWERCONTEXT_SERVER_DATABASE_FOREIGN_KEYS" not in str(damaged.value)
 
 
 @pytest.mark.parametrize("backend", ("seekdb",), indirect=True)
@@ -1230,11 +1237,12 @@ def _capture_portable_schema(backend: _BackendTarget) -> None:
 
 def test_mysql_full_server_resumes_interrupted_initialization_before_manifest_seed(backend: _BackendTarget) -> None:
     runner = _full_server_runner(backend)
-    _interrupt_after_ddl(runner, "CREATE TABLE `pc_artifact_candidate_versions`", policy="auto")
+    _interrupt_after_ddl(runner, "CREATE TABLE `pc_candidate_versions`", policy="auto")
     (journal,) = backend.evidence_directory.rglob("maintenance.json")
     interrupted = json.loads(journal.read_text())
     assert interrupted["last_revision"] is None
-    assert interrupted["pending_revision"] == "s1300"
+    assert interrupted["pending_revision"] == runner.bundle.head
+    assert interrupted["native"]["initializing"] is True
     recovery = _full_server_runner(backend).plan()
     assert recovery.state == "recovery_required" and recovery.source_revision is None
     token = (recovery.coordination or {}).get("pending_run_id")
@@ -1281,6 +1289,7 @@ def _load_full_server_baseline(backend: _BackendTarget) -> None:
     [
         ("CREATE TABLE pc_retained_dream_candidate_versions", "s1300"),
         ("ALTER TABLE pc_artifact_candidate_versions RENAME TO pc_candidate_versions", "s1300"),
+        ("ALTER TABLE pc_artifact_candidate_heads RENAME TO pc_candidate_heads", "s1300"),
         ("UPDATE pc_artifact_processing_schema SET config_manifest", "s1300"),
         ("CREATE TABLE pc_memory_artifact_archive", "s1400"),
         ("CREATE TABLE pc_atomic_memory_evidence_schema", "v1_5_0_001"),
@@ -1288,7 +1297,8 @@ def _load_full_server_baseline(backend: _BackendTarget) -> None:
     ],
     ids=(
         "retained-copy",
-        "candidate-rename",
+        "candidate-rename-versions",
+        "candidate-rename-heads",
         "domain-processing",
         "next-revision",
         "evidence-marker",
@@ -1532,9 +1542,9 @@ def test_mysql_committed_revision_recovers_before_evidence_advance(backend: _Bac
     upgrade = replacement._upgrade
     recovered_p0003 = False
 
-    def observe_recovery(connection, config, source, target, guard) -> None:
+    def observe_recovery(connection, config, source, target, guard, journal, evidence) -> None:
         nonlocal recovered_p0003
-        upgrade(connection, config, source, target, guard)
+        upgrade(connection, config, source, target, guard, journal, evidence)
         if target == "p0003":
             assert connection.exec_driver_sql("SELECT version_num FROM pc_schema_revision").scalar_one() == "p0003"
             recovered_p0003 = True
@@ -1626,6 +1636,150 @@ def test_full_server_upgrade_with_renamed_check(backend, interrupted):
     assert not _apply(_full_server_runner(backend), policy="manual").changed
 
 
+def test_native_foreign_keys_switch_offline_with_review_and_resume(backend: _BackendTarget) -> None:
+    from powercontext.builtin.persistence.migrations.mysql_native import sql_document
+
+    native = _full_server_runner(backend)
+    native.plan()
+    assert sum(sql.count("FOREIGN KEY") for sql in native.review_sql) == 32
+    assert _apply(native).changed
+    assert native.verify().state == "ready"
+
+    target = _BackendTarget(backend.config.model_copy(update={"foreign_keys": "logical"}), backend.evidence_directory)
+    logical = _full_server_runner(target)
+    plan = logical.plan(backup_policy="manual")
+    assert plan.state == "migration_required"
+    assert plan.source_revision == plan.target_revision == native.bundle.head
+    assert not plan.revisions and plan.domain_steps == ("logical_references",)
+    assert sum("DROP FOREIGN KEY" in sql for sql in logical.review_sql) == 32
+    assert sum(sql.startswith("CREATE INDEX") for sql in logical.review_sql) == 12
+    with pytest.raises(MigrationError, match="migration_required"):
+        logical.verify()
+    reviewed = sql_document(logical.review_sql)
+    logical.reviewed_sql = reviewed
+    first_drop = next(sql for sql in logical.review_sql if "DROP FOREIGN KEY" in sql)
+    _interrupt_after_ddl(logical, first_drop)
+    with pytest.raises(MigrationError, match="recovery_required"):
+        native.plan(backup_policy="manual")
+    recovery = logical.plan(backup_policy="manual")
+    assert recovery.state == "recovery_required"
+    assert sum("DROP FOREIGN KEY" in sql for sql in logical.review_sql) == 31
+    resumed = _full_server_runner(target, acknowledge_previous_run=(recovery.coordination or {}).get("pending_run_id"))
+    resumed.reviewed_sql = reviewed
+    assert _apply(resumed, policy="manual").changed
+    assert _full_server_runner(target).verify().state == "ready"
+    assert not _apply(_full_server_runner(target)).changed
+    with pytest.raises(MigrationError, match="incompatible_schema"):
+        native.plan()
+
+
+@pytest.mark.parametrize("mode", ["unmanaged", "native", "logical"])
+def test_mysql_managed_logical_references(backend: _BackendTarget, mode: str) -> None:
+    from sqlalchemy import delete, insert, inspect, select, update
+    from sqlalchemy.exc import IntegrityError
+
+    from powercontext.builtin.persistence.oceanbase import OceanBaseProfile
+    from powercontext.builtin.persistence.seekdb import SeekDBProfile
+    from powercontext.builtin.persistence.tables import SCOPE_CONTEXT_REFERENCES_TABLE, SCOPES_TABLE
+
+    if mode != "unmanaged":
+        backend = _BackendTarget(backend.config.model_copy(update={"foreign_keys": mode}), backend.evidence_directory)
+        _apply(_full_server_runner(backend), policy="manual")
+
+        def extend(connection, _identity, _guard):
+            # Profile startup must not reapply the unmanaged Topic schema's
+            # exact column comparison after Server admission accepted this.
+            connection.exec_driver_sql(
+                "ALTER TABLE pc_topic_memory_work_budgets ADD COLUMN audit_time DATETIME(3) NULL COMMENT 'Audit time'"
+            )
+            connection.commit()
+
+        backend.connections().run(extend, writable=True)
+    scopes, links = tables = (SCOPES_TABLE, SCOPE_CONTEXT_REFERENCES_TABLE)
+
+    def scope(name: str):
+        return {
+            "scope_id": name,
+            "title": name,
+            "summary": "",
+            "scope_id_search": name,
+            "title_search": name,
+            "summary_search": "",
+            "version": 1,
+        }
+
+    async def scenario():
+        if mode != "unmanaged":
+            wrong = backend.config.model_copy(update={"foreign_keys": "native" if mode == "logical" else "logical"})
+            mismatched = (
+                OceanBaseProfile.open(wrong, tables=tables, _spawned_worker=True)
+                if isinstance(wrong, OceanBaseConfig)
+                else SeekDBProfile.open(wrong, tables=tables, _spawned_worker=True)
+            )
+            with pytest.raises(MigrationError, match="incompatible_schema") as rejected:
+                async with mismatched:
+                    pytest.fail("A worker must reject the opposite reference mode before serving queries.")
+            assert f"configured for {wrong.foreign_keys}" in str(rejected.value)
+            assert f"POWERCONTEXT_SERVER_DATABASE_FOREIGN_KEYS={mode}" in str(rejected.value)
+
+        opened = (
+            OceanBaseProfile.open(backend.config, tables=tables)
+            if isinstance(backend.config, OceanBaseConfig)
+            else SeekDBProfile.open(backend.config, tables=tables)
+        )
+        async with opened as profile:
+            database = profile.database
+            async with database.transaction() as connection:
+                physical = await connection.run_sync(lambda conn: inspect(conn).get_foreign_keys(links.name))
+                assert len(physical) == (0 if mode == "logical" else 2)
+                await connection.execute(insert(scopes), [scope("owner"), scope("target")])
+
+            started = asyncio.Event()
+            remove_target = delete(scopes).where(scopes.c.scope_id == "target")
+
+            async def remove():
+                async with database.transaction() as connection:
+                    # Establish a snapshot before the child commits. RESTRICT must
+                    # use the latest locked references, even in this transaction.
+                    assert await connection.scalar(select(links.c.scope_id)) is None
+                    started.set()
+                    await connection.execute(remove_target)
+
+            async with database.transaction() as connection:
+                await connection.execute(insert(links).values(scope_id="owner", referenced_scope_id="target"))
+                removing = asyncio.create_task(remove())
+                await asyncio.wait_for(started.wait(), timeout=10)
+            with pytest.raises(IntegrityError):
+                await removing
+
+            with pytest.raises(IntegrityError):
+                async with database.transaction() as connection:
+                    await connection.execute(update(scopes).where(scopes.c.scope_id == "target").values(scope_id="new"))
+            # Reverse the order. A child writer must not use the snapshot of
+            # a parent whose deletion is waiting to commit.
+            started.clear()
+
+            async def add_child():
+                async with database.transaction() as connection:
+                    target = select(scopes.c.scope_id).where(scopes.c.scope_id == "target")
+                    assert await connection.scalar(target) == "target"
+                    started.set()
+                    await connection.execute(insert(scopes).values(**scope("orphan"), parent_scope_id="target"))
+
+            async with database.transaction() as connection:
+                await connection.execute(delete(scopes).where(scopes.c.scope_id == "owner"))
+                assert await connection.scalar(select(links.c.scope_id)) is None
+                assert (await connection.execute(remove_target)).rowcount == 1
+                inserting = asyncio.create_task(add_child())
+                await asyncio.wait_for(started.wait(), timeout=10)
+            with pytest.raises(IntegrityError):
+                await inserting
+
+    asyncio.run(scenario())
+    if mode != "unmanaged":
+        assert _full_server_runner(backend).verify().state == "ready"
+
+
 def test_native_recovers_interrupted_fresh_vector_initialization(backend: _BackendTarget):
     from powercontext.builtin.artifacts.memory import EmbeddingProfile
 
@@ -1645,7 +1799,7 @@ def test_native_recovers_interrupted_fresh_vector_initialization(backend: _Backe
         )
 
     original = runner()
-    _interrupt_after_ddl(original, "CREATE TABLE pc_server_storage_profile", policy="skip")
+    _interrupt_after_ddl(original, "CREATE TABLE `pc_server_storage_profile`", policy="skip")
     recovery = original.plan(backup_policy="skip")
     assert recovery.state == "recovery_required"
     assert "embedding_enablement" not in recovery.domain_steps
@@ -1653,10 +1807,12 @@ def test_native_recovers_interrupted_fresh_vector_initialization(backend: _Backe
     assert runner().verify().state == "ready"
 
 
-def test_native_first_embedding_enablement_at_current_head(backend: _BackendTarget):
+@pytest.mark.parametrize("mode", ["native", "logical"])
+def test_native_first_embedding_enablement_at_current_head(backend: _BackendTarget, mode: str):
     from powercontext.builtin.artifacts.memory import EmbeddingProfile
     from powercontext.builtin.persistence.migrations.server_readiness import check_server_schema
 
+    backend = _BackendTarget(backend.config.model_copy(update={"foreign_keys": mode}), backend.evidence_directory)
     original = _full_server_runner(backend)
     _apply(original, policy="skip")
     from fastapi.testclient import TestClient
@@ -1680,6 +1836,15 @@ def test_native_first_embedding_enablement_at_current_head(backend: _BackendTarg
             return scope.scope_id
 
     scope_id = asyncio.run(seed())
+
+    def annotate(connection, _identity, _guard):
+        execute_registered_ddl(
+            connection,
+            "ALTER TABLE pc_atomic_memory_current MODIFY COLUMN embedding BLOB DEFAULT NULL COMMENT '100% coverage'",
+        )
+        connection.commit()
+
+    backend.connections().run(annotate, writable=True)
     profile = EmbeddingProfile(profile_id="enablement", model="fixture", dimension=3)
     target = MySQLMigrationRunner(
         backend.connections(),
@@ -1716,7 +1881,17 @@ def test_native_first_embedding_enablement_at_current_head(backend: _BackendTarg
     assert target.verify().state == "ready"
 
     def verify(connection, _identity, _guard):
-        check_server_schema(connection)
+        check_server_schema(connection, logical_references=mode == "logical")
+        definitions = {}
+        mysql_inventory(connection, definitions=definitions)
+        assert Table.reflect(definitions["pc_atomic_memory_current"]).comments["embedding"] == "100% coverage"
+        for name in (
+            "pc_topic_memory_vector_topics",
+            "pc_topic_memory_vector_chunks",
+            "pc_vector_backfill_state",
+            "pc_server_storage_profile",
+        ):
+            assert all(Table.reflect(definitions[name]).comments.values()), name
         assert connection.exec_driver_sql("SELECT count(*) FROM pc_vector_backfill_state").scalar_one() == 0
         assert connection.exec_driver_sql("SELECT shape FROM pc_topic_memory_retrieval_shape").scalar_one() == "hybrid"
 

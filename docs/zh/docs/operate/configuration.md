@@ -114,6 +114,7 @@ Server 环境变量统一使用 `POWERCONTEXT_SERVER_` 前缀。
 | `POWERCONTEXT_SERVER_DATABASE_URL` | 用户数据目录下的 SQLite 文件 | SQLite 或 OceanBase 的 SQLAlchemy 异步 URL（seekdb 不设） |
 | `POWERCONTEXT_SERVER_DATABASE_PATH` | 用户数据目录下的 `seekdb` 目录 | 嵌入式 seekdb 目录路径（仅 `POWERCONTEXT_SERVER_DATABASE_KIND=seekdb`） |
 | `POWERCONTEXT_SERVER_DATABASE_DATABASE` | `powercontext` | seekDB 数据库名；已有旧数据显式设为 `test` |
+| `POWERCONTEXT_SERVER_DATABASE_FOREIGN_KEYS` | `native`（seekdb、OceanBase），`true`（SQLite） | 受管 seekdb 和 OceanBase 默认保留数据库外键。仅在禁止外键时选择 `logical`。存量库切换模式须执行[停写迁移](database-migrations.md)。SQLite 接受布尔值。 |
 | `POWERCONTEXT_SERVER_DATABASE_POOL_SIZE` | `32` | 每个 OceanBase 或 seekDB 引擎可保留并复用的最大连接数（正整数） |
 | `POWERCONTEXT_SERVER_DATABASE_MAX_OVERFLOW` | `0` | 连接池满时，每个引擎可额外创建的最大连接数（非负整数） |
 | `POWERCONTEXT_SERVER_DATABASE_POOL_TIMEOUT` | `30` | OceanBase 或 seekDB 的所有连接都被占用时，等待空闲连接的秒数（有限正数，可用小数） |
@@ -322,7 +323,7 @@ powercontext server run
 
 运行多个进程时，所有进程从同一个环境文件启动，以保证下列配置一致：
 
-- **数据库**：`DATABASE_KIND=oceanbase` 和相同的 `DATABASE_URL`。首次启动前先准备数据库，并用这个文件运行 `server db-migrate`，见[使用 OceanBase](../get-started/install-and-run.md#使用-oceanbase)。
+- **数据库**：`DATABASE_KIND=oceanbase`，并使用相同的 `DATABASE_URL` 和 `DATABASE_FOREIGN_KEYS`。首次启动前先准备数据库，并用这个文件运行 `server db-migrate`，见[使用 OceanBase](../get-started/install-and-run.md#使用-oceanbase)。
 - **处理配置**：`db-migrate` 会记录 Supervisor 模式和处理 Family。每个进程启动时把自己的配置与这份记录比较，不一致时报 `Processing configuration differs from the completed maintenance manifest` 并停止。Family 由模型配置推导，没有配置模型的进程推导结果为空。因此要么给每个进程相同的模型配置，要么在每个进程上设置相同的 `ARTIFACT_PROCESSING_FAMILIES` 列表，后者让 API 进程可以不配置模型。修改模式或 Family 需要执行 [Processing 配置维护](database-migrations.md#processing-配置维护)。
 - **Cursor 签名密钥**：设置 `CURSOR_SIGNING_SECRET`。不设置时每台主机各自生成密钥，一台主机上的进程签发的分页 cursor 会被其他主机上的进程拒绝。
 - **队列**：`ARTIFACT_PROCESSING_QUEUE` 及其 Redis 地址只由 `all` 和 `background` 进程读取，这些进程必须使用相同的取值。

@@ -173,6 +173,24 @@ def test_languages_round_trip_relations_and_source(repository, path, name, calle
     assert definition["id"] in {item["id"] for item in mapping.items}
 
 
+@pytest.mark.parametrize("table", ("pc_code_generations", "pc_code_edges"))
+def test_index_with_optional_audit_column(repository, backend, table):
+    _, service = repository
+    _, store = backend
+    with store.connection(time.monotonic() + 30) as connection, connection.cursor() as cursor:
+        cursor.execute(f"ALTER TABLE {table} ADD COLUMN audit_actor VARCHAR(16) NULL COMMENT 'operator'")
+        connection.commit()
+    try:
+        assert service.index("scope", full=True)["status"] == "ready"
+        fingerprint, definition = symbol(service, "fit", "budget.py")
+        callers = query(service, "callers", expected=fingerprint, symbol_id=definition["id"])
+        assert "prepare" in {item["name"] for item in callers.items}
+    finally:
+        with store.connection(time.monotonic() + 30) as connection, connection.cursor() as cursor:
+            cursor.execute(f"ALTER TABLE {table} DROP COLUMN audit_actor")
+            connection.commit()
+
+
 def test_fts_path_boundaries_and_scope_isolation(repository):
     root, service = repository
     assert any(item["path"] == "budget.py" for item in query(service, "explore", query="billing allowance").items)

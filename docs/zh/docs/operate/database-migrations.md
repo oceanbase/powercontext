@@ -18,7 +18,7 @@ PowerContext 使用 Alembic 管理受管数据库版本，仅在目标库中新�
 - **1.3.0**：`s1300 → s1400 → s1401 → s1402 → v1_4_1_004 → v1_4_1_005 → v1_4_1_006 → v1_5_0_001 → v1_5_0_002 → v1_5_0_003 → v1_5_0_004 → v1_5_0_005 → v1_5_0_006 → v1_6_0 → v1_6_3 → v1_6_4 → v1_6_5`
 - **1.4.0**：通过独立冻结的来源桥接接入，`r1400 → s1400 → s1401 → s1402 → v1_4_1_004 → v1_4_1_005 → v1_4_1_006 → v1_5_0_001 → v1_5_0_002 → v1_5_0_003 → v1_5_0_004 → v1_5_0_005 → v1_5_0_006 → v1_6_0 → v1_6_3 → v1_6_4 → v1_6_5`
 
-应用发布版本与 schema revision 分别编号。1.4.0 发行包的 Candidate 结构已是当前格式，但其 Topic 尝试状态仍需通过 `r1400` 桥接。两条路径均保留既有引用和历史，最终到达相同的受管目标结构。
+应用发布版本与 schema revision 分别编号。1.4.0 发行包的 Candidate 结构已是当前格式，但其 Topic 尝试状态仍需通过 `r1400` 桥接。两条路径均保留既有引用和历史，在相同配置下到达相同的受管目标结构。
 
 只有结构、领域数据、搜索视图与任务校验全部通过，迁移才会返回 `state=ready`、`readiness_scope=server` 与 `server_ready=true`。具体平台与后端组合的发布支持状态见[安装与运行](../get-started/install-and-run.md)。
 
@@ -42,7 +42,7 @@ SQLite、嵌入式 seekDB（自 `0.1.0` 起引入）与 OceanBase 共用同一�
 
 - **宽松结构识别**：未受管的历史库按实际结构和数据状态接入，不再要求 SQL 排版、列顺序、独立扩展表或额外普通索引匹配干净安装指纹。
 - **按需补齐与转换**：缺失结构由冻结检查点补齐，原有 Scope ID 保持不变；Processing 初始化与旧 Memory 转换仅在数据状态需要时执行，归一化验证通过后才登记检查点。
-- **独立扩展表保护**：独立扩展表及其数据在已登记升级和初始化恢复中保持不变。遇到未知破坏性转换、冲突约束或未完成领域状态时，命令会明确报错，避免丢弃数据。
+- **独立扩展表保护**：独立扩展表及其数据在已登记升级和初始化恢复中保持不变。在 seekdb 和 OceanBase 上，通过外键引用受管表的本地表不属于独立扩展表。遇到未知破坏性转换、冲突约束或未完成领域状态时，命令会明确报错，避免丢弃数据。
 - **失败回滚与断点记录**：`plan` 仅展示 `compatibility_steps` 与摘要，不修改数据库。`apply` 确认停写并完成备份后执行；SQLite 失败自动回滚，seekDB/OceanBase 在库外维护日志记录每条 DDL 的意图与完成条件，重试时识别已提交 DDL 并保留原备份。
 - **旧 Memory 向量重建**：配置向量检索的旧 Memory 会按 Atomic 输入格式重新生成向量，执行 `apply` 时须保证已配置的 embedding 服务可用。
 
@@ -90,6 +90,35 @@ SQLite、嵌入式 seekDB（自 `0.1.0` 起引入）与 OceanBase 共用同一�
 - **seekDB 依赖版本**：嵌入式 seekDB 必须固定使用 `pylibseekdb==1.4.0.post2`（含恢复事务锁修复）。
 - **局部原型 Bundle**：`--bundle artifacts`（自 `p0001` 起）与 `--bundle topic-memory-recovery` 仅处理各自登记布局，输出 `server_ready=false`，不得将其版本号标记为完整 Server 版本。
 - **兼容转发命令**：受管库上的 `server processing-migrate` 转发到 `db-migrate --bundle processing`（见[迁移 Artifact 处理状态](artifact-processing-migration.md)）；受管库或完整 1.3.0 基线库上的 `server atomic-memory-migrate` 转发到 `db-migrate --bundle server`（见[迁移到 Atomic Memory](atomic-memory-migration.md)），已就绪时 `apply` 保持只读。部署参考[部署 Server](deploy-server.md)。
+
+## `v1_6_5` 之后的企业建表规范兼容
+
+未发布的 `000` 接在 `v1_6_5` 之后。请用副本演练，生产升级时使用包含该变更的正式版本。下表中的升级场景沿用 1.6.5 的向量、Code 和 Gateway 配置。更早的受支持版本会先执行已冻结的前置步骤，其中 `v1_6_5` 新增 Dream 历史索引和访问关系索引，并按配置创建向量回填进度表和 Gateway 会话状态表。
+
+| 场景 | 迁移内容 |
+| --- | --- |
+| 已有 OceanBase（MySQL 模式）或嵌入式 seekdb，`native`（默认） | 补齐缺失注释。保留已有索引和 24 张表上的全部 32 个外键。数据库对所有写入方执行引用约束，直接 SQL 写入也受保护。 |
+| 已有 OceanBase（MySQL 模式）或嵌入式 seekdb，`logical` | 补齐缺失注释，保留已有索引。先创建 12 个关联查询索引，再移除 32 个外键。受管事务检查引用并执行级联或限制删除。迁移发现孤儿记录时停止。 |
+| 新建 MySQL 兼容库 | 按配置直接创建目标结构，仅 `native` 模式创建外键。默认 74 张业务表另加版本表 `pc_schema_revision`。向量增加 4 张表，嵌入式 Code 增加 3 张表，Gateway 会话状态增加 2 张表。三者同时启用时共 84 张表、728 列。 |
+| SQLite | 更新版本记录，保留表定义、索引和原生外键。 |
+
+**升级前先检查本地扩展。** 1.6.4 或 1.6.5 上能正常运行的 seekdb 或 OceanBase 数据库，在 `native` 和 `logical` 模式下都可能无法通过 `db-migrate plan`。请检查是否有本地表通过外键引用受管表，以及受管表上是否有额外添加的带 `ON UPDATE CURRENT_TIMESTAMP(3)` 的列、生成列或 `FULLTEXT` 索引。即使这些列允许为空，也会受到影响。
+
+遇到以上对象时，`extension_conflict` 会指出表名以及相关外键列、列名或索引名。规划阶段会在执行 DDL 前停止。请保留数据，与 DBA 在数据库副本上检查提示中的扩展，解决冲突后重新运行 `plan`，并保留原有的维护证据。
+
+**制定计划前先选择模式。** 受管 seekdb 和 OceanBase 省略配置或指定 `POWERCONTEXT_SERVER_DATABASE_FOREIGN_KEYS=native` 时保留外键。部署禁止外键时，在 `--env-file` 指向的环境文件中设置 `POWERCONTEXT_SERVER_DATABASE_FOREIGN_KEYS=logical`。所有维护命令、Server 进程和 SDK 客户端使用相同模式。未受管存储不支持 `logical`。SQLite 沿用原有的布尔型 `foreign_keys` 配置。
+
+使用 OceanBase SDK 访问 `logical` 模式的数据库时，请在 `OceanBaseConfig` 中设置 `foreign_keys="logical"`，并将配置传给 `OceanBaseProfile.open()` 或 `OceanBaseProfile.open_existing()`。使用调用方自有引擎的 `OceanBaseProfile.attach()` 仅支持 `native` 模式。
+
+在 `logical` 模式下，直接执行 SQL 可能写入找不到父记录的子记录。请限制直接写入权限，导入后运行 `verify`。校验会报告孤儿记录，保留原数据供排查。查询父记录可能增加网络往返，请在上线前用副本对比典型写入的耗时。
+
+从 `v1_6_5` 直接升级且保持原存储配置时，无需搬迁或回填业务数据。MySQL 兼容库会补齐受管表和列的缺失注释，下述两列除外。保留已有说明和兼容的本地扩展。已有 `DATETIME` 和 `DATETIME(6)` 列保持原精度，可以另外加 `DATETIME(3)` 审计列。建索引和修改注释可能持锁或触发数据库内部重建，请先在副本上测量耗时与临时空间。
+
+**存量向量列的注释例外。** `pc_topic_memory_vector_topics` 和 `pc_topic_memory_vector_chunks` 上的非空 `embedding` 列保持原样。若原来缺少注释，升级后仍缺少。迁移程序不会为补注释复制或替换向量表，也不会重新计算向量。两张表的表注释和其余列注释照常补齐。新建库所有受管表和列均有注释。
+
+**存量库升级**时，先用目标版本的 `status` 和 `plan` 核对来源、目标和备份策略。确认所有节点、Worker、SDK 和自动重启都已停写，按[备份选择](#备份选择)保存数据库和配套的维护证据。使用停写后的最新计划执行 `apply`，再运行 `verify`。只有 `state=ready` 且 `server_ready=true` 时才恢复新版本写入。回滚须同时恢复升级前的数据库、配置和证据。切勿手工删除外键、改写版本表或用新库 SQL 覆盖旧库。
+
+**在同一版本从 `native` 切换到 `logical`** 时，先停写并备份数据库、配置和维护证据。选择 `logical`，使用原维护证据目录。运行 `db-migrate plan`，确认来源和目标版本号相同，`domain_steps` 中包含 `logical_references`。按上述流程运行 `apply` 和 `verify`。若还需首次启用向量，先完成切换，再单独启用向量。实际结构与配置模式不符时，应用拒绝启动。迁移程序不会自动恢复外键。若要撤销切换，须恢复切换前的数据库备份、配置和维护证据。
 
 ## 迁移编号与软件版本
 
@@ -165,6 +194,18 @@ flowchart LR
 - **同步登记契约**：须同步更新主清单、来源清单、SQLite 指纹、原生恢复布局、向量/Code profile 与领域任务。专属文件名须含 `000`（如 `schemas/sqlite-000.json`、`schemas/mysql-000.json`、`domain_000.py`），并使用字面量 ID 与路径供冻结工具替换。已冻结迁移不得依赖可变开发资源；无存储变更时不创建空迁移。
 - **合并前检查**：同步 `master` 解决冲突后，运行 `make schema-check` 与受影响迁移测试，并在合并结果上通过升级检查。
 - **开发库一次性原则**：仅支持正式版本之间升级。`000` 修改或冻结后须重建开发数据库，不要在旧开发库上重放脚本，也不要手工将 `000` stamp 为正式版本。
+
+#### 从同一迁移生成新库 SQL
+
+新增表或修改列时，把 MySQL 变更及逐步恢复布局合并到 `schemas/mysql-000.json`，在 `schemas/mysql-comments-000.json` 补齐表和列的业务说明。保持本节所列来源和配置登记同步。新库与升级库共用这些定义。DBA 的审计列留在部署侧，无须维护第二套迁移脚本。
+
+```bash
+uv run --locked --extra seekdb python scripts/schema_mysql_initialize.py --write
+uv run --locked --extra seekdb python scripts/schema_mysql_initialize.py
+make schema-check
+```
+
+第一条命令在隔离的临时 seekdb 中从空库重放迁移与领域任务，逐步校验后生成已登记的 `schemas/mysql-initialize-000.json`。`--write` 仅能更新未冻结的 `000` 产物，禁止手改生成文件。第二条命令独立重放并比对文件。`make schema-check` 静态比较两条来源路径（默认来源和 1.4.0 桥接来源）、两种外键模式、向量、嵌入式 Code 和 Gateway 会话状态的 32 种组合，检查新装与升级目标的列、索引、注释、表模式和引用关系。真实后端升级仍须单独验收。
 
 ### 迁移正在开发的表结构 PR
 
@@ -314,6 +355,56 @@ powercontext server db-migrate apply --env-file deployment.env --backup manual \
 - **确认参数边界**：`--yes` 仅接受计划，不隐含手动备份声明、无备份风险或全节点已停写。
 - **共享库标记**：`--shared-database` 将共享库维护责任写入计划，不使 SQLite 具备跨主机能力。
 - **幂等只读返回**：数据库已到达目标状态且无需变更时，`apply` 返回 `changed=false`，不执行备份或服务启停。
+
+## 审阅与分步执行 MySQL DDL
+
+以下选项适用于 `000` 两种外键模式的完整 Server 迁移，可用于新装、从直接前序 `v1_6_5` 升级或在同一版本切换到 `logical`。更早的受支持来源仍须按原流程完成冻结的前置步骤。SQLite 沿用原命令。`plan --export-sql NEW_FILE` 将当前计划中实际待执行的全部 DDL 写入一个新文件，各条语句以分号结束，之间留一空行。该文件供审阅，不能整批交给 DBA 执行。文件路径须可写且尚不存在。
+
+首次在已有全文库中启用向量时，迁移还会创建向量存储，运行时负责回填历史向量。这项操作不支持 `--export-sql`、`--reviewed-sql` 或 `--external-ddl`。如果升级需要 DBA 逐条审批，请先保留全文配置完成升级，再单独安排首次启用向量。
+
+### 新库追加审计列
+
+下面的 Bash 示例用于 OceanBase 固定维护主机。嵌入式 seekdb 改用 `db=(--env-file seekdb.env)`。以下两种流程共用同一个 `db` 参数数组。
+
+```bash
+db=(--env-file oceanbase.env --evidence-dir /var/lib/powercontext/migration-state --lock-coordination single-host)
+powercontext server db-migrate plan "${db[@]}" --backup auto --export-sql installation.sql
+cp installation.sql reviewed.sql
+```
+
+`--reviewed-sql FILE` 仅允许为本次新建的受管业务表追加兼容列，适用于新装和后续含建表操作的升级。从 `v1_6_5` 升级到 `000` 且存储配置不变时，不会新建业务表。在 `reviewed.sql` 中某张新业务表的最后一项后加逗号，在右括号前追加列定义。保留原有声明、表选项、语句顺序和分隔符。不得修改 `pc_schema_revision`。例如，可为 `pc_scopes` 追加四列。
+
+```sql
+  dba_created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT 'Creation time',
+  dba_created_by VARCHAR(64) NULL COMMENT 'Creator',
+  dba_updated_at DATETIME(3) NULL COMMENT 'Update time',
+  dba_updated_by VARCHAR(64) NULL COMMENT 'Updater'
+```
+
+允许 `VARCHAR(n)`、`DATETIME(3)`、`INT` 和 `BIGINT`。列须可空或带可用的非空默认值。上述示例只会自动生成创建时间。操作者和更新时间需要部署方写入。对同一份完整文件重新生成计划，用新的 `plan_id` 替换 `PLAN_ID`。
+
+```bash
+powercontext server db-migrate plan "${db[@]}" --backup auto --reviewed-sql reviewed.sql
+powercontext server db-migrate apply "${db[@]}" --backup auto --reviewed-sql reviewed.sql \
+  --plan-id PLAN_ID --maintenance-confirmed --yes
+powercontext server db-migrate verify "${db[@]}"
+```
+
+已有库需要的审计列由 DBA 在生成升级计划前单独添加。受管列的类型、约束或时间精度发生变化时，启动校验仍会拒绝不兼容的结构。
+
+### DBA 逐条执行
+
+如果必须由 DBA 执行 DDL，可在 `apply` 时指定 `--external-ddl NEW_FILE`。全程保持停写，不能与 `--manage-service` 一起使用。以下为 `v1_6_5` 存量库已完成手动备份后的第一步，`db` 沿用上例，`PLAN_ID` 取自本次计划。
+
+```bash
+powercontext server db-migrate plan "${db[@]}" --backup manual --export-sql upgrade.sql
+powercontext server db-migrate apply "${db[@]}" --backup manual --backup-confirmed \
+  --plan-id PLAN_ID --maintenance-confirmed --yes --external-ddl step-001.sql
+```
+
+1. `state=awaiting_ddl` 和 `server_ready=false` 表示尚未完成。DBA 只执行 `step-001.sql` 中本次授权的一条 SQL，等待数据库完成操作。
+2. 重跑 `plan`，保留相同的备份和协调选项，可省略 `--export-sql`。使用最新的 `plan_id` 再次运行 `apply`，指定新文件名，如 `--external-ddl step-002.sql`。新装采用此流程时，沿用新库备份策略。使用过 `--reviewed-sql` 的每轮都须传入同一文件。
+3. 最后一条 DDL 执行后，仍须先运行 `plan`，再运行带 `--external-ddl` 的 `apply`，由迁移程序核验结果并完成维护。仅切换模式时版本号不变。随后执行 `verify`。遇到中断或结构不符时，保留维护证据并按恢复流程排查，切勿跳步或切换执行模式。
 
 ## 目标配置与库外证据
 

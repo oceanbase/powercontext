@@ -66,8 +66,10 @@ def managed(tmp_path, monkeypatch):
         "CREATE TABLE pc_schema_revision (version_num VARCHAR(32) NOT NULL, PRIMARY KEY (version_num))"
     )
     inventory["tables"][control[0]] = control[1]
-    monkeypatch.setattr(migration, "mysql_inventory", lambda _connection: copy.deepcopy(inventory))
-    monkeypatch.setattr(mysql_schema, "mysql_inventory", lambda _connection: copy.deepcopy(inventory))
+    for module in (migration, mysql_schema):
+        monkeypatch.setattr(
+            module, "mysql_inventory", lambda _connection, *, definitions=None: copy.deepcopy(inventory)
+        )
 
     def run(operation, *, writable=False, allow_missing_database=False):
         # This fixture always has a database, so missing-database admission has no effect.

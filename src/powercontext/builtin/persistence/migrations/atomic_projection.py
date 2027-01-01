@@ -95,7 +95,7 @@ class AtomicProjectionMigrationRunner(ManagedMaintenanceRunner):
 
     @override
     def _state(self, connection: Connection, identity: BackendIdentity) -> tuple[str, bool, bool]:
-        check_server_layout(connection)
+        check_server_layout(connection, logical_references=self.logical_references)
         index = self._index(connection)
         # Built from the migration bundle, so no host SourceDefinitionRegistry exists:
         # admission uses BUILTIN_SOURCE_REGISTRY while host reads use the configured one.

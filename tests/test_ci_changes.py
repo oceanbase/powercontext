@@ -172,6 +172,7 @@ RULES = tomllib.loads((ROOT / ".github/ci-paths.toml").read_text(encoding="utf-8
         (["scripts/ci_installation_roles.py"], {"tests", "isolated_installations"}),
         (["tests/test_ci_installation_roles.py"], {"tests", "isolated_installations"}),
         (["scripts/capture_release_schema.py"], {"upgrade", "release_schema"}),
+        (["scripts/schema_mysql_initialize.py"], {"upgrade"}),
         (["scripts/probe_seekdb_migration_lock.py"], {"seekdb_lock"}),
         (["tests/seekdb_support.py"], {"tests", "database", "seekdb_lock"}),
         (["tests/test_seekdb_migration_probe.py"], {"tests", "database", "upgrade", "seekdb_lock"}),

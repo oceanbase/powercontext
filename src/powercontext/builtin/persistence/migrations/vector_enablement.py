@@ -116,25 +116,30 @@ def publish_profile(connection, profile):
 class NativeVectorEnablement:
     """Recognize only ordered, recoverable DDL prefixes of first-time enablement."""
 
-    def __init__(self, target: MigrationBundle, *, embedded_code=False):
+    def __init__(self, target: MigrationBundle, *, embedded_code=False, logical_references=False):
         import copy
 
-        from .mysql_schema import MySQLSchema, _parse_table
+        from .mysql_native import Table, initialization_sql
+        from .mysql_schema import MySQLSchema
 
         self.target = target
-        self.source_schema = MySQLSchema(full_text_bundle(target), embedded_code=embedded_code)
-        self.target_schema = MySQLSchema(target, embedded_code=embedded_code)
+        self.source_schema = MySQLSchema(
+            full_text_bundle(target), embedded_code=embedded_code, logical_references=logical_references
+        )
+        self.target_schema = MySQLSchema(target, embedded_code=embedded_code, logical_references=logical_references)
         profile = target.vector_profile
         if profile is None:
             raise MigrationError("embedding_profile_mismatch", "Embedding enablement requires a target profile.")
         self.profile = profile.profile
-        definitions = profile.mysql_tables()
+        creates = initialization_sql(self.target_schema)
         source = self.source_schema.required(target.head)
         destination = self.target_schema.required(target.head)
         state = copy.deepcopy(source)
         self.prefixes = [copy.deepcopy(state)]
         self.statements = []
         atomic = "pc_atomic_memory_current"
+        atomic_definition = profile.mysql_tables()[atomic]
+        self.embedding_comment = Table.reflect(creates[atomic]).comments["embedding"]
         constraint = "ck_pc_atomic_memory_current_embedding_metadata"
         self.embedding_check = state["tables"][atomic]["checks"].pop(constraint)
         self.statements.append(f"ALTER TABLE {atomic} DROP CHECK {constraint}")
@@ -144,13 +149,13 @@ class NativeVectorEnablement:
             destination["tables"][atomic]["columns"]["embedding"]
         )
         self.prefixes.append(copy.deepcopy(state))
-        check = next(line.strip().rstrip(",") for line in definitions[atomic].splitlines() if constraint in line)
+        check = next(line.strip().rstrip(",") for line in atomic_definition.splitlines() if constraint in line)
         self.statements.append(f"ALTER TABLE {atomic} ADD {check}")
         state["tables"][atomic]["checks"][constraint] = copy.deepcopy(self.embedding_check)
         self.prefixes.append(copy.deepcopy(state))
         # Native backends require CREATE VECTOR INDEX for an existing table.
         # Preserve the frozen profile's logical parameters, ignoring placement.
-        index = next(line.strip() for line in definitions[atomic].splitlines() if "VECTOR KEY" in line)
+        index = next(line.strip() for line in atomic_definition.splitlines() if "VECTOR KEY" in line)
         match = re.fullmatch(r"VECTOR KEY (`[^`]+`) (\([^)]*\)) WITH (\([^)]*\)).*", index)
         if match is None:
             raise MigrationError("invalid_bundle", "The registered vector index definition is not recognized.")
@@ -158,20 +163,16 @@ class NativeVectorEnablement:
         self.statements.append(f"CREATE VECTOR INDEX {match[1]} ON {atomic} {match[2]} WITH {match[3]}")
         state["tables"][atomic]["indexes"] = copy.deepcopy(destination["tables"][atomic]["indexes"])
         self.prefixes.append(copy.deepcopy(state))
-        definitions.update(self.target_schema.vector_tables)
+        # First-time enablement creates the same annotated tables as a fresh install.
         for name in (
             "pc_topic_memory_vector_topics",
             "pc_topic_memory_vector_chunks",
             *self.target_schema.vector_tables,
+            "pc_server_storage_profile",
         ):
-            self.statements.append(definitions[name])
+            self.statements.append(creates[name])
             state["tables"][name] = copy.deepcopy(destination["tables"][name])
             self.prefixes.append(copy.deepcopy(state))
-        declaration = profile.layout["mysql_profile_table"]
-        name, layout = _parse_table(declaration)
-        self.statements.append(declaration)
-        state["tables"][name] = layout
-        self.prefixes.append(copy.deepcopy(state))
         self.new_tables = set(destination["tables"]) - set(source["tables"])
         if state != destination:
             raise MigrationError("invalid_bundle", "Embedding enablement does not reach the registered vector layout.")
@@ -193,21 +194,28 @@ class NativeVectorEnablement:
         raise MigrationError("recovery_required", "Vector storage is not an ordered enablement DDL prefix.")
 
     def apply(self, connection, guard):
-        from .mysql_schema import mysql_inventory
+        from .mysql_native import Table, _comment
+        from .mysql_schema import execute_registered_ddl, mysql_inventory
         from .vector_profile import read_embedding_profile
 
-        position = self.position(mysql_inventory(connection))
-        for expected_position in range(position, len(self.statements)):
+        definitions = {}
+        inventory = mysql_inventory(connection, definitions=definitions)
+        position = self.position(inventory)
+        statements = self.statements.copy()
+        if position == 0:
+            # Adopted layouts may use another name for the same CHECK.
+            checks = inventory["tables"]["pc_atomic_memory_current"]["checks"]
+            names = [name for name, check in checks.items() if check == self.embedding_check]
+            if len(names) != 1:
+                raise MigrationError("incompatible_schema", "The embedding CHECK is missing or ambiguous.")
+            statements[0] = "ALTER TABLE pc_atomic_memory_current DROP CHECK `" + names[0].replace("`", "``") + "`"
+        if position <= 1:
+            # Render the full MODIFY, including the local comment, before dropping the CHECK.
+            column_comment = Table.reflect(definitions["pc_atomic_memory_current"]).comments["embedding"]
+            statements[1] += " " + _comment(column_comment or self.embedding_comment)
+        for expected_position in range(position, len(statements)):
             guard()
-            statement = self.statements[expected_position]
-            if expected_position == 0:
-                # Adopted layouts may use another name for the same CHECK.
-                checks = mysql_inventory(connection)["tables"]["pc_atomic_memory_current"]["checks"]
-                names = [name for name, check in checks.items() if check == self.embedding_check]
-                if len(names) != 1:
-                    raise MigrationError("incompatible_schema", "The embedding CHECK is missing or ambiguous.")
-                statement = "ALTER TABLE pc_atomic_memory_current DROP CHECK `" + names[0].replace("`", "``") + "`"
-            connection.exec_driver_sql(statement)
+            execute_registered_ddl(connection, statements[expected_position])
             connection.commit()
             guard()
             if self.position(mysql_inventory(connection)) != expected_position + 1:

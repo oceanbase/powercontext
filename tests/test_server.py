@@ -474,6 +474,23 @@ def test_server_settings_select_embedded_seekdb(tmp_path, monkeypatch) -> None:
 
 
 @pytest.mark.parametrize("kind", ["oceanbase", "seekdb"])
+def test_server_native_foreign_keys_are_opt_out(monkeypatch, kind) -> None:
+    monkeypatch.setenv("POWERCONTEXT_SERVER_DATABASE_KIND", kind)
+    if kind == "oceanbase":
+        monkeypatch.setenv(
+            "POWERCONTEXT_SERVER_DATABASE_URL", "mysql+aoceanbase://root@localhost:2881/db?charset=utf8mb4"
+        )
+    key = "POWERCONTEXT_SERVER_DATABASE_FOREIGN_KEYS"
+    monkeypatch.delenv(key, raising=False)
+    assert ServerSettings().database.foreign_keys == "native"
+    monkeypatch.setenv(key, "logical")
+    assert ServerSettings().database.foreign_keys == "logical"
+    monkeypatch.setenv(key, "false")
+    with pytest.raises(ValidationError, match="foreign_keys"):
+        ServerSettings()
+
+
+@pytest.mark.parametrize("kind", ["oceanbase", "seekdb"])
 def test_server_database_pool_limits(monkeypatch, kind) -> None:
     monkeypatch.setenv("POWERCONTEXT_SERVER_DATABASE_KIND", kind)
     if kind == "oceanbase":
