@@ -140,6 +140,8 @@ Memories use a list and reading pane. Experiences, skills and handoffs lead from
 
 Exact Memory links retain the desktop list on the left and display the selected immutable revision on the right. Selecting a list entry replaces the memory browser in place, preserving lifecycle filters, period and pagination in the URL. Small screens retain the accordion. Artifact-only access keeps a standalone detail without disclosing a Scope directory. Source association checks, missing historical reasons and version comparisons retain their existing behavior. The Profile page uses the same outer content width as other main pages.
 
+In **Memories**, open the current revision of an active Atomic Memory. Under **Session startup**, choose **Add to startup** or **Remove from startup**, then confirm. The selection applies in the current Scope and follows later revisions of the same memory. The Dashboard changes only the `bootstrap-context` tag. If another window changes the tags, reload the memory and review the latest selection. The host must opt in separately, and permissions, item limits and byte budgets still govern which candidates are delivered.
+
 After opening a record, the user should be able to return to its collection. A new search starts on the first page. Switching scopes clears the previous scope's record selection and pagination position, returning detail pages to the corresponding collection. Changing only the language or theme preserves the scope, period and record being read.
 
 Memory search follows the deployment's capabilities by default and allows users to choose a retrieval mode. Show the actual mode, each result's matching channels and retrieval score so users can inspect why it was recalled; the score is not a similarity percentage.

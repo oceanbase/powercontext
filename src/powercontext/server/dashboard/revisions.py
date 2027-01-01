@@ -236,6 +236,7 @@ async def load_history(
         "items": result["items"],
         "next_cursor": result["next_cursor"],
         "next_url": ctx["link"](**{cursor_key: result["next_cursor"]}) if result["next_cursor"] else None,
+        "can_write": result["can_replace"],
         "can_rollback": family in ROLLBACK_FAMILIES and result["can_replace"],
         "same_content": same_content,
         "compare": compare,

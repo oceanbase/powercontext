@@ -112,6 +112,49 @@ def test_local_wizard_connects_dashboard_api_and_mcp(tmp_path: Path, require_aut
             assert notes.status_code == 200
             assert text in notes.text
 
+            if require_authentication:
+                scope_id = scope.json()["scope_id"]
+                created = await browser.post(
+                    f"/v1/scopes/{scope_id}/artifacts",
+                    headers=headers,
+                    json={
+                        "family": "atomic-memory",
+                        "content": {"kind": "fact", "text": "Use the project test command."},
+                    },
+                )
+                assert created.status_code == 201
+                artifact = created.json()["artifact_id"]
+                path = f"/v1/scopes/{scope_id}/artifacts/atomic-memory/{artifact}"
+                tags = await browser.get(f"{path}/tags", headers=headers)
+                assert tags.status_code == 200
+                tagged = await browser.put(
+                    f"{path}/tags",
+                    headers={**headers, "If-Match": tags.headers["ETag"]},
+                    json={"tags": ["testing"]},
+                )
+                assert tagged.status_code == 200
+                tags = await browser.get(f"{path}/tags", headers=headers)
+                detail = f"/dashboard/notes?scope={scope_id}&artifact={artifact}&revision=1&lang=en"
+                form = {"action": "add", "expected_etag": tags.headers["ETag"]}
+                confirmed = await browser.post(detail, headers={"Origin": base_url}, data=form)
+                assert confirmed.status_code == 200
+                assert "Saved and verified" in confirmed.text
+
+                stale = await browser.post(detail, headers={"Origin": base_url}, data=form)
+                assert stale.status_code == 412
+                assert "Reload to review the latest tags" in stale.text
+                tags = await browser.get(f"{path}/tags", headers=headers)
+                assert tags.json()["tags"] == ["bootstrap-context", "testing"]
+                removed = await browser.post(
+                    detail,
+                    headers={"Origin": base_url},
+                    data={"action": "remove", "expected_etag": tags.headers["ETag"]},
+                )
+                assert removed.status_code == 200
+                assert "Saved and verified" in removed.text
+                assert (await browser.get(f"{path}/tags", headers=headers)).json()["tags"] == ["testing"]
+                assert (await browser.get(path, headers=headers)).json()["revision"] == 1
+
     asyncio.run(exercise())
 
 
