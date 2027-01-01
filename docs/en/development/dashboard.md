@@ -341,6 +341,14 @@ Status reads have a separate three-second deadline and do not replace the saved-
 
 With Playwright available to Node, run `node scripts/dashboard_processing_browser.cjs SERVER_URL SCOPE_ID OTHER_SCOPE_ID` against two existing readable Scopes. Use `POWERCONTEXT_TOKEN` for an authenticated server. The script reads existing data and intercepts responses to exercise failures, expiration and navigation races; it does not write server data. A Scope containing a memory also exercises record selection.
 
+### Track a batch of conversations
+
+After an import, open **Memories** in the relevant Scope. In **Artifact processing overview**, choose **Track up to here** to fix the batch target at the displayed input head (`source_head`). Use **Refresh status** to check the consumption cursor (`source_cursor`) against that target. Tracking reads the same manual snapshots and starts no jobs or polling.
+
+For example, start at cursor 40 and head 60. A refresh at 50/70 keeps the target at 60. At 60/70 the batch is complete, and the panel reports newer input. Consuming input does not guarantee that a memory was published. Retry and failure information stays in the ordinary summary and details.
+
+Use **Reset** to move the target to the latest valid head, or **Cancel** to stop tracking. A failed refresh or unavailable progress marks the last known positions until a valid refresh. Loss of access clears them. Each tab tracks its own batch in page memory. Selecting another memory in the same Scope keeps the target. Switching Scope or leaving **Memories** clears it.
+
 ## Enablement and access
 
 Enable Dashboard with `POWERCONTEXT_SERVER_DASHBOARD_ENABLED=true`. Local `ACCESS_MODE=disabled` opens directly without a token. With `ACCESS_MODE=enforced`, it requires `AUTH_TOKEN` and uses the built-in static Bearer identity, with the same permissions for every token holder. Team deployments that inject authentication or authorization Providers must disable it. Pages follow the Server access mode and current authority, and provide no member or role management. See [Install and run](../docs/get-started/install-and-run.md) for personal setup.

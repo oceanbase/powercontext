@@ -14,13 +14,18 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 <div data-processing-snapshot data-scope="{{ status.scope_id }}" data-family="{{ status.family }}"
+     {% if status.family == 'atomic-memory' and status.progress and status.availability.progress == 'available' %}
+       data-cursor="{{ status.progress.source_cursor }}" data-head="{{ status.progress.source_head }}"
+     {% endif %}
      {% if status.executor and status.evidence.executor.freshness == 'fresh' %}data-queried="{{ status.queried_at }}" data-expires="{{ status.executor_expires_at }}"{% endif %}>
 {% macro execution() %}{% if not status.executor or status.evidence.executor.freshness == 'unknown' %}{{ t.ps_unknown }}{% elif status.evidence.executor.freshness != 'fresh' %}{{ t.ps_stale }}{% else %}{{ t.get('ps_exec_' ~ status.executor.state, t.ps_unknown) }}{% endif %}{% endmacro %}
 {% set invocation_notice = t['ps_invocation_' ~ status.invocation.state] if status.invocation and status.invocation.state in ['pending', 'dirty'] else none %}
 {% if status.unavailable_reason == 'family_not_supported' %}<p>{{ t.ps_unsupported }}</p>{% else %}
   {% if status.progress %}
     <p class="mb-1"><strong>{{ t.ps_source }}{{ t.ps_label_separator }}</strong>{% if status.availability.progress == 'unavailable' %}{{ t.source_consumption_input_unavailable }}{% elif status.block %}{{ t.ps_block }}{% elif status.progress.pending_inputs %}{{ t.ps_pending }}{% else %}{{ t.ps_caught_up }}{% endif %}</p>
-    <p class="small text-secondary mb-2">{{ t.ps_positions.format(cursor=status.progress.source_cursor,head=status.progress.source_head) }}{% if status.progress.target_source_through is not none %} {{ t.ps_target }}{{ t.ps_label_separator }}{{ status.progress.target_source_through }}{% endif %}</p>
+    <p class="small text-secondary mb-2" data-processing-positions>{{ t.ps_positions.format(cursor=status.progress.source_cursor,head=status.progress.source_head) }}{% if status.progress.target_source_through is not none %} {{ t.ps_target }}{{ t.ps_label_separator }}{{ status.progress.target_source_through }}{% endif %}</p>
+  {% elif status.family == 'atomic-memory' %}
+    <p class="mb-2">{{ t.source_consumption_input_unavailable }}</p>
   {% endif %}
   {% if invocation_notice %}<p class="mb-2">{{ invocation_notice }}</p>{% endif %}
   <p class="mb-2"><strong>{{ t.ps_dream }}{{ t.ps_label_separator }}</strong>{% if status.dream_pending is none %}{{ t.ps_dream_unavailable }}{% elif status.dream_pending %}{{ t.ps_dream_pending }}{% elif not status.dream_operations %}{{ t.ps_dream_empty }}{% else %}{{ t.ps_dream_none_pending }}{% endif %}</p>

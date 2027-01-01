@@ -16,6 +16,9 @@ limitations under the License.
 (() => {
   const instances = new Map();
   const closing = new WeakMap();
+  const deniedStatuses = [401, 403, 404];
+  // Selecting a memory replaces the whole panel. Keep one batch for the current Scope and family.
+  let pageBatch = null;
 
   function closeDrawer(root) {
     const drawer = root.querySelector('[data-processing-drawer]');
@@ -52,6 +55,66 @@ limitations under the License.
     });
   }
 
+  function batchTracker(root) {
+    const track = root.querySelector('[data-processing-track]');
+    if (!track) return;
+    const cancel = root.querySelector('[data-processing-cancel]');
+    const batch = root.querySelector('[data-processing-batch]');
+    const status = batch.querySelector('[data-batch-status]');
+    const {scope, family} = root.dataset;
+    if (!pageBatch || pageBatch.scope !== scope || pageBatch.family !== family) {
+      pageBatch = {scope, family, positions: null, target: null};
+    }
+    const progress = pageBatch;
+    let fresh = false;
+
+    function render(target = progress.target) {
+      const {positions} = progress;
+      const tracking = target !== null;
+      track.textContent = tracking ? track.dataset.reset : track.dataset.start;
+      track.disabled = !fresh;
+      batch.hidden = cancel.hidden = !tracking;
+      const summary = root.querySelector('[data-cursor] [data-processing-positions]');
+      if (summary) summary.hidden = tracking;
+      batch.querySelector('[data-batch-cursor]').textContent = tracking ? positions.cursor : '';
+      batch.querySelector('[data-batch-target]').textContent = target ?? '';
+      batch.querySelector('[data-batch-head]').textContent = tracking ? positions.head : '';
+      batch.querySelector('[data-batch-newer]').hidden = !tracking || !fresh || positions.head <= target;
+      if (!tracking) status.textContent = '';
+      else if (!fresh) status.textContent = status.dataset.stale;
+      else status.textContent = positions.cursor >= target ? status.dataset.complete : status.dataset.pending;
+    }
+
+    track.addEventListener('click', () => {
+      progress.target = progress.positions.head;
+      render();
+    });
+    cancel.addEventListener('click', () => {
+      progress.target = null;
+      render();
+      (fresh ? track : root.querySelector('[data-processing-refresh]')).focus();
+    });
+
+    return {
+      observe(snapshot) {
+        const {cursor, head} = snapshot?.dataset ?? {};
+        // Compare exact journal positions, including those beyond Number.MAX_SAFE_INTEGER.
+        fresh = /^\d+$/.test(cursor) && /^\d+$/.test(head) && BigInt(cursor) <= BigInt(head);
+        if (fresh) progress.positions = {cursor: BigInt(cursor), head: BigInt(head)};
+        render();
+      },
+      hideForHistory() {
+        fresh = false;
+        render(null);
+      },
+      clear() {
+        progress.positions = progress.target = null;
+        fresh = false;
+        render();
+      },
+    };
+  }
+
   async function load(root, state) {
     state.controller?.abort();
     const controller = new AbortController();
@@ -67,10 +130,11 @@ limitations under the License.
       const response = await fetch(root.dataset.url, {
         credentials: 'same-origin', cache: 'no-store', signal: controller.signal,
       });
-      if ([401, 403, 404].includes(response.status)) {
+      if (deniedStatuses.includes(response.status)) {
         await closeDrawer(root);
         if (!root.isConnected || state.controller !== controller || state.suspended) return;
         result.replaceChildren();
+        state.batch?.clear();
         feedback.textContent = root.dataset.denied;
         return;
       }
@@ -85,6 +149,7 @@ limitations under the License.
       await closeDrawer(root);
       if (!root.isConnected || state.controller !== controller || state.suspended) return;
       result.replaceChildren(content.content);
+      state.batch?.observe(snapshot);
       feedback.textContent = '';
       const button = root.querySelector('[data-processing-details]');
       const drawer = root.querySelector('[data-processing-drawer]');
@@ -101,6 +166,7 @@ limitations under the License.
       expire(root, state, requestedAt + lifetime);
     } catch {
       if (!root.isConnected || state.controller !== controller || state.suspended) return;
+      state.batch?.observe();
       feedback.textContent = root.dataset.error + (result.childElementCount ? ' ' + root.dataset.previous : '');
     } finally {
       clearTimeout(deadline);
@@ -122,12 +188,14 @@ limitations under the License.
     }
     document.querySelectorAll('[data-artifact-processing]').forEach(root => {
       if (instances.has(root)) return;
-      const state = {controller: null, timer: null, suspended: false};
+      const state = {controller: null, timer: null, suspended: false, batch: batchTracker(root)};
       instances.set(root, state);
       root.querySelector('[data-processing-refresh]').addEventListener('click', () => load(root, state));
       expire(root, state);
       void load(root, state);
     });
+    // History restores can leave Memories without going through htmx:beforeRequest.
+    if (![...instances.values()].some(state => state.batch)) pageBatch = null;
   }
 
   document.addEventListener('htmx:beforeRequest', event => {
@@ -141,6 +209,7 @@ limitations under the License.
       const scopeChanged = url.searchParams.has('scope') && scope !== root.dataset.scope;
       if (url.pathname !== location.pathname || scopeChanged || (family && family !== root.dataset.family)) {
         state.suspended = true;
+        state.batch?.clear();
         root.querySelector('[data-processing-refresh]').disabled = true;
         const navigation = event.detail.xhr;
         state.navigation = navigation;
@@ -180,7 +249,24 @@ limitations under the License.
       state.controller?.abort();
       clearTimeout(state.timer);
       void closeDrawer(root);
+      state.batch?.hideForHistory();
       root.querySelector('[data-processing-result]')?.replaceChildren();
+    }
+  });
+  document.addEventListener('htmx:historyCacheMissLoadError', event => {
+    // A denied history restore leaves the suspended panel in place without a new status read.
+    if (!deniedStatuses.includes(event.detail.xhr.status)) return;
+    for (const state of instances.values()) {
+      if (state.suspended) state.batch?.clear();
+    }
+  });
+  window.addEventListener('pagehide', () => {
+    for (const state of instances.values()) state.batch?.clear();
+  });
+  window.addEventListener('pageshow', event => {
+    if (!event.persisted) return;
+    for (const [root, state] of instances) {
+      if (state.batch && root.isConnected) void load(root, state);
     }
   });
   document.addEventListener('htmx:load', mount);
