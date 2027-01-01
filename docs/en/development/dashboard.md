@@ -341,6 +341,24 @@ Status reads have a separate three-second deadline and do not replace the saved-
 
 With Playwright available to Node, run `node scripts/dashboard_processing_browser.cjs SERVER_URL SCOPE_ID OTHER_SCOPE_ID` against two existing readable Scopes. Use `POWERCONTEXT_TOKEN` for an authenticated server. The script reads existing data and intercepts responses to exercise failures, expiration and navigation races; it does not write server data. A Scope containing a memory also exercises record selection.
 
+### Track a fixed batch of inputs
+
+After importing conversations, open **Memories** in their Scope and select **Track up to here** in **Artifact processing overview**. The button is available after a valid progress reading. It fixes the target at the input position shown at that moment (`source_head`). **Refresh status** compares the current cursor (`source_cursor`) with the target. Tracking adds no polling, jobs or stored state.
+
+| Reading after a refresh (cursor / head) | Fixed target | What the panel shows |
+| --- | --- | --- |
+| 40 / 60, when tracking starts | 60 | Processing has not reached the end of the original batch. |
+| 50 / 70 | 60 | The batch is still pending, and newer inputs have arrived. |
+| 60 / 70 | 60 | The original batch is complete, and newer inputs have arrived. |
+
+Positions show how far input has been read. They do not count memories, and a cursor that stays in place between refreshes does not by itself indicate a block. Retry, failure and block messages remain in the ordinary summary and the details drawer.
+
+- **Reset** moves the target to the latest valid input position. **Cancel** returns to the ordinary panel.
+- If a refresh fails, or progress is missing or inconsistent, the panel labels the retained positions as the last known result. It confirms completion again only after a valid reading.
+- Selecting a memory or filtering the list keeps the target. Switching Scope, opening another page, reloading or losing access clears it. If a Scope switch fails and the current Scope stays open, the target is kept. Each browser tab has its own target.
+
+`uv run pytest tests/e2e/test_dashboard_processing_batch.py` replays these readings in a browser with simulated positions. It requires Playwright and an installed Chromium, Chrome or Edge.
+
 ## Enablement and access
 
 Enable Dashboard with `POWERCONTEXT_SERVER_DASHBOARD_ENABLED=true`. Local `ACCESS_MODE=disabled` opens directly without a token. With `ACCESS_MODE=enforced`, it requires `AUTH_TOKEN` and uses the built-in static Bearer identity, with the same permissions for every token holder. Team deployments that inject authentication or authorization Providers must disable it. Pages follow the Server access mode and current authority, and provide no member or role management. See [Install and run](../docs/get-started/install-and-run.md) for personal setup.

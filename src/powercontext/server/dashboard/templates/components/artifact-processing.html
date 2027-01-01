@@ -18,9 +18,29 @@ limitations under the License.
          data-url="/dashboard/artifact-processing-status?{{ {'scope':scope,'family':processing_family,'lang':language}|urlencode }}"
          data-error="{{ t.ps_error }}" data-denied="{{ t.ps_denied }}" data-stale="{{ t.ps_stale }}" data-previous="{{ t.ps_previous }}">
   <div class="d-flex justify-content-between align-items-center gap-3 flex-wrap mb-2"><h2 class="h3 m-0">{{ t.ps_title }}</h2>
-    <button type="button" class="btn btn-sm" data-processing-refresh>{{ t.ps_refresh }}</button></div>
+    <div class="d-flex flex-wrap gap-2">
+      {% if processing_family == 'atomic-memory' %}<button type="button" class="btn btn-sm" data-processing-track disabled>{{ t.ps_batch_track }}</button>{% endif %}
+      <button type="button" class="btn btn-sm" data-processing-refresh>{{ t.ps_refresh }}</button>
+    </div></div>
   <p class="small text-secondary mb-2">{{ scope }} · {{ processing_family|artifact_family_label(t) }}<br>{{ t.ps_scope }}</p>
   <p class="text-secondary mb-0" data-processing-feedback role="status">{{ t.ps_loading }}</p>
+  {% if processing_family == 'atomic-memory' %}
+  <div class="border rounded p-3 my-3" data-processing-batch hidden data-pending="{{ t.ps_batch_pending }}" data-complete="{{ t.ps_batch_complete }}"
+       data-unconfirmed="{{ t.ps_batch_unconfirmed }}" data-newer="{{ t.ps_batch_newer }}" data-retained="{{ t.ps_batch_retained }}">
+    <div class="d-flex justify-content-between align-items-center gap-2 flex-wrap mb-2">
+      <h3 class="h4 m-0">{{ t.ps_batch_title }}</h3>
+      <div class="d-flex gap-2">
+        <button type="button" class="btn btn-sm" data-batch-reset>{{ t.ps_batch_reset }}</button>
+        <button type="button" class="btn btn-sm" data-batch-cancel>{{ t.ps_batch_cancel }}</button>
+      </div>
+    </div>
+    <dl class="d-flex flex-wrap gap-3 mb-2">
+      {% for name in ['cursor', 'target', 'head'] %}<div><dt class="small text-secondary fw-normal">{{ t['ps_batch_' ~ name] }}</dt><dd class="h3 m-0" data-batch-{{ name }}></dd></div>{% endfor %}
+    </dl>
+    <p class="mb-2" role="status"><strong data-batch-state></strong> <span data-batch-newer></span> <span data-batch-retained></span></p>
+    <p class="small text-secondary m-0">{{ t.ps_batch_note }}</p>
+  </div>
+  {% endif %}
   <div data-processing-result></div>
   <noscript>{{ t.ps_no_script }}</noscript>
 </section>

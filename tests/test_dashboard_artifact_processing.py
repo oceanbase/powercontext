@@ -72,6 +72,7 @@ def test_empty_artifact_pages_offer_independent_status(dashboard, page, params, 
     assert response.status_code == 200, response.text
     assert f'data-family="{family}"' in response.text
     assert "data-artifact-processing" in response.text
+    assert ("Track up to here" in response.text) is (family == "atomic-memory")
     status = dashboard.get(
         "/dashboard/artifact-processing-status", params={"scope": scope, "family": family, "lang": "en"}
     )
@@ -884,6 +885,8 @@ def test_drawer_shows_unavailable_progress_when_cursor_exceeds_head(tmp_path):
                     params={"scope": scopes[0], "family": "atomic-memory", "lang": "en"},
                 )
                 assert html.status_code == 200, html.text
+                # Inconsistent positions are explained to the reader but never offered for tracking.
+                assert "data-cursor" not in html.text and "data-head" not in html.text
                 drawer = html.text.split("data-processing-drawer", maxsplit=1)[1]
                 assert "Input progress is unavailable" in drawer
                 assert "Consumed through 5; input head is 0." in drawer
