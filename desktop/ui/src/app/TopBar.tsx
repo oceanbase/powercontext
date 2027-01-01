@@ -279,6 +279,8 @@ export function TopBar({
                     language={language}
                     onState={onState}
                     onSelect={(scopeId) => {
+                      // Enter in the search input bypasses Radix's item selection.
+                      setOpen(null);
                       if (scopeId === active.scope?.scope_id) return;
                       void onSelectScope?.(active.generation, scopeId).catch(
                         (error) => onScopeError?.(error),
@@ -556,7 +558,7 @@ function ScopeMenu({
     if (event.key === "Enter") {
       event.preventDefault();
       event.stopPropagation();
-      if (!loading && error == null && matchItems.length === 1) {
+      if (resultsComplete && matchItems.length === 1) {
         onSelect(matchItems[0].scope_id);
         return;
       }
@@ -601,6 +603,8 @@ function ScopeMenu({
   const matchItems = scopes.map((scope) =>
     active && scope.scope_id === active.scope_id ? active : scope,
   );
+  // A matching current space may still be on a later page.
+  const resultsComplete = !!page && !nextCursor && !loading && error == null;
   const showSeparateActive = isSearching && !!active && !activeInResults;
   const choices = isSearching
     ? matchItems
@@ -672,7 +676,13 @@ function ScopeMenu({
             role="presentation"
             className="px-3 pt-1 pb-0.5 text-[11px] text-muted-foreground"
           >
-            {isZh ? "当前空间（不匹配搜索）" : "Current space (not a match)"}
+            {resultsComplete
+              ? isZh
+                ? "当前空间（不匹配搜索）"
+                : "Current space (not a match)"
+              : isZh
+                ? "当前空间"
+                : "Current space"}
           </div>
           <DropdownMenuRadioGroup
             value={active.scope_id}
@@ -682,7 +692,9 @@ function ScopeMenu({
               key={`active-${active.scope_id}`}
               value={active.scope_id}
               className="menu-item"
-              data-testid="active-nonmatching-space"
+              data-testid={
+                resultsComplete ? "active-nonmatching-space" : undefined
+              }
             >
               <span className="min-w-0">
                 <span className="block truncate" title={active.title}>

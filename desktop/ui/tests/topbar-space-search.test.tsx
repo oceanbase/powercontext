@@ -347,3 +347,72 @@ test("shows empty and retryable error states separately and preserves exact-ID a
   ).toBeTruthy();
   expect(desktopApi.scopes).not.toHaveBeenCalled();
 });
+
+test("keeps a matching current space on a later page neutral until the search is complete", async () => {
+  const current = makeScope("scope-last", "Release Assistant");
+  const first = Array.from({ length: 50 }, (_, i) =>
+    makeScope(`scope-${i}`, current.title),
+  );
+  vi.mocked(desktopApi.scopes).mockImplementation(
+    async (_gen, query, cursor) =>
+      query && cursor
+        ? { items: [current], next_cursor: null }
+        : { items: first, next_cursor: "page-2" },
+  );
+  const user = userEvent.setup();
+  render(
+    <TopBar
+      state={makeState({ activeScope: current })}
+      language="en"
+      onManageConnections={() => undefined}
+    />,
+  );
+  await user.click(
+    screen.getByRole("button", { name: /Current memory space/ }),
+  );
+  await user.type(await screen.findByRole("searchbox"), "Release");
+  const more = await screen.findByRole("menuitem", {
+    name: "Load more spaces",
+  });
+  expect(screen.queryByText("Current space (not a match)")).toBeNull();
+  expect(screen.getAllByText(current.scope_id)).toHaveLength(1);
+  await user.click(more);
+  await waitFor(() =>
+    expect(screen.queryByText("Load more spaces")).toBeNull(),
+  );
+  expect(screen.getAllByText(current.scope_id)).toHaveLength(1);
+  expect(
+    screen
+      .getByRole("menuitemradio", { name: /scope-last/ })
+      .getAttribute("aria-checked"),
+  ).toBe("true");
+});
+
+test("selecting the only match with Enter closes the menu and clears search on reopen", async () => {
+  const target = makeScope("scope-target", "Release Assistant");
+  vi.mocked(desktopApi.scopes).mockResolvedValue({
+    items: [target],
+    next_cursor: null,
+  });
+  const onSelectScope = vi.fn(async () => undefined);
+  const user = userEvent.setup();
+  render(
+    <TopBar
+      state={makeState()}
+      language="en"
+      onManageConnections={() => undefined}
+      onSelectScope={onSelectScope}
+    />,
+  );
+  const trigger = screen.getByRole("button", { name: /Current memory space/ });
+  await user.click(trigger);
+  await user.type(await screen.findByRole("searchbox"), "Release");
+  await screen.findByText(target.scope_id);
+  await user.keyboard("{Enter}");
+  expect(onSelectScope).toHaveBeenCalledWith(1, target.scope_id);
+  expect(screen.queryByRole("menu")).toBeNull();
+  await user.click(trigger);
+  expect(
+    ((await screen.findByRole("searchbox")) as HTMLInputElement).value,
+  ).toBe("");
+});
