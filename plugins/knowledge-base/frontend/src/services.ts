@@ -45,27 +45,42 @@ declare global {
     };
   }
 }
-const bridge = window.powercontextPluginClient();
+const bridge = () => window.powercontextPluginClient();
 export class ApiError extends Error {
   constructor(readonly status: number, message: string) {
     super(message);
   }
 }
-export const isForbidden = (error: unknown) => error instanceof ApiError && error.status === 403;
+export function errorStatus(error: unknown): number | undefined {
+  if (error instanceof ApiError) return error.status;
+  if (error && typeof error === "object" && "status" in error && typeof error.status === "number") {
+    return error.status;
+  }
+  return undefined;
+}
+export const isForbidden = (error: unknown) => errorStatus(error) === 403;
+export const isAccessDenied = (error: unknown) => {
+  const status = errorStatus(error);
+  return status === 401 || status === 403;
+};
+export const isNotFound = (error: unknown) => {
+  const status = errorStatus(error);
+  return status === 404 || status === 410;
+};
 async function result<T>(request: Promise<Response>): Promise<T> {
   const response = await request;
   if (!response.ok) throw new ApiError(response.status, `${response.status}：${response.json?.error?.message || "请求失败，请刷新后重试"}`);
   return response.json as T;
 }
-const api = <T>(method: string, path: string, options?: Options) => result<T>(bridge.request(method, path, options));
+const api = <T>(method: string, path: string, options?: Options) => result<T>(bridge().request(method, path, options));
 const artifact = <T>(scope: string, id: string, suffix = "", options: Options = {}, method = "GET") =>
-  result<T>(bridge.artifacts(method, `/${id}${suffix}`, { ...options, scopeId: scope }));
+  result<T>(bridge().artifacts(method, `/${id}${suffix}`, { ...options, scopeId: scope }));
 const chunks = (scope: string, id: string, revision: number) =>
   `/scopes/${scope}/documents/${id}/revisions/${revision}/chunks`;
 export const service = {
-  context: () => bridge.context(),
+  context: () => bridge().context(),
   library: async (scope: string) => {
-    const response = await bridge.request("GET", `/scopes/${encodeURIComponent(scope)}/settings`);
+    const response = await bridge().request("GET", `/scopes/${encodeURIComponent(scope)}/settings`);
     if (response.status === 404 || response.status === 403) return null;
     return result<KB>(Promise.resolve(response));
   },
@@ -130,8 +145,8 @@ export const service = {
     api("POST", `/scopes/${scope}/imports/${request}/retry`, {
       json: { idempotency_key: key, manual_edits_policy: replace ? "replace" : "reject" },
     }),
-  retrieve: (space: string, scopes: string[], query: string, mode: string) =>
+  retrieve: (space: string, scopes: string[], query: string, mode: string, limit = 10) =>
     api<{ hits: Hit[] }>("POST", "/retrieve", {
-      json: { space_scope_id: space, scope_ids: scopes, query, mode, limit: 10 },
+      json: { space_scope_id: space, scope_ids: scopes, query, mode, limit },
     }),
 };

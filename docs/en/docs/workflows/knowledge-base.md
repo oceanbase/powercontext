@@ -379,6 +379,27 @@ groups them by document revision and applies its limit to documents; each docume
 Prepared Context receives the grouped passages with chunk IDs, headings, original Source references, locations and manual-edit
 markers in the text, so Artifact-level deduplication retains distinct matches from the same document. Its output byte budget still applies.
 
+### Side-by-side retrieval comparison
+
+On the **Retrieval test** tab of the Dashboard, you can keep using single-mode **Search** (**检索**) or click
+**Compare** (**对比检索**) to inspect the top 5 hits (`limit: 5`) for **full-text** (`fts`), **vector** (`vector`),
+and **hybrid** (`hybrid`) side by side for the same question, space, and selected knowledge bases.
+
+- **Explicit trigger and input guards**: Comparison runs only when you click **Compare** (**对比检索**), never
+  automatically when typing or changing selections. No request is sent for a blank question, an empty selection, or more
+  than 20 selected knowledge bases.
+- **Exact identity and match labels**: Each column keeps its mode's returned order and shows the 1-based rank, document
+  name, revision, and snippet without comparing raw scores across modes. Hits match strictly by
+  `(scope_id, document.artifact_id, document.revision, chunk_id)`, so chunks from different revisions remain separate
+  even when document titles match. Shared hits show ranks across matched modes; exclusive-mode labels appear only after
+  all three modes succeed.
+- **Exact revision navigation**: Clicking **Locate chunk** (**定位分块**) opens that exact revision and chunk in the
+  reader. If the revision is unavailable, the reader reports an error without silently opening the latest revision.
+- **Error isolation and clearing**: If one mode encounters a technical error, the other columns stay visible and you can
+  retry only the failed mode; zero matches are shown as an empty state rather than an error. Changing the space,
+  selected knowledge bases, or question, publishing a document change, or receiving HTTP `401`/`403` clears previous
+  comparison results and ignores late responses from earlier requests.
+
 SQLite uses FTS5 and sqlite-vec cosine distance; SeekDB/OceanBase use native FULLTEXT and VECTOR storage/distance. Retrieval fuses
 lexical/vector ranks, then verifies current active document/result/profile and refills candidates. It never compares raw per-library
 BM25 scores. Results include Scope, exact document revision, chunk ID, original Source and location. Candidate work is bounded at
