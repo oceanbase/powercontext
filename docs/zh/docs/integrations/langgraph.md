@@ -133,7 +133,7 @@ Server 不可用时不会中断图执行：
 
 ## 把提示词时上下文交给 gateway
 
-当图的模型请求经过 PowerContext gateway 时，由 gateway 为每次模型调用准备并注入上下文；设置 `PC_GATEWAY_SEDIMENT=on` 后，gateway 会自动采集已完成轮次。
+当图的模型请求经过 PowerContext gateway 时，由 gateway 为每轮对话准备并注入上下文；设置 `PC_GATEWAY_SEDIMENT=on` 后，gateway 会自动采集已完成轮次。
 
 Core 在所有隐私模式下都会校验经 gateway 转发的请求，拒绝非 gateway 注入的 `prepared-context` 块（Core 返回 HTTP 422，gateway 返回不可重试的 HTTP 400 `gate_rejected`，`reason_codes` 为 `["context-binding-required"]`）。本包有两处会产生该块：
 
@@ -172,7 +172,7 @@ def gateway_agent(thread_id: str, scope_id: str):
 
 ### 请求头、路由与环境配置
 
-- **鉴权与会话标识**：`PC_GATEWAY_KEY` 填写 gateway 的 `PC_GATEWAY_API_KEY`。`X-PowerContext-Conversation-ID` 应为每个会话提供稳定 ID（例如 thread ID，长度 1～256 个可见 ASCII 字符，切勿所有会话共用同一 ID）。组合部署（`PC_GATEWAY_CORE_UDS`）在同一会话中每条用户消息仅准备一次，并在后续工具循环中复用结果；未携带会话头时，若请求包含完整历史（以 system 消息与一条用户消息开头，`ChatOpenAI` 在未启用 `use_previous_response_id=True` 时默认发送完整历史），gateway 可从历史前缀推导会话用于当前进程内重放。使用显式会话头可区分同前缀会话并在 gateway 重启后保持会话连续性。独立部署的 gateway（`PC_GATEWAY_CORE_BASE`）须设置 `PC_GATEWAY_INJECTION=on` 才会注入。见[网关上下文注入](../operate/deploy-server.md#网关上下文注入)。
+- **鉴权与会话标识**：`PC_GATEWAY_KEY` 填写 gateway 的 `PC_GATEWAY_API_KEY`。`X-PowerContext-Conversation-ID` 应为每个会话提供稳定 ID（例如 thread ID，长度 1～256 个可见 ASCII 字符，切勿所有会话共用同一 ID）。组合部署（`PC_GATEWAY_CORE_UDS`）通常为同一会话中的每条用户消息准备一次上下文，并在后续工具循环中复用。在受管路由上，携带完整历史的工具续写可在绑定临近过期或过期后重新准备上下文。未携带会话头时，若请求包含完整历史（以 system 消息与一条用户消息开头，`ChatOpenAI` 在未启用 `use_previous_response_id=True` 时默认发送完整历史），gateway 可从历史前缀推导会话用于当前进程内重放。使用显式会话头可区分同前缀会话并在 gateway 重启后保持会话连续性。独立部署的 gateway（`PC_GATEWAY_CORE_BASE`）须设置 `PC_GATEWAY_INJECTION=on` 才会注入。见[网关上下文注入与长时间工具调用](../operate/deploy-server.md#网关上下文注入)。
 - **Scope 选择**：`X-PowerContext-Scope-ID` 指定 gateway 准备与采集使用的 Scope；请传入工具为本次运行解析的 Scope（见[解析 scope](#解析-scope)），确保工具检索写入与 gateway 召回落在同一 Scope，并在同一会话内保持一致。未携带该请求头时使用 `PC_GATEWAY_DEFAULT_SCOPE`。任何可访问 gateway 的客户端均可选择 gateway 凭据有权访问的任意 Scope，见[Gateway 请求 Scope](../operate/deploy-server.md#gateway-请求-scope)。
 - **使用 Responses 路由**：建议开启 `use_responses_api=True`。gateway 会在 Responses 路由以非流式请求上游模型，完成检查与采集后再向流式客户端重放流式事件；在 Chat Completions 路由上，`enforcing` 模式的 Core 会拒绝流式响应并返回 HTTP 400（非 enforcing 模式下原样放行流式响应，并在 `PC_GATEWAY_SEDIMENT=on` 时采集完成轮次）。
 - **Core 与 gateway 环境**：

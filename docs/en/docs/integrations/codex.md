@@ -442,9 +442,12 @@ default. Set:
   to print that Scope.
 
 The gateway reads these settings at startup. For its authentication and injection settings, see
-[Deploy the Server](../operate/deploy-server.md#gateway-authentication-boundaries). A model request body through the
-gateway is limited to at most 1 MiB, so a long thread can be refused before it is sent; see
-[Gateway byte capacity](../operate/deploy-server.md#gateway-byte-capacity).
+[Deploy the Server](../operate/deploy-server.md#gateway-authentication-boundaries).
+
+Managed routes limit the request JSON to 1 MiB by default. To raise the limit up to 8 MiB, see
+[Gateway byte capacity](../operate/deploy-server.md#gateway-byte-capacity). Oversized incoming requests return HTTP 413.
+If optional context does not fit, the gateway asks Core to check the request without it. If the request with cost
+guidance or the check envelope still exceeds its byte limit, the gateway returns HTTP 403 `request_payload_too_large`.
 
 With recall off, prompt-time context comes only from the gateway, with two differences:
 

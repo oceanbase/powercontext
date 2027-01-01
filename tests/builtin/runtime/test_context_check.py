@@ -416,6 +416,35 @@ async def test_total_utf8_budget_is_enforced_before_policy():
         await _check(_send("数据" * 90), BindingCodec(), config=_config(max_payload_bytes=256))
 
 
+@pytest.mark.anyio
+async def test_large_request_capacity_does_not_enlarge_the_release_budget():
+    config = _config(max_payload_bytes=8_388_608, max_response_bytes=8_388_608)
+    codec = BindingCodec()
+    admitted = await _check(_send(), codec, config=config)
+    with pytest.raises(ContextCheckTooLargeError):
+        await _check(_release(admitted.binding, text="x" * 1_048_576), codec, config=config)
+
+
+@pytest.mark.anyio
+async def test_only_an_optional_injection_can_be_rechecked_after_window_exhaustion():
+    codec = BindingCodec()
+    item = {"binding": "opaque", "location": {"pointer": "/messages/0/content", "start_byte": 0, "end_byte": 4}}
+    text = "x" * 65_536
+    request = _send(text, prepared_contexts=(item,))
+    optional = await _check(request, codec)
+    assert optional.decision == "withhold" and optional.binding is None
+    assert optional.reason_codes == ("context_window_exceeded", "optional-context-does-not-fit")
+
+    profile = _config().targets["test"].model_copy(update={"require_prepared_contexts": True})
+    required = await _check(request, codec, config=_config(targets={"test": profile}))
+    plain = await _check(_send(text), codec)
+    for result in (required, plain):
+        assert result.decision == "withhold" and result.reason_codes == ("context_window_exceeded",)
+
+    forbidden = await _check(_send(text + "synthetic-forbidden-value", prepared_contexts=(item,)), codec)
+    assert forbidden.decision == "block" and forbidden.reason_codes == ("forbidden_content",)
+
+
 def test_phase_dto_and_headers_do_not_accept_cross_phase_or_authority_override():
     value = _send().model_dump(mode="json")
     value["request_binding"] = "a request permit"

@@ -463,9 +463,9 @@ def test_zcode_turns_take_context_and_capture_only_from_the_gateway(zcode_gatewa
         next(item for item in request["input"] if any(marker in json.dumps(item) for marker in PREPARED_MARKERS))
         for request in loop
     ]
-    # The block is prepended to the prompt message, which every step carries unchanged.
+    # The block is appended to the prompt message, which every step carries unchanged.
     assert all(block == blocks[0] for block in blocks)
-    assert _texts(blocks[0]).endswith(second)
+    assert _texts(blocks[0]).startswith(second + "\n\n")
     # Some steps end with ZCode's own reminders after the tool results; the gateway forwards them unchanged.
     reminders = [
         text
@@ -521,7 +521,7 @@ def test_zcode_compaction_reaches_the_gateway_as_a_turn(zcode_gateway: ZCodeGate
     # for that prompt as usual.
     after = zcode_gateway.model.requests[2]["input"]
     assert _texts(after[-2]).startswith("This session is being continued from a previous conversation")
-    assert _texts(after[-1]).endswith(last)
+    assert _texts(after[-1]).startswith(last + "\n\n")
     assert sum(json.dumps(after).count(marker) for marker in PREPARED_MARKERS) == 1
 
 

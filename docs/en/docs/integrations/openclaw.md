@@ -212,7 +212,7 @@ This section is about the PowerContext gateway (`pc-gateway`), which sits betwee
 not OpenClaw's own Gateway, the service that runs OpenClaw's agents and restarts with `openclaw gateway restart`.
 
 When OpenClaw sends its model requests through the PowerContext gateway, the gateway prepares and injects context for
-each model request and, with `PC_GATEWAY_SEDIMENT=on`, captures the turn. Core checks every request the gateway forwards
+each turn and, with `PC_GATEWAY_SEDIMENT=on`, captures the turn. Core checks every request the gateway forwards
 and rejects a prepared-context block that the gateway did not inject, in every privacy mode: Core answers HTTP 422 and
 the Gateway returns a non-retryable HTTP 400 `gate_rejected` with `reason_codes: ["context-binding-required"]`. The plugin's recall adds such a block to a prompt whenever
 recall returns content, so a request can pass while the Scope holds nothing relevant and fail once recall finds a match.
@@ -256,20 +256,20 @@ the gateway calls the model without streaming and replays the checked response a
 and is captured. With `api: "openai-completions"`, the gateway forwards a streamed request on the Chat Completions route
 and releases the stream unchanged; with `PC_GATEWAY_SEDIMENT=on`, it captures the completed turn from it.
 
-The PowerContext gateway accepts a model request of at most 1 MiB, measured after it injects context and adds its cost
-guidance, and configuration cannot raise this ceiling; see
-[Gateway byte capacity](../operate/deploy-server.md#gateway-byte-capacity). A request that arrives larger fails with
-HTTP 413, and one that grows past it through injection or cost guidance fails with HTTP 403
-`request_payload_too_large`, before the model is called. OpenClaw sends the session's full history on every request, so
-a long session reaches the ceiling unless OpenClaw compacts it first. Set `contextWindow` low enough that OpenClaw
-compacts well before a request reaches 1 MiB.
+Managed routes limit the request JSON to 1 MiB by default. To raise the limit up to 8 MiB, see
+[Gateway byte capacity](../operate/deploy-server.md#gateway-byte-capacity). Oversized incoming requests return HTTP 413.
+If optional context does not fit, the gateway asks Core to check the request without it. If the request with cost
+guidance or the check envelope still exceeds its byte limit, the gateway returns HTTP 403 `request_payload_too_large`.
+
+OpenClaw sends the full session history on every request. Set `contextWindow` low enough that OpenClaw compacts
+before reaching the configured limit.
 
 According to the source of OpenClaw 2026.8.1-beta.2, its embedded agent compacts when the context that the model last
 reported, which includes the tool definitions and system prompt, exceeds `contextWindow` minus a reserve of at least
 20000 tokens. By default it checks after each run ends and before the next prompt, not between the model requests of
 a tool loop. The example's `128000` therefore compacts by 108,000 tokens at the latest, about 432 KB at four UTF-8
-bytes per token, and leaves the rest of the ceiling for injected context, cost guidance, JSON overhead, and the tool
-results of one run. This value is derived from OpenClaw's source and the ceiling; it was not measured.
+bytes per token, and leaves room for injected context, cost guidance, JSON overhead, and the tool results of one run.
+This is an estimate based on OpenClaw's source and the default limit.
 
 Configure Core and the gateway as well:
 
@@ -297,14 +297,16 @@ Configure Core and the gateway as well:
 - OpenClaw 2026.8.1 sends its session headers only to OpenAI's own endpoints, and a provider's `headers` are the same
   for every session, so no OpenClaw request names a conversation. A combined deployment (`PC_GATEWAY_CORE_UDS`) infers
   it instead: on a custom provider OpenClaw sends the session's full history on every request, opening with its system
-  prompt and the first user message, so the gateway prepares once per user message and replays that context to the
-  tool-loop steps. Sessions that open with the same system prompt and first message share an inferred conversation. A
+  prompt and the first user message.
+  The gateway normally reuses context across tool steps for the same user message.
+  On managed routes, a tool step with full history can refresh context when its binding nears expiry or has expired.
+  Sessions that open with the same system prompt and first message share an inferred conversation. A
   standalone gateway (`PC_GATEWAY_CORE_BASE`) injects only with `PC_GATEWAY_INJECTION=on`. Do not put a fixed
   `X-PowerContext-Conversation-ID` in the provider's `headers`, because the gateway would then treat every session as
   one conversation.
 
-See [Gateway context injection](../operate/deploy-server.md#gateway-context-injection) and [Gateway authentication
-boundaries](../operate/deploy-server.md#gateway-authentication-boundaries).
+See [Gateway context injection and long tool calls](../operate/deploy-server.md#gateway-context-injection) and
+[Gateway authentication boundaries](../operate/deploy-server.md#gateway-authentication-boundaries).
 
 ## Verify the installation
 

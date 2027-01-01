@@ -19,15 +19,19 @@ use std::env::VarError;
 use std::net::SocketAddr;
 use subtle::ConstantTimeEq;
 
-pub fn load() -> Result<(SocketAddr, Option<String>), &'static str> {
+pub(crate) fn listener() -> Result<SocketAddr, &'static str> {
     let listen = match std::env::var("PC_GATEWAY_LISTEN") {
         Ok(value) => value,
         Err(VarError::NotPresent) => "127.0.0.1:8787".into(),
         Err(VarError::NotUnicode(_)) => return Err("PC_GATEWAY_LISTEN must be an IP address:port"),
     };
-    let addr: SocketAddr = listen
+    listen
         .parse()
-        .map_err(|_| "PC_GATEWAY_LISTEN must be an IP address:port")?;
+        .map_err(|_| "PC_GATEWAY_LISTEN must be an IP address:port")
+}
+
+pub fn load() -> Result<(SocketAddr, Option<String>), &'static str> {
+    let addr = listener()?;
     let key = match std::env::var("PC_GATEWAY_API_KEY") {
         Ok(value) if !value.is_empty() => Some(value),
         Ok(_) => return Err("PC_GATEWAY_API_KEY must be a nonempty Bearer token"),

@@ -79,6 +79,8 @@ struct Peers {
     check_headers: Mutex<Vec<HeaderMap>>,
     models_headers: Mutex<Vec<HeaderMap>>,
     send_verdict_overrides: Mutex<VecDeque<Value>>,
+    hold_release: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
+    require_prepared_contexts: AtomicBool,
     queries: Mutex<Vec<Value>>,
     prepares: Mutex<Vec<Value>>,
     recall_fixture: Mutex<Option<Value>>,
@@ -148,7 +150,11 @@ async fn check(
             "chat/completions"
         }
     );
-    // These fixtures run with injection off. Core rejects both unbound marker formats.
+    let missing_binding = phase == "before_send"
+        && peers.require_prepared_contexts.load(Ordering::SeqCst)
+        && request["prepared_contexts"]
+            .as_array()
+            .is_none_or(Vec::is_empty);
     let has_unbound_context = phase == "before_send"
         && request["payload"]["body"].as_str().is_some_and(|body| {
             body.contains("BEGIN_POWERCONTEXT_PREPARED_CONTEXT_V1")
@@ -164,6 +170,12 @@ async fn check(
         checks.len() - 1
     };
     let override_verdict = peers.check_overrides.lock().unwrap().get(&index).copied();
+    if phase == "before_release" {
+        let hold = peers.hold_release.lock().unwrap().take();
+        if let Some(release) = hold {
+            let _ = release.await;
+        }
+    }
     if let Some((status, body)) = peers.reject_check.lock().unwrap().clone() {
         return (
             axum::http::StatusCode::from_u16(status).unwrap(),
@@ -171,7 +183,7 @@ async fn check(
         )
             .into_response();
     }
-    if has_unbound_context {
+    if has_unbound_context || missing_binding {
         return (
             axum::http::StatusCode::UNPROCESSABLE_ENTITY,
             Json(json!({
@@ -893,6 +905,175 @@ async fn chat_captures_a_streamed_turn_after_tool_continuation() {
     );
 }
 
+fn continue_tool_stream(bytes: &[u8]) -> Value {
+    let mut body = request("chat", "tool", false);
+    let fields = body.as_object_mut().unwrap();
+    fields.remove("tools");
+    fields.remove("tool_choice");
+    append_tool_result(&mut body, chat_message(bytes, true));
+    body
+}
+
+fn append_tool_result(body: &mut Value, message: Value) {
+    let id = &message["tool_calls"][0]["id"];
+    let result = json!({"role": "tool", "tool_call_id": id, "content": "40 C"});
+    body["messages"]
+        .as_array_mut()
+        .unwrap()
+        .extend([message, result]);
+}
+
+#[tokio::test]
+async fn managed_sse_routes_each_tool_to_its_released_preparation_without_definitions() {
+    let mut second = Reply::fixture("fantasy_chat_tool_streaming", 0);
+    let first_call = chat_message(&second.body, true);
+    let id = first_call["tool_calls"][0]["id"].as_str().unwrap();
+    second.body = String::from_utf8(second.body)
+        .unwrap()
+        .replace(id, "call_second")
+        .into_bytes();
+    let gateway = Gateway::start_with_env(
+        vec![
+            Reply::fixture("fantasy_chat_tool_streaming", 0),
+            second,
+            Reply::fixture("fantasy_chat_tool", 1),
+            Reply::fixture("fantasy_chat_tool", 1),
+        ],
+        None,
+        &[
+            ("PC_GATEWAY_MAX_BODY_BYTES", "12000"),
+            ("PC_GATEWAY_INJECTION", "on"),
+            ("PC_GATEWAY_STEERING", "off"),
+        ],
+        true,
+    )
+    .await;
+    let mut echoes = Vec::new();
+    for length in [8000, 50] {
+        let mut initial = request("chat", "tool", true);
+        initial["tools"][0]["function"]["description"] = json!("d".repeat(length));
+        let response = gateway.post_turn(&initial).await;
+        assert_eq!(response.status(), 200);
+        echoes.push(continue_tool_stream(&response.bytes().await.unwrap()));
+    }
+    for echo in echoes.iter().rev() {
+        assert_eq!(gateway.post_turn(echo).await.status(), 200);
+    }
+    let prepares = gateway.peers.prepares.lock().unwrap();
+    assert_eq!(prepares.len(), 2);
+    assert!(
+        prepares[0]["max_bytes"].as_u64().unwrap() < prepares[1]["max_bytes"].as_u64().unwrap()
+    );
+    let checks = gateway.peers.checks.lock().unwrap();
+    let sent = gateway.peers.sent.lock().unwrap();
+    assert_eq!(checks.len(), 8);
+    for (i, preparation) in [1, 2, 2, 1].into_iter().enumerate() {
+        assert_eq!(
+            checks[i * 2]["prepared_contexts"][0]["binding"],
+            format!("reuse-{preparation}")
+        );
+        let outgoing: Value = serde_json::from_slice(&sent[i].1).unwrap();
+        assert!(outgoing["messages"][1]["content"]
+            .as_str()
+            .unwrap()
+            .ends_with(&format!("Prepared context {preparation}")));
+    }
+}
+
+#[tokio::test]
+async fn managed_sse_continuation_waits_for_release_and_refreshes_after_withhold() {
+    for (allowed, required) in [(true, false), (false, false), (false, true)] {
+        let gateway = Gateway::start_with_target_support(
+            vec![
+                Reply::fixture("fantasy_chat_tool_streaming", 0),
+                Reply::fixture("fantasy_chat_tool", 0),
+                Reply::fixture("fantasy_chat_tool", 1),
+            ],
+            None,
+            &[
+                ("PC_GATEWAY_INJECTION", "on"),
+                ("PC_GATEWAY_STEERING", "off"),
+            ],
+            false,
+            false,
+        )
+        .await;
+        let (release, wait) = tokio::sync::oneshot::channel();
+        let peers = &gateway.peers;
+        peers
+            .require_prepared_contexts
+            .store(required, Ordering::SeqCst);
+        *peers.hold_release.lock().unwrap() = Some(wait);
+        peers
+            .send_verdict_overrides
+            .lock()
+            .unwrap()
+            .push_back(json!({"early_release": true}));
+        if !allowed {
+            peers
+                .check_overrides
+                .lock()
+                .unwrap()
+                .insert(1, ("withhold", "context-refresh-required"));
+        }
+        let mut response = gateway.post_turn(&request("chat", "tool", true)).await;
+        assert_eq!(response.status(), 200);
+        let mut bytes = Vec::new();
+        while !bytes.ends_with(b"data: [DONE]\n\n") {
+            bytes.extend_from_slice(&response.chunk().await.unwrap().unwrap());
+        }
+        // A client can submit its tool result as soon as it sees [DONE].
+        let echo = continue_tool_stream(&bytes);
+        let continuation = gateway.post_turn(&echo);
+        tokio::pin!(continuation);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(400), &mut continuation)
+                .await
+                .is_err()
+        );
+        assert!(peers.checks.lock().unwrap().len() <= 2);
+        release.send(()).unwrap();
+        let response = continuation.await;
+        assert_eq!(response.status(), 200);
+        // The new tool ID must retain the recovered block on the next step.
+        let mut next = echo.clone();
+        append_tool_result(
+            &mut next,
+            chat_message(&response.bytes().await.unwrap(), false),
+        );
+        assert_eq!(gateway.post_turn(&next).await.status(), 200);
+
+        let expected = if allowed { 1 } else { 2 };
+        assert_tool_preparations(peers, &echo, &[1, expected, expected]);
+    }
+}
+
+fn assert_tool_preparations(peers: &Peers, request: &Value, expected: &[usize]) {
+    let checks = peers.checks.lock().unwrap();
+    let sent = peers.sent.lock().unwrap();
+    assert_eq!(checks.len(), 2 * expected.len());
+    assert_eq!(sent.len(), expected.len());
+    let prompt = request["messages"][1]["content"].as_str().unwrap();
+    for (i, preparation) in expected.iter().enumerate() {
+        let send = &checks[i * 2];
+        assert_eq!(send["phase"], "before_send");
+        assert_eq!(checks[i * 2 + 1]["phase"], "before_release");
+        assert_eq!(
+            send["prepared_contexts"][0]["binding"],
+            format!("reuse-{preparation}")
+        );
+        assert_eq!(
+            send["payload"]["body"].as_str().unwrap().as_bytes(),
+            sent[i].1.as_ref()
+        );
+        let outgoing: Value = serde_json::from_slice(&sent[i].1).unwrap();
+        assert_eq!(
+            outgoing["messages"][1]["content"],
+            format!("{prompt}\n\nPrepared context {preparation}")
+        );
+    }
+}
+
 #[tokio::test]
 async fn an_internal_request_skips_prepare_and_capture_but_still_checks() {
     let reply = Reply::fixture("fantasy_chat_simple_streaming", 0);
@@ -1368,7 +1549,7 @@ async fn responses_reminders_preserve_recall_and_turn_capture() {
             item.as_object_mut().unwrap().remove("type");
         }
         sent["input"][1]["content"][0]["text"] =
-            json!(format!("{PREPARED_BLOCK}\n\n{}", prompt.as_str().unwrap()));
+            json!(format!("{}\n\n{PREPARED_BLOCK}", prompt.as_str().unwrap()));
         expected.push(sent);
     }
 
@@ -1386,8 +1567,12 @@ async fn responses_reminders_preserve_recall_and_turn_capture() {
             locations[0]["location"]["pointer"],
             "/input/1/content/0/text"
         );
-        assert_eq!(locations[0]["location"]["start_byte"], 0);
-        assert_eq!(locations[0]["location"]["end_byte"], PREPARED_BLOCK.len());
+        let start = prompt.as_str().unwrap().len() + 2;
+        assert_eq!(locations[0]["location"]["start_byte"], start);
+        assert_eq!(
+            locations[0]["location"]["end_byte"],
+            start + PREPARED_BLOCK.len()
+        );
     }
 
     let captures = gateway.peers.captures.lock().unwrap();
@@ -1440,17 +1625,17 @@ async fn chat_reminders_preserve_mixed_user_content() {
         (json!(reminder), json!(reminder)),
         (mixed.clone(), {
             let mut parts = mixed;
-            parts[0]["text"] = json!(format!("{PREPARED_BLOCK}\n\n{reminder}"));
+            parts[1]["text"] = json!(format!("{prompt}\n\n{PREPARED_BLOCK}"));
             parts
         }),
         (multimodal.clone(), {
             let mut parts = multimodal;
-            parts[0]["text"] = json!(format!("{PREPARED_BLOCK}\n\n{reminder}"));
+            parts[0]["text"] = json!(format!("{reminder}\n\n{PREPARED_BLOCK}"));
             parts
         }),
         (
             json!(unclosed),
-            json!(format!("{PREPARED_BLOCK}\n\n{unclosed}")),
+            json!(format!("{unclosed}\n\n{PREPARED_BLOCK}")),
         ),
     ] {
         let mut body = request("chat", "simple", false);
@@ -1866,8 +2051,13 @@ async fn headerless_requests_replay_preparation_within_each_turn() {
                 .as_str()
                 .unwrap();
             let end = location["location"]["end_byte"].as_u64().unwrap() as usize;
-            assert_eq!(location["location"]["start_byte"], 0);
-            assert_eq!(&text[..end], format!("Prepared context {preparation}"));
+            let start = location["location"]["start_byte"].as_u64().unwrap() as usize;
+            assert_eq!(&text[start..end], format!("Prepared context {preparation}"));
+            assert_eq!(end, text.len());
+            assert_eq!(
+                &text[..start],
+                format!("{}\n\n", queries[preparation - 1].as_str().unwrap())
+            );
             if index == 2 {
                 assert_eq!(outgoing[list][1], body[list][1]);
             }
@@ -2100,7 +2290,7 @@ async fn chat_cost_extraction_extends_the_admitted_chat_prefix() {
     let sent: Value = serde_json::from_slice(&gateway.peers.sent.lock().unwrap()[0].1).unwrap();
     assert_eq!(
         sent["messages"][1]["content"],
-        "Prepared context 1\n\nWhat's the weather in Florence,Italy?"
+        "What's the weather in Florence,Italy?\n\nPrepared context 1"
     );
     assert_eq!(sent["response_format"], body["response_format"]);
     assert_eq!(sent["stop"], body["stop"]);
@@ -2118,7 +2308,9 @@ async fn chat_cost_extraction_extends_the_admitted_chat_prefix() {
     let prepared = &checks[0]["prepared_contexts"];
     assert_eq!(prepared[0]["binding"], "reuse-1");
     assert_eq!(prepared[0]["location"]["pointer"], "/messages/1/content");
-    assert_eq!(prepared[0]["location"]["end_byte"], 18);
+    let start = "What's the weather in Florence,Italy?".len() + 2;
+    assert_eq!(prepared[0]["location"]["start_byte"], start);
+    assert_eq!(prepared[0]["location"]["end_byte"], start + 18);
     assert_eq!(checks[2]["prepared_contexts"], *prepared);
     assert_eq!(gateway.peers.captures.lock().unwrap().len(), 1);
 }
@@ -2478,14 +2670,9 @@ async fn codex_omits_unsupported_options_before_send_check() {
     }
 }
 
-#[tokio::test]
-async fn epoch_replay_reuses_a_binding_only_within_the_same_handle() {
-    let turns = [("first", 1, 1), ("first", 3, 1), ("replacement", 1, 2)];
-    let gateway = Gateway::start_with_target_support(
-        turns
-            .iter()
-            .map(|_| Reply::fixture("fantasy_chat_simple", 0))
-            .collect(),
+async fn epoch_gateway_with_recall(replies: Vec<Reply>) -> Gateway {
+    Gateway::start_with_target_support(
+        replies,
         None,
         &[
             ("PC_GATEWAY_STATE_TOKEN", "test-state"),
@@ -2494,6 +2681,18 @@ async fn epoch_replay_reuses_a_binding_only_within_the_same_handle() {
         ],
         true,
         false,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn epoch_replay_reuses_a_binding_only_within_the_same_handle() {
+    let turns = [("first", 1, 1), ("first", 3, 1), ("replacement", 1, 2)];
+    let gateway = epoch_gateway_with_recall(
+        turns
+            .iter()
+            .map(|_| Reply::fixture("fantasy_chat_simple", 0))
+            .collect(),
     )
     .await;
     let body = request("chat", "simple", false);
@@ -2516,9 +2715,34 @@ async fn epoch_replay_reuses_a_binding_only_within_the_same_handle() {
         let payload: Value = serde_json::from_slice(&sent.last().unwrap().1).unwrap();
         assert_eq!(
             payload["messages"][1]["content"],
-            format!("Prepared context {preparation}\n\nSay 'Hello' in Portuguese.")
+            format!("Say 'Hello' in Portuguese.\n\nPrepared context {preparation}")
         );
     }
+}
+
+#[tokio::test]
+async fn epoch_tool_replay_isolates_identical_call_ids_across_handles() {
+    // The replacement Epoch receives identical history and the same provider tool ID.
+    let gateway = epoch_gateway_with_recall(vec![
+        Reply::fixture("fantasy_chat_tool_streaming", 0),
+        Reply::fixture("fantasy_chat_tool", 1),
+        Reply::fixture("fantasy_chat_tool_streaming", 0),
+        Reply::fixture("fantasy_chat_tool", 1),
+    ])
+    .await;
+    let initial = request("chat", "tool", true);
+    for handle in ["first", "replacement"] {
+        *gateway.peers.epoch.lock().unwrap() = (handle, 1);
+        let response = gateway.post_turn(&initial).await;
+        assert_eq!(response.status(), 200);
+        let echo = continue_tool_stream(&response.bytes().await.unwrap());
+        *gateway.peers.epoch.lock().unwrap() = (handle, 3);
+        let response = gateway.post_turn(&echo).await;
+        assert_eq!(response.status(), 200);
+        response.bytes().await.unwrap();
+    }
+
+    assert_tool_preparations(&gateway.peers, &initial, &[1, 1, 2, 2]);
 }
 
 #[tokio::test]

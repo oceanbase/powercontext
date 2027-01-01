@@ -156,7 +156,7 @@ that called a tool can retry or choose another strategy instead of concluding th
 ## Leave prompt-time context to the gateway
 
 When the graph sends its model requests through the PowerContext gateway, the gateway prepares and injects context for
-each model call and, with `PC_GATEWAY_SEDIMENT=on`, captures the turn. Core checks every request the gateway forwards
+each turn and, with `PC_GATEWAY_SEDIMENT=on`, captures the turn. Core checks every request the gateway forwards
 and rejects a prepared-context block that the gateway did not inject, in every privacy mode: Core answers HTTP 422 and
 the Gateway returns a non-retryable HTTP 400 `gate_rejected` with `reason_codes: ["context-binding-required"]`. Two parts of this package produce such a block:
 
@@ -199,14 +199,17 @@ the checkpointer keeps the last recalled context there.
 
 `PC_GATEWAY_KEY` holds the gateway's `PC_GATEWAY_API_KEY` value. `X-PowerContext-Conversation-ID` names the
 conversation: use the thread ID or another stable ID per conversation, of 1 to 256 visible ASCII characters, and never
-one ID for every conversation. A combined deployment (`PC_GATEWAY_CORE_UDS`) prepares once per user message of a
-conversation and replays that context to the tool-loop steps of the message. Without that header, it infers the
-conversation from the opening of the request: `ChatOpenAI` sends the thread's full history on every call unless
-`use_previous_response_id=True`, and a history that opens with system messages and a user message qualifies. The
+one ID for every conversation. A combined deployment (`PC_GATEWAY_CORE_UDS`) normally prepares context once per
+user message and reuses it across tool steps.
+On managed routes, a tool step with full history can refresh context when its binding nears expiry or has expired.
+Without that header, the gateway infers the conversation from the opening of the request.
+`ChatOpenAI` sends the thread's full history on every call unless `use_previous_response_id=True`, and a history
+that opens with system messages and a user message qualifies. The
 conversation header still keeps apart conversations that open the same way, and gives capture and prefix extraction a
 conversation identity that stays the same across gateway restarts; an inferred ID is local to the gateway process and
 serves only preparation replay. A standalone gateway (`PC_GATEWAY_CORE_BASE`) injects only with
-`PC_GATEWAY_INJECTION=on`. See [Gateway context injection](../operate/deploy-server.md#gateway-context-injection).
+`PC_GATEWAY_INJECTION=on`. See
+[Gateway context injection and long tool calls](../operate/deploy-server.md#gateway-context-injection).
 
 `X-PowerContext-Scope-ID` selects the Scope in which the gateway prepares and captures the conversation, and Core
 checks each of its requests in that Scope. Pass the Scope the tools resolve for the run, as described in

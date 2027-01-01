@@ -12,8 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Memory accounting for independent model calls. Units are KiB, shared with the
-//! response, prefix and capture owners. A request never bypasses the semaphore.
+//! Memory accounting for model calls. Units are KiB, shared with the prefix,
+//! capture and independent response owners.
 
 use axum::{
     body::{Body, Bytes},
@@ -31,6 +31,9 @@ const KIB: usize = 1024;
 // The typed parser, history/steering, canonical request and wire renderer can
 // simultaneously retain several copies of a string-heavy request.
 const INPUT_COPIES: usize = 10;
+// Managed calls can also retain the model payload, its check DTO and two
+// copies of the serialized check with JSON quotes and escapes doubled.
+const CHECK_COPIES: usize = 6;
 const UPLOAD_IDLE: Duration = Duration::from_secs(180);
 
 /// Best-effort delivery of the size error to a peer already writing the body.
@@ -44,11 +47,12 @@ pub(crate) async fn drain_rejected(mut body: Body) {
 
 pub(crate) struct MemoryBudget {
     capacity: usize,
+    independent: bool,
     pub(crate) shared: Arc<SharedMemoryBudget>,
 }
 
 impl MemoryBudget {
-    pub(crate) fn detect() -> Self {
+    pub(crate) fn detect(independent: bool) -> Self {
         // The kernel may expose host RAM inside a much smaller container. Also
         // walk ancestors for hosts that mount the root cgroup inside a slice.
         let host = std::fs::read_to_string("/proc/meminfo").ok().and_then(|s| {
@@ -63,12 +67,15 @@ impl MemoryBudget {
             let read = |key| usize::try_from(unsafe { libc::sysconf(key) }).ok();
             read(libc::_SC_PHYS_PAGES)?.checked_mul(read(libc::_SC_PAGESIZE)?)
         });
-        let host = host.unwrap_or(1024 * 1024 * 1024);
+        // Without host data allow only one maximum-size managed input at a
+        // time, leaving room in the pool for ordinary requests.
+        let fallback_mib = if independent { 1024 } else { 512 };
+        let host = host.unwrap_or(fallback_mib * 1024 * KIB);
         let available = cgroup_available().map_or(host, |budget| budget.min(host));
-        Self::new(available)
+        Self::new(available, independent)
     }
 
-    fn new(available: usize) -> Self {
+    fn new(available: usize, independent: bool) -> Self {
         // Leave headroom for non-model requests, connection I/O, the allocator
         // and the rest of the deployment. No fixed minimum or exclusive loan.
         let capacity = (available / 3 / KIB)
@@ -77,12 +84,21 @@ impl MemoryBudget {
         let permits = Arc::new(Semaphore::new(capacity));
         Self {
             capacity,
+            independent,
             shared: Arc::new(SharedMemoryBudget::new(permits)),
         }
     }
 
+    fn input_copies(&self) -> usize {
+        if self.independent {
+            INPUT_COPIES
+        } else {
+            INPUT_COPIES + CHECK_COPIES
+        }
+    }
+
     pub(crate) fn max_input_bytes(&self) -> usize {
-        (self.capacity / INPUT_COPIES).saturating_mul(KIB)
+        (self.capacity / self.input_copies()).saturating_mul(KIB)
     }
 
     fn reserve(
@@ -116,7 +132,7 @@ impl MemoryBudget {
         bytes: usize,
     ) -> Result<Option<OwnedSemaphorePermit>, CapacityError> {
         let mut held = None;
-        self.reserve(&mut held, bytes.saturating_mul(INPUT_COPIES))?;
+        self.reserve(&mut held, bytes.saturating_mul(self.input_copies()))?;
         Ok(held)
     }
 
@@ -138,10 +154,16 @@ impl MemoryBudget {
         };
         let mut bytes = BytesMut::new();
         let mut structure = Structure::default();
-        while let Some(frame) = tokio::time::timeout(UPLOAD_IDLE, body.frame())
-            .await
-            .map_err(|_| CapacityError::Stalled)?
-        {
+        loop {
+            // Managed calls retain the connection owner's absolute deadline.
+            let next = if self.independent {
+                tokio::time::timeout(UPLOAD_IDLE, body.frame())
+                    .await
+                    .map_err(|_| CapacityError::Stalled)?
+            } else {
+                body.frame().await
+            };
+            let Some(frame) = next else { break };
             let Ok(data) = frame.map_err(|_| CapacityError::Body)?.into_data() else {
                 continue;
             };
@@ -156,7 +178,7 @@ impl MemoryBudget {
             if let Err(error) = self.reserve(
                 &mut held,
                 len.max(declared.unwrap_or_default())
-                    .saturating_mul(INPUT_COPIES)
+                    .saturating_mul(self.input_copies())
                     .saturating_add(structure.cost),
             ) {
                 drop(bytes);
@@ -199,6 +221,7 @@ impl Structure {
     }
 }
 
+#[derive(Debug)]
 pub(crate) enum CapacityError {
     TooLarge,
     Busy,
@@ -306,7 +329,7 @@ mod tests {
 
     #[tokio::test]
     async fn reservations_cover_declared_and_streamed_bodies_and_release_after_use() {
-        let budget = MemoryBudget::new(256 * 1024 * KIB);
+        let budget = MemoryBudget::new(256 * 1024 * KIB, true);
         let oversized = 300 * 1024 * KIB;
         assert!(matches!(
             budget
@@ -343,6 +366,42 @@ mod tests {
             .try_reserve(budget.capacity as u32)
             .unwrap();
         assert!(budget.shared.try_reserve(1).is_err());
+    }
+
+    #[tokio::test]
+    async fn managed_checks_share_capacity_across_declared_and_chunked_requests() {
+        let budget = MemoryBudget::new(96 * 1024 * KIB, false);
+        let chunk = Bytes::from(vec![b'x'; 1536 * KIB]);
+        let first = budget
+            .read(
+                Body::from(chunk.clone()),
+                Some(chunk.len()),
+                usize::MAX,
+                false,
+            )
+            .await
+            .expect("a single request fits with its check envelope");
+        assert!(matches!(
+            budget
+                .read(Body::from(chunk.clone()), None, usize::MAX, false)
+                .await,
+            Err(CapacityError::Busy)
+        ));
+        assert!(budget
+            .read(Body::from("{}"), Some(2), usize::MAX, false)
+            .await
+            .is_ok());
+        drop(first);
+        assert!(budget
+            .read(Body::from(chunk), None, usize::MAX, false)
+            .await
+            .is_ok());
+        assert!(matches!(
+            budget
+                .read(Body::empty(), Some(3 * 1024 * KIB), usize::MAX, true)
+                .await,
+            Err(CapacityError::TooLarge)
+        ));
     }
 
     #[test]

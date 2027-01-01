@@ -274,7 +274,7 @@ const OPERATIONS = {
 		scopeMode: "none",
 		pathParameters: [],
 		queryParams: ["include_vector_backfill"],
-		headerParams: [],
+		headerParams: ["X-PowerContext-Check-Limits"],
 		successStatuses: [200],
 		emptyStatuses: []
 	},

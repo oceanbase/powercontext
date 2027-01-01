@@ -118,7 +118,7 @@ values; other failures are logged at debug level.
 ## Leave prompt-time context to the gateway
 
 When the agent sends its model requests through the PowerContext gateway, the gateway prepares and injects context for
-each model call and, with `PC_GATEWAY_SEDIMENT=on`, captures the turn. Core checks every request the gateway forwards
+each turn and, with `PC_GATEWAY_SEDIMENT=on`, captures the turn. Core checks every request the gateway forwards
 and rejects a prepared-context block that the gateway did not inject, in every privacy mode: Core answers HTTP 422 and
 the Gateway returns a non-retryable HTTP 400 `gate_rejected` with `reason_codes: ["context-binding-required"]`. `create_powercontext_deep_agent` adds `PowerContextMiddleware` to the main
 agent, the built-in `general-purpose` subagent, and every declarative subagent, and the middleware adds such a block to
@@ -154,7 +154,7 @@ def gateway_agent(thread_id: str, scope_id: str):
 
 Without the adapter, the gateway takes over what the adapter did:
 
-- Recall: the gateway prepares context for every model request it carries. A declarative subagent without its own
+- Recall: the gateway prepares context for each user turn. A declarative subagent without its own
   `model` uses the main agent's model, so its requests carry the same headers; its user message is the task
   description, so the gateway prepares context for the task. A subagent that names its own `model`, and a compiled
   subagent's graph, receive context only when their model also points at the gateway.
@@ -166,16 +166,17 @@ Without the adapter, the gateway takes over what the adapter did:
 
 `PC_GATEWAY_KEY` holds the gateway's `PC_GATEWAY_API_KEY` value. Use one stable ID per conversation, such as the
 checkpointer's thread ID, of 1 to 256 visible ASCII characters; never one ID for every conversation. A combined
-deployment (`PC_GATEWAY_CORE_UDS`) prepares once per user message of a conversation and replays that context to the
-tool-loop steps of the message. Without the conversation header, it infers the conversation from the opening of the
-request: `ChatOpenAI` sends the thread's full history on every call unless `use_previous_response_id=True`, and a
+deployment (`PC_GATEWAY_CORE_UDS`) normally prepares context once per user message and reuses it across tool steps.
+On managed routes, a tool step with full history can refresh context when its binding nears expiry or has expired.
+Without the conversation header, the gateway infers the conversation from the opening of the request.
+`ChatOpenAI` sends the thread's full history on every call unless `use_previous_response_id=True`, and a
 history that opens with system messages and a user message qualifies. Without the conversation header, a subagent task
 gets its own inferred conversation, because it starts a new history; a subagent with `mode: "fork"` carries the parent's
 history and shares its inferred conversation. The conversation header still keeps apart conversations that open the same
 way, and gives capture and prefix extraction a conversation identity that stays the same across gateway restarts; an
 inferred ID is local to the gateway process and serves only preparation replay. A standalone gateway
-(`PC_GATEWAY_CORE_BASE`) injects only with `PC_GATEWAY_INJECTION=on`. See [Gateway context
-injection](../operate/deploy-server.md#gateway-context-injection).
+(`PC_GATEWAY_CORE_BASE`) injects only with `PC_GATEWAY_INJECTION=on`. See
+[Gateway context injection and long tool calls](../operate/deploy-server.md#gateway-context-injection).
 
 `X-PowerContext-Scope-ID` selects the Scope in which the gateway prepares and captures the conversation, and Core
 checks each of its requests in that Scope. Pass the Scope the adapter used for the thread, so that the gateway recalls

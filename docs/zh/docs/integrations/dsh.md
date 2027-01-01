@@ -460,7 +460,7 @@ dsh web
 关闭后的行为变化如下：
 
 - **插件侧**：不再发起准备请求，不添加快照消息，也不再注册[只读桌宠记忆服务](#只读桌宠记忆服务)。插件仍解析 Scope 并写入运行时上下文（`<system-reminder>` 仅在首轮及策略变更时发送）；MCP 工具、`/pc` 与侧栏诊断照常工作，`/pc` 中 `prepare` 与 `injection` 显示 `skipped: recall_disabled`。
-- **请求头透传**：在常规 agent 循环请求中发送 `X-PowerContext-Conversation-ID`（配合组合部署 `PC_GATEWAY_CORE_UDS` 实现跨重启连续性与前缀提取），并为压缩、会话标题和 auto review 标记 `X-PowerContext-Turn: internal`（gateway 跳过注入与采集，仅过 Core 检查；DSH 会将该头发送给所选任意 provider）。见[网关上下文注入](../operate/deploy-server.md#网关上下文注入)。
+- **请求头透传**：在常规 agent 循环请求中发送 `X-PowerContext-Conversation-ID`（配合组合部署 `PC_GATEWAY_CORE_UDS` 实现跨重启连续性与前缀提取），并为压缩、会话标题和 auto review 标记 `X-PowerContext-Turn: internal`（gateway 跳过注入与采集，仅过 Core 检查；DSH 会将该头发送给所选任意 provider）。gateway 通常在同一用户消息的工具循环中复用上下文。在受管路由上，携带完整历史的工具续写可在绑定临近过期或过期后重新准备上下文。见[网关上下文注入与长时间工具调用](../operate/deploy-server.md#网关上下文注入)。
 - **Gateway Provider**：`POWERCONTEXT_DSH_GATEWAY_PROVIDER` 以 `providers` 下的键指定指向 gateway 的 `llm-pi-ai` provider。关闭召回后，插件会为该 provider 的每个请求（含压缩、会话标题与 auto review 请求）附带 `X-PowerContext-Scope-ID`（在每条提示词首个模型请求前解析一次并沿用于整条提示词，binding 变更自下一条提示词生效）；其他 provider 不带该头（[模型路由](#按会话选择-gateway模型路由)除外）。若 Scope 未解析、ID 无法由请求头携带或请求无法匹配已解析的提示词，请求将改为附带 `X-PowerContext-Turn: internal`（不带 Scope/会话请求头），gateway 跳过准备、注入与采集（不落入 `PC_GATEWAY_DEFAULT_SCOPE`），仅由 Core 在 `PC_GATEWAY_DEFAULT_SCOPE` 中检查；插件会记录 `gateway_scope` 诊断（`scope_unresolved` 或 `scope_id_unsupported`），自身采集与 MCP 工具仍使用该 Scope。详见[Gateway 请求 Scope](../operate/deploy-server.md#gateway-请求-scope)。
 
 > [!IMPORTANT]

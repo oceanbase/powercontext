@@ -797,15 +797,14 @@ class AccessControlService:
                 actor, context.subject_groups, type(provider), asyncio.current_task(), None, {}, scope_ids
             )
         else:
-            batch.observe(scope_ids, await repository.revision_for_scopes(scope_ids))
+            batch.observe(scope_ids, await _access_call(repository.revision_for_scopes(scope_ids)))
         missing = tuple(resource for resource in selected if resource.key not in batch.evaluations)
         if missing:
             # Keep a single statement snapshot for decisions spanning several heads.
             if len(scope_ids) > 1:
                 missing = selected
-            evaluate = await cast(
-                "BuiltinAuthorizationProvider | CasbinAuthorizationProvider", provider
-            ).prepare_point_decisions(actor, context.subject_groups, missing)
+            local = cast("BuiltinAuthorizationProvider | CasbinAuthorizationProvider", provider)
+            evaluate = await _access_call(local.prepare_point_decisions(actor, context.subject_groups, missing))
             batch.evaluations.update({resource.key: evaluate for resource in missing})
             batch.has_expiring_bindings |= evaluate.has_expiring_bindings
         previous_connection, previous_keys = batch.connection, batch.resource_keys
