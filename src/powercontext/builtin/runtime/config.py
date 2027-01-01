@@ -42,11 +42,9 @@ from powercontext.builtin.artifacts.topic_memory.generation import (
     TopicMemoryGenerationError,
     narrow_stage_budget,
     topic_memory_stage_budget,
-    validate_topic_memory_stage_capacity,
 )
 from powercontext.builtin.code.models import CodeConfig
 from powercontext.builtin.dream.models import DreamBudget
-from powercontext.builtin.inference import character_token_estimator
 from powercontext.builtin.inference.budget import (
     GENERATION_OPERATIONS,
     TOPIC_MEMORY_STAGES,
@@ -888,7 +886,6 @@ class InferenceConfig(BaseModel):
                     max_requests=self.generation_max_requests,
                     model_settings=self.generation_model_settings,
                 )
-                validate_topic_memory_stage_capacity(budget, character_token_estimator())
                 for stage in TOPIC_MEMORY_STAGES:
                     narrow_stage_budget(budget, self.generation_budget(f"topic_memory.{stage}"))
             except TopicMemoryGenerationError as error:

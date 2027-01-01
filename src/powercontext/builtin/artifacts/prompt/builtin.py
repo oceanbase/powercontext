@@ -331,7 +331,7 @@ def _topic_memory_prompt_definitions() -> tuple[PromptDefinition, ...]:
             definition_version=f"powercontext.prompt.topic_memory.{name}.v2",
             input_type=input_type,
             output_type=output_type,
-            builtin_version=f"powercontext.topic_memory.{name}.v3",
+            builtin_version=f"powercontext.topic_memory.{name}.v4",
             invariant_instructions=(
                 _COMMON_INVARIANTS
                 + "\n"

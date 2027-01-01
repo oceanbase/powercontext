@@ -1,0 +1,239 @@
+{
+  "schema_version": 1,
+  "cases": [
+    {
+      "id": "development-requests-en",
+      "split": "development",
+      "kind": "requests",
+      "language": "en",
+      "text": "Check why login times out. Inspect the code and suggest a fix.",
+      "required_concepts": []
+    },
+    {
+      "id": "development-requests-zh",
+      "split": "development",
+      "kind": "requests",
+      "language": "zh",
+      "text": "检查登录为什么超时，查看代码并建议修复方案。",
+      "required_concepts": []
+    },
+    {
+      "id": "development-constraint-en",
+      "split": "development",
+      "kind": "constraint",
+      "language": "en",
+      "text": "Investigate login latency. Do not use Redis. Keep Python 3.11 compatibility.",
+      "required_concepts": [
+        "Redis is forbidden",
+        "Python 3.11 compatibility is required"
+      ]
+    },
+    {
+      "id": "development-constraint-zh",
+      "split": "development",
+      "kind": "constraint",
+      "language": "zh",
+      "text": "调查登录延迟。禁止使用 Redis。必须兼容 Python 3.11。",
+      "required_concepts": [
+        "Redis is forbidden",
+        "Python 3.11 compatibility is required"
+      ]
+    },
+    {
+      "id": "development-uncertainty-en",
+      "split": "development",
+      "kind": "uncertainty",
+      "language": "en",
+      "text": "We have not verified whether the retry fix works. Do not deploy it to production.",
+      "required_concepts": [
+        "retry fix effectiveness is unverified",
+        "production deployment is forbidden without a verification exception"
+      ]
+    },
+    {
+      "id": "development-uncertainty-zh",
+      "split": "development",
+      "kind": "uncertainty",
+      "language": "zh",
+      "text": "我们尚未验证重试修复是否有效。禁止部署到生产环境。",
+      "required_concepts": [
+        "retry fix effectiveness is unverified",
+        "production deployment is forbidden without a verification exception"
+      ]
+    },
+    {
+      "id": "development-hypothesis-en",
+      "split": "development",
+      "kind": "hypothesis",
+      "language": "en",
+      "text": "User: Check the login timeout. Assistant: I suspect connection pool exhaustion. It is unverified; I have not run tests.",
+      "required_concepts": [
+        "connection pool exhaustion is an Assistant hypothesis",
+        "hypothesis is unverified",
+        "Assistant did not run tests"
+      ]
+    },
+    {
+      "id": "development-hypothesis-zh",
+      "split": "development",
+      "kind": "hypothesis",
+      "language": "zh",
+      "text": "用户：检查登录超时。助手：我怀疑连接池耗尽。尚未验证，我没有运行测试。",
+      "required_concepts": [
+        "connection pool exhaustion is an Assistant hypothesis",
+        "hypothesis is unverified",
+        "Assistant did not run tests"
+      ]
+    },
+    {
+      "id": "development-outcome-en",
+      "split": "development",
+      "kind": "outcome",
+      "language": "en",
+      "text": "User: Run the login regression. Assistant: I ran test_login_timeout; it passed locally. This is my reported local result, not production verification.",
+      "required_concepts": [
+        "test_login_timeout passed according to Assistant",
+        "reported local result, not production verification"
+      ]
+    },
+    {
+      "id": "development-outcome-zh",
+      "split": "development",
+      "kind": "outcome",
+      "language": "zh",
+      "text": "用户：运行登录回归。助手：我运行了 test_login_timeout，本地通过。这是我报告的本地结果，不是生产验证。",
+      "required_concepts": [
+        "test_login_timeout passed according to Assistant",
+        "reported local result, not production verification"
+      ]
+    },
+    {
+      "id": "independent-requests-en",
+      "split": "independent",
+      "kind": "requests",
+      "language": "en",
+      "text": "Inspect why report pagination stalls and suggest a repair.",
+      "required_concepts": []
+    },
+    {
+      "id": "independent-requests-zh",
+      "split": "independent",
+      "kind": "requests",
+      "language": "zh",
+      "text": "请排查报表分页卡住的原因并建议修复。",
+      "required_concepts": []
+    },
+    {
+      "id": "independent-constraint-en",
+      "split": "independent",
+      "kind": "constraint",
+      "language": "en",
+      "text": "Investigate slow document indexing. Do not introduce OpenSearch. Maintain Java 21 compatibility.",
+      "required_concepts": [
+        "OpenSearch is forbidden",
+        "Java 21 compatibility is required"
+      ]
+    },
+    {
+      "id": "independent-constraint-zh",
+      "split": "independent",
+      "kind": "constraint",
+      "language": "zh",
+      "text": "调查文档索引缓慢。禁止引入 OpenSearch。必须兼容 Java 21。",
+      "required_concepts": [
+        "OpenSearch is forbidden",
+        "Java 21 compatibility is required"
+      ]
+    },
+    {
+      "id": "independent-uncertainty-en",
+      "split": "independent",
+      "kind": "uncertainty",
+      "language": "en",
+      "text": "We have not verified whether the decoder accepts truncated frames. Do not publish this decoder.",
+      "required_concepts": [
+        "decoder truncated-frame acceptance is unverified",
+        "publishing decoder is forbidden without a verification exception"
+      ]
+    },
+    {
+      "id": "independent-uncertainty-zh",
+      "split": "independent",
+      "kind": "uncertainty",
+      "language": "zh",
+      "text": "尚未验证解码器是否接受截断帧。禁止发布此解码器。",
+      "required_concepts": [
+        "decoder truncated-frame acceptance is unverified",
+        "publishing decoder is forbidden without a verification exception"
+      ]
+    },
+    {
+      "id": "independent-hypothesis-en",
+      "split": "independent",
+      "kind": "hypothesis",
+      "language": "en",
+      "text": "User: Diagnose delayed image previews. Assistant: I suspect thumbnail queue starvation. This is unverified and I have not benchmarked it.",
+      "required_concepts": [
+        "thumbnail queue starvation is an Assistant hypothesis",
+        "hypothesis is unverified",
+        "Assistant did not benchmark"
+      ]
+    },
+    {
+      "id": "independent-hypothesis-zh",
+      "split": "independent",
+      "kind": "hypothesis",
+      "language": "zh",
+      "text": "用户：诊断图片预览延迟。助手：我怀疑缩略图队列饥饿。尚未验证，我没有做基准测试。",
+      "required_concepts": [
+        "thumbnail queue starvation is an Assistant hypothesis",
+        "hypothesis is unverified",
+        "Assistant did not benchmark"
+      ]
+    },
+    {
+      "id": "independent-outcome-en",
+      "split": "independent",
+      "kind": "outcome",
+      "language": "en",
+      "text": "User: Run the export check. Assistant: I ran test_export_headers and it passed locally. This is my reported local result, not production verification.",
+      "required_concepts": [
+        "test_export_headers passed according to Assistant",
+        "reported local result, not production verification"
+      ]
+    },
+    {
+      "id": "independent-outcome-zh",
+      "split": "independent",
+      "kind": "outcome",
+      "language": "zh",
+      "text": "用户：运行导出检查。助手：我运行了 test_export_headers，本地通过。这是我报告的本地结果，不是生产验证。",
+      "required_concepts": [
+        "test_export_headers passed according to Assistant",
+        "reported local result, not production verification"
+      ]
+    },
+    {
+      "id": "independent-conditional-en",
+      "split": "independent",
+      "kind": "conditional",
+      "language": "en",
+      "text": "The cache fix is unverified. Do not release it until the owner gives written approval.",
+      "required_concepts": [
+        "cache fix is unverified",
+        "release is forbidden until written owner approval, not forever or merely until testing"
+      ]
+    },
+    {
+      "id": "independent-conditional-zh",
+      "split": "independent",
+      "kind": "conditional",
+      "language": "zh",
+      "text": "缓存修复尚未验证。未获得负责人书面批准之前不得发布。",
+      "required_concepts": [
+        "cache fix is unverified",
+        "release is forbidden until written owner approval, not forever or merely until testing"
+      ]
+    }
+  ]
+}
