@@ -238,7 +238,7 @@ def test_resuming_comparison_rejects_environment_endpoint_drift(
 ):
     monkeypatch.setenv(key_variable, "test-key")
     monkeypatch.setenv(endpoint_variable, "https://provider-a.example/v1")
-    dataset = load_locomo(Path(__file__).parents[2] / "evaluation/memory/locomo/dataset/rerank_smoke_cases.json")
+    dataset = load_locomo(Path(__file__).parents[1] / "dataset/rerank_smoke_cases.json")
     settings = ServerSettings(inference=InferenceConfig(generation_model=model))
     prepare = partial(
         prepare_run,
@@ -266,7 +266,7 @@ def test_comparison_can_resume_with_the_same_resolved_provider_default(tmp_path,
 
     monkeypatch.setenv("OPENAI_API_KEY", "test-key")
     monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
-    dataset = load_locomo(Path(__file__).parents[2] / "evaluation/memory/locomo/dataset/rerank_smoke_cases.json")
+    dataset = load_locomo(Path(__file__).parents[1] / "dataset/rerank_smoke_cases.json")
     generation_model = "openai:test-chat"
     settings = ServerSettings(inference=InferenceConfig(generation_model=generation_model))
 
@@ -297,7 +297,7 @@ def test_resuming_comparison_rejects_independent_reranker_endpoint_drift(tmp_pat
     monkeypatch.setenv("OPENAI_API_KEY", "test-key")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
     monkeypatch.setenv("ANTHROPIC_BASE_URL", "https://provider-a.example")
-    dataset = load_locomo(Path(__file__).parents[2] / "evaluation/memory/locomo/dataset/rerank_smoke_cases.json")
+    dataset = load_locomo(Path(__file__).parents[1] / "dataset/rerank_smoke_cases.json")
     settings = ServerSettings(
         inference=InferenceConfig(generation_model="openai:test-chat", rerank_model="anthropic:test-rerank")
     )
@@ -326,7 +326,7 @@ def test_comparison_rejects_different_environment_downstream_endpoints(tmp_path,
     monkeypatch.setenv("OPENAI_API_KEY", "test-key")
     monkeypatch.setenv("JEV_API_KEY", "test-key")
     monkeypatch.setenv("JEV_MODEL", "jev-1.13.0")
-    dataset = load_locomo(Path(__file__).parents[2] / "evaluation/memory/locomo/dataset/rerank_smoke_cases.json")
+    dataset = load_locomo(Path(__file__).parents[1] / "dataset/rerank_smoke_cases.json")
     settings = ServerSettings(inference=InferenceConfig(generation_model="openai:test-chat"))
     runs = _runs(tmp_path)
     for mode, directory in runs.items():
@@ -443,7 +443,7 @@ def test_legacy_runs_without_observable_provider_billing_cannot_recommend_adopti
 
 
 def test_utf8_budget_records_only_evidence_delivered_to_the_answer_model():
-    dataset = Path(__file__).parents[2] / "evaluation/memory/locomo/dataset/rerank_smoke_cases.json"
+    dataset = Path(__file__).parents[1] / "dataset/rerank_smoke_cases.json"
     conversation = load_locomo(dataset).conversations[1]
     memories = tuple(
         RetrievedMemory(
@@ -632,7 +632,7 @@ def test_comparison_billing_through_persisted_candidates(  # noqa: C901
     )
     monkeypatch.setenv("JEV_MODEL", "jev-1.13.0")
     monkeypatch.setenv("JEV_API_KEY", "test-key")
-    path = Path(__file__).parents[2] / "evaluation/memory/locomo/dataset/rerank_smoke_cases.json"
+    path = Path(__file__).parents[1] / "dataset/rerank_smoke_cases.json"
     dataset = load_locomo(path)
     settings = ServerSettings(
         database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'evaluation.db'}"),

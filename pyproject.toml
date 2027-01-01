@@ -317,13 +317,13 @@ possibly-unresolved-reference = "error"
 unsupported-dynamic-base = "error"
 
 [[tool.ty.overrides]]
-include = ["tests/**"]
+include = ["tests/**", "evaluation/**/tests/**"]
 
 [tool.ty.overrides.rules]
 missing-override-decorator = "ignore"
 
 [tool.pytest.ini_options]
-testpaths = ["tests", "evaluation/memory/atomic_extraction/tests"]
+testpaths = ["tests"]
 pythonpath = ["integrations/pydantic-ai/src", "scripts"]
 markers = [
     "native_service: mutates a disposable matching-platform current-user service manager",
@@ -407,7 +407,7 @@ ignore = [
 # README asset renderers and benchmark checks assert on evidence and render CJK text.
 "docs/assets/*.py" = ["S101", "RUF001"]
 "docs/benchmarks/**/*.py" = ["S101"]
-"evaluation/**/tests/**/*.py" = ["S101"]
+"evaluation/**/tests/**/*.py" = ["S101", "S603"]
 "tests/**/*.py" = ["S101", "S603"]
 "tests/*.py" = ["S101", "S603"]
 

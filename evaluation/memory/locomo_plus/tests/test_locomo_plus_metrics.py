@@ -404,7 +404,7 @@ def test_reference_shape_replay_rebuilds_both_reports(tmp_path: Path) -> None:
 
     result = subprocess.run(
         [sys.executable, "-m", "evaluation.memory.locomo_plus", "replay", "--run-directory", str(tmp_path)],
-        cwd=Path(__file__).resolve().parents[1],
+        cwd=Path(__file__).resolve().parents[4],
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -784,7 +784,7 @@ def test_outcome_cells_replay_rebuilds_reports_and_preserves_historical_scores(t
 
     result = subprocess.run(
         [sys.executable, "-m", "evaluation.memory.locomo_plus", "replay", "--run-directory", str(tmp_path)],
-        cwd=Path(__file__).resolve().parents[1],
+        cwd=Path(__file__).resolve().parents[4],
         capture_output=True,
         text=True,
         encoding="utf-8",
