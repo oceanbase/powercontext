@@ -19,3 +19,7 @@ allowBuilds:
   '@google/genai': false
   esbuild: true
   protobufjs: false
+
+# @earendil-works/pi-coding-agent pins cross-spawn to exactly 7.0.6, which has Windows command injection vulnerabilities.
+overrides:
+  cross-spawn@7.0.6: 7.1.2
