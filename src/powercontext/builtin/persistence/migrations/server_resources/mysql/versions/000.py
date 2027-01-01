@@ -12,12 +12,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Index Dream and access queries, annotate tables and apply optional Gateway, vector and reference changes."""
+"""Annotate managed tables and apply the optional logical reference transition."""
 
 from alembic import context
 
 revision = "000"
-down_revision = "v1_6_4"
+down_revision = "v1_6_5"
 
 
 def upgrade() -> None:

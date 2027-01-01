@@ -32,7 +32,7 @@ description: "界定现有表的改造范围、存量库的停写升级流程，
 | 已发布的受管 seekdb 或 OceanBase 库 | 在维护窗口运行一次标准 Server 迁移。允许外键的部署保留默认的 `native` 模式 | 到达统一版本，约束与配置一致，原有数据和兼容扩展保留 |
 | 全新 OceanBase 库 | DBA 审核目标版本的建表 SQL，在空库执行初始化任务 | 初始化业务配置、校验并登记版本后才可启动 |
 | 全新嵌入式 seekdb | 本地初始化在持锁后使用同一生成机制 | 无须用户逐个执行历史建表脚本 |
-| SQLite | 沿用现有迁移入口和 SQLite 原生约束 | 保持相同逻辑版本和业务行为，无须为 MySQL 的注释或外键策略重建 SQLite 表 |
+| SQLite | 执行标准 Server 迁移 | 从 `v1_6_5` 升级到共用版本，保留 SQLite 表、索引和原生约束 |
 | 已手工改过的库 | 先用目标发行包只读检查实际结构，区分允许的扩展和未知变更 | 差异均有明确处理方式后才允许写入 |
 
 受管 seekdb 和 OceanBase 如需应用检查，在部署环境文件中设置 `POWERCONTEXT_SERVER_DATABASE_FOREIGN_KEYS=logical`。省略时使用 `native`。迁移、Server 进程和 SDK 客户端应使用同一模式。SQLite 保留原生约束。
@@ -41,7 +41,7 @@ description: "界定现有表的改造范围、存量库的停写升级流程，
 
 ## 2. 现有表要改多少
 
-盘点基线为 [PowerContext 1.6.4 的迁移资源](https://github.com/oceanbase/powercontext/tree/powercontext-v1.6.4/src/powercontext/builtin/persistence/migrations/server_resources)，对应改造前的 `v1_6_4`。本提案的改造随之后的正式版本交付。按 `MySQLSchema.required(bundle.head)` 的最终布局计数，排除了迁移中删除的历史表。下列各项有重叠。
+盘点基线为 [PowerContext 1.6.5 的迁移资源](https://github.com/oceanbase/powercontext/tree/powercontext-v1.6.5/src/powercontext/builtin/persistence/migrations/server_resources)，对应 `v1_6_5`。该版本已包含 Dream 历史索引和两个访问关系索引，并按配置创建向量回填进度表和 Gateway 会话状态表。按 `MySQLSchema.required(bundle.head)` 的最终布局计数，排除了迁移中删除的历史表。下列各项有重叠。
 
 | 对象 | 范围 | 统一改造 | 对存量数据的影响 |
 | --- | --- | --- | --- |
@@ -52,7 +52,7 @@ description: "界定现有表的改造范围、存量库的停写升级流程，
 | 版本控制表 | 另计 `pc_schema_revision(version_num)` | 补表和列注释，保留单列主键及版本语义，禁止附加列和触发器 | 仅由迁移器推进版本 |
 | 可选对象 | 向量配置增加 4 表、23 列，含回填进度表，并改变 `pc_atomic_memory_current.embedding` 的布局。嵌入式 seekdb Code 增加 3 表、25 列。Gateway 会话状态增加 2 表、16 列 | 只创建已启用的对象。三者同时启用时共 83 表、727 列，不含版本表 | 保留已有向量、索引和 Code 数据。跳过两列存量向量的注释变更 |
 
-**从 `v1_6_4` 直接升级且保持原向量配置时，无需搬迁或回填业务数据。** 实测 seekdb 在原地重述 `NOT NULL VECTOR` 列以补注释时返回错误 `1138`。因此，存量库保留 `pc_topic_memory_vector_topics` 和 `pc_topic_memory_vector_chunks` 两列 `embedding` 的原定义和原注释。原来没有注释的列仍为空，迁移程序不会为补注释复制或替换这两张表，也不会重新计算向量。两张表的表注释和其余列注释照常补齐。新建库仍为所有受管表和列提供注释。
+**从 `v1_6_5` 直接升级且保持原存储配置时，无需搬迁或回填业务数据。** 实测 seekdb 在原地重述 `NOT NULL VECTOR` 列以补注释时返回错误 `1138`。因此，存量库保留 `pc_topic_memory_vector_topics` 和 `pc_topic_memory_vector_chunks` 两列 `embedding` 的原定义和原注释。原来没有注释的列仍为空，迁移程序不会为补注释复制或替换这两张表，也不会重新计算向量。两张表的表注释和其余列注释照常补齐。新建库仍为所有受管表和列提供注释。
 
 不统一重命名存量表或索引，不替换主键，不转换字符集，企业规范本身不引入管理表。以下明细供升级评审使用。实现时以发布资源生成的差异清单为准，不能把本文的数字写成运行时判断条件。
 
@@ -136,7 +136,7 @@ powercontext server db-migrate verify --env-file oceanbase.env \
 
 已有兼容扩展不需要删除。缺少原版本应有的外键、擅自改过时间精度或缺失维护证据的库不能自动认定为已升级。先依据原始备份和变更记录恢复到已登记状态，无法证明来源时停止。更早的受支持发行版先走已冻结的前置步骤，再执行同一个新增版本。若历史步骤本身违反当地 DDL 审核规则，须先获准执行这些步骤，不能用空库初始化脚本覆盖现有库。
 
-新装、从 `v1_6_4` 直接升级或在同一版本切换到 `logical` 时，可用 `plan --export-sql NEW_FILE` 导出本次待执行的 DDL 供审核。若须由 DBA 执行，使用 `apply --external-ddl NEW_FILE` 逐条授权。每次返回 `awaiting_ddl` 后，DBA 执行本次文件中的一条语句，等操作结束再重新计划，用新文件继续。最后一条执行完仍要重新计划并运行 `apply` 以完成校验和维护。全程停写，不能同时使用 `--manage-service`。详见[数据库迁移指南](../docs/operate/database-migrations.md)。
+新装、从 `v1_6_5` 直接升级或在同一版本切换到 `logical` 时，可用 `plan --export-sql NEW_FILE` 导出本次待执行的 DDL 供审核。若须由 DBA 执行，使用 `apply --external-ddl NEW_FILE` 逐条授权。每次返回 `awaiting_ddl` 后，DBA 执行本次文件中的一条语句，等操作结束再重新计划，用新文件继续。最后一条执行完仍要重新计划并运行 `apply` 以完成校验和维护。全程停写，不能同时使用 `--manage-service`。详见[数据库迁移指南](../docs/operate/database-migrations.md)。
 
 首次在已有全文库中启用向量时，迁移还会创建向量存储，运行时负责回填历史向量。这项操作不支持 `--export-sql`、`--reviewed-sql` 或 `--external-ddl`。如果升级需要 DBA 逐条审批，请先保留全文配置完成升级，再单独安排首次启用向量。
 
@@ -182,7 +182,7 @@ ALTER TABLE pc_example
 | DBA 已有一个名为 `status` 的列 | 在第一条变更执行前报告表、列和冲突原因，即使类型相同也停止 | DBA 先保留数据并更名，重新运行 `plan` |
 | 直接新装后一版本 | 使用自动生成的最终建表 SQL | 建表时已包含 `status`，不重放两次发布的 SQL |
 
-如果审核要求在第一条 `CREATE TABLE` 中就出现四列，DBA 可在审核阶段向新表定义末尾附加兼容列。迁移器只接受与登记语句相比**仅多出允许的列定义**的建表语句，仅提取新增列，由迁移器按原定义重新生成 SQL，拒绝额外语句和其他改动。审核内容有变化就重新生成 `plan_id`，不直接执行上传的 SQL。新装或后续升级中创建业务表时，在 `plan` 和 `apply` 中传入同一份 `--reviewed-sql FILE`。从 `v1_6_4` 升级到本次 `000` 时，只有启用向量或 Gateway 会话状态的配置会新增表。已有表的扩展由 DBA 单独维护。无需为其他表重新提供扩展，也没有按组织选择脚本的分支。
+如果审核要求在第一条 `CREATE TABLE` 中就出现四列，DBA 可在审核阶段向新表定义末尾附加兼容列。迁移器只接受与登记语句相比**仅多出允许的列定义**的建表语句，仅提取新增列，由迁移器按原定义重新生成 SQL，拒绝额外语句和其他改动。审核内容有变化就重新生成 `plan_id`，不直接执行上传的 SQL。新装或后续升级中创建业务表时，在 `plan` 和 `apply` 中传入同一份 `--reviewed-sql FILE`。从 `v1_6_5` 升级到 `000` 且存储配置不变时，不会新建业务表。已有表的扩展由 DBA 单独维护。无需为其他表重新提供扩展，也没有按组织选择脚本的分支。
 
 # Reference-level explanation
 
@@ -218,7 +218,7 @@ make schema-check
 
 ### 新库为何可以跳过历史 DDL
 
-[现有 MySQL 迁移器](https://github.com/oceanbase/powercontext/blob/powercontext-v1.6.4/src/powercontext/builtin/persistence/migrations/mysql.py)逐版本执行并校验。旧版本有创建外键后按名称查找并删除的步骤。在禁止外键的空库上，即使最后一步会删除外键，第一条建表语句也可能被拦截。
+[现有 MySQL 迁移器](https://github.com/oceanbase/powercontext/blob/powercontext-v1.6.5/src/powercontext/builtin/persistence/migrations/mysql.py)逐版本执行并校验。旧版本有创建外键后按名称查找并删除的步骤。在禁止外键的空库上，即使最后一步会删除外键，第一条建表语句也可能被拦截。
 
 `db-migrate` 使用实库重放得到的建表定义和已登记的引用关系，直接生成所选模式的目标结构。`native` 模式先建父表再建子表，并创建外键。`logical` 模式创建关联查询索引，整个新装过程无需先建外键。两种模式均按已启用的配置补充可选对象。向量维度等值在计划阶段按登记配置固定。禁止直接拼接历史 SQL、按文本删掉外键或调用 ORM 自动建表代替迁移。
 
@@ -233,7 +233,7 @@ make schema-check
 
 `native` 模式由数据库执行引用约束，应用跳过额外的父记录查询。`logical` 模式由 PowerContext 在受管事务内执行以下规则。
 
-新增版本从旧布局提取并审查 32 条关系，冻结子表列组、父表列组、空值规则和更新、删除动作。未来关系随业务变更一起登记。迁移校验按该清单检查，避免[当前验证器](https://github.com/oceanbase/powercontext/blob/powercontext-v1.6.4/src/powercontext/builtin/persistence/migrations/mysql_schema.py)在实库外键消失后失去检查依据。关系定义随包发布，无须新增数据库表。
+新增版本从旧布局提取并审查 32 条关系，冻结子表列组、父表列组、空值规则和更新、删除动作。未来关系随业务变更一起登记。迁移校验按该清单检查，避免[当前验证器](https://github.com/oceanbase/powercontext/blob/powercontext-v1.6.5/src/powercontext/builtin/persistence/migrations/mysql_schema.py)在实库外键消失后失去检查依据。关系定义随包发布，无须新增数据库表。
 
 - **新增或改动引用**。所有写入路径，包括批量导入、后台任务和恢复，都要在同一事务内按稳定顺序锁定父键、核对完整组合键并写入子记录。保留原有可空语义及 CHECK 约束，禁止跨 Scope 错配。锁冲突按现有事务边界处理。
 - **删除或修改父键**。同样锁定父记录并读取最新的引用状态。先确定级联范围和限制删除的引用，再按依赖顺序处理子记录。任一限制不满足则整体回滚。存在引用时禁止修改被引用的键。自引用和多级级联必须覆盖并发插入、删除和失败重试。
@@ -302,7 +302,7 @@ make schema-check
 
 # Prior art
 
-[RFC 1771](1771-unified-database-migrations.md) 已规定统一版本链、停写维护和库外证据。本提案沿用这些约束，调整空库初始化方式，并把[现有结构兼容判断](https://github.com/oceanbase/powercontext/blob/powercontext-v1.6.4/src/powercontext/builtin/persistence/migrations/mysql_schema.py)扩展到注释、审计列以及升级时的保留检查。
+[RFC 1771](1771-unified-database-migrations.md) 已规定统一版本链、停写维护和库外证据。本提案沿用这些约束，调整空库初始化方式，并把[现有结构兼容判断](https://github.com/oceanbase/powercontext/blob/powercontext-v1.6.5/src/powercontext/builtin/persistence/migrations/mysql_schema.py)扩展到注释、审计列以及升级时的保留检查。
 
 # Unresolved questions
 

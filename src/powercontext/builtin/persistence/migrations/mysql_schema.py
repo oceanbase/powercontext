@@ -291,7 +291,7 @@ class MySQLSchema:
                     if name not in self.affected_objects:
                         self.affected_objects = (*self.affected_objects, name)
             if (
-                (not statements and "gateway_state" not in entry)
+                (not statements and "gateway_state" not in entry and revision not in self.native_resources)
                 or len(statements) != len(changes)
                 or any(not isinstance(sql, str) or not sql.strip() for sql in statements)
             ):

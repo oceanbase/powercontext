@@ -888,9 +888,10 @@ def test_server_checks_orphans_after_physical_keys_drop_before_and_after_stamp(
     from powercontext.builtin.persistence.migrations import mysql_schema
 
     server_schema = MySQLSchema(server_bundle(), logical_references=True)
-    source = "v1_6_4"
+    source = "v1_6_5"
     target = server_schema.bundle.pending(source)[0]
     inventory = server_schema.required(target)
+    assert not any(table["foreign_keys"] for table in inventory["tables"].values())
     assert server_schema.recovery(inventory, source).completed_revision == target
     monkeypatch.setattr(mysql_schema, "mysql_inventory", lambda _connection: inventory)
     # Run the portable checks on empty tables with the registered column names,

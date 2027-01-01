@@ -239,7 +239,7 @@ def test_seekdb_released_topic_vectors_and_indexes_are_annotated_in_place(short_
     )
 
 
-def test_optional_creates_match_reviewed_upgrade_and_fresh_storage():
+def test_released_optional_tables_are_annotated_in_place_and_match_fresh_storage():
     from powercontext.builtin.artifacts.memory import EmbeddingProfile
     from powercontext.builtin.persistence.migrations.mysql_native import initialization_sql, upgrade_operations
 
@@ -247,31 +247,26 @@ def test_optional_creates_match_reviewed_upgrade_and_fresh_storage():
     bundle = server_bundle(embedding_profile=profile, gateway_state=True)
     schema = MySQLSchema(bundle)
     tables = initialization_sql(schema)
-    added = {"pc_vector_backfill_state", "pc_gateway_epoch_admission", "pc_gateway_conversations"}
-    # Resume before the first optional CREATE. The two access indexes
-    # follow that operation, so use the released table at this checkpoint.
-    previous = {name: sql for name, sql in tables.items() if name not in added}
-    access = "pc_access_relationships"
-    previous[access] = next(
-        sql
-        for revision in bundle.revisions[:-1]
-        for sql in schema.statements(revision)
-        if sql.startswith(f"CREATE TABLE `{access}`")
-    )
+    # The optional tables and access indexes already exist on a released 1.6.5 database.
+    optional = {"pc_vector_backfill_state", "pc_gateway_epoch_admission", "pc_gateway_conversations"}
+    previous = dict(tables)
+    for statement in schema.statements("v1_6_5"):
+        if statement.startswith("CREATE TABLE"):
+            name, _ = _parse_table(statement)
+            # SHOW CREATE includes the database default inherited by the two TEXT columns.
+            previous[name] = statement + " DEFAULT CHARSET=utf8mb4"
     recovery = schema.recovery(
         {"tables": {name: Table.reflect(sql).layout for name, sql in previous.items()}, "views": [], "triggers": []},
-        bundle.revisions[-2],
+        "v1_6_5",
     )
     start = len(schema.statements(bundle.head)) - len(recovery.pending_statements)
     operations = upgrade_operations(schema, bundle.head, previous, "sample", start)
-    creates = [op for op in operations if op.before is None]
-    assert {op.table for op in creates} == added
-    for op in creates:
-        assert op.sql == tables[op.table]
-        assert all(Table.reflect(op.sql).comments.values())
-    changes = [op for op in operations if op.table == access]
-    assert sum(op.sql.startswith("CREATE INDEX") for op in changes) == 2
-    assert changes[-1].after == Table.reflect(tables[access]).fingerprint()
+    assert {op.table for op in operations} == optional
+    for op in operations:
+        assert op.sql.startswith("ALTER TABLE")
+        assert op.before == Table.reflect(previous[op.table]).fingerprint()
+        assert op.after == Table.reflect(tables[op.table]).fingerprint()
+        assert all(Table.reflect(tables[op.table]).comments.values())
     reviewed = [op.sql for op in operations]
     assert upgrade_operations(schema, bundle.head, previous, "sample", start, reviewed=reviewed) == operations
 
