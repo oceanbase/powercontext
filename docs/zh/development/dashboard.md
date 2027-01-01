@@ -155,8 +155,10 @@ Dream 详情显示保存的状态、结果、原因、尝试次数和时间，�
 
 ### 上下文诊断
 
-内置 Server 始终采集 prepare 诊断，没有开启开关。独立的 `pc_context_prepare_diagnostics` 存储覆盖全部 Scope
-及实际召回轮次。独立 SDK 调用不会写入这份 Server 存储。记录没有到期时间、保留数量上限或清理操作。
+内置 Server 默认采集 prepare 诊断（`POWERCONTEXT_SERVER_DIAGNOSTICS_ENABLED`）。独立的 `pc_context_prepare_diagnostics`
+存储覆盖全部 Scope 及实际召回轮次。独立 SDK 调用不会写入这份 Server 存储。默认永久保留；运维可以显式配置按天、按条数
+或按 payload 字节的上限，执行 `powercontext server diagnostics cleanup`，并开启定时清理。上限按最旧优先删除，不重写已有
+记录；关闭采集只停止新增，不会删除记录，也不会被升级重新开启。清理输出和日志只包含条数与字节数。
 
 采集在初始请求校验、Scope 准入和本次需读取的引用 Scope 授权完成后开始。此前被拒绝的调用没有诊断记录。
 每次被观察的执行按 ready、empty、failed 或 cancelled 结果，尽力尝试保存一条记录。

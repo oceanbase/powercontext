@@ -222,6 +222,34 @@ class TracingConfig(BaseModel):
     enabled: bool = False
 
 
+MAX_DIAGNOSTICS_RETENTION_DAYS = 365_000
+
+
+class DiagnosticsConfig(BaseModel):
+    """Server-owned prepare diagnostics capture and retention.
+
+    Capture is server-wide and enabled by default. Bounds are opt-in; the derived
+    sweep interval exists only when at least one bound is configured.
+    """
+
+    enabled: bool = True
+    retention_days: int | None = Field(default=None, ge=1, le=MAX_DIAGNOSTICS_RETENTION_DAYS)
+    max_records: int | None = Field(default=None, ge=0)
+    max_bytes: int | None = Field(default=None, ge=0)
+    # Derived to 3600 when a bound is set and this value is unset; 0 disables the scheduled pass.
+    sweep_seconds: int | None = Field(default=None, ge=0)
+
+    @property
+    def has_bounds(self) -> bool:
+        return any(value is not None for value in (self.retention_days, self.max_records, self.max_bytes))
+
+    @model_validator(mode="after")
+    def derive_sweep_interval(self) -> DiagnosticsConfig:
+        if self.sweep_seconds is None and self.has_bounds:
+            self.sweep_seconds = 3600
+        return self
+
+
 class ServerSettings(BaseSettings):
     """Configuration for the Server process and its built-in runtime."""
 
@@ -247,6 +275,7 @@ class ServerSettings(BaseSettings):
     logging: ServerLoggingConfig = Field(default_factory=ServerLoggingConfig)
     metrics: MetricsConfig = Field(default_factory=MetricsConfig)
     tracing: TracingConfig = Field(default_factory=TracingConfig)
+    diagnostics: DiagnosticsConfig = Field(default_factory=DiagnosticsConfig)
     cursor_signing_secret: SecretStr | None = Field(default=None, repr=False)
     gateway_state_token: SecretStr | None = Field(default=None, min_length=1, repr=False)
     handoff_generation_verification_secrets: tuple[SecretStr, ...] = Field(default=(), max_length=8, repr=False)

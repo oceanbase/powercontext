@@ -157,26 +157,40 @@ class SQLiteProfile:
             await database.close()
 
 
-def _storage_kind(value: str) -> Literal["memory", "temporary", "persistent"]:
-    url = make_url(value)
+def sqlite_effective_target(
+    value: str | URL,
+) -> tuple[str, bool, Literal["memory", "temporary", "persistent"]]:
+    """Return the driver's effective filename, URI flag and storage kind.
+
+    SQLite terminates decoded URI filenames and parameters at the first NUL;
+    use that same effective filename for storage classification and cleanup
+    lock identity.
+    """
+
+    url = make_url(value) if isinstance(value, str) else value
     # Match the driver's effective URI flag and filename, including boolean aliases.
     args, options = url.get_dialect()().create_connect_args(url)
     filename = str(args[0])
+    uri_mode = bool(options.get("uri"))
     if filename == ":memory:":
-        return "memory"
+        return filename, uri_mode, "memory"
     if not filename:
-        return "temporary"
-    if options.get("uri") and filename.startswith("file:"):
+        return filename, uri_mode, "temporary"
+    if uri_mode and filename.startswith("file:"):
         # SQLite recognizes only lowercase file:, and does not strip literal URI controls.
         uri = urlsplit(filename.replace("\t", "%09").replace("\n", "%0A").replace("\r", "%0D"))
-        # SQLite terminates decoded filenames and parameter strings at the first NUL.
         path = unquote(uri.path).partition("\0")[0]
-        parameters = {name.partition("\0")[0]: value.partition("\0")[0] for name, value in parse_qsl(uri.query)}
+        parameters = {name.partition("\0")[0]: raw.partition("\0")[0] for name, raw in parse_qsl(uri.query)}
         if path == ":memory:" or parameters.get("mode") == "memory" or parameters.get("vfs") == "memdb":
-            return "memory"
+            return path or ":memory:", uri_mode, "memory"
         if not path:
-            return "temporary"
-    return "persistent"
+            return path, uri_mode, "temporary"
+        return path, uri_mode, "persistent"
+    return filename, uri_mode, "persistent"
+
+
+def _storage_kind(value: str) -> Literal["memory", "temporary", "persistent"]:
+    return sqlite_effective_target(value)[2]
 
 
 def _readonly_sqlite_url(value: str) -> URL:

@@ -490,4 +490,4 @@ powercontext server run --env-file deployment.env --role all
 
 ### 上下文准备诊断存储
 
-迁移 `v1_6_0` 仅新增 `pc_context_prepare_diagnostics` 及其 Scope/时间/状态索引，不改动既有记录，也不回填历史调用。该表无 Scope 删除外键或级联；既有受管部署须在启动前完成迁移，Server 捕获始终开启，恢复沿用既有备份流程且不自动删除诊断记录。
+迁移 `v1_6_0` 仅新增 `pc_context_prepare_diagnostics` 及其 Scope/时间/状态索引，不改动既有记录，也不回填历史调用。该表无 Scope 删除外键或级联；既有受管部署须在启动前完成迁移，Server 采集默认开启并可通过 `POWERCONTEXT_SERVER_DIAGNOSTICS_ENABLED` 关闭，恢复沿用既有备份流程且不自动删除诊断记录。
