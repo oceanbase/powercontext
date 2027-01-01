@@ -62,6 +62,11 @@ _MAX_VALUE_DEPTH = 32
 # almost no spaces and stays foldable.
 _NON_ASCII_LETTER_RE = re.compile(r"[^\x00-\x7f\W\d_]", re.UNICODE)
 _WORD_RE = re.compile(r"[^\W\d_]+", re.UNICODE)
+# A word separator is any Unicode space: pasted prose often separates its
+# words with a nonbreaking space, and that prose reads as prose. Control
+# whitespace such as a tab stays out of the count, so packed machine output
+# that uses it remains foldable.
+_UNICODE_SPACE_RE = re.compile(r"[ \u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]")
 _MIN_PROSE_WORDS = 6
 _MIN_PROSE_SPACE_RATIO = 0.05
 
@@ -82,7 +87,7 @@ def _is_prose(line: str) -> bool:
         return True
     if len(_WORD_RE.findall(line)) < _MIN_PROSE_WORDS:
         return False
-    return line.count(" ") >= _MIN_PROSE_SPACE_RATIO * len(line)
+    return len(_UNICODE_SPACE_RE.findall(line)) >= _MIN_PROSE_SPACE_RATIO * len(line)
 
 
 def _is_prepared_payload(family: str, body: str) -> bool:

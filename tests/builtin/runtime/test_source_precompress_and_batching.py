@@ -545,6 +545,74 @@ def test_precompress_keeps_ordinary_long_prose_intact() -> None:
     assert "决策：连接池上限为 37。" in precompress_source_text(_LONG_CHINESE_PARAGRAPH)  # noqa: RUF001 - Chinese punctuation
 
 
+# Pasted prose can carry a nonbreaking space between its words. That space is
+# a Unicode space, so the line reads as prose exactly like the same text with
+# ordinary spaces, and the decision in its middle must survive.
+_NONBREAKING_SPACE_PROSE = (
+    "The team reviewed the sizing options for the shared pool during the weekly sync and compared the measured "
+    "throughput of each candidate against the published baseline numbers that the capacity group collected earlier "
+    "in the quarter. The review also covered the latency distribution of the cross region calls and the effect of the "
+    "retry policy, and the on call engineer added the real cause of the timeout alerts from last week, confirming that "
+    "most of them came from the rate limit of the downstream dependency rather than from the exhaustion of the "
+    "connection pool of this service. The capacity conclusion of the quarter therefore does not have to be overturned, "
+    "and only the connection pool limit has to be adjusted to the value that the decision records. "
+    "The review record requires that every capacity conclusion, the baseline data it used, the configuration value it "
+    "corresponds to and the way it will be verified later are written into the minutes of the week, so that the person "
+    "who takes over next quarter can review it with the same definitions, and so that anyone who later finds a deviation "
+    "can trace it back to the measurement conditions of that time instead of guessing the assumptions of that moment. "
+    "The attendees also confirmed that the conclusion of this round only covers the configuration that is running now "
+    "and the data collected in this round, that it is not extrapolated to other environments, and that it is not a "
+    "default for later changes, so that any adjustment that departs from these definitions needs a separate "
+    "measurement and a separate record. "
+    "The group walked through the three candidate configurations one after another and recorded what each of them "
+    "would have cost in the peak hour, so that the comparison stays on the same definitions for every candidate and "
+    "does not mix the numbers of the quiet night with the numbers of the morning peak. The second candidate was the "
+    "one that the team had proposed last month, and it turned out to assume a much shorter timeout for the calls that "
+    "cross the region boundary, which no measurement of this quarter supports, so it was dropped from the list and the "
+    "reason was written down next to it. The remaining candidate keeps the timeout that the measurements support and "
+    "raises only the connection pool, which is the part of the configuration that the saturation of the morning peak "
+    "actually shows. "
+    "The service team added that the pool was never the reason for the queueing it reported, and that the queueing "
+    "starts before the connection is handed to the pool at all, so raising the limit does not shorten that queue. That "
+    "observation is the reason the minutes keep the queueing delay in the list of the parts that were not verified, and "
+    "it is also the reason the next capacity test has to repeat the morning peak profile with the new value in place. "
+    "The group agreed that the test plan, the profile of the load and the moment at which the numbers are read are "
+    "written down before the test starts, so that the result can be compared with the numbers of this quarter without "
+    "any additional explanation of how the two runs were set up. "
+    "After the discussion the group decided to keep the current configuration until the end of the quarter and to check "
+    "the numbers again after the next load test, so that every reader of the report later sees a comparison that is "
+    "complete and honest. Decision: the pool limit is 37 "
+    "The reviewers also asked the capacity group to publish the raw measurements of the quarter next to the report, so "
+    "that the numbers can be recomputed by anyone who wants to check them, and they asked the platform team to confirm "
+    "that the connection pool limit is read at the start of every window rather than at the start of the process, "
+    "because a limit that is read once would silently keep the old value after a deployment. The group will answer both "
+    "questions in the next review, and the decision that is recorded here stays in force until that review confirms it. "
+    "The person who takes over the rotation after the holiday will find the same definitions in these minutes, and the "
+    "same baseline data next to them, so that the next review starts from the point where this one stopped instead of "
+    "repeating the part that has already been agreed."
+).replace(" ", "\u00a0")
+
+
+def test_precompress_keeps_prose_joined_by_nonbreaking_spaces() -> None:
+    # The paragraph is longer than the line threshold, so a fold would drop
+    # the decision that sits in its middle.
+    assert len(_NONBREAKING_SPACE_PROSE) > 4096
+    assert "\u00a0" in _NONBREAKING_SPACE_PROSE
+    assert precompress_source_text(_NONBREAKING_SPACE_PROSE) == _NONBREAKING_SPACE_PROSE
+    decision = "\u00a0".join(["Decision:", "the", "pool", "limit", "is", "37"])
+    assert decision in precompress_source_text(_NONBREAKING_SPACE_PROSE)
+    # A threshold far below the paragraph length proves that prose is kept
+    # because it reads as prose, not because it happens to be short.
+    assert precompress_source_text(_NONBREAKING_SPACE_PROSE, max_line_chars=64) == _NONBREAKING_SPACE_PROSE
+    # The same words with ordinary spaces are kept in the same way.
+    ordinary = _NONBREAKING_SPACE_PROSE.replace("\u00a0", " ")
+    assert precompress_source_text(ordinary) == ordinary
+    assert "Decision: the pool limit is 37" in precompress_source_text(ordinary)
+    # Packed machine output is still folded.
+    packed = '{"tool_result":"' + ("A" * 5000) + '"}'
+    assert "[line_folded," in precompress_source_text(packed)
+
+
 def test_precompress_keeps_user_text_that_names_prepared_markers() -> None:
     # A message that explains where a prepared block starts and ends keeps its
     # own text, whether the markers stand inside a sentence or on their own

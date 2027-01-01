@@ -643,7 +643,8 @@ The compaction keeps these rules:
   own sentence between them, is evidence and stays byte-exact.
 - Natural-language prose is never folded, at any length. A line that reads as prose is kept whole, so a decision in the
   middle of a paragraph still reaches the model. This holds in every script, including the scripts that write no
-  spaces between their words, such as Chinese, Thai, Khmer and Burmese.
+  spaces between their words, such as Chinese, Thai, Khmer and Burmese, and it holds when the words are separated by
+  any Unicode space, such as a nonbreaking space.
 - A fenced block counts as code only when its opening line ends with a language name and its closing backticks stand
   on their own line. A block that names no language, or names `markdown`, `md`, `text` or `txt`, holds prose and
   stays whole. Text that merely names the backticks opens no block, so the words between two mentions are not folded
