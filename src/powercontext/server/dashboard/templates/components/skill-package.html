@@ -1,0 +1,109 @@
+<!--
+Copyright (c) 2026 OceanBase.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+-->
+
+<section
+  class="card my-4"
+  data-skill-package
+  data-scope="{{ scope }}"
+  data-artifact="{{ data.skill.artifact_id }}"
+  data-revision="{{ data.skill.revision }}"
+  data-has-package="{{ '1' if data.skill.get('package') else '0' }}"
+  data-manifest-url="/dashboard/skill-package/manifest"
+  data-download-url="/dashboard/skill-package/download"
+  data-label-revision="{{ t.revision }}"
+  data-label-file-count="{{ t.skill_package_file_count }}"
+  data-label-archive-size="{{ t.skill_package_archive_size }}"
+  data-label-unpacked-size="{{ t.skill_package_unpacked_size }}"
+  data-label-root-dir="{{ t.skill_package_root_dir }}"
+  data-label-col-path="{{ t.skill_package_col_path }}"
+  data-label-col-kind="{{ t.skill_package_col_kind }}"
+  data-label-col-executable="{{ t.skill_package_col_executable }}"
+  data-label-col-size="{{ t.skill_package_col_size }}"
+  data-label-cat-instructions="{{ t.skill_package_cat_instructions }}"
+  data-label-cat-reference="{{ t.skill_package_cat_reference }}"
+  data-label-cat-script="{{ t.skill_package_cat_script }}"
+  data-label-cat-other="{{ t.skill_package_cat_other }}"
+  data-label-executable-yes="{{ t.skill_package_executable_yes }}"
+  data-label-executable-no="{{ t.skill_package_executable_no }}"
+  data-label-instruction-only="{{ t.skill_package_instruction_only }}"
+  data-label-loading="{{ t.skill_package_loading }}"
+  data-label-downloading="{{ t.skill_package_downloading }}"
+  data-label-downloaded="{{ t.skill_package_downloaded }}"
+  data-label-denied="{{ t.skill_package_denied }}"
+  data-label-unavailable="{{ t.skill_package_unavailable }}"
+  data-label-integrity-failed="{{ t.skill_package_integrity_failed }}"
+  data-label-transfer-failed="{{ t.skill_package_transfer_failed }}"
+  data-label-navigation-failed="{{ t.skill_package_navigation_failed }}"
+  data-label-reload="{{ t.skill_package_reload }}"
+  data-label-reload-page="{{ t.skill_package_reload_page }}"
+  data-label-sign-in="{{ t.skill_package_sign_in }}"
+>
+  <style>
+    me .skill-package-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: .75rem 1rem; }
+    me .skill-package-metric { border: 1px solid var(--tblr-border-color); border-radius: var(--tblr-border-radius); padding: .5rem .75rem; }
+    me .skill-package-group code { overflow-wrap: anywhere; }
+  </style>
+  <div class="card-header d-flex flex-wrap align-items-center justify-content-between gap-2">
+    <div class="d-flex flex-wrap align-items-center gap-2">
+      <h2 class="card-title mb-0">{{ t.skill_package_title }}</h2>
+      <span class="badge bg-azure-lt" data-package-revision-badge>{{ t.revision }} {{ data.skill.revision }}</span>
+    </div>
+    <div class="btn-list">
+      <a
+        class="btn btn-primary btn-sm"
+        hx-boost="false"
+        data-package-download
+        data-revision="{{ data.skill.revision }}"
+        {% if data.skill.get('package') %}
+          href="/dashboard/skill-package/download?{{ {'scope': scope, 'artifact': data.skill.artifact_id, 'revision': data.skill.revision}|urlencode }}"
+        {% else %}
+          hidden
+          aria-disabled="true"
+        {% endif %}
+      >{{ t.skill_package_download }}</a>
+      <button class="btn btn-sm" type="button" data-package-reload>{{ t.skill_package_reload }}</button>
+    </div>
+  </div>
+  <div class="card-body">
+    <p class="text-secondary small mb-3">{{ t.skill_package_readonly_notice }}</p>
+    <div class="skill-package-metrics mb-3" data-package-summary {% if not data.skill.get('package') %}hidden{% endif %}>
+      {% if data.skill.get('package') %}
+      <div class="skill-package-metric">
+        <span class="text-secondary small d-block">{{ t.revision }}</span>
+        <strong>{{ data.skill.revision }}</strong>
+      </div>
+      <div class="skill-package-metric">
+        <span class="text-secondary small d-block">{{ t.skill_package_file_count }}</span>
+        <strong>{{ data.skill.package.file_count }}</strong>
+      </div>
+      <div class="skill-package-metric">
+        <span class="text-secondary small d-block">{{ t.skill_package_archive_size }}</span>
+        <strong>{{ data.skill.package.archive_size }} B</strong>
+      </div>
+      <div class="skill-package-metric">
+        <span class="text-secondary small d-block">{{ t.skill_package_unpacked_size }}</span>
+        <strong>{{ data.skill.package.uncompressed_size }} B</strong>
+      </div>
+      {% endif %}
+    </div>
+    <p class="text-secondary mb-0" data-package-empty {% if data.skill.get('package') %}hidden{% endif %}>{{ t.skill_package_instruction_only }}</p>
+    <div data-package-files></div>
+    <div data-package-status role="status" aria-live="polite" hidden></div>
+    {% if data.skill.get('package') %}
+    <noscript><p class="text-secondary small mt-3 mb-0">{{ t.skill_package_noscript }}</p></noscript>
+    {% endif %}
+  </div>
+</section>

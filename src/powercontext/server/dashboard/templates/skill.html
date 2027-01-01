@@ -27,6 +27,7 @@ limitations under the License.
     <div class="reading-body">
       <section><h2>{{ t.skill_instructions }}</h2><div class="document-body">{{ (data.skill.instructions or t.skill_body_unavailable)|markdown }}</div></section>
       {% if data.skill.validation %}<section><h2>{{ t.validation }}</h2><ul>{% for check in data.skill.validation %}<li>{{ check }}</li>{% endfor %}</ul></section>{% endif %}
+{% include 'components/skill-package.html' %}
 <details class="supporting-details"><summary>{{ t.source_references }}</summary>      {% call record_references(data.skill, 'skill') %}
         {% include 'components/record-sources.html' %}
       {% endcall %}</details>
