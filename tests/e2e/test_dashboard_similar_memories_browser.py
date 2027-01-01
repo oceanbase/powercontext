@@ -129,11 +129,17 @@ def test_late_comparison_cannot_follow_history_to_another_scope(dashboard, brows
 
 
 @pytest.mark.parametrize(
-    ("separator", "change_arch"),
-    [("\n", False), ("\n", True), (" | ", False)],
-    ids=["release-matrix", "changes-at-both-ends", "single-line"],
+    ("separator", "version", "new_arch"),
+    [
+        pytest.param("\n", "3.12", None, id="release-matrix"),
+        pytest.param("\n", "3.12", "riscv64", id="changes-at-both-ends"),
+        pytest.param(" | ", "3.12", None, id="single-line"),
+        pytest.param(" | ", "3.12", "riscv64", id="single-line-changes-at-both-ends"),
+        pytest.param(" | ", "3.12+", "riscv64", id="shifted-single-line"),
+        pytest.param(" | ", "3.12 stable", "riscv64 (new)", id="shifted-at-both-ends"),
+    ],
 )
-def test_only_changed_versions_and_platforms_are_marked(dashboard, browser_page, separator, change_arch):
+def test_only_changed_versions_and_platforms_are_marked(dashboard, browser_page, separator, version, new_arch):
     scope = create_scope(dashboard, "Release matrix")["scope_id"]
     matrix = separator.join(
         f"- {component} / {system} / {arch}"
@@ -142,9 +148,9 @@ def test_only_changed_versions_and_platforms_are_marked(dashboard, browser_page,
         for arch in ("x86_64", "arm64")
     )
     before = f"最低 Python 版本为 3.11{separator}{matrix}"
-    after = before.replace("3.11", "3.12")
-    if change_arch:
-        after = after.removesuffix("arm64") + "riscv64"
+    after = before.replace("3.11", version)
+    if new_arch:
+        after = after.removesuffix("arm64") + new_arch
     source = _save(dashboard, scope, before)["artifact_id"]
     _save(dashboard, scope, after)
     page = browser_page
@@ -154,5 +160,5 @@ def test_only_changed_versions_and_platforms_are_marked(dashboard, browser_page,
     dialog.get_by_role("button", name="Compare", exact=True).click()
     expect(dialog.locator(".similar-text")).to_have_count(2)
     assert dialog.locator(".similar-text").all_text_contents() == [before, after]
-    assert dialog.locator("del").all_text_contents() == (["3.11", "arm64"] if change_arch else ["3.11"])
-    assert dialog.locator("ins").all_text_contents() == (["3.12", "riscv64"] if change_arch else ["3.12"])
+    assert dialog.locator("del").all_text_contents() == (["3.11", "arm64"] if new_arch else ["3.11"])
+    assert dialog.locator("ins").all_text_contents() == ([version, new_arch] if new_arch else [version])

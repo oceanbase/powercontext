@@ -40,6 +40,11 @@ def _links(html):
     return [unescape(url) for url in re.findall(r'href="(/dashboard/notes\?[^"]+)"', html)]
 
 
+def _comparison_texts(html):
+    texts = re.findall(r'<p class="similar-text[^"]*">(.*?)</p>', html, re.S)
+    return [unescape(re.sub("<[^>]+>", "", text)) for text in texts]
+
+
 def test_dashboard_session_compares_only_the_chosen_memories_and_revisions(dashboard):
     scope = create_scope(dashboard, "Builds")["scope_id"]
     other = create_scope(dashboard, "Other")["scope_id"]
@@ -102,8 +107,7 @@ def test_dashboard_session_compares_only_the_chosen_memories_and_revisions(dashb
     assert "Constraint" in diff.text and "Decision" in diff.text
     assert "<del>3.11!" in diff.text and "<ins>3.12?" in diff.text
     assert "<Linux>" not in diff.text and "3.13" not in diff.text
-    texts = re.findall(r'<p class="similar-text[^"]*">(.*?)</p>', diff.text, re.S)
-    assert [unescape(re.sub("<[^>]+>", "", text)) for text in texts] == [before, after]
+    assert _comparison_texts(diff.text) == [before, after]
     old = dashboard.get(links[target]).raise_for_status()
     assert "Historical revision" in old.text and after in unescape(old.text)
     identical = dashboard.get(SIMILAR, params={**pair, "other": same, "lang": "zh"}).raise_for_status()
@@ -121,6 +125,22 @@ def test_dashboard_session_compares_only_the_chosen_memories_and_revisions(dashb
         assert failed.status_code == status
         assert "Python" not in failed.text
     assert snapshot() == changed
+
+
+def test_repeated_interior_at_memory_byte_limit_preserves_text_and_highlights_only_edits(dashboard):
+    scope = create_scope(dashboard, "Platform support")["scope_id"]
+    platforms = "中文 <test> & 🚀 | " * 355
+    before = f"Python version 3.11 {platforms}arm64"
+    after = f"Python version 3.12 {platforms}riscv64"
+    assert len(after.encode("utf-8")) == 8192
+    source = _save(dashboard, scope, before)["artifact_id"]
+    target = _save(dashboard, scope, after)["artifact_id"]
+
+    pair = {"scope": scope, "artifact": source, "revision": 1, "other": target, "other_revision": 1}
+    diff = dashboard.get(SIMILAR, params=pair).raise_for_status()
+    assert _comparison_texts(diff.text) == [before, after]
+    assert re.findall(r"<del\b[^>]*>(.*?)</del>", diff.text, re.S) == ["3.11", "arm64"]
+    assert re.findall(r"<ins\b[^>]*>(.*?)</ins>", diff.text, re.S) == ["3.12", "riscv64"]
 
 
 def test_line_break_only_changes_mark_the_changed_side(dashboard):

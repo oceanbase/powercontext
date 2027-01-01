@@ -16,7 +16,7 @@
 
 import re
 from collections.abc import Iterator
-from difflib import SequenceMatcher
+from difflib import Match, SequenceMatcher
 from typing import Any
 
 from fastapi import Query, Request
@@ -28,6 +28,47 @@ from powercontext.server.dashboard.preferences import presentation
 _QUERY_LIMIT = 8192
 # Keep dotted versions together. Match punctuation, line breaks and non-Latin characters losslessly.
 _TOKENS = re.compile(r"[vV]?\d+(?:\.\d+)+|[a-zA-Z0-9_]+|[ \t]+|\r\n|.", re.DOTALL)
+
+
+def _matching_blocks(left: list[str], right: list[str]) -> list[Match]:
+    """Keep the standard alignment unless an offset recovers more unchanged text."""
+    matcher = SequenceMatcher(None, left, right)
+    blocks = matcher.get_matching_blocks()
+    # The multiset overlap is an upper bound. No alignment can improve on it.
+    if matcher.ratio() == matcher.quick_ratio():
+        return blocks
+
+    # The frequency filter can hide an entire run between two edits. Probe both
+    # ends for a shift, bounding each local search to 32 x 32 tokens or lines.
+    window = 32
+    first = SequenceMatcher(None, left[:window], right[:window]).find_longest_match()
+    last = SequenceMatcher(None, left[-window:][::-1], right[-window:][::-1]).find_longest_match()
+    delta = len(left) - len(right)
+    # Try at most four linear scans, including alignment by start or end.
+    offsets = (0, delta, first.a - first.b, delta - last.a + last.b)
+    best = sum(block.size for block in blocks)
+    for offset in dict.fromkeys(offsets):
+        i, j = max(offset, 0), max(-offset, 0)
+        if min(len(left) - i, len(right) - j) <= best:
+            continue
+        candidate = []
+        matched = 0
+        while i < len(left) and j < len(right):
+            if left[i] != right[j]:
+                i += 1
+                j += 1
+                continue
+            start = i
+            while i < len(left) and j < len(right) and left[i] == right[j]:
+                i += 1
+                j += 1
+            size = i - start
+            candidate.append(Match(start, j - size, size))
+            matched += size
+        if matched > best:
+            blocks = [*candidate, Match(len(left), len(right), 0)]
+            best = matched
+    return blocks
 
 
 def _aligned_chunks(left: list[str], right: list[str]) -> Iterator[tuple[str, str]]:
@@ -44,8 +85,14 @@ def _aligned_chunks(left: list[str], right: list[str]) -> Iterator[tuple[str, st
         prefix = "".join(left[:start])
         yield prefix, prefix
     a, b = left[start:left_end], right[start:right_end]
-    for _, i, j, k, end in SequenceMatcher(None, a, b).get_opcodes():
-        yield "".join(a[i:j]), "".join(b[k:end])
+    old = new = 0
+    for i, j, size in _matching_blocks(a, b):
+        if old < i or new < j:
+            yield "".join(a[old:i]), "".join(b[new:j])
+        if size:
+            same = "".join(a[i : i + size])
+            yield same, same
+        old, new = i + size, j + size
     if left_end < len(left):
         suffix = "".join(left[left_end:])
         yield suffix, suffix

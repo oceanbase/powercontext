@@ -153,8 +153,10 @@ sign in through the Dashboard with read access to that Scope.
    shows up to five other active memories in search order, once per ID. Follow a revision link to read that
    exact version, or select **Compare** to see both full texts.
 3. For example, if one memory requires Python 3.11 and another requires Python 3.12, look for the struck-through
-   **3.11** and underlined **3.12**. The two sides show the IDs, revisions and kinds. Identical texts have an
-   explicit notice. Press **Esc** or use **Close comparison** to return to the open memory.
+   **3.11** and underlined **3.12**. If the last entry in a single-line platform list also changes from
+   `arm64` to `riscv64`, the comparison marks the two edits separately and leaves the unchanged platforms
+   between them unmarked. The two sides show the IDs, revisions and kinds. Identical texts have an explicit
+   notice. Press **Esc** or use **Close comparison** to return to the open memory.
 
 If another writer updates either memory, the comparison still reads the selected revisions. If a revision is
 unavailable, the Dashboard reports it without switching versions. An empty list means the search completed
