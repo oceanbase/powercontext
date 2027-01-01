@@ -588,7 +588,9 @@ class ForkBackupProvider:
         acceptance = self.acceptance
         if acceptance is None:
             return (
-                "PC has no accepted object, DDL, restart, and configured-target recovery workflow for this engine.",
+                "PC has no accepted object, DDL, restart, and configured-target recovery workflow for this engine. "
+                "Foreign-key dependencies, FULLTEXT and vector indexes, and post-Fork migration DDL must be "
+                "validated for the exact schema before Fork objects can be created.",
             )
         if (
             acceptance.product != product
