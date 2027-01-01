@@ -89,6 +89,15 @@ curl --fail \
   "$POWERCONTEXT_URL/v1/memory/search"
 ```
 
+`POST /v1/memory/search` 和 `POST /v1/context/prepare` 的 `query` 默认最多允许 8192 个 Unicode 码点，首尾空白也计入长度。
+超过[配置上限](../operate/configuration.md)（`POWERCONTEXT_SERVER_RECALL_QUERY_MAX_CHARS`）时，Server 在检索前返回 HTTP `422`。
+OpenAPI 和生成的 SDK 对这两个接口的查询均不设固定的 `maxLength`。如果旧版 SDK 限制了可发送的查询长度，请升级 SDK。
+Server 在解析前按字节检查整个 HTTP 请求体（`POWERCONTEXT_SERVER_HTTP_MAX_REQUEST_BODY_BYTES`），超限返回 HTTP `413`。
+Embedding 模型的输入 Token 上限、宿主的提示词长度限制、Memory 正文写入上限和响应预算 `max_bytes` 均独立生效。
+
+调高上限可以提交更多文本，文本检索的排序规则保持不变。长日志里的无关词项可能淹没末尾的问题。
+把查询精简为相关报错和一个具体问题，通常更容易找到相关结果。
+
 ## Scope 内的操作提示词
 
 操作提示词使用 `family=prompt`，遵循 Artifact 的 Scope 权限边界。

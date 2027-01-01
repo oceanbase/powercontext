@@ -189,6 +189,15 @@ def test_long_domain_query_still_requires_proportional_evidence() -> None:
     assert admit_fts_candidates(query, (weak, relevant)) == (relevant,)
 
 
+def test_fts_coverage_includes_distinct_log_terms_before_the_question() -> None:
+    question = "When is the budget review?"
+    fact = channel_hit("schedule", text="The budget review is on Thursday.")
+    log = "".join(f"component{i} could not reach endpoint{i}.\n" for i in range(32))
+
+    assert admit_fts_candidates(question, (fact,)) == (fact,)
+    assert admit_fts_candidates(log + question, (fact,)) == ()
+
+
 @pytest.mark.parametrize(
     ("query", "text"),
     [
@@ -214,6 +223,7 @@ def test_fts_keeps_domain_constraints_and_explicit_policy_queries(query, text) -
         "'AND' 'OR' precedence",
         "`AND` `OR` precedence",
         "“AND” “OR” precedence",
+        pytest.param('"AND" "OR" precedence'.rjust(200_000, "“"), id="unclosed-opening-quotes"),
         "‘AND’ ‘OR’ precedence",  # noqa: RUF001 - quoted identifiers use typographic single quotes.
         "‘AND’and‘OR’ precedence",  # noqa: RUF001 - adjacent quoted identifiers remain distinct.
     ],
@@ -223,6 +233,13 @@ def test_quoted_function_words_remain_lexical_evidence(query) -> None:
     arithmetic = channel_hit("arithmetic", text="Multiplication has precedence over addition.")
 
     assert admit_fts_candidates(query, (operators, arithmetic)) == (operators,)
+
+
+def test_repeated_opening_quotes_only_protect_the_inner_pair() -> None:
+    outer = channel_hit("outer", text="AND")
+    inner = channel_hit("inner", text="OR")
+
+    assert admit_fts_candidates("“AND “OR”", (outer, inner)) == (inner,)
 
 
 @pytest.mark.parametrize(

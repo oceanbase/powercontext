@@ -61,10 +61,8 @@ def bounded_topic_memory_query(query: str) -> str:
             break
     if selected:
         return " ".join(selected)
-    return (
-        " ".join(words[:MAX_TOPIC_MEMORY_QUERY_TERMS])[:MAX_TOPIC_MEMORY_QUERY_LENGTH]
-        or trimmed[:MAX_TOPIC_MEMORY_QUERY_LENGTH]
-    )
+    fallback = " ".join(words[:MAX_TOPIC_MEMORY_QUERY_TERMS]) or trimmed
+    return fallback[:MAX_TOPIC_MEMORY_QUERY_LENGTH].rstrip()
 
 
 def topic_search_error(path: tuple[str | int, ...], message: str) -> ValidationError:

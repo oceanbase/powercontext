@@ -128,6 +128,21 @@ def _code_change(change: Literal["changed", "removed"]) -> ContextReuseInvalidat
     return ContextReuseInvalidation("complete", (ContextReuseChange("code", change),), truncated=False)
 
 
+def test_prepared_code_finds_a_symbol_beyond_the_standalone_code_query_limit(tmp_path):
+    async def scenario():
+        async with _code_runtime(tmp_path) as (scoped, _, _):
+            request = PrepareContextRequest(
+                query=" prepare".rjust(200_000, "A"),
+                include_code=True,
+                assembly=ContextAssembly(sections=()),
+            )
+            prepared = await scoped.prepare(request)
+            assert isinstance(prepared, PreparedContext)
+            assert "def prepare(value)" in (prepared.content or "")
+
+    asyncio.run(scenario())
+
+
 def test_code_reuse_revalidates_cited_files_only(tmp_path):
     async def scenario():
         async with _code_runtime(tmp_path) as (scoped, root, fixture):

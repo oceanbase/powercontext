@@ -13193,7 +13193,9 @@ components:
         query:
           type: string
           minLength: 1
-          maxLength: 8192
+          description: >-
+            The Server limits query length to the configured number of Unicode code points
+            (8192 by default), including leading and trailing whitespace.
           pattern: '.*\S.*'
         max_bytes:
           type: integer
@@ -13842,7 +13844,9 @@ components:
         query:
           type: string
           minLength: 1
-          maxLength: 8192
+          description: >-
+            The Server limits query length to the configured number of Unicode code points
+            (8192 by default), including leading and trailing whitespace.
         limit:
           type: integer
           minimum: 1

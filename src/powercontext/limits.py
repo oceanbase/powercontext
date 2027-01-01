@@ -45,6 +45,8 @@ MAX_EXTERNAL_SKILL_HOST_ID_LENGTH = 128
 MAX_EXTERNAL_SKILL_LOCATOR_LENGTH = 2_000
 MAX_POLICY_REVISION_LENGTH = 64
 MAX_ARTIFACT_HANDLE_KEY_LENGTH = 128
+# Default Server limit for Memory search and context preparation, in Unicode code points.
+DEFAULT_RECALL_QUERY_MAX_CHARS = 8_192
 # Tag admission bounds. The defaults are the historical behaviour; a deployment may raise the effective
 # limits up to these ceilings, which the contract and the generated clients also accept.
 MAX_TARGET_TAGS = 32

@@ -83,6 +83,7 @@ Server 环境变量统一使用 `POWERCONTEXT_SERVER_` 前缀。
 | `POWERCONTEXT_SERVER_PLUGIN_API_MAX_BODY_BYTES` | `33554432` | 插件转发接口（`/v1/plugins/{name}/api/...` 及 Dashboard 插件页）的请求体与响应体上限 |
 | `POWERCONTEXT_SERVER_PLUGIN_HOST_PROCESSES` | `{}` | 按插件名覆盖宿主进程上限的 JSON 对象，例如 `{"knowledge-base": 4}` |
 | `POWERCONTEXT_SERVER_PLUGIN_TOTAL_HOST_PROCESSES` | 未设置 | 每 Server 进程内所有插件宿主进程总数上限（每插件首个常驻进程不计入） |
+| `POWERCONTEXT_SERVER_RECALL_QUERY_MAX_CHARS` | `8192` | `POST /v1/memory/search` 和 `POST /v1/context/prepare` 的 `query` 长度上限，按 Unicode 码点计数。设为正整数（例如 `200000`）并重启 Server 后生效。MCP 工具 `search_memory` 的输入 Schema 显示实际生效的上限。Claude Code 和 Kimi Code 等内置插件自动召回时只保留查询末尾同时满足 8192 个字符和 8192 个 UTF-8 字节上限的文本。调高 Server 上限不会改变这两项限制。调低后，若插件截取的查询仍超限，Server 返回 HTTP `422`，本轮可能没有召回上下文。 |
 | `POWERCONTEXT_SERVER_SOURCE_CONTENT_MAX_CHARS` | `200000` | 单条 Content Source 写入字符上限（`1`–`1000000`），通过 `GET /v1/source-limits` 返回；调低后不影响已存读取，但可能拒绝按 20 万准备的内置集成写入 |
 | `POWERCONTEXT_SERVER_WORKSPACE` | Server 启动目录 | 本机项目级 Agent Skill 目录的解析根目录 |
 | `POWERCONTEXT_SERVER_MCP_ENABLED` | `true` | 启用 Streamable HTTP MCP |
@@ -240,6 +241,8 @@ Server 环境变量统一使用 `POWERCONTEXT_SERVER_` 前缀。
 
 ### 召回权重、充分性门控与 Embedding 超时
 
+- **查询长度**：调高 `POWERCONTEXT_SERVER_RECALL_QUERY_MAX_CHARS` 前，请在实际使用的数据库后端测试典型查询。大量不同的词项可能拖慢文本检索。若使用 Embedding 或重排模型，还需评估其输入 Token 上限和调用成本。
+  还应预留诊断存储空间。对于 `POST /v1/context/prepare`，即使没有命中结果且未传 `include_receipt`，内置 Server 也会尝试将完整查询保存到[上下文诊断](../../development/dashboard.md#上下文诊断)。已保存的查询不脱敏、不会自动过期。提交日志前请移除密钥等敏感信息。
 - **召回通道权重**：仅作用于 hybrid 融合（单通道搜索不变，请求显式传入 `fusion` 时覆盖部署权重）。同比例缩放不改结果，设为 `0` 从融合中排除该通道（不关闭底层检索与 embedding 计算）；非零归一化权重不得低于 IEEE 754 binary64 最小正规数（`2.2250738585072014e-308`）。调高 FTS 权重可能影响 `POWERCONTEXT_SERVER_RUNTIME_TOPIC_MEMORY_HISTORY_RRF_THRESHOLD`（默认 `70`）选出的历史 Topic 集合。
 - **召回充分性门控**：默认关闭。开启后在 `prepare_context` 评估首轮候选数、来源覆盖、最优分与词法覆盖，不足时最多追加两轮并放宽语义相似度下限（第 1、2 轮须严格递减，复用已生成查询向量）。关系型 Runtime 将观测累计至内部表 `pc_recall_effort_daily`（主键 `(scope_id, usage_date, policy_id, assessment)`，UTC 日期，不含查询或正文），在 `POWERCONTEXT_SERVER_RUNTIME_MODEL_USAGE_WRITE_TIMEOUT_SECONDS` 内尝试写入一次，失败不影响返回结果。
 - **查询 Embedding 共享预算**：`POWERCONTEXT_SERVER_RUNTIME_RECALL_EMBEDDING_TIMEOUT_SECONDS`（默认 `0.5` 秒）由同一上下文准备内所有 Scope/reference 的 Atomic 与 Topic 检索共享，仅计算等待 embedding 的耗时；预算耗尽时记 `memory.search.embedding_fallback` 或 `topic_memory.search.embedding_fallback`，后续检索复用已有向量或改用词法匹配。请将其设为小于宿主超时（Cindy hook 1.3s / OpenClaw 2.5s / Kimi Code·ZCode·DSH 单次 3s、总预算 4s）。

@@ -47,7 +47,9 @@ CREATE VIRTUAL TABLE code_search_fts USING fts5(node_id UNINDEXED, name, path, t
 
 def identifier_terms(value: str) -> list[str]:
     segmented = re.sub(r"([a-z\d])([A-Z])", r"\1 \2", value)
-    segmented = re.sub(r"([A-Z]+)([A-Z][a-z])", r"\1 \2", segmented)
+    # Only the final capital before a title-case word matters. Matching the entire
+    # run makes long all-capital recall queries take quadratic time.
+    segmented = re.sub(r"([A-Z])([A-Z][a-z])", r"\1 \2", segmented)
     return list(dict.fromkeys(word.casefold() for word in re.findall(r"[^\W_]+", segmented, re.UNICODE)))
 
 

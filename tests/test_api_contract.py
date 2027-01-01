@@ -109,6 +109,12 @@ def test_contract_uses_the_namespaced_request_id_header() -> None:
     assert "X-Request-ID" not in CONTRACT_TEXT
 
 
+@pytest.mark.parametrize("request_name", ["SearchMemoryRequest", "PrepareContextRequest"])
+def test_recall_query_has_no_fixed_contract_limit(request_name: str) -> None:
+    query = CONTRACT["components"]["schemas"][request_name]["properties"]["query"]
+    assert "maxLength" not in query
+
+
 def test_server_info_contract_is_observable_and_forward_compatible() -> None:
     contract = CONTRACT
 
