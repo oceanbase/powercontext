@@ -33,6 +33,7 @@ from redis.asyncio import Redis
 from sqlalchemy import event
 from sqlalchemy.exc import DBAPIError
 
+from powercontext.builtin.persistence.cursors import SourceCursorRepository
 from powercontext.builtin.persistence.errors import (
     ArtifactProcessingClaimLostError,
     ArtifactProcessingLeadershipLostError,
@@ -49,6 +50,7 @@ from powercontext.builtin.runtime.processing_contracts import (
 from powercontext.builtin.runtime.processing_database_queue import DatabaseArtifactProcessingQueue
 from powercontext.builtin.runtime.processing_queue import InMemoryArtifactProcessingQueue, QueuedScope
 from powercontext.builtin.runtime.processing_redis_queue import RedisArtifactProcessingQueue
+from powercontext.builtin.sources import SourceCursor
 from tests.builtin.runtime.test_processing_scheduler import (
     _elapse,
     _Handle,
@@ -332,6 +334,87 @@ def test_leader_stops_the_catch_up_when_a_peer_returns_without_progress(tmp_path
                     assert after - before <= 15
                     # The Scope is still re-admitted, so its work is not abandoned.
                     assert after - before >= 1
+                    hold.set()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("kind", ["database", "redis"])
+def test_leader_keeps_the_catch_up_after_a_peer_makes_partial_progress(tmp_path, monkeypatch, kind):
+    """A peer that consumed part of the work must keep the catch-up enabled.
+
+    A successful partial window reports remaining work, so the clean generation stays behind, but
+    the source cursor moved. The leader must read that cursor movement as progress, or the later
+    windows of the backlog wait for the full normal interval.
+    """
+    server = fakeredis.FakeServer()
+    monkeypatch.setattr(
+        Redis, "from_url", lambda *_, **__: fakeredis.FakeAsyncRedis(server=server, decode_responses=True)
+    )
+
+    async def scenario():
+        async with _profile(tmp_path, f"peer-partial-progress-{kind}") as profile:
+            hold = asyncio.Event()
+            leader = _Launcher(profile.database, gates={"busy": hold})
+            cursors = SourceCursorRepository()
+            generation = 0
+            sequence = 0
+
+            async def with_progress(work):
+                # The run consumed one window and reports remaining work: the cursor moves while
+                # the clean generation stays behind, like a partial Atomic Memory backlog.
+                nonlocal generation, sequence
+                sequence += 1
+                async with profile.database.transaction() as connection:
+                    saved = await cursors.save(
+                        connection,
+                        work.scope_id,
+                        BINDING,
+                        SourceCursor(sequence=sequence),
+                        expected_generation=generation or None,
+                    )
+                    generation = saved.generation
+                    await ArtifactProcessingIntentRepository().acknowledge(
+                        connection,
+                        work.scope_id,
+                        BINDING,
+                        work.claimed_request_generation,
+                        claim_token=work.worker_id,
+                    )
+                return ArtifactProcessingWorkerCompletion()
+
+            peer = _Launcher(profile.database, on_work=with_progress)
+
+            def node(launcher):
+                return _supervisor(
+                    profile,
+                    launcher,
+                    lease_mode="oceanbase",
+                    queue=DatabaseArtifactProcessingQueue(profile.database)
+                    if kind == "database"
+                    else RedisArtifactProcessingQueue("redis://queue.test"),
+                    binding=ArtifactProcessingBinding(
+                        BINDING,
+                        "memory",
+                        launcher,
+                        automatic_processing_interval=timedelta(seconds=2),
+                        catchup_interval=timedelta(milliseconds=20),
+                    ),
+                )
+
+            await _request(profile.database, BINDING, "busy")
+            await _request(profile.database, BINDING, "partial")
+            async with node(leader):
+                # The leader's only Worker slot is taken, so the peer runs the Scope.
+                await _wait(lambda: bool(leader.assignments))
+                async with node(peer):
+                    await _wait(lambda: len(peer.assignments) >= 1)
+                    before = len(peer.assignments)
+                    await asyncio.sleep(1.5)
+                    after = len(peer.assignments)
+                    # The catch-up admits the Scope on every discovery pass while the backlog is
+                    # consumed. The normal interval would admit it once in that window.
+                    assert after - before >= 8
                     hold.set()
 
     asyncio.run(scenario())

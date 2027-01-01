@@ -57,6 +57,7 @@ from powercontext.builtin.inference.observability import (
     ProviderObservationReport,
     bind_provider_observer,
 )
+from powercontext.builtin.persistence.cursors import SourceCursorRepository
 from powercontext.builtin.persistence.database import AsyncDatabase
 from powercontext.builtin.persistence.errors import (
     ArtifactProcessingClaimLostError,
@@ -868,6 +869,7 @@ class _AdmittedWork:
     """The work state one admitted Scope was admitted with."""
 
     clean_generation: int
+    cursor_generation: int
     unfinished: bool
 
 
@@ -1724,7 +1726,13 @@ class ArtifactProcessingSupervisor:
                     if candidates:
                         await self._intents.admit_many(connection, candidates, binding.binding_name, scan_generation)
                         scan_admitted = True
-                        self._observe_admitted_work(state, clean_generations, candidates)
+                        cursors = await SourceCursorRepository().load_many(connection, candidates, binding.binding_name)
+                        self._observe_admitted_work(
+                            state,
+                            clean_generations,
+                            {scope: cursor.generation for scope, cursor in cursors.items()},
+                            candidates,
+                        )
                     # Advance past the whole page even when no Scope qualified.
                     if rows:
                         scan_after = rows[-1].pending_sequence
@@ -1757,24 +1765,37 @@ class ArtifactProcessingSupervisor:
 
     @staticmethod
     def _observe_admitted_work(
-        state: _FamilyState, clean_generations: dict[str, int], candidates: Sequence[str]
+        state: _FamilyState,
+        clean_generations: dict[str, int],
+        cursor_generations: dict[str, int],
+        candidates: Sequence[str],
     ) -> None:
         """Recognize a Scope that a peer handled without finishing its work.
 
-        The Scope was admitted before and comes back with the same clean generation, so the run
-        that handled it consumed nothing. Admitting it again would only schedule that same run
-        again, so the catch-up ends and the Scope waits for the normal interval.
+        The Scope was admitted before and comes back with the same clean generation and the same
+        source cursor generation, so the run that handled it consumed neither its work nor its
+        input. Admitting it again would only schedule that same run again, so the catch-up ends
+        and the Scope waits for the normal interval.
+
+        A successful partial window reports remaining work, so the clean generation stays behind,
+        but the source cursor moved. That is progress the catch-up must keep serving, or the
+        later windows of a backlog wait for the full normal interval.
         """
         for scope in candidates:
-            generation = clean_generations[scope]
+            clean = clean_generations[scope]
+            cursor = cursor_generations.get(scope, 0)
             previous = state.admitted_work.get(scope)
-            # The same clean generation means the run that handled the Scope consumed nothing.
-            unfinished = previous is not None and previous.clean_generation == generation
+            # Nothing moved, so the run that handled the Scope consumed nothing.
+            unfinished = (
+                previous is not None and previous.clean_generation == clean and previous.cursor_generation == cursor
+            )
             if scope not in state.admitted_work and len(state.admitted_work) >= _ADMITTED_WORK_LIMIT:
                 state.admitted_work.pop(next(iter(state.admitted_work)), None)
             # The most recently admitted Scope is kept last, so the bound drops the oldest one.
             state.admitted_work.pop(scope, None)
-            state.admitted_work[scope] = _AdmittedWork(clean_generation=generation, unfinished=unfinished)
+            state.admitted_work[scope] = _AdmittedWork(
+                clean_generation=clean, cursor_generation=cursor, unfinished=unfinished
+            )
         if any(state.admitted_work[scope].unfinished for scope in candidates):
             # The catch-up would only re-schedule a Scope that made no progress.
             state.catchup_active = False
