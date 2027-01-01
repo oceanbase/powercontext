@@ -55,6 +55,16 @@ export function createSessionCaptureController(): SessionCaptureController {
   }
 }
 
+/** Pi reloads extension modules on session changes with its module cache disabled. Keep only the
+ * per-session pause IDs in process memory, independent of the recreated runtime and configuration.
+ * A new Pi process necessarily starts with a fresh controller; nothing is stored in session files.
+ */
+export function processSessionCaptureController(): SessionCaptureController {
+  const key = Symbol.for('powercontext.pi.session-capture-controller.v1')
+  const state = process as NodeJS.Process & { [key: symbol]: SessionCaptureController | undefined }
+  return (state[key] ??= createSessionCaptureController())
+}
+
 export function getSessionCaptureController(runtime: PluginRuntime): SessionCaptureController {
   if (runtime.captureControl) return runtime.captureControl
   let controller = fallbackCaptureControllers.get(runtime)

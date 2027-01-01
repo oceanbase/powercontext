@@ -319,7 +319,8 @@ session without contacting the Server:
 - Pausing and resuming are idempotent; `status` is read-only and reports local state even when the Server is unreachable.
 - Each turn snapshots capture eligibility at the start of the turn. Prompts received while paused are never captured or
   backfilled after resuming, and never enter a deferred flush queue. Automatic recall, `/pc search`, and explicit save
-  confirmations remain available while paused.
+  confirmations remain available while paused. Returning to that session within the same Pi process preserves its pause
+  state, even when Pi reloads the extension. Restarting Pi resets the in-memory state.
 - A new session starts with its configured defaults. If `POWERCONTEXT_PI_CAPTURE_PROMPTS=false` globally, resuming
   produces no automatic writes and the status message explains why.
 - These commands control only the Pi plugin's automatic capture of user input; host history, model requests, and

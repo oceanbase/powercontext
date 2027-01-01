@@ -21,7 +21,7 @@ import { resolveConfig } from '../src/config.ts'
 import { configurationWarning, showConfigurationWarning } from '../src/config-notice.ts'
 import { createPendingSourceFlusher } from '../src/flush.ts'
 import { createDiagnosticEmitter, diagnosticWriter, failureEvent } from '../src/diagnostics.ts'
-import { createSessionCaptureController, recallBeforeAgentStart, type PluginRuntime } from '../src/recall.ts'
+import { processSessionCaptureController, recallBeforeAgentStart, type PluginRuntime } from '../src/recall.ts'
 import { resolveScopeId } from '../src/scope.ts'
 import { registerTools } from '../src/tools.ts'
 import { GUIDANCE } from '../src/guidance.ts'
@@ -64,7 +64,7 @@ function createRuntime(): PluginRuntime {
     }
   }
   const flusher = createPendingSourceFlusher(client, config, diagnostic)
-  const captureControl = createSessionCaptureController()
+  const captureControl = processSessionCaptureController()
   return {
     client,
     config,
