@@ -1,0 +1,66 @@
+<!--
+Copyright (c) 2026 OceanBase.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+-->
+{% set usage = t.preview_usage.format(used='{:,}'.format(used_bytes), budget='{:,}'.format(budget)) %}
+<div class="d-flex flex-wrap gap-2 align-items-center justify-content-between">
+  <strong class="font-monospace" data-preview-usage>{{ usage }}</strong>
+  {% if content is not none %}
+  <span class="ms-auto small text-secondary" role="status" data-copy-status data-copied="{{ t.preview_copied }}" data-failed="{{ t.preview_copy_failed }}"></span>
+  <button class="btn btn-sm" type="button" data-copy>{{ t.preview_copy }}</button>
+  {% endif %}
+</div>
+<progress class="preview-meter mt-2 mb-3" aria-label="{{ usage }}" value="{{ used_bytes }}" max="{{ budget }}"></progress>
+{% if empty_message %}
+<p class="mb-0" role="status" data-preview-empty>{{ t[empty_message] }}</p>
+{% else %}
+{# JSON preserves leading newlines and CRLF across HTML parsing. Only insert it as a text node. #}
+<pre class="preview-content" tabindex="0" aria-label="{{ t.context_text_stage_final }}" data-content='{{ content|tojson }}'></pre>
+{% endif %}
+{% if receipt %}
+<section class="border-top mt-4 pt-3">
+  <h3 class="mb-3">{{ t.context_references }}</h3>
+  {% for item in receipt.selected %}
+  {% set address = item.artifact_address %}
+  {% set ref = address.artifact %}
+  <div class="preview-reference">
+    <div class="d-flex align-items-center gap-2 flex-wrap">
+      <strong>{{ t.preview_memory if item.kind == 'atomic-memory' else item.kind|artifact_family_label(t) }}</strong>
+      <span>{{ t.context_revision }} {{ ref.revision }}</span>
+      <span class="badge {{ 'bg-yellow-lt' if item.truncated else 'bg-green-lt' }}">{{ t.context_truncated if item.truncated else t.context_full }}</span>
+      <span class="ms-auto text-secondary">{{ item.rendered_bytes }} B</span>
+    </div>
+    <div class="font-monospace text-secondary small mt-1">{{ address.scope_id }} / {{ ref.family }} / {{ ref.artifact_id }}</div>
+  </div>
+  {% else %}
+  <p class="mb-0 text-secondary">{{ t.context_no_selected }}</p>
+  {% endfor %}
+</section>
+<section class="border-top mt-4 pt-3">
+  <h3 class="mb-2">{{ t.preview_omissions }}</h3>
+  {% for group in receipt.omitted %}
+  <div class="d-flex flex-wrap align-items-center gap-2 mb-2" data-omission>
+    <span>{{ group.family }}</span>
+    <span>{{ t.get('context_omit_' ~ group.reason, group.reason) }}</span>
+    <code>{{ group.reason }}</code>
+    <strong class="ms-auto">{{ t.preview_count.format(count=group.count) }}</strong>
+  </div>
+  {% else %}
+  <p class="text-secondary mb-0">{{ t.preview_no_omissions }}</p>
+  {% endfor %}
+  {% if receipt.omitted %}<p class="small text-secondary mb-0">{{ t.context_omitted_hint }}</p>{% endif %}
+</section>
+{% else %}
+<p class="text-secondary border-top mt-4 pt-3 mb-0">{{ t.preview_no_receipt }}</p>
+{% endif %}
