@@ -126,8 +126,25 @@ def test_released_gateway_can_upgrade_to_replay(server_schema: MySQLSchema) -> N
     source = server_schema.bundle.snapshot_directory / "schemas/mysql-v1_6_5.json"
     admission, conversations = json.loads(source.read_text())["revisions"]["v1_6_5"]["gateway_state"]
     database = _ReflectedDatabase({"pc_gateway_epoch_admission": admission, "pc_gateway_conversations": conversations})
-    pending = server_schema.replay_recovery(_inventory(database), active=False).pending_statements
+    plan = server_schema.replay_recovery(_inventory(database), active=False)
+    pending = plan.pending_statements
     assert pending[0].startswith("ALTER TABLE pc_gateway_conversations ADD COLUMN snapshot_revision ")
+    assert server_schema.replay_recovery(_inventory(database), active=True) == plan
+    # Exercise the native execution path with the portable ALTER on an existing row.
+    engine = create_engine("sqlite://")
+    try:
+        with engine.begin() as connection:
+            connection.exec_driver_sql("CREATE TABLE pc_gateway_conversations (handle TEXT PRIMARY KEY)")
+            connection.exec_driver_sql("INSERT INTO pc_gateway_conversations VALUES ('existing')")
+            server_schema.execute(connection, pending[0], {}, revision=plan.revision)
+            assert connection.exec_driver_sql(
+                "SELECT handle, snapshot_revision FROM pc_gateway_conversations"
+            ).one() == (
+                "existing",
+                0,
+            )
+    finally:
+        engine.dispose()
     database.tables["pc_gateway_conversations"] = conversations.replace(
         "PRIMARY KEY (handle)", "snapshot_revision BIGINT NOT NULL DEFAULT '0', PRIMARY KEY (handle)"
     )

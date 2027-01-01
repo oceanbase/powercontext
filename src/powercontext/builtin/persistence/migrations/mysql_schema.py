@@ -39,6 +39,8 @@ _LEXEME = re.compile(
 )
 
 _CONTROL_TABLE = "pc_schema_revision"
+# Admission table, conversation table and expiry index already exist on v1.6.5.
+_GATEWAY_RELEASED_PREFIX = 3
 _PHYSICAL_VALUES = frozenset({
     "row_format",
     "compression",
@@ -167,6 +169,7 @@ class MySQLSchema:
         self.optional_table_options = {}
         self.affected_objects = bundle.affected_objects
         self.vector_tables: dict[str, str] = {}
+        self._gateway_alters: dict[tuple[str, str], dict[str, Any]] = {}
         self._removed_tables: set[str] = set()
         self._removed_columns: dict[str, set[str]] = {}
         if "mysql_state_layouts" in manifest:
@@ -250,6 +253,10 @@ class MySQLSchema:
         for revision in self.bundle.revisions:
             entry = registered["revisions"][revision]
             statements, changes = entry["statements"], entry["changes"]
+            if replay := entry.get("gateway_replay"):
+                # The optional ALTER reaches the same layout as fresh provisioning
+                # without adding Gateway DDL to the mandatory Server chain.
+                self._gateway_alters[revision, replay["alter"]] = replay["changes"][_GATEWAY_RELEASED_PREFIX - 1]
             if (
                 (not statements and "gateway_replay" not in entry)
                 or len(statements) != len(changes)
@@ -307,7 +314,7 @@ class MySQLSchema:
         legacy["tables"] = dict(_parse_table(sql) for sql in released)
         if _matches(observed, legacy):
             # Adding the snapshot column reaches the indexed conversation layout.
-            return MySQLRecovery(revision, (entry["alter"], *statements[3:]))
+            return MySQLRecovery(revision, (entry["alter"], *statements[_GATEWAY_RELEASED_PREFIX:]))
         for position, change in enumerate(changes, 1):
             expected["tables"].update(change)
             if _matches(observed, expected):
@@ -352,8 +359,11 @@ class MySQLSchema:
             return statement
         if len(_parts(tokens[5:])) != 1:
             return statement
-        position = self._statements[revision].index(statement) + 1
-        expected = self._prefixes[revision][position]["tables"][tokens[2]]["columns"][tokens[5]]
+        tables = self._gateway_alters.get((revision, statement))
+        if tables is None:
+            position = self._statements[revision].index(statement) + 1
+            tables = self._prefixes[revision][position]["tables"]
+        expected = tables[tokens[2]]["columns"][tokens[5]]
         declared = _column(tokens[5:], {"charset": None, "collation": None})
         options = ""
         for option, keyword in (("charset", "CHARACTER SET"), ("collation", "COLLATE")):
