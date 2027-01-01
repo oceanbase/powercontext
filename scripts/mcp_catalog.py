@@ -16,8 +16,14 @@
 
 from __future__ import annotations
 
+import argparse
 import asyncio
+import json
+import sys
+from collections.abc import Sequence
 from functools import lru_cache
+from pathlib import Path
+from typing import Any
 
 from fastmcp import Client
 from mcp.types import Tool
@@ -35,3 +41,50 @@ def server_mcp_tools() -> tuple[Tool, ...]:
             return tuple(await client.list_tools())
 
     return asyncio.run(inspect())
+
+
+def export_mcp_catalog(*, handoff_report_enabled: bool = True) -> dict[str, Any]:
+    """Build a complete JSON-RPC ``tools/list`` export without running domain operations."""
+    if handoff_report_enabled:
+        tools = server_mcp_tools()
+    else:
+
+        async def inspect_without_handoff() -> tuple[Tool, ...]:
+            async with Client(create_mcp_server(create_app(handoff_report_enabled=False))) as client:
+                return tuple(await client.list_tools())
+
+        tools = asyncio.run(inspect_without_handoff())
+    return {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": {"tools": [tool.model_dump(mode="json", by_alias=True, exclude_none=True) for tool in tools]},
+    }
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Export the Server's public MCP tools/list catalog without executing domain operations."
+    )
+    parser.add_argument(
+        "--output",
+        default="-",
+        help="Destination JSON file path, or '-' to write to stdout (default: '-').",
+    )
+    parser.add_argument(
+        "--without-handoff-report",
+        action="store_true",
+        help="Exclude optional Handoff reporting tools from the exported catalog.",
+    )
+    args = parser.parse_args(argv)
+
+    payload = export_mcp_catalog(handoff_report_enabled=not args.without_handoff_report)
+    rendered = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
+    if args.output == "-":
+        sys.stdout.write(rendered)
+    else:
+        Path(args.output).write_text(rendered, encoding="utf-8")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

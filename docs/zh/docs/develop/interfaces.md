@@ -282,3 +282,21 @@ Proposal 包含名称、发现描述、instructions、validation 及精确 Sourc
 
 - **Readiness 状态码**：所有检查通过时 `/health/ready` 返回 HTTP `200 ready`；必选检查通过但已配置的推理检查失败或本地 Artifact Processing Supervisor 降级时返回 HTTP `200 degraded`；Runtime、数据库或已启用的认证/访问控制提供方不可用时返回 HTTP `503 not_ready`。数据库和推理检查使用 `ready`、`unavailable`、`timeout` 或 `misconfigured`；刻意不绑定 Runtime 时，`runtime` 检查返回 `not_ready`。
 - **临时上下文准备**：`POST /v1/context/prepare` 及对应 Python Client 方法返回有界的临时 `PreparedContext`（schema 为 `powercontext.prepared-context.v1`）。Runtime 召回 active Memory 与 approved Experience head 并统一控制总输出预算，Experience 条目内携带精确 Artifact 引用。该操作不提供 MCP 工具。
+
+### 离线分析导出的 MCP 工具目录大小
+
+导出与离线分析保持分离，便于在无凭据、无网络且不执行任何工具的情况下统计工具定义体积。可通过仓库辅助脚本导出完整的 `tools/list` JSON（传入 `--without-handoff-report` 可省略可选的 Handoff 报告工具）：
+
+```bash
+uv run python scripts/mcp_catalog.py --output /tmp/mcp-tools.json
+```
+
+仅使用 Python 标准库离线分析导出文件，并按工具名预览精简后的体积：
+
+```bash
+python3 -I -S scripts/mcp_catalog_report.py /tmp/mcp-tools.json \
+  --exclude tool_name_1 --exclude tool_name_2
+# 添加 --format json 可输出字段一致的结构化结果。
+```
+
+报告输出工具数量、`result.tools` 紧凑序列化（无多余空白且不转义非 ASCII 字符）的 UTF-8 字节数、体积最大的前十个工具（字节数相同时按名称排序），以及对保留数组重新序列化后的精简预览（准确计入分隔符与空数组 `[]` 的 2 字节）。重复排除名仅计一次，未知名称会单独标记；输出只包含名称、数值与诊断信息，不会泄露 description、schema 或其他字段正文，也不会修改输入文件。Token 数量按 `ceil(compact_utf8_bytes / 4)` 估算，仅供参考：实际上下文占用受宿主加载、包装格式与分词器影响，本报告不代表实测模型用量或计费节省。

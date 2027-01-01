@@ -355,3 +355,29 @@ unavailable.
 the Runtime recalls active Memory and approved Experience heads, owns their shared selection and total output budget,
 and intentionally does not project the operation as an MCP tool. The public schema remains
 `powercontext.prepared-context.v1`; Experience items carry an exact Artifact reference inside the prepared content.
+
+### Inspect exported MCP tool catalog size offline
+
+Export and offline analysis stay separate so you can measure tool definitions without credentials, network access, or
+tool execution. To write a complete `tools/list` export from the repository catalog helper (pass
+`--without-handoff-report` to omit optional Handoff reporting tools):
+
+```bash
+uv run python scripts/mcp_catalog.py --output /tmp/mcp-tools.json
+```
+
+Analyze the saved export using only the Python standard library and optionally preview excluding tools by name:
+
+```bash
+python3 -I -S scripts/mcp_catalog_report.py /tmp/mcp-tools.json \
+  --exclude tool_name_1 --exclude tool_name_2
+# Add --format json for matching structured output.
+```
+
+The report prints the tool count, the compact UTF-8 byte length of `result.tools` (without extra whitespace or ASCII
+escaping), the ten largest tool definitions with a name tie-break, and an exclusion preview that re-serializes the
+retained array so delimiters (such as `[]` = 2 bytes) are counted accurately. Repeated exclusions are counted once and
+unknown names are reported separately. Descriptions, schemas, and other field bodies are excluded from the output; the
+input file is never modified. Token figures use the heuristic `ceil(compact_utf8_bytes / 4)` and are estimates only:
+host loading, wrapper formatting, and tokenization determine actual context usage, and the report does not claim
+measured model usage or billing savings.
