@@ -3220,10 +3220,29 @@ def test_oversized_source_preserves_all_evidence_and_reaches_tail_at_the_same_bu
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("invalid_final", [False, True])
-@pytest.mark.parametrize("reduce_limit", [None, 1], ids=["default-reduce", "unused-reduce"])
+class _FrontierReducer:
+    def __init__(self):
+        self.calls = 0
+
+    async def generate(self, value, /):
+        from powercontext.builtin.artifacts.topic_memory.generation import TopicMemoryReductionOutput
+
+        self.calls += 1
+        return GenerationResult(
+            output=TopicMemoryReductionOutput(
+                covered_indices=tuple(range(len(value.probes or value.temporary))),
+                probe=value.probes[0] if value.probes else None,
+                temporary=value.temporary[0].model_copy(update={"proposal_id": None}) if value.temporary else None,
+            )
+        )
+
+
+@pytest.mark.parametrize(
+    ("invalid_final", "reduce_limit", "large_frontier"),
+    [(False, None, False), (True, None, False), (False, 1, False), (True, 1, False), (False, None, True)],
+)
 def test_oversized_source_temporary_fragments_publish_atomically_with_original_lineage(
-    invalid_final, reduce_limit
+    invalid_final, reduce_limit, large_frontier
 ) -> None:
     class Planner:
         async def generate(self, value: TopicMemoryPlannerInput, /):
@@ -3250,6 +3269,8 @@ def test_oversized_source_temporary_fragments_publish_atomically_with_original_l
         manager, profile, sources, topics = await _repositories()
         try:
             original = '界\\"\n' * 50_000 + "END-OF-EVIDENCE"
+            if large_frontier:
+                original = "界" * 2_400_000
             async with profile.database.transaction() as connection:
                 source = await sources.add(
                     connection,
@@ -3262,6 +3283,7 @@ def test_oversized_source_temporary_fragments_publish_atomically_with_original_l
                 TopicMemoryProbeOutput(probes=(TopicMemoryProbe(query="segmented", evidence_ids=("evidence-0001",)),))
             )
             temporary = TemporaryGenerator(proposal)
+            reducer = _FrontierReducer()
             evolver = _RepeatingGenerator(TopicMemoryEvolveOutput(proposal=proposal))
             stages = TopicMemoryStageSet(
                 probe=probe,
@@ -3272,7 +3294,11 @@ def test_oversized_source_temporary_fragments_publish_atomically_with_original_l
                 reconciler=_QueueGenerator(),
                 estimator=character_token_estimator(),
                 input_tokens_limit=100_000,
-                stage_input_tokens_limits={} if reduce_limit is None else {"reduce": reduce_limit},
+                stage_input_tokens_limits={"temporary": 20_000}
+                if large_frontier
+                else ({} if reduce_limit is None else {"reduce": reduce_limit}),
+                http_envelope_safety_ratio=0.85 if large_frontier else 1.0,
+                reducer=reducer if large_frontier else None,
             )
             processor = TopicMemoryProcessor(
                 database=profile.database,
@@ -3282,14 +3308,17 @@ def test_oversized_source_temporary_fragments_publish_atomically_with_original_l
                 publisher=TopicMemoryAtomicPublisher(profile.database, sources, topics),
             )
             assignment = _assignment()
-            with pytest.raises(RuntimeError, match="temporary generation unavailable"):
-                await processor.process(assignment)
-            async with profile.database.transaction() as connection:
-                assert (
-                    await SourceCursorRepository().load(connection, "scope-a", TOPIC_MEMORY_SOURCE_WINDOW_BINDING)
-                    is None
-                )
-                assert await topics.browse_current(connection, "scope-a", limit=10) == ()
+            # A failed attempt also spends durable reservations. Exercise the large frontier in a single attempt.
+            if not large_frontier:
+                with pytest.raises(RuntimeError, match="temporary generation unavailable"):
+                    await processor.process(assignment)
+                async with profile.database.transaction() as connection:
+                    assert (
+                        await SourceCursorRepository().load(connection, "scope-a", TOPIC_MEMORY_SOURCE_WINDOW_BINDING)
+                        is None
+                    )
+                    assert await topics.browse_current(connection, "scope-a", limit=10) == ()
+                reducer.calls = 0
             temporary.fail_tail = False
             temporary.inputs.clear()
             probe.inputs.clear()
@@ -3316,6 +3345,8 @@ def test_oversized_source_temporary_fragments_publish_atomically_with_original_l
                 temporary.inputs.clear()
                 probe.inputs.clear()
             assert (await processor.process(assignment)).outcome is ArtifactProcessingWorkerOutcome.SUCCEEDED
+            # Include the Planner and Evolve reservations in the frontier budget.
+            assert (len(probe.inputs) + len(temporary.inputs) + reducer.calls + 2) * stages.max_requests <= 512
             for inputs, stage in ((probe.inputs, "probe"), (temporary.inputs, "temporary")):
                 assert len(inputs) > 1
                 requests = cast(list[TopicMemoryProbeInput | TopicMemoryTemporaryInput], inputs)
@@ -4188,6 +4219,134 @@ def test_topic_worker_generation_concurrency_defaults_to_serial_and_honors_opt_i
             return {item.title for item in page}
 
         assert asyncio.run(published_titles()) == {"alpha title", "beta title"}
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
+
+
+def test_joint_context_window_overflow_bisects_and_reaches_tail(tmp_path) -> None:
+    """An initial unsent context_tokens overflow against the default shared window bisects to the tail."""
+    seen_evidence_ids: list[str] = []
+
+    class JointWindowServer(ThreadingHTTPServer):
+        pass
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            length = int(self.headers["Content-Length"])
+            body = json.loads(self.rfile.read(length))
+            user_message = next(msg["content"] for msg in body["messages"] if msg["role"] == "user")
+            payload_input = json.loads(user_message)
+            if "work_id" in payload_input and "historical" not in payload_input:
+                evidence = payload_input["evidence"]
+                proposal = {
+                    "content": {
+                        "title": "jsonl log fragment",
+                        "summary": "jsonl log summary",
+                        "detail": "jsonl log detail",
+                    },
+                    "evidence_ids": [evidence[0]["evidence_id"]],
+                }
+                content_json = json.dumps({"proposals": [proposal]})
+            elif "work_id" in payload_input:
+                evidence = payload_input.get("evidence", [])
+                refs = [evidence[0]["evidence_id"]] if evidence else payload_input["temporary"][0]["evidence_ids"]
+                content_json = json.dumps({
+                    "proposal": {
+                        "content": {
+                            "title": "jsonl log fragment",
+                            "summary": "jsonl log summary",
+                            "detail": "jsonl log detail",
+                        },
+                        "evidence_ids": refs,
+                    }
+                })
+            elif "component_id" in payload_input:
+                content_json = json.dumps({
+                    "proposals": [
+                        {"content": proposal["content"], "evidence_ids": proposal["evidence_ids"]}
+                        for proposal in payload_input["proposals"]
+                    ]
+                })
+            elif "probes" in payload_input and "evidence" in payload_input:
+                content_json = json.dumps({"ambiguous": True, "proposals": []})
+            elif "probes" in payload_input:
+                content_json = json.dumps({
+                    "items": [{"probe_ids": [probe["probe_id"]]} for probe in payload_input["probes"]]
+                })
+            else:
+                evidence = payload_input["evidence"]
+                seen_evidence_ids.extend(item["evidence_id"] for item in evidence)
+                content_json = json.dumps({
+                    "probes": [
+                        {
+                            "query": "jsonl log decision",
+                            "evidence_ids": [evidence[0]["evidence_id"]],
+                        }
+                    ]
+                })
+            response = json.dumps({
+                "id": "chatcmpl-joint-window",
+                "object": "chat.completion",
+                "created": 0,
+                "model": body["model"],
+                "choices": [
+                    {"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": content_json}}
+                ],
+            }).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(response)))
+            self.end_headers()
+            self.wfile.write(response)
+
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+            return
+
+    server = JointWindowServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        jsonl_log = '{"ts":1716805220,"n":10,"ok":true,"p":"log"}\n' * 6_000
+        config = BuiltinConfig(
+            database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'joint-window.db'}"),
+            inference=InferenceConfig(
+                generation_model="openai-chat:joint-window-fixture",
+                generation_base_url=AnyHttpUrl(f"http://127.0.0.1:{server.server_address[1]}/v1"),
+            ),
+        )
+
+        async def prepare() -> ScopeAssignment:
+            async with open_builtin_contexts(config) as contexts:
+                scope = await contexts.get("scope-a")
+                await scope.sources.capture(ContentCapture(source_id="log-1", content=jsonl_log))
+                await scope.sources.capture(ContentCapture(source_id="log-2", content=jsonl_log))
+                await scope.sources.capture(ContentCapture(source_id="decision-3", content="Final short decision."))
+                async with contexts.database.transaction() as connection:
+                    await hold_claim(connection, "scope-a", TOPIC_MEMORY_SOURCE_WINDOW_BINDING, "worker-a")
+                    await ArtifactProcessingIntentRepository().request(
+                        connection, "scope-a", TOPIC_MEMORY_SOURCE_WINDOW_BINDING
+                    )
+            return ScopeAssignment(
+                binding_name=TOPIC_MEMORY_SOURCE_WINDOW_BINDING,
+                scope_id="scope-a",
+                artifact_family="topic-memory",
+                claimed_request_generation=1,
+                worker_id="worker-a",
+            )
+
+        assignment = asyncio.run(prepare())
+        completion = run_topic_memory_worker(TopicMemoryWorkerSpec(config=config), assignment)
+        assert completion.outcome is ArtifactProcessingWorkerOutcome.SUCCEEDED
+
+        async def processed_through() -> int | None:
+            async with open_builtin_contexts(config) as contexts, contexts.database.transaction() as connection:
+                cursor = await SourceCursorRepository().load(connection, "scope-a", TOPIC_MEMORY_SOURCE_WINDOW_BINDING)
+            return None if cursor is None else cursor.cursor.sequence
+
+        assert asyncio.run(processed_through()) == 3
+        assert seen_evidence_ids
     finally:
         server.shutdown()
         server.server_close()

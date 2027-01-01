@@ -160,6 +160,16 @@ MAX_TOPIC_MEMORY_SOURCE_CHARACTERS = 4 * 1024 * 1024
 MAX_TOPIC_MEMORY_SOURCE_NODES = 65_536
 MAX_TOPIC_MEMORY_SOURCE_DEPTH = 32
 MAX_TOPIC_MEMORY_WINDOW_SOURCES = 100
+# Reserve headroom in pre-flight stage fitting for HTTP SDK envelope, tool/output
+# schemas, and JSON double-escaping overhead checked by request_accounting.
+_HTTP_ENVELOPE_SAFETY_RATIO = 0.85
+# Cap multi-source window evidence tokens at 65% of the stage input limit so
+# downstream stages (global/plan/evolve) retain room for probes, historical
+# candidates, fixed prompts, and HTTP framing.
+_WINDOW_EVIDENCE_BUDGET_RATIO = 0.65
+# Avoid futile bisection of tiny strings when a deployment's budget limit is
+# smaller than the fixed prompt itself.
+_MIN_BISECT_CONTENT_CHARS = 256
 
 # Rejections worth recording on the frontier. ``source_complexity_limit`` is decided
 # by this window's own input, so a retry replays the same rejection. Generated
@@ -236,6 +246,7 @@ class TopicMemoryStageSet:
     max_requests: int = 2
     transcript_reserve: int | None = None
     stage_input_tokens_limits: Mapping[str, int] = field(default_factory=dict)
+    http_envelope_safety_ratio: float = 1.0
 
     def __post_init__(self) -> None:
         if (
@@ -243,6 +254,7 @@ class TopicMemoryStageSet:
             or self.max_requests < 1
             or (self.transcript_reserve is not None and self.transcript_reserve < 1)
             or any(limit < 1 for limit in self.stage_input_tokens_limits.values())
+            or not (0.0 < self.http_envelope_safety_ratio <= 1.0)
         ):
             raise ValueError("Topic Memory input token limit must be positive")  # noqa: TRY003
 
@@ -253,8 +265,16 @@ class TopicMemoryStageSet:
 
     def fits(self, value: BaseModel, stage: str = "") -> bool:
         fixed = self.fixed_prompts.get(stage, stage)
-        estimated = self.estimator.estimate(f"{fixed}\n{value.model_dump_json(exclude_none=False)}")
-        return estimated <= self.input_limit(stage)
+        payload = value.model_dump_json(exclude_none=False)
+        limit = self.input_limit(stage)
+        if stage not in {"probe", "temporary"} or self.http_envelope_safety_ratio >= 1.0:
+            return self.estimator.estimate(f"{fixed}\n{payload}") <= limit
+        # Apply HTTP envelope & JSON double-escaping headroom to the dynamic payload
+        # so large fixed prompts still retain their remaining payload allowance.
+        fixed_tokens = self.estimator.estimate(fixed)
+        payload_tokens = self.estimator.estimate(payload)
+        adjusted_payload = int(payload_tokens / self.http_envelope_safety_ratio)
+        return fixed_tokens + adjusted_payload <= limit
 
 
 class TopicMemoryWorkerSpec(BaseModel):
@@ -291,7 +311,10 @@ class TopicMemoryWindowSelector:
         context_window_tokens: int,
         input_tokens_limit: int | None = None,
         probe_fixed_prompt: str | None = None,
+        evidence_budget_ratio: float = 1.0,
     ) -> None:
+        if not (0.0 < evidence_budget_ratio <= 1.0):
+            raise ValueError("Topic Memory evidence budget ratio must be in (0, 1]")  # noqa: TRY003
         self._database = database
         self._sources = sources
         self._estimator = estimator
@@ -310,6 +333,12 @@ class TopicMemoryWindowSelector:
             if probe_fixed_prompt is None
             else probe_fixed_prompt
         )
+        if evidence_budget_ratio < 1.0:
+            self._fixed_tokens = self._estimator.estimate(self._probe_fixed_prompt)
+            self._evidence_limit: int | None = max(1, int(self._input_limit * evidence_budget_ratio))
+        else:
+            self._fixed_tokens = 0
+            self._evidence_limit = None
 
     async def select(self, scope_id: str, source_after: int, source_ceiling: int, /) -> int:
         source_ceiling = min(source_ceiling, source_after + MAX_TOPIC_MEMORY_WINDOW_SOURCES)
@@ -348,7 +377,12 @@ class TopicMemoryWindowSelector:
 
     def _probe_fits(self, evidence: Sequence[TopicMemoryEvidence]) -> bool:
         request = f"{self._probe_fixed_prompt}\n{TopicMemoryProbeInput(evidence=tuple(evidence)).model_dump_json()}"
-        return self._estimator.estimate(request) <= self._input_limit
+        estimated = self._estimator.estimate(request)
+        if estimated > self._input_limit:
+            return False
+        if self._evidence_limit is not None and len(evidence) > 1:
+            return estimated - self._fixed_tokens <= self._evidence_limit
+        return True
 
 
 class TopicMemoryAtomicPublisher:
@@ -810,9 +844,18 @@ class TopicMemoryProcessor:
             historical=tuple(_historical_slot(key, value) for key, value in candidates.items()),
         )
         if self._stages.fits(global_input, "global"):
-            with self._usage(ModelUsagePurpose.TOPIC_MEMORY_GENERATION):
-                global_output = (await self._stages.global_evolver.generate(global_input)).output
-            if not global_output.ambiguous and self._global_targets_bind(global_output.proposals, candidates):
+            try:
+                with self._usage(ModelUsagePurpose.TOPIC_MEMORY_GENERATION):
+                    global_output = (await self._stages.global_evolver.generate(global_input)).output
+            except InferenceBudgetExceededError as error:
+                if not _can_retry_input(error):
+                    raise
+                global_output = None
+            if (
+                global_output is not None
+                and not global_output.ambiguous
+                and self._global_targets_bind(global_output.proposals, candidates)
+            ):
                 eligible = {item.evidence_id for item in evidence}
                 drafts = tuple(bind_evidence(item, eligible) for item in global_output.proposals)
                 proposals = self._validate_proposals(drafts, evidence, candidates, internal_ids=internal_ids)
@@ -833,10 +876,60 @@ class TopicMemoryProcessor:
             coverage.validate(coordinated)
         return coordinated, candidates
 
+    @staticmethod
+    def _bisect_evidence_batch(
+        batch: tuple[TopicMemoryEvidence, ...],
+    ) -> tuple[tuple[TopicMemoryEvidence, ...], tuple[TopicMemoryEvidence, ...]] | None:
+        """Split a batch that still exceeded HTTP admission into two smaller batches."""
+
+        if len(batch) > 1:
+            mid = len(batch) // 2
+            return batch[:mid], batch[mid:]
+        item = batch[0]
+        if len(item.content) <= _MIN_BISECT_CONTENT_CHARS:
+            return None
+        mid = len(item.content) // 2
+        raw_start = item.metadata.get("fragment_start")
+        base_start = raw_start if isinstance(raw_start, int) and not isinstance(raw_start, bool) else 0
+        raw_total = item.metadata.get("source_content_length")
+        total_len = raw_total if isinstance(raw_total, int) and not isinstance(raw_total, bool) else len(item.content)
+        left = item.model_copy(
+            update={
+                "content": item.content[:mid],
+                "metadata": {
+                    **item.metadata,
+                    "fragment_start": base_start,
+                    "fragment_end": base_start + mid,
+                    "source_content_length": total_len,
+                },
+            }
+        )
+        right = item.model_copy(
+            update={
+                "content": item.content[mid:],
+                "metadata": {
+                    **item.metadata,
+                    "fragment_start": base_start + mid,
+                    "fragment_end": base_start + len(item.content),
+                    "source_content_length": total_len,
+                },
+            }
+        )
+        return (left,), (right,)
+
     async def _probe(self, evidence: tuple[TopicMemoryEvidence, ...]) -> tuple[TopicMemoryProbe, ...]:
         async def probe_batch(batch: tuple[TopicMemoryEvidence, ...]) -> tuple[TopicMemoryProbe, ...]:
-            with self._usage(ModelUsagePurpose.TOPIC_MEMORY_GENERATION):
-                output = (await self._stages.probe.generate(TopicMemoryProbeInput(evidence=batch))).output
+            try:
+                with self._usage(ModelUsagePurpose.TOPIC_MEMORY_GENERATION):
+                    output = (await self._stages.probe.generate(TopicMemoryProbeInput(evidence=batch))).output
+            except InferenceBudgetExceededError as error:
+                if not _can_retry_input(error):
+                    raise
+                split = self._bisect_evidence_batch(batch)
+                if split is None:
+                    raise
+                left, right = split
+                return (*await probe_batch(left), *await probe_batch(right))
             eligible = {item.evidence_id for item in batch}
             grounded = tuple(bind_evidence(item, eligible) for item in output.probes)
             self._validate_probes(grounded, batch)
@@ -974,7 +1067,12 @@ class TopicMemoryProcessor:
         fragment_size = len(item.content)
         while offset < len(item.content):
             size = min(fragment_size, len(item.content) - offset)
-            while size:
+            # Refine the first fit instead of carrying a half-empty batch size
+            # through the frontier. Reuse it until the content density changes.
+            upper = size
+            best = None
+            lower = 0
+            while lower < upper:
                 fragment = item.model_copy(
                     update={
                         "content": item.content[offset : offset + size],
@@ -987,18 +1085,23 @@ class TopicMemoryProcessor:
                     }
                 )
                 if self._evidence_batch_fits((fragment,), stage):
-                    yield fragment
-                    offset += size
-                    fragment_size = size
-                    break
-                size //= 2
-            else:
+                    best = fragment
+                    lower = size
+                    if upper - lower <= lower // 100:
+                        break
+                else:
+                    upper = size - 1
+                size = (lower + upper + 1) // 2
+            if best is None:
                 value = (
                     TopicMemoryProbeInput(evidence=(item,))
                     if stage == "probe"
                     else TopicMemoryTemporaryInput(work_id="work-batch", evidence=(item,))
                 )
                 raise self._input_budget_error(value, stage, input_item_count=1)
+            yield best
+            offset += lower
+            fragment_size = lower
 
     def _evidence_batch_fits(
         self,
@@ -1128,110 +1231,51 @@ class TopicMemoryProcessor:
             )
         return result.hits
 
-    async def _plan(  # noqa: C901
+    async def _temporary_evolve_input(
         self,
-        probes: tuple[TopicMemoryProbeCandidates, ...],
-        planner_history: tuple[TopicMemoryHistoricalPreview, ...],
-        evidence: tuple[TopicMemoryEvidence, ...],
-        candidates: Mapping[str, PublishedTopicMemory],
         *,
-        internal_ids: set[str] | None = None,
-    ) -> tuple[tuple[TopicMemoryProposal, ...], tuple[frozenset[str], ...], _FallbackCoverage | None]:
-        coverage = None
-        known_ids = set() if internal_ids is None else internal_ids
-        known_ids.update(item.probe_id for item in probes)
-        planner_input = _bounded_planner_input(probes, planner_history)
-        if self._stages.fits(planner_input, "planner"):
-            with self._usage(ModelUsagePurpose.TOPIC_MEMORY_GENERATION):
-                try:
-                    plan = (await self._stages.planner.generate(planner_input)).output
-                except TopicMemoryAssignmentConflict as conflict:
-                    plan, coverage = _recover_conflicting_plan(probes, conflict.update_targets)
-                except TopicMemoryPlanCorrectionError as error:
-                    raise TopicMemoryGenerationError("invalid_plan") from error
-        else:
-            plan = _deterministic_plan(probes)
-        items = plan.normalized_items(planner_input)
-        if any(item.candidate_id is not None and item.candidate_id not in candidates for item in items):
-            raise TopicMemoryGenerationError("invalid_plan")
-        probe_map = {probe.probe_id: probe for probe in planner_input.probes}
-        work_evidence_ids = [
-            tuple(dict.fromkeys(eid for pid in item.probe_ids for eid in probe_map[pid].evidence_ids)) for item in items
-        ]
-        usage = Counter(eid for ids in work_evidence_ids for eid in ids)
-        query_usage = Counter(query for item in items for query in {probe_map[pid].query for pid in item.probe_ids})
-        evidence_map = {item.evidence_id: item for item in evidence}
-
-        async def evolve(
-            indexed: tuple[int, TopicMemoryPlanItem],
-        ) -> tuple[TopicMemoryProposal, frozenset[str]] | None:
-            index, item = indexed
-            ids = work_evidence_ids[index - 1]
-            work_evidence = tuple(evidence_map[eid] for eid in ids)
-            historical = (
-                None
-                if item.candidate_id is None
-                else _historical_slot(item.candidate_id, candidates[item.candidate_id])
-            )
-            evolve_input = TopicMemoryEvolveInput(
-                work_id=f"work-{index:04d}",
-                evidence=work_evidence,
-                historical=historical,
-            )
-            known_ids.add(evolve_input.work_id)
-            if not self._stages.fits(evolve_input, "evolve"):
-                evolve_input = await self._compact_evolve_input(
-                    index,
-                    evolve_input.work_id,
-                    work_evidence,
-                    historical,
-                    known_ids=known_ids,
-                )
-            # Two items can cite the same message. Distinguish their assignments
-            # without making an otherwise fitting request require compaction.
-            if any(usage[eid] > 1 for eid in ids):
-                assigned = tuple(probe_map[pid] for pid in item.probe_ids)
-                queries = tuple(probe.query for probe in assigned)
-                detailed = tuple(
-                    f"{probe.query} ({', '.join(probe.keywords)})"
-                    if probe.keywords and query_usage[probe.query] > 1
-                    else probe.query
-                    for probe in assigned
-                )
-                for focus in dict.fromkeys((detailed, queries)):
-                    focused = evolve_input.model_copy(update={"focus": focus})
-                    if self._stages.fits(focused, "evolve"):
-                        evolve_input = focused
-                        break
-            with self._usage(ModelUsagePurpose.TOPIC_MEMORY_GENERATION):
-                output = (await self._stages.evolver.generate(evolve_input)).output
-            proposal = output.normalized_proposal(evolve_input)
-            if proposal is None:
-                return None
-            # A source can support different work items. Only the item's probes identify its search hits.
-            hits = frozenset(cid for pid in item.probe_ids for cid in probe_map[pid].candidate_ids)
-            return proposal, hits
-
-        results = await bounded_map(self._concurrency, evolve, enumerate(items, start=1))
-        proposals = tuple(result[0] for result in results if result is not None)
-        initial_hits = tuple(result[1] for result in results if result is not None)
-        drafts = self._validate_proposals(proposals, evidence, candidates, internal_ids=known_ids)
-        return drafts, initial_hits, coverage
-
-    async def _compact_evolve_input(
-        self,
         index: int,
         work_id: str,
         work_evidence: tuple[TopicMemoryEvidence, ...],
         historical: TopicMemoryHistoricalSlot | None,
-        *,
         known_ids: set[str],
+        rejected_batches: set[tuple[tuple[str, int, int], ...]],
     ) -> TopicMemoryEvolveInput:
+        pending = list(self._evidence_batches(work_evidence, "temporary"))
         temporary: list[TopicMemoryProposal] = []
-        for batch_index, batch in enumerate(self._evidence_batches(work_evidence, "temporary"), start=1):
-            temporary_input = TopicMemoryTemporaryInput(work_id=work_id, evidence=batch)
-            with self._usage(ModelUsagePurpose.TOPIC_MEMORY_GENERATION):
-                output = (await self._stages.temporary.generate(temporary_input)).output
+        batch_index = 0
+        while pending:
+            batch = pending.pop(0)
+            # Within this plan each evidence ID names one immutable Source. Reuse only
+            # the split decision for the same spans, never another Work Item's output.
+            spans = tuple(
+                (
+                    item.evidence_id,
+                    start if isinstance(start := item.metadata.get("fragment_start"), int) else 0,
+                    len(item.content),
+                )
+                for item in batch
+            )
+            if spans in rejected_batches and (split := self._bisect_evidence_batch(batch)) is not None:
+                pending[0:0] = list(split)
+                continue
+            batch_index += 1
+            temporary_input = TopicMemoryTemporaryInput(
+                work_id=work_id,
+                evidence=batch,
+            )
+            try:
+                with self._usage(ModelUsagePurpose.TOPIC_MEMORY_GENERATION):
+                    output = (await self._stages.temporary.generate(temporary_input)).output
+            except InferenceBudgetExceededError as error:
+                if not _can_retry_input(error):
+                    raise
+                split = self._bisect_evidence_batch(batch)
+                if split is None:
+                    raise
+                rejected_batches.add(spans)
+                pending[0:0] = list(split)
+                continue
             allowed_evidence = {source.evidence_id for source in batch}
             for draft in output.proposals:
                 temp = bind_evidence(draft, allowed_evidence)
@@ -1270,6 +1314,122 @@ class TopicMemoryProcessor:
                 input_item_count=len(temporary) + (1 if historical is not None else 0),
             )
         return evolve_input
+
+    async def _plan(  # noqa: C901
+        self,
+        probes: tuple[TopicMemoryProbeCandidates, ...],
+        planner_history: tuple[TopicMemoryHistoricalPreview, ...],
+        evidence: tuple[TopicMemoryEvidence, ...],
+        candidates: Mapping[str, PublishedTopicMemory],
+        *,
+        internal_ids: set[str] | None = None,
+    ) -> tuple[tuple[TopicMemoryProposal, ...], tuple[frozenset[str], ...], _FallbackCoverage | None]:
+        coverage = None
+        known_ids = set() if internal_ids is None else internal_ids
+        known_ids.update(item.probe_id for item in probes)
+        planner_input = _bounded_planner_input(probes, planner_history)
+        if self._stages.fits(planner_input, "planner"):
+            with self._usage(ModelUsagePurpose.TOPIC_MEMORY_GENERATION):
+                try:
+                    plan = (await self._stages.planner.generate(planner_input)).output
+                except InferenceBudgetExceededError as error:
+                    if not _can_retry_input(error):
+                        raise
+                    plan = _deterministic_plan(probes)
+                except TopicMemoryAssignmentConflict as conflict:
+                    plan, coverage = _recover_conflicting_plan(probes, conflict.update_targets)
+                except TopicMemoryPlanCorrectionError as error:
+                    raise TopicMemoryGenerationError("invalid_plan") from error
+        else:
+            plan = _deterministic_plan(probes)
+        items = plan.normalized_items(planner_input)
+        if any(item.candidate_id is not None and item.candidate_id not in candidates for item in items):
+            raise TopicMemoryGenerationError("invalid_plan")
+        probe_map = {probe.probe_id: probe for probe in planner_input.probes}
+        work_evidence_ids = [
+            tuple(dict.fromkeys(eid for pid in item.probe_ids for eid in probe_map[pid].evidence_ids)) for item in items
+        ]
+        usage = Counter(eid for ids in work_evidence_ids for eid in ids)
+        query_usage = Counter(query for item in items for query in {probe_map[pid].query for pid in item.probe_ids})
+        evidence_map = {item.evidence_id: item for item in evidence}
+
+        rejected_batches: set[tuple[tuple[str, int, int], ...]] = set()
+
+        async def evolve(
+            indexed: tuple[int, TopicMemoryPlanItem],
+        ) -> tuple[TopicMemoryProposal, frozenset[str]] | None:
+            index, item = indexed
+            ids = work_evidence_ids[index - 1]
+            work_evidence = tuple(evidence_map[eid] for eid in ids)
+            historical = (
+                None
+                if item.candidate_id is None
+                else _historical_slot(item.candidate_id, candidates[item.candidate_id])
+            )
+            evolve_input = TopicMemoryEvolveInput(
+                work_id=f"work-{index:04d}",
+                evidence=work_evidence,
+                historical=historical,
+            )
+            known_ids.add(evolve_input.work_id)
+            if not self._stages.fits(evolve_input, "evolve"):
+                evolve_input = await self._temporary_evolve_input(
+                    index=index,
+                    work_id=evolve_input.work_id,
+                    work_evidence=work_evidence,
+                    historical=historical,
+                    known_ids=known_ids,
+                    rejected_batches=rejected_batches,
+                )
+            # Two items can cite the same message. Distinguish their assignments
+            # without making an otherwise fitting request require compaction.
+            if any(usage[eid] > 1 for eid in ids):
+                assigned = tuple(probe_map[pid] for pid in item.probe_ids)
+                queries = tuple(probe.query for probe in assigned)
+                detailed = tuple(
+                    f"{probe.query} ({', '.join(probe.keywords)})"
+                    if probe.keywords and query_usage[probe.query] > 1
+                    else probe.query
+                    for probe in assigned
+                )
+                for focus in dict.fromkeys((detailed, queries)):
+                    focused = evolve_input.model_copy(update={"focus": focus})
+                    if self._stages.fits(focused, "evolve"):
+                        evolve_input = focused
+                        break
+            try:
+                with self._usage(ModelUsagePurpose.TOPIC_MEMORY_GENERATION):
+                    output = (await self._stages.evolver.generate(evolve_input)).output
+            except InferenceBudgetExceededError as error:
+                if not _can_retry_input(error) or not evolve_input.evidence:
+                    raise
+                assigned_focus = evolve_input.focus
+                evolve_input = await self._temporary_evolve_input(
+                    index=index,
+                    work_id=evolve_input.work_id,
+                    work_evidence=work_evidence,
+                    historical=historical,
+                    known_ids=known_ids,
+                    rejected_batches=rejected_batches,
+                )
+                if assigned_focus:
+                    focused = evolve_input.model_copy(update={"focus": assigned_focus})
+                    if self._stages.fits(focused, "evolve"):
+                        evolve_input = focused
+                with self._usage(ModelUsagePurpose.TOPIC_MEMORY_GENERATION):
+                    output = (await self._stages.evolver.generate(evolve_input)).output
+            proposal = output.normalized_proposal(evolve_input)
+            if proposal is None:
+                return None
+            # A source can support different work items. Only the item's probes identify its search hits.
+            hits = frozenset(cid for pid in item.probe_ids for cid in probe_map[pid].candidate_ids)
+            return proposal, hits
+
+        results = await bounded_map(self._concurrency, evolve, enumerate(items, start=1))
+        proposals = tuple(result[0] for result in results if result is not None)
+        initial_hits = tuple(result[1] for result in results if result is not None)
+        drafts = self._validate_proposals(proposals, evidence, candidates, internal_ids=known_ids)
+        return drafts, initial_hits, coverage
 
     async def _coordinate(  # noqa: C901
         self,
@@ -1867,6 +2027,14 @@ def _recover_conflicting_plan(
     return TopicMemoryPlannerOutput(items=items), _FallbackCoverage(evidence, updates)
 
 
+def _can_retry_input(error: InferenceBudgetExceededError) -> bool:
+    return (
+        error.requests_sent == 0
+        and error.decision.phase == "initial_dispatch"
+        and error.decision.dimension in {"input_tokens", "context_tokens"}
+    )
+
+
 def _deterministic_plan(probes: tuple[TopicMemoryProbeCandidates, ...]) -> TopicMemoryPlannerOutput:
     # A search hit alone cannot bind an update. Leave each group unbound for secondary retrieval.
     groups = _overlapping_groups([frozenset(probe.candidate_ids) for probe in probes])
@@ -2272,6 +2440,7 @@ async def _topic_memory_processor(
             max_requests=budget.max_requests,
             transcript_reserve=budget.transcript_reserve,
             stage_input_tokens_limits=stage_input_tokens_limits,
+            http_envelope_safety_ratio=_HTTP_ENVELOPE_SAFETY_RATIO,
         )
 
         from powercontext.builtin.runtime.topic_memory_scope import TopicMemoryScopeProcessor
@@ -2327,6 +2496,7 @@ async def _topic_memory_processor(
                     ).input_tokens_limit,
                     # Size windows against the Scope's selected probe Prompt, not the built-in one.
                     probe_fixed_prompt=fixed_prompts["probe"],
+                    evidence_budget_ratio=_WINDOW_EVIDENCE_BUDGET_RATIO,
                 ),
                 cursors=contexts.repositories.cursors,
                 commit_authorizer=commit_authorizer,
