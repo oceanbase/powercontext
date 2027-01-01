@@ -72,10 +72,15 @@ impl Transport for ChannelTransport {
                     "responses"
                 };
                 let target_url = format!("http://{addr}/{path}");
-                crate::channel_transport(Some(*kind), Some(None), false)
-                    .with_independent(true)
-                    .send_observed(AdmittedSend { target_url, ..send }, observation)
-                    .await
+                crate::channel_transport(
+                    Some(*kind),
+                    Some(None),
+                    false,
+                    std::time::Duration::from_secs(120),
+                )
+                .with_independent(true)
+                .send_observed(AdmittedSend { target_url, ..send }, observation)
+                .await
             }
         }
     }

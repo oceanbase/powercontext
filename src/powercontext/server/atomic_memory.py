@@ -81,7 +81,7 @@ def _channel_scores(item) -> dict[str, Any] | None:
     return scores or None
 
 
-def _search_hit(item) -> dict[str, Any]:
+def _search_hit(item, *, include_scores: bool) -> dict[str, Any]:
     hit = {
         "memory": {
             "artifact": item.hit.artifact_ref.model_dump(mode="json"),
@@ -94,18 +94,19 @@ def _search_hit(item) -> dict[str, Any]:
         "score": float(item.hit.score),
         "matched_by": list(item.matched_by),
     }
-    scores = _channel_scores(item)
+    scores = _channel_scores(item) if include_scores else None
     return hit if scores is None else {**hit, "scores": scores}
 
 
-def _search_response(result) -> models.SearchAtomicMemoryResponse:
-    rerank = result.rerank
-    return models.SearchAtomicMemoryResponse.model_validate({
+def _search_response(result, *, include_scores: bool) -> models.SearchAtomicMemoryResponse:
+    body = {
         "mode": result.mode,
-        "fusion": "rrf",
-        "reranked": rerank is not None and not rerank.used_fallback,
-        "hits": [_search_hit(item) for item in result.hits],
-    })
+        "hits": [_search_hit(item, include_scores=include_scores) for item in result.hits],
+    }
+    if include_scores:
+        body["fusion"] = "rrf"
+        body["reranked"] = result.rerank is not None and not result.rerank.used_fallback
+    return models.SearchAtomicMemoryResponse.model_validate(body)
 
 
 def add_atomic_memory_routes(  # noqa: C901
@@ -214,7 +215,7 @@ def add_atomic_memory_routes(  # noqa: C901
             context=execution_context(http_request, "search_atomic_memory"),
             admission=_search_admission(request),
         )
-        return _search_response(result)
+        return _search_response(result, include_scores=request.include_scores)
 
     async def merge_atomic_memories(
         request: models.MergeAtomicMemoryRequest,

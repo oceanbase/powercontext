@@ -2978,6 +2978,11 @@ export interface components {
             tag_match?: components["schemas"]["TagMatch"];
             /** @default 20 */
             limit: number;
+            /**
+             * @description Return fusion, reranked, and per-hit channel scores. By default the response omits these fields. The hit order, score, and matched_by are unchanged.
+             * @default false
+             */
+            include_scores: boolean;
             /** @description Minimum cosine similarity for vector matches. Set mode to vector or hybrid to apply it. The default text mode ignores it. In vector and hybrid modes, omit it or pass null to use the default (0.3). With approximate vector search, coverage depends on the candidates found by the index. Text matching, the final limit, and any configured reranker still apply. */
             min_similarity?: number | null;
         };

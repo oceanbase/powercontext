@@ -68,17 +68,21 @@
       "schemas/sqlite-v1_6_4.json",
       "schemas/mysql-v1_6_4.json"
     ],
+    "v1_6_5": [
+      "schemas/sqlite-v1_6_5.json",
+      "schemas/mysql-v1_6_5.json"
+    ],
     "000": [
       "schemas/sqlite-000.json",
       "schemas/mysql-000.json"
     ]
   },
   "sqlite_vector_upgrades": [
-    "schemas/sqlite-000.json"
+    "schemas/sqlite-v1_6_5.json"
   ],
   "gateway_state": {
-    "revision": "000",
-    "sqlite_fingerprint": "265ed8cf01ddb92be787a98fb05d6c0aeb4c8af3044b17b59fc903d455a18112"
+    "revision": "v1_6_5",
+    "sqlite_fingerprint": "d2b1c61fb4b2caa95440758e0b7a681b8ff22fe0a08c3a4594638d9e59b6eaa5"
   },
   "sqlite_baselines": {
     "374ad3217e4dc286c3942708da52cc8262e30581e2b836bedd0c4e693f1b75bc": "r1400"
@@ -132,8 +136,12 @@
     "v1_6_4": [
       "a756eb998a68645131db2d1ad7f0d48cb74a1af4bbd59fad4f7e845b2c3dc08c"
     ],
+    "v1_6_5": [
+      "a28b28efe84918a60d2e3f00508a83343cda2e12d926dae01622b115e79aa075"
+    ],
     "000": [
-      "107fa266966c9c0c722fece674d682c4b143a696759f26a8b5ceee119aaae685"
+      "107fa266966c9c0c722fece674d682c4b143a696759f26a8b5ceee119aaae685",
+      "265ed8cf01ddb92be787a98fb05d6c0aeb4c8af3044b17b59fc903d455a18112"
     ]
   },
   "affected_objects": [
@@ -398,9 +406,9 @@
     },
     {
       "id": "vector_backfill",
-      "revision": "000",
+      "revision": "v1_6_5",
       "kind": "data",
-      "module": "vector_backfill_000.py",
+      "module": "vector_backfill_v1_6_5.py",
       "resources": [
         "source_collection_readiness.py",
         "server_domain.py",
@@ -487,6 +495,11 @@
       "portable_storage",
       "atomic_memory_evidence_projection"
     ],
+    "v1_6_5": [
+      "vector_backfill",
+      "portable_storage",
+      "atomic_memory_evidence_projection"
+    ],
     "000": [
       "vector_backfill",
       "portable_storage",
@@ -518,6 +531,7 @@
     "schemas/mysql-v1_5_0_006.json",
     "schemas/mysql-v1_6_3.json",
     "schemas/mysql-v1_6_4.json",
+    "schemas/mysql-v1_6_5.json",
     "schemas/mysql-000.json"
   ],
   "mysql_history": "mysql",

@@ -108,6 +108,35 @@ def test_http_memory_search_omits_unset_channel_scores(tmp_path: Path) -> None:
     asyncio.run(scenario())
 
 
+def test_atomic_search_preserves_the_released_response_shape_by_default(tmp_path: Path) -> None:
+    app = _app(tmp_path)
+
+    async def scenario():
+        async with (
+            app.router.lifespan_context(app),
+            httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client,
+        ):
+            scope_id = await _scope_id(client)
+            path = "/v1/atomic-memory/search"
+            search = {"scope_id": scope_id, "query": "alpha"}
+
+            # Released clients reject unknown fields even when their value is null.
+            empty = await client.post(path, json=search)
+            assert empty.json() == {"mode": "text", "hits": []}
+            await _remember(client, scope_id, ("alpha near",))
+            response = await client.post(path, json=search)
+            assert _texts(response) == ["alpha near"]
+            body = response.json()
+            assert set(body) == {"mode", "hits"}
+            (hit,) = body["hits"]
+            assert set(hit) == {"memory", "score", "matched_by"}
+            assert hit["memory"]["merged_into_id"] is None
+            disabled = await client.post(path, json={**search, "include_scores": False})
+            assert disabled.json() == body
+
+    asyncio.run(scenario())
+
+
 def test_http_atomic_search_returns_each_channel_score(tmp_path: Path) -> None:
     app = _app(tmp_path)
 
@@ -121,7 +150,7 @@ def test_http_atomic_search_returns_each_channel_score(tmp_path: Path) -> None:
 
             response = await client.post(
                 "/v1/atomic-memory/search",
-                json={"scope_id": scope_id, "query": "alpha", "mode": "hybrid", "limit": 10},
+                json={"scope_id": scope_id, "query": "alpha", "mode": "hybrid", "limit": 10, "include_scores": True},
             )
             body = response.json()
             assert (body["mode"], body["fusion"], body["reranked"]) == ("hybrid", "rrf", False)
@@ -132,7 +161,7 @@ def test_http_atomic_search_returns_each_channel_score(tmp_path: Path) -> None:
 
             vector_only = await client.post(
                 "/v1/atomic-memory/search",
-                json={"scope_id": scope_id, "query": "alpha", "mode": "vector", "limit": 10},
+                json={"scope_id": scope_id, "query": "alpha", "mode": "vector", "limit": 10, "include_scores": True},
             )
             vector_hits = {hit["memory"]["text"]: hit for hit in vector_only.json()["hits"]}
             assert set(vector_hits) == set(hits)
@@ -152,7 +181,7 @@ def test_http_atomic_search_returns_each_channel_score(tmp_path: Path) -> None:
                     assert set(scores) == {"vector"}
             text_only = await client.post(
                 "/v1/atomic-memory/search",
-                json={"scope_id": scope_id, "query": "alpha", "mode": "text", "limit": 10},
+                json={"scope_id": scope_id, "query": "alpha", "mode": "text", "limit": 10, "include_scores": True},
             )
             text_hits = {hit["memory"]["text"]: hit for hit in text_only.json()["hits"]}
             assert set(text_hits) == {"alpha near", "alpha mid", "alpha far"}
@@ -171,7 +200,7 @@ def test_http_atomic_search_min_similarity_filters_only_the_vector_channel(tmp_p
         ):
             scope_id = await _scope_id(client)
             await _remember(client, scope_id, ("alpha near", "alpha mid", "alpha far", "far only"))
-            search = {"scope_id": scope_id, "query": "alpha", "mode": "hybrid", "limit": 10}
+            search = {"scope_id": scope_id, "query": "alpha", "mode": "hybrid", "limit": 10, "include_scores": True}
 
             default = await client.post("/v1/atomic-memory/search", json=search)
             explicit_null = await client.post("/v1/atomic-memory/search", json={**search, "min_similarity": None})
@@ -179,6 +208,14 @@ def test_http_atomic_search_min_similarity_filters_only_the_vector_channel(tmp_p
 
             raised = await client.post("/v1/atomic-memory/search", json={**search, "min_similarity": 0.6})
             hits = {hit["memory"]["text"]: hit for hit in raised.json()["hits"]}
+            plain = await client.post(
+                "/v1/atomic-memory/search",
+                json={"scope_id": scope_id, "query": "alpha", "mode": "hybrid", "limit": 10, "min_similarity": 0.6},
+            )
+            assert plain.json() == {
+                "mode": "hybrid",
+                "hits": [{k: v for k, v in hit.items() if k != "scores"} for hit in raised.json()["hits"]],
+            }
             # A memory below the floor is still returned when the lexical channel matched it.
             assert set(hits) == {"alpha near", "alpha mid", "alpha far"}
             assert hits["alpha far"]["matched_by"] == ["text"]
@@ -240,7 +277,7 @@ def test_http_atomic_search_marks_reranked_order_and_keeps_rrf_score(tmp_path: P
         ):
             scope_id = await _scope_id(client)
             await _remember(client, scope_id, ("alpha near", "alpha mid"))
-            search = {"scope_id": scope_id, "query": "alpha", "mode": "hybrid", "limit": 10}
+            search = {"scope_id": scope_id, "query": "alpha", "mode": "hybrid", "limit": 10, "include_scores": True}
             original = await client.post("/v1/atomic-memory/search", json=search)
             assert original.status_code == 200, original.text
             baseline = original.json()

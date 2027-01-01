@@ -12,12 +12,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Register Dream, access indexes, Atomic Memory recovery, optional Gateway and vector backfill state."""
+"""Add durable Atomic Memory input-budget work blocks."""
 
 from alembic import context
 
 revision = "000"
-down_revision = "v1_6_4"
+down_revision = "v1_6_5"
 
 
 def upgrade() -> None:

@@ -5239,6 +5239,12 @@ class SearchAtomicMemoryRequest(BaseModel):
     tags: Annotated[list[Tag] | None, Field(max_length=64)] = None
     tag_match: TagMatch | None = None
     limit: Annotated[StrictInt, Field(ge=1, le=100)] = 20
+    include_scores: Annotated[
+        StrictBool,
+        Field(
+            description="Return fusion, reranked, and per-hit channel scores. By default the response omits these fields. The hit order, score, and matched_by are unchanged."
+        ),
+    ] = False
     min_similarity: Annotated[
         StrictFloat | None,
         Field(
