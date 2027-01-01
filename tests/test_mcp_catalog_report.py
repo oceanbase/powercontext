@@ -147,7 +147,7 @@ def test_empty_catalog_and_unicode_tool_names() -> None:
     unicode_payload = {
         "result": {
             "tools": [
-                {"name": "记忆_搜索", "description": "中文"},
+                {"name": "记忆_搜索", "description": "中文", "inputSchema": {"type": "object"}},
             ]
         }
     }
@@ -158,10 +158,12 @@ def test_empty_catalog_and_unicode_tool_names() -> None:
 
 
 def test_top_ten_ranking_and_stable_name_tiebreak() -> None:
-    tools = [{"name": f"tool_{i:02d}", "description": "x" * 10} for i in range(12, 0, -1)]
+    tools = [
+        {"name": f"tool_{i:02d}", "description": "x" * 10, "inputSchema": {"type": "object"}} for i in range(12, 0, -1)
+    ]
     # Add two larger tools with identical byte size to test tie-breaking by name.
-    tools.append({"name": "zeta_big", "description": "y" * 40})
-    tools.append({"name": "alpha_big", "description": "y" * 40})
+    tools.append({"name": "zeta_big", "description": "y" * 40, "inputSchema": {"type": "object"}})
+    tools.append({"name": "alpha_big", "description": "y" * 40, "inputSchema": {"type": "object"}})
     # Ensure exact same serialized byte length for the two large tools.
     assert _compact_bytes(tools[-1]) == _compact_bytes(tools[-2]) + 1
     tools[-2]["name"] = "zbeta_big"
@@ -187,7 +189,69 @@ def test_top_ten_ranking_and_stable_name_tiebreak() -> None:
         ({"result": {"tools": ["bad-entry"]}}, "must be a JSON object"),
         ({"result": {"tools": [{"name": "   "}]}}, "must be a non-empty string"),
         (
-            {"result": {"tools": [{"name": "dup_tool"}, {"name": "dup_tool"}]}},
+            {"result": {"tools": [{"name": "lookup"}]}},
+            "'result.tools[0].inputSchema' is required and must be a JSON object",
+        ),
+        (
+            {"result": {"tools": [{"name": "lookup", "inputSchema": None}]}},
+            "'result.tools[0].inputSchema' is required and must be a JSON object",
+        ),
+        (
+            {"result": {"tools": [{"name": "lookup", "inputSchema": ["not", "an", "object"]}]}},
+            "'result.tools[0].inputSchema' is required and must be a JSON object",
+        ),
+        (
+            {"result": {"tools": [{"name": "lookup", "inputSchema": "object"}]}},
+            "'result.tools[0].inputSchema' is required and must be a JSON object",
+        ),
+        (
+            {
+                "result": {
+                    "tools": [
+                        {"name": "ok_tool", "inputSchema": {"type": "object"}},
+                        {"name": "broken_tool", "inputSchema": None},
+                    ]
+                }
+            },
+            "'result.tools[1].inputSchema' is required and must be a JSON object",
+        ),
+        (
+            {"result": {"tools": [{"name": "lookup", "description": 123, "inputSchema": {"type": "object"}}]}},
+            "'result.tools[0].description' must be a string when present",
+        ),
+        (
+            {"result": {"tools": [{"name": "lookup", "title": 456, "inputSchema": {"type": "object"}}]}},
+            "'result.tools[0].title' must be a string when present",
+        ),
+        (
+            {
+                "result": {
+                    "tools": [
+                        {"name": "lookup", "inputSchema": {"type": "object"}, "outputSchema": "not-an-object"},
+                    ]
+                }
+            },
+            "'result.tools[0].outputSchema' must be a JSON object when present",
+        ),
+        (
+            {
+                "result": {
+                    "tools": [
+                        {"name": "lookup", "inputSchema": {"type": "object"}, "annotations": ["bad"]},
+                    ]
+                }
+            },
+            "'result.tools[0].annotations' must be a JSON object when present",
+        ),
+        (
+            {
+                "result": {
+                    "tools": [
+                        {"name": "dup_tool", "inputSchema": {"type": "object"}},
+                        {"name": "dup_tool", "inputSchema": {"type": "object"}},
+                    ]
+                }
+            },
             "duplicate tool name(s)",
         ),
     ],
@@ -198,6 +262,91 @@ def test_rejects_malformed_duplicate_and_paginated_inputs(
 ) -> None:
     with pytest.raises(report_mod.CatalogReportError, match=re.escape(expected_fragment)):
         report_mod.analyze_catalog(payload)
+
+
+def test_accepts_full_mcp_tool_fields_and_unknown_extensions() -> None:
+    payload = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": {
+            "tools": [
+                {
+                    "name": "full_tool",
+                    "title": "Full MCP Tool",
+                    "description": "Valid tool with all optional MCP fields and extensions.",
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": {"query": {"type": "string"}},
+                    },
+                    "outputSchema": {
+                        "type": "object",
+                        "properties": {"results": {"type": "array"}},
+                    },
+                    "annotations": {
+                        "title": "Full Tool Annotation",
+                        "readOnlyHint": True,
+                    },
+                    "_meta": {"source": "custom-mcp"},
+                    "x-extension": ["preserved", 123],
+                },
+                {
+                    "name": "minimal_nullable_tool",
+                    "title": None,
+                    "description": None,
+                    "inputSchema": {"type": "object"},
+                    "outputSchema": None,
+                    "annotations": None,
+                },
+            ]
+        },
+    }
+    tools = payload["result"]["tools"]
+    report = report_mod.analyze_catalog(payload)
+    assert report.tool_count == 2
+    assert report.total_utf8_bytes == _compact_bytes(tools)
+    assert report.top_largest_tools[0].name == "full_tool"
+    assert report.top_largest_tools[0].utf8_bytes == _compact_bytes(tools[0])
+
+
+def test_cli_rejects_null_input_schema_without_leaking_values(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    bad_schema_file = tmp_path / "null_schema.json"
+    bad_schema_file.write_text(
+        json.dumps({"result": {"tools": [{"name": "lookup", "inputSchema": None}]}}),
+        encoding="utf-8",
+    )
+
+    exit_code = report_mod.main([str(bad_schema_file)])
+    assert exit_code == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "result.tools[0].inputSchema" in captured.err
+
+    leaked_marker = "SECRET_BAD_SCHEMA_VALUE"
+    bad_output_file = tmp_path / "bad_output_schema.json"
+    bad_output_file.write_text(
+        json.dumps({
+            "result": {
+                "tools": [
+                    {
+                        "name": "lookup",
+                        "inputSchema": {"type": "object"},
+                        "outputSchema": leaked_marker,
+                    }
+                ]
+            }
+        }),
+        encoding="utf-8",
+    )
+
+    exit_code_2 = report_mod.main([str(bad_output_file)])
+    assert exit_code_2 == 1
+    captured_2 = capsys.readouterr()
+    assert captured_2.out == ""
+    assert "result.tools[0].outputSchema" in captured_2.err
+    assert leaked_marker not in captured_2.err
 
 
 def test_cli_text_and_json_parity_and_no_source_content_leakage(

@@ -176,21 +176,42 @@ def _validate_tools_list_payload(payload: Any) -> list[dict[str, Any]]:
     return _validate_tool_entries(tools)
 
 
+def _validate_tool_entry(entry: Any, index: int) -> tuple[str, dict[str, Any]]:
+    if not isinstance(entry, dict):
+        msg = f"Invalid catalog export: 'result.tools[{index}]' must be a JSON object."
+        raise CatalogReportError(msg)
+
+    name = entry.get("name")
+    if not isinstance(name, str) or not name.strip():
+        msg = f"Invalid catalog export: 'result.tools[{index}].name' must be a non-empty string."
+        raise CatalogReportError(msg)
+
+    if "inputSchema" not in entry or not isinstance(entry["inputSchema"], dict):
+        msg = f"Invalid catalog export: 'result.tools[{index}].inputSchema' is required and must be a JSON object."
+        raise CatalogReportError(msg)
+
+    for str_field in ("description", "title"):
+        field_val = entry.get(str_field)
+        if field_val is not None and not isinstance(field_val, str):
+            msg = f"Invalid catalog export: 'result.tools[{index}].{str_field}' must be a string when present."
+            raise CatalogReportError(msg)
+
+    for obj_field in ("outputSchema", "annotations"):
+        field_val = entry.get(obj_field)
+        if field_val is not None and not isinstance(field_val, dict):
+            msg = f"Invalid catalog export: 'result.tools[{index}].{obj_field}' must be a JSON object when present."
+            raise CatalogReportError(msg)
+
+    return name, entry
+
+
 def _validate_tool_entries(tools: list[Any]) -> list[dict[str, Any]]:
     seen_names: set[str] = set()
     duplicates: list[str] = []
     validated: list[dict[str, Any]] = []
 
-    for index, entry in enumerate(tools):
-        if not isinstance(entry, dict):
-            msg = f"Invalid catalog export: 'result.tools[{index}]' must be a JSON object."
-            raise CatalogReportError(msg)
-
-        name = entry.get("name")
-        if not isinstance(name, str) or not name.strip():
-            msg = f"Invalid catalog export: 'result.tools[{index}].name' must be a non-empty string."
-            raise CatalogReportError(msg)
-
+    for index, raw_entry in enumerate(tools):
+        name, entry = _validate_tool_entry(raw_entry, index)
         if name in seen_names:
             if name not in duplicates:
                 duplicates.append(name)
