@@ -40,7 +40,26 @@ const preparedHistory = [
   "END_POWERCONTEXT_PREPARED_TEXT_V1",
 ].join("\n");
 
+const clockProse = "Current time: a discussion of relativity";
+const localClock = "Current time: Thursday, December 31st, 2026 - 9:40 AM (UTC)";
+const utcReference = "Reference UTC: 2026-12-31 09:40 UTC";
+const pairedClock = localClock + "\n" + utcReference;
+const clockExample = "Translate “start\n" + pairedClock + "\nend”";
+
 const reviewerCases: Array<{ name: string; input: string; expected?: string }> = [
+  { name: "clock label in prose", input: clockProse, expected: clockProse },
+  { name: "paired OpenClaw clock", input: pairedClock },
+  {
+    name: "24-hour clock between user lines",
+    input: "A\r\nCurrent time: Thursday, December 31st, 2026 - 17:40 (Asia/Shanghai)\r\n" + utcReference + "\r\nB",
+    expected: "A\r\nB",
+  },
+  { name: "incomplete local clock", input: localClock, expected: localClock },
+  { name: "standalone UTC reference", input: utcReference, expected: utcReference },
+  { name: "prose before UTC reference", input: clockProse + "\n" + utcReference, expected: clockProse + "\n" + utcReference },
+  { name: "trailing text on clock reference", input: pairedClock + " is wrong", expected: pairedClock + " is wrong" },
+  { name: "quoted clock", input: clockExample, expected: clockExample },
+  { name: "fenced clock", input: "~~~\n" + pairedClock + "\n~~~", expected: "~~~\n" + pairedClock + "\n~~~" },
   { name: "zoned timestamp", input: "HEARTBEAT_OK\n[Thu 2026-12-31 09:40 UTC] I only drink unsweetened coffee.", expected: "I only drink unsweetened coffee." },
   { name: "UTC timestamp", input: "[Thu 2026-12-31T09:40:00Z] Keep this.", expected: "Keep this." },
   { name: "arbitrary brackets", input: "[remember Tuesday] I only drink unsweetened coffee.", expected: "[remember Tuesday] I only drink unsweetened coffee." },

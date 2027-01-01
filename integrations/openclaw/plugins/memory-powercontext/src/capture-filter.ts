@@ -31,8 +31,16 @@ const STANDALONE_MARKER_RE = /^(?:HEARTBEAT_OK|NO_REPLY|\[OpenClaw heartbeat pol
 const TIMESTAMP_PREFIX_RE =
   /^\[(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) \d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])(?:T(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?Z| (?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)? (?:[A-Z]{2,5}|GMT[+-]\d{1,2}(?::[0-5]\d)?))\](?: |$)/;
 
+// OpenClaw's resolveCronStyleNow emits an English local clock followed by
+// its UTC reference. Keep partial blocks and prose beginning with either label.
+const LOCAL_CLOCK_RE =
+  /^Current time: (?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday), (?:January|February|March|April|May|June|July|August|September|October|November|December) (?:[1-9]|[12]\d|3[01])(?:st|nd|rd|th), \d{4} - (?:(?:[01]\d|2[0-3]):[0-5]\d|(?:[1-9]|1[0-2]):[0-5]\d [AP]M) \([A-Za-z0-9_+:/-]+\)$/;
+const REFERENCE_UTC_RE =
+  /^Reference UTC: \d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01]) (?:[01]\d|2[0-3]):[0-5]\d UTC$/;
+
 const OPERATIONAL_LINE_RES = [
-  /^Current time:\s+\S/i,
+  // Older single-line UTC clock, without an appended reference.
+  /^Current time: (?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday), (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) (?:[1-9]|[12]\d|3[01]), \d{4} (?:[01]\d|2[0-3]):[0-5]\d UTC$/,
   /^Session status:\s+\S/i,
   /^Tool result:\s+\S/i,
   /^Tool call:\s+\S/i,
@@ -200,6 +208,11 @@ export function filterOpenClawCaptureText(rawText: string): string | undefined {
       kept.push(body + line.ending);
       continue;
     }
+    if (LOCAL_CLOCK_RE.test(text) && REFERENCE_UTC_RE.test(lines[i + 1]?.body.trim() ?? "")) {
+      i++;
+      continue;
+    }
+
     let blockEnd = -1;
     if (UNTRUSTED_METADATA_HEADER_RE.test(text)) blockEnd = metadataBlockEnd(lines, i);
     else if (text === PREPARED_HEADER) blockEnd = preparedBlockEnd(lines, i);
