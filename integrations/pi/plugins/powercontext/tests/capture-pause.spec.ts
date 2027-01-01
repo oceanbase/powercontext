@@ -310,6 +310,46 @@ describe('pausing automatic capture in a Pi session', () => {
     expect(captured()).toEqual([C])
   })
 
+  const skill = (name: string, args = '') =>
+    `<skill name="${name}" location="/skills/${name}/SKILL.md">\nSteps.\n</skill>${args && `\n\n${args}`}`
+
+  it.each([
+    ['a skill', B, '/skill:release now', skill('release', 'now')],
+    ['the same skill with other arguments', '/skill:release later', '/skill:release now', skill('release', 'now')],
+    ['a prompt template', B, '/template c', `Template text. ${C}`],
+    ['the same template with other arguments', '/template b', '/template c', `Template text. ${C}`],
+  ])('captures %s after a resume although Pi rejected a paused input', async (_case, rejected, text, prompt) => {
+    serve()
+    const pi = openSession()
+
+    // Pi reports no event when it rejects an input, for example because the user is not logged in.
+    await pi.pc('capture pause')
+    await pi.input(rejected)
+    await pi.emit('session_before_compact', { reason: 'manual' })
+    await pi.pc('capture resume')
+    await pi.input(text)
+    await pi.start(prompt)
+
+    expect(captured()).toEqual([prompt])
+  })
+
+  it.each([
+    ['skill', '/skill:release now', skill('release', 'now')],
+    ['prompt template', '/template b', `Template text. ${B}`],
+  ])('does not capture a paused %s that compaction delays past a resume and another input', async (_case, text, prompt) => {
+    serve()
+    const pi = openSession()
+
+    await pi.pc('capture pause')
+    await pi.input(text)
+    await pi.emit('session_before_compact', { reason: 'threshold' })
+    await pi.pc('capture resume')
+    await pi.input('/template c')
+    await pi.start(prompt)
+
+    expect(captured()).toEqual([])
+  })
+
   it('belongs to one session and outlives a reload of the extension', async () => {
     serve()
     const paused = openSession()

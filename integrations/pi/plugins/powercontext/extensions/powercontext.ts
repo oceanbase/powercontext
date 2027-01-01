@@ -226,6 +226,8 @@ export default function powercontextPi(pi: ExtensionAPI): void {
 
   pi.on('session_before_compact', async (event, _ctx) => {
     summarizing = true
+    // A manual /compact does not hold an input back.
+    if (event.reason !== 'manual') turnCapture.delay()
     await runtime?.flushPending?.('session_before_compact', event.signal)
   })
 

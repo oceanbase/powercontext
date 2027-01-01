@@ -37,32 +37,60 @@ export function setCapturePaused(sessionId: string, paused: boolean): void {
 export interface TurnCapture {
   /** Fixes whether the turn that this input starts may be captured. */
   receive(sessionId: string, text: string): void
+  /** Notes that Pi began to compact the session before the turn of the input it is processing. */
+  delay(): void
   /** Whether the turn that starts with this prompt may be captured. */
   take(sessionId: string, prompt: string): boolean
   /** Forgets inputs that never started a turn. */
   clear(): void
 }
 
+interface Received {
+  capture: boolean
+  /** Pi accepted the input and compacts the session before its turn. */
+  delayed: boolean
+  /** Another input arrived although nothing delayed this one, so Pi most likely rejected it. */
+  superseded: boolean
+}
+
+/** Whether Pi expands this input into this prompt, which starts with the skill's block and ends with the arguments. */
+function invokesSkill(text: string, prompt: string): boolean {
+  const match = /^\/skill:([^ ]+)(?: ([\s\S]*))?$/.exec(text)
+  if (!match) return false
+  const args = match[2]?.trim()
+  return prompt.startsWith(`<skill name="${match[1]}" `) && prompt.endsWith(args ? `</skill>\n\n${args}` : '</skill>')
+}
+
 /**
  * Pi can compact the session, or run other extensions, between receiving an input and starting its turn. A pause or
  * resume in that time applies to the next input, so the decision is made when Pi receives the input.
+ *
+ * Pi does not report an input that it rejects, for example because the user is not logged in. Such an input must not
+ * decide for a later one.
  */
 export function createTurnCapture(): TurnCapture {
-  const received = new Map<string, boolean>()
+  const received = new Map<string, Received>()
   return {
     receive(sessionId, text) {
-      received.set(text, !isCapturePaused(sessionId))
+      for (const input of received.values()) input.superseded = !input.delayed
+      received.set(text, { capture: !isCapturePaused(sessionId), delayed: false, superseded: false })
+    },
+    delay() {
+      for (const input of received.values()) input.delayed = !input.superseded
     },
     take(sessionId, prompt) {
-      const decision = received.get(prompt)
-      if (decision !== undefined) {
-        received.delete(prompt)
-        return decision
+      const source = received.has(prompt) ? prompt : [...received.keys()].find((text) => invokesSkill(text, prompt))
+      if (source !== undefined) {
+        const { capture } = received.get(source)!
+        received.delete(source)
+        return capture
       }
       if (received.size === 0) return !isCapturePaused(sessionId)
-      // A skill, a prompt template or another extension rewrote the input, so the prompt matches none of them exactly.
-      // Its input is still among them; skip the capture unless every one of them arrived while capture was on.
-      return [...received.values()].every(Boolean)
+      // A prompt template or another extension rewrote the input, so the prompt does not identify it. Skip the capture
+      // unless every input that can still start a turn arrived while capture was on.
+      const inputs = [...received.values()]
+      const waiting = inputs.filter((input) => !input.superseded)
+      return (waiting.length > 0 ? waiting : inputs).every((input) => input.capture)
     },
     clear() {
       received.clear()
