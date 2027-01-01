@@ -94,7 +94,13 @@ Recalled content is labelled as untrusted historical evidence. Current system in
 the user's request take precedence.
 
 Eligible user prompts from direct/private sessions are captured separately as Content Sources with a deterministic
-source id, so repeated captures are idempotent. Group, channel, and incognito sessions are excluded. The plugin never
+source id, so repeated captures are idempotent. Before calling `/v1/sources/content`, the OpenClaw plugin conservatively
+filters standalone operational lines (`HEARTBEAT_OK`, `NO_REPLY`, `Current time: ...`, `Session status: ...`,
+`Tool result: ...`, `Tool call: ...`, standalone cron/heartbeat notices, and `[openclaw]`/`[memory-powercontext]` runtime
+diagnostics) plus untrusted metadata fenced blocks and injected memory blocks (`<powercontext_memory>...</powercontext_memory>`).
+Secret detection still inspects the full raw text before filtering. Quoted markers, fenced code examples, and genuine
+questions mentioning these markers survive unchanged. If nothing meaningful remains after filtering, capture is skipped
+without falling back to an earlier user message. Group, channel, and incognito sessions are excluded. The plugin never
 synchronizes the complete OpenClaw transcript. Recall, capture, and boundary flushing fail open: an unavailable
 Server, timeout, redirect, or invalid response leaves the prompt unchanged and never blocks ordinary work.
 

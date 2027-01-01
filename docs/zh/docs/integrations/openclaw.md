@@ -57,7 +57,8 @@ openclaw
 ### 捕获边界与隐私策略
 
 - **会话与长度上限**：自动捕获排除 group、channel 和 incognito 会话。`captureMaxChars` 默认 `4000`（范围 `128`–`20000`）；加 `User: ` 前缀后的最新用户文本超限时按 JS 字符串长度截断，不上传完整 transcript。
-- **凭据脱敏与跳过**：遵循[自动 prompt 隐私策略](index.md#自动-prompt-隐私策略)，覆盖常见凭据赋值、`Authorization`/`Cookie` 请求头、Bearer 与服务商 token、私钥及 `tokenEnv` 凭据。召回查询截断前替换为 `[REDACTED]`；自动捕获截断前检查全文，命中即整条跳过。
+- **凭据脱敏与跳过**：遵循[自动 prompt 隐私策略](index.md#自动-prompt-隐私策略)，覆盖常见凭据赋值、`Authorization`/`Cookie` 请求头、Bearer 与服务商 token、私钥及 `tokenEnv` 凭据。召回查询截断前替换为 `[REDACTED]`；自动捕获截断与过滤前检查全文，命中即整条跳过。
+- **OpenClaw 系统消息过滤**：在调用 `/v1/sources/content` 前保守过滤独立的运维/状态行（`HEARTBEAT_OK`、`NO_REPLY`、`Current time: ...`、`Session status: ...`、`Tool result: ...`、`Tool call: ...`、独立 cron/heartbeat 通知与 `[openclaw]`/`[memory-powercontext]` 运行时诊断）、`(untrusted metadata):` 代码块以及注入的记忆块（`<powercontext_memory>...</powercontext_memory>` 等）。引用标记、代码块示例及包含这些词的正常提问原样保留；过滤后无有效内容时直接跳过捕获，不会回退重采更早的用户消息。
 - **完全静默**：如需阻止自动路径发送任何 prompt 文本，请同时关闭 `autoCapture=false` 与 `autoRecall=false`（显式工具仍独立可用）。
 
 ### 数据流向与保护配置
