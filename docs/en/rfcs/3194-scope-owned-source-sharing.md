@@ -16,7 +16,7 @@ Use `POST /v1/source-subscriptions` for one originating Scope and one or more co
 
 **Sharing permissions govern delivery.** Once delivered, references follow the consuming Scope’s existing permissions for reads and processing. Stopping a subscription or revoking delivery permission preserves delivered references. Purging the original invalidates all references to it.
 
-Once a Scope receives a shared reference, Atomic Memory defaults to processing each originating Scope separately and tracking each origin’s progress inside the consuming Scope’s cursor. Topic Memory, Profile, and other families retain their own window and commit rules.
+After a Scope receives a shared reference, new inputs are grouped by originating Scope by default. Atomic Memory, Topic Memory, Profile and Experience share Source window selection. Each family tracks progress for its own origins.
 
 This proposal adds one table, `pc_sources_subscriptions`, and four HTTP operations. It extends the storage and access contracts for Sources, Scopes, and pending candidates. Per-origin cursors reuse `pc_source_cursors.cursor` without adding tables or columns.
 
@@ -122,7 +122,7 @@ Each Atomic Memory `flush` commits at most one batch of new material from one or
 2. Suppose the model returns invalid output for transcript 42. While it waits for a retry, the worker can process note 44. Three entries are now complete and the contiguous position remains 41.
 3. Once the transcript retry succeeds, the contiguous position jumps to 44. Neither the group messages nor the note need to run again. The group subscription’s distribution watermark is unchanged.
 
-Each reference’s perspective applies only to its own material. All batches write to the same Atomic Memory store in Lin’s Scope. Separate batches keep different groups’ inputs apart. Attributing commitments within one group still requires the speaker’s words and context.
+Each reference carries its own perspective. Progress may differ on the same journal. Atomic Memory can be at 44 while Topic Memory still processes the call and Profile awaits review of group messages. This review holds only the Profile. Batching separates new material from different groups. Attributing a commitment within one group still requires the conversation and its context.
 
 ```mermaid
 flowchart LR
@@ -137,8 +137,11 @@ flowchart LR
   R --> J["Consuming Scope journal"]
   P["Consumer's ordinary material"] --> J
   J --> C["Read with consumer permissions and verify originals"]
-  C --> M["Atomic Memory batches and advances by origin"]
-  C --> E["Other families advance with their own windows"]
+  C --> M["Common Source processing<br/>Select one batch per origin"]
+  M --> AM["Atomic Memory · update facts"]
+  M --> TM["Topic Memory · organize topics"]
+  M --> P1["Profile · update or review"]
+  M --> E["Experience · filter Task Outcomes"]
   O --> F["Originating Scope can process independently"]
 ```
 
@@ -162,7 +165,7 @@ reports that the index is ready.
   model still needs to identify the specific matter.
 - Profile can combine current facts and enduring traits clearly attributed to the same person across
   sources. For example, “Your adapter is at reception” can establish ownership. Omit the temporary
-  location. A single assignment does not establish a profession, skill or preference.
+  location. A single assignment does not establish a profession, skill or preference. In free-form Profiles covering multiple facts, paraphrases may lose their link to a specific original. A late message can still overwrite a newer fact. Use `review_required` when messages can arrive out of order.
 
 In a Scope that has received shared material, an Atomic Memory or Topic Memory revision without direct
 evidence can inherit origins from up to four levels of parent revisions in the same family. Skip
@@ -308,9 +311,9 @@ After request validation, HTTP 200 returns `results` in request order with `scop
 
 Successful stop and purge return 200, including repeated purge. Read responses distinguish `storage_kind=inline|scope_reference`. References also include the originating Scope, original SourceRef, and resolved `reference_state`. Missing read access to the requested Scope returns 403. Authorized reads of a purged original or its reference return 410. Lists hide unavailable items. Processing reads records at the selected journal positions and excludes confirmed unavailable items from model input. With processing enabled, an entirely invalidated window commits progress as an empty window without calling the model. Temporary verification failures return retryable errors.
 
-## Per-origin cursors for Atomic Memory
+## Shared Source processing and per-origin cursors
 
-Atomic Memory retains a single `(scope_id, binding_name)` row per consuming Scope. Use the `(scope_id, origin_key)` index to check for shared references. Scopes with only ordinary material keep contiguous windows and immediate window reduction.
+Each family uses one existing `(scope_id, binding_name)` row per consuming Scope. The common layer checks the `(scope_id, origin_key)` index for shared references, selects positions, resolves bodies, preserves pending batches and computes contiguous progress. Each family decides eligibility, budget and when to commit. Private-only Scopes retain their contiguous windows.
 
 For Scopes with shared references, read origin metadata a page at a time in receiving journal order. Use `origin_scope_id` for references and `scope_id` for ordinary records. Resolve bodies only for the selected origin, in increasing receiving position order. After the first batch in Lin’s example, the existing `cursor` contains this JSON.
 
@@ -328,10 +331,19 @@ For Scopes with shared references, read origin metadata a page at a time in rece
 ```
 
 - `through` is the last position scanned. Only unfinished origins remain in `pending`. The contiguous position is one less than the earliest pending position. The total processed count equals `through` minus the number of unfinished entries. Once all gaps close, the cursor returns to `{"sequence":44}`.
-- Recheck the Scope version, inputs, and cursor `generation` at commit. Commit Artifact changes, usage, and progress in one transaction. Reread durable progress after a conflict or an uncertain commit. A write gate `HOLD` consumes this batch without writing memories.
-- On invalid model output, generation timeout, or an input budget rejection before dispatch, retain the batch positions and retry time. Later messages from that origin wait behind the batch. Other origins can proceed. A timeout or budget rejection can halve the batch size for that origin until its registered backlog drains. System failures follow existing retry rules.
+- Recheck processing eligibility, inputs and cursor `generation` at commit. Consume only the processed prefix in the family’s commit transaction. Reread durable progress after a conflict or an uncertain commit.
+- Preserve the failed batch on invalid output, generation timeout or input budget rejection before dispatch. Later messages from that origin wait behind it. Retryable batches follow family backoff or window reduction rules. Other origins can proceed first. System failures follow existing retry rules.
 - A cursor tracks up to 64 unfinished origins and 256 explicit positions. Encoded origin names total at most 16 KiB and the cursor at most 32 KiB. A later backlog from the same origin can use a start position and remaining count. Verify origins page by page on recovery. At capacity, unregistered messages wait in the journal.
-- HTTP retains `status`, `processed_source_count`, and `remaining_work`. New material may have been processed even when the contiguous position stays unchanged. Wait for the next scheduled run when all remaining batches are backing off.
+- New material may have been processed even when the contiguous position stays unchanged. Atomic Memory reports progress and backlog with `status`, `processed_source_count` and `remaining_work`. Wait for the next run when all pending batches are backing off.
+
+| Family | Processing and progress |
+| --- | --- |
+| Atomic Memory | Each `flush` consumes at most one batch. A write gate `HOLD` consumes the batch without writing memories |
+| Topic Memory | A run fixes its journal upper bound and can take multiple batches. Each batch retains its own generation budget. Reaching the last position leaves the run unfinished if earlier gaps remain. Exhausted budgets retain explicit recovery |
+| Profile | All origins update one Profile. Each scheduled run handles one window. Unchanged output can still consume a batch. A pending review pauses that Profile. Approval or explicit rejection consumes only the reviewed batch. If evidence is purged and the candidate becomes invalid, positions remain pending |
+| Experience | The built-in pipeline extracts only `task-outcome` records, which remain ineligible for sharing. Ordinary group messages advance progress without candidates or model calls. Personal Task Outcomes can be interleaved with shared messages |
+
+Skill, Handoff and Prompt do not use this incremental path. Incremental plugins keep their existing window contract. New families can reuse the common layer and must specify their commit and recovery rules.
 
 ## Reading context and ordering facts
 
@@ -389,7 +401,7 @@ Any future physical deletion operation must reject deletion with `source_in_use`
 
 Existing `pc_sources` rows have null origin columns and `origin_key`. Existing bodies, SourceRefs, journal positions, and historical evidence remain unchanged. At implementation, follow the [migration guide](../docs/operate/database-migrations.md) and fold changes into unpublished cumulative revision `000`. Update SQL, snapshots, native recovery layouts, and registrations together. Upgrade all read, write, evidence, and recovery paths before enabling sharing. Once references or tombstones exist, neither mix old readers nor downgrade directly. Upgrade strict clients with the Server even when sharing is unused. Scope responses include `processing_enabled` and Source responses include storage information.
 
-Atomic Memory reads existing integer cursors directly. Upgrade all readers, writers, and archive tools before starting the default per-origin processing. To restore mixed windows, set `RuntimeConfig(atomic_memory_independent_cursors=False)` on every process. The new runtime finishes registered batches before mixing subsequent material. Older versions cannot read cursors with pending positions. Before a downgrade, verify that all Scopes, including paused ones, have returned to integer cursors. Downgrade restrictions for shared records still apply.
+All four families accept existing integer cursors. Upgrade all readers, writers, and archive tools before starting the default per-origin processing. To restore mixed windows, set `RuntimeConfig(source_independent_cursors=False)` on every process. The new runtime finishes registered batches before mixing subsequent material. Older versions cannot read cursors with pending positions. Before a downgrade, verify that all Scopes, including paused ones, have returned to integer cursors. Downgrade restrictions for shared records still apply.
 
 [Recovery bundles](https://github.com/oceanbase/powercontext/blob/31eb7ea20c092efea0e25bbaed3f7d314c76e75d/src/powercontext/builtin/portability/bundle.py) must include all dependencies. Restore Scopes, processing settings, originals, and tombstones first. Then restore references, evidence, candidate inputs, original journal positions, heads, processing cursors, and subscription revisions and watermarks. Check cursor positions, origins, and remaining counts against the journal during restore. Reject inconsistent progress. Preserve undrained origin intervals and revalidate subscription grants before resuming delivery. Delivered references follow the restored consuming Scope’s permissions. Never redeliver to allocate new positions. In the first release, reject single-Scope imports or exports with missing dependencies and Scope renames affecting shared identities before writing.
 
@@ -399,7 +411,7 @@ Atomic Memory reads existing integer cursors directly. Upgrade all readers, writ
 | --- | --- |
 | Unified subscription endpoint | Reject invalid combinations and duplicate targets before writing. First subscription with both defaults uses `all`. Retry preserves the starting position. Partial failure retains other results. One-time delivery leaves the subscription table and existing subscriptions untouched |
 | Call and group | Store one original. Both consumers read the whole body with independent perspectives. Delivery works without `purpose`. Match entire group records by subject. Never automatically distribute unmarked messages or existing dual-write copies |
-| Multiple origins | Notes, calls, and interleaved group references share a receiving journal. Each Atomic Memory batch takes new material from one origin. Other families advance independently. Distribution continues when processing is disabled |
+| Multiple origins | Notes, calls, and interleaved group references share a receiving journal. All four families advance independently and consume new material from one origin per batch. Distribution continues when processing is disabled |
 | Per-origin cursors | Verify unchanged behavior for private material alone. Fail a middle position, commit other origins first, and resume only unfinished work after a restart. Cover concurrent commits, reduced batch sizes, capacity limits, purged placeholders, archive restore, and switching back to mixed windows |
 | Artifact reuse | Exercise an incremental plugin with ordinary Sources and shared references. Process Q, then R referring to Q, for a total of two items. Ineligible inputs cannot trigger context reads |
 | Concurrency and retry | Concurrent one-time and subscription deliveries create one reference. Reciprocal subscriptions never loop. Permanent conflicts do not block later positions |
@@ -413,7 +425,7 @@ Atomic Memory reads existing integer cursors directly. Upgrade all readers, writ
 
 # Drawbacks
 
-Consumers depend on retention of original records. A single purge affects all references. The originating Scope cannot retract past deliveries from one consumer selectively. Families that use models still make separate calls for each consuming Scope. For short messages, reference and index costs may exceed body storage savings. If each message on a page comes from a different Scope, Atomic Memory may have to process them one by one, increasing model calls and processing time.
+Consumers depend on retention of original records. A single purge affects all references. The originating Scope cannot retract past deliveries from one consumer selectively. Families that use models still make separate calls for each consuming Scope. For short messages, reference and index costs may exceed body storage savings. If each message on a page comes from a different Scope, a family may have to process them one by one, increasing model calls and processing time.
 
 With N new entries and S subscriptions, scanning requires up to O(N×S) checks. Direct delivery to K targets costs O(K). Purge notifications scale with the number of references. Compare against storing bodies in each Scope using identical messages and consumers. Cover short messages, long segments, and different consumer counts. Report bytes for bodies, references, evidence, and indexes separately, along with catch-up throughput.
 
