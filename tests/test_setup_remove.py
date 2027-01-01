@@ -943,6 +943,43 @@ def test_claude_code_remove_keeps_user_settings(
     assert _doctor("claude-code")["checks"]["plugin"]["detail"] == "PowerContext plugin is not installed"
 
 
+def test_claude_code_remove_keeps_marketplace_registered_in_another_project(
+    tmp_path: Path, monkeypatch, client_config: Path, server_checks
+) -> None:
+    from powercontext.cli import system
+
+    claude_home = tmp_path / "claude"
+    registry_file = claude_home / "plugins" / "installed_plugins.json"
+    registry_file.parent.mkdir(parents=True)
+    registry_file.write_text(
+        json.dumps({
+            "version": 2,
+            "plugins": {
+                "powercontext@powercontext": [
+                    {"scope": "project", "projectPath": str(tmp_path / "other-project"), "version": "1.0.0"}
+                ]
+            },
+        }),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(claude_home))
+    monkeypatch.setenv("POWERCONTEXT_CLAUDE_AUTHORIZATION", "test-token")
+    fake = _FakeClaude(tmp_path / "powercontext" / "plugins" / "claude-code")
+    monkeypatch.setattr(system, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(system, "_run_claude", fake)
+    (claude_home / "settings.json").write_text(json.dumps({}), encoding="utf-8")
+
+    setup = CliRunner().invoke(create_cli([setup_app]), ["setup", "claude-code", "--source", str(REPOSITORY)])
+    assert setup.exit_code == 0, setup.output
+
+    code, payload = _remove("claude-code")
+    assert code == 0
+    assert payload["hosts"]["claude-code"]["removal"] == "removed"
+    assert fake.plugins == []
+    assert len(fake.marketplaces) == 1
+    assert fake.marketplaces[0]["name"] == "powercontext"
+
+
 def test_codex_remove_keeps_a_marketplace_that_offers_other_plugins(
     tmp_path: Path, monkeypatch, client_config: Path, server_checks
 ) -> None:
