@@ -184,3 +184,26 @@ body {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.compare-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--ob-space-400);
+  align-items: start;
+}
+.compare-column {
+  min-width: 0;
+}
+.compare-hit-card {
+  min-width: 0;
+}
+.compare-hit-title {
+  padding: 0;
+  height: auto;
+  text-align: left;
+  white-space: normal;
+}
+@media (max-width: 1000px) {
+  .compare-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
