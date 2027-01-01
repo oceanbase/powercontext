@@ -374,6 +374,40 @@ def test_no_proxy_bypasses_matching_host() -> None:
     assert report.checks.proxy_env_vars_present == ()
 
 
+@pytest.mark.parametrize(
+    ("entry", "host", "uses_proxy"),
+    [
+        (".localhost", "localhost", True),
+        (".localhost", "sub.localhost", False),
+        ("localhost", "localhost", False),
+        ("localhost", "sub.localhost", True),
+        (".example.org", "example.org", True),
+        ("example.org", "example.org", False),
+        (".example.org", "gateway.example.org", False),
+        (".example.org", "notexample.org", True),
+    ],
+)
+def test_no_proxy_domain_boundaries(entry: str, host: str, uses_proxy: bool) -> None:
+    endpoint = f"https://{host}/v1"
+    report = checker.evaluate_gateway_capture_loop(
+        environment={
+            "POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL": "openai-chat:gpt-4o-mini",
+            "POWERCONTEXT_SERVER_INFERENCE_GENERATION_BASE_URL": endpoint,
+            "HTTPS_PROXY": f"http://user:{_FAKE_PROXY_VALUE}@proxy.internal:8080",
+            "NO_PROXY": entry,
+        },
+        gateway_url=endpoint,
+        gateway_capture="enabled",
+    )
+    if uses_proxy:
+        assert report.finding == "insufficient_information"
+        assert report.checks.route_status == "proxy_unresolved"
+        assert report.checks.proxy_env_vars_present == ("HTTPS_PROXY",)
+    else:
+        assert report.finding == "potential_feedback_loop"
+        assert report.checks.proxy_env_vars_present == ()
+
+
 def test_sdk_base_url_env_fallback_detects_gateway() -> None:
     env = {
         "POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL": "openai:gpt-4o-mini",

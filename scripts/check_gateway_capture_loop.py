@@ -275,8 +275,10 @@ def _matches_no_proxy_entry(hostname: str, port: int, entry: str) -> bool:
     if entry_port is not None and entry_port != port:
         return False
     if entry_host.startswith("."):
-        suffix = entry_host[1:]
-        return hostname == suffix or hostname.endswith(entry_host)
+        # HTTPX treats a leading dot as subdomains only, never the bare host.
+        return hostname.endswith(entry_host) and len(hostname) > len(entry_host)
+    if entry_host == "localhost":
+        return hostname == entry_host
     return hostname == entry_host or hostname.endswith(f".{entry_host}")
 
 
