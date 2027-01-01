@@ -97,8 +97,8 @@ const USER_AUTHORED_LABEL_RE = /^(?:action|decision|fixme|id|note|question|remin
 const TELEGRAM_REPLY_RE = /^\[Replying to: "(?:[^"\\]|\\.)*"\](?:[ \t]+(.*))?$/;
 const QUEUE_TITLE = "[Queued messages while agent was busy]";
 const QUEUE_ITEM_RE = /^---\nQueued #\d+(?: \(from .+\))?\n/m;
-const LEADING_MARKERS_RE = /^(?:(?:HEARTBEAT_OK|NO_REPLY)(?:[ \t]+|$))+/;
-const TRAILING_MARKERS_RE = /(?:[ \t]+(?:HEARTBEAT_OK|NO_REPLY))+$/;
+// Reply tokens are operational only when they are the whole line; prose that mentions them stays intact.
+const STANDALONE_MARKER_LINE_RE = /^(?:HEARTBEAT_OK|NO_REPLY)(?:[ \t]+(?:HEARTBEAT_OK|NO_REPLY))*$/;
 const CURRENT_TIME_LINE_RE =
   /^Current time:[ \t]+(?:(?:(?:Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)day, [A-Z][a-z]+ \d{1,2}(?:st|nd|rd|th), \d{4} [-—] \d{1,2}:\d{2}(?: [AP]M)?|\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z) \([A-Za-z0-9_+/-]+\)|\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:Z| ?[+-]\d{2}:?\d{2}| [A-Z]{2,5})?)$/;
 const REFERENCE_UTC_LINE_RE =
@@ -462,6 +462,7 @@ function isPowerContextDiagnosticJsonLine(trimmed: string): boolean {
 function isStandaloneOperationalLine(trimmed: string): boolean {
   return (
     !trimmed ||
+    STANDALONE_MARKER_LINE_RE.test(trimmed) ||
     TRANSCRIPT_PLACEHOLDER_RE.test(trimmed) ||
     CURRENT_MESSAGE_MARKERS.has(trimmed) ||
     MESSAGE_TOOL_DELIVERY_HINTS.has(trimmed) ||
@@ -629,15 +630,6 @@ export function filterOpenClawCaptureText(raw: string): string {
       continue;
     }
 
-    const trimmed = line.trim();
-    if (!trimmed.startsWith(">")) {
-      const body = trimmed.replace(LEADING_MARKERS_RE, "").replace(TRAILING_MARKERS_RE, "");
-      if (body !== trimmed) {
-        changed = true;
-        line = body;
-        lines[index] = body;
-      }
-    }
     const end = findBlockEnd(lines, index);
     if (end !== -1 || isStandaloneOperationalLine(line.trim())) {
       changed = true;

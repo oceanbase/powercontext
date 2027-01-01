@@ -57,7 +57,7 @@ openclaw
 ### 捕获边界与隐私策略
 
 - **会话与长度上限**：自动捕获排除 group、channel 和 incognito 会话。`captureMaxChars` 默认 `4000`（范围 `128`–`20000`）；加 `User: ` 前缀后的过滤后最新用户文本超限时按 JS 字符串长度截断，不上传完整 transcript。
-- **捕获过滤**：在 `agent_end` 和 `before_compaction` 时，插件只检查最新一条用户消息，跳过内部消息、跨会话消息及可识别的 cron 和 heartbeat 任务。插件会从字符串和文本块中移除可识别的元数据、工具调用与输出、注入的记忆，以及行首或行尾独立的 `HEARTBEAT_OK` 和 `NO_REPLY` 标记。例如，`HEARTBEAT_OK I like coffee.` 会变为 `User: I like coffee.`。引文、围栏代码块和 `Why does it return HEARTBEAT_OK?` 这类问题中的标记会保留。若没有剩余用户文本，插件会跳过捕获，不会回退到更早的消息。
+- **捕获过滤**：在 `agent_end` 和 `before_compaction` 时，插件只检查最新一条用户消息，跳过内部消息、跨会话消息及可识别的 cron 和 heartbeat 任务。插件会从字符串和文本块中移除可识别的元数据、工具调用与输出、注入的记忆，以及只包含 `HEARTBEAT_OK` 或 `NO_REPLY` 标记的行。例如，一条由 `HEARTBEAT_OK` 行和 `I like coffee.` 行组成的消息会变为 `User: I like coffee.`。提及标记的句子会保持原样，例如 `Explain the meaning of NO_REPLY` 或 `HEARTBEAT_OK is the expected response.`；引文和围栏代码块中的标记也会保留。若没有剩余用户文本，插件会跳过捕获，不会回退到更早的消息。
 - **凭据脱敏与跳过**：遵循[自动 prompt 隐私策略](index.md#自动-prompt-隐私策略)，覆盖常见凭据赋值、`Authorization`/`Cookie` 请求头、Bearer 与服务商 token、私钥及 `tokenEnv` 凭据。召回查询截断前替换为 `[REDACTED]`，不应用捕获过滤；自动捕获在过滤和截断前检查全文，命中即整条跳过。
 - **完全静默**：如需阻止自动路径发送任何 prompt 文本，请同时关闭 `autoCapture=false` 与 `autoRecall=false`（显式工具仍独立可用）。
 

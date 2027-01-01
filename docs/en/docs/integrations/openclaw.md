@@ -63,9 +63,10 @@ both default to `true` and operate independently; restart the gateway after conf
 Automatic capture excludes group, channel and incognito sessions. On `agent_end` and `before_compaction`, the
 plugin checks only the latest user message. It skips internal and inter-session turns and recognized cron and
 heartbeat runs. For strings and text blocks, it removes recognized metadata, tool traces, injected memory and
-bare `HEARTBEAT_OK` or `NO_REPLY` markers at line boundaries. For example, `HEARTBEAT_OK I like coffee.` becomes
-`User: I like coffee.` Markers in quotations, fenced code and questions such as `Why does it return HEARTBEAT_OK?`
-stay intact. If no user text remains, the plugin skips capture without falling back to an earlier message.
+lines that contain only `HEARTBEAT_OK` or `NO_REPLY` markers. For example, a message with a `HEARTBEAT_OK` line
+followed by an `I like coffee.` line becomes `User: I like coffee.` Sentences that mention a marker, such as
+`Explain the meaning of NO_REPLY` or `HEARTBEAT_OK is the expected response.`, stay intact, as do markers in
+quotations and fenced code. If no user text remains, the plugin skips capture without falling back to an earlier message.
 
 `captureMaxChars` defaults to `4000` (range `128`–`20000`): the filtered latest user text including the `User: `
 prefix is **truncated**, not rejected, using JavaScript string length/slicing. This is not a UTF-8 byte limit or

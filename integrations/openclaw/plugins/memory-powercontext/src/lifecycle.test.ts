@@ -1512,6 +1512,30 @@ describe("PowerContext lifecycle", () => {
     expect(harness.warnings).toEqual([]);
   });
 
+  it("keeps marker words in user sentences and skips standalone markers in both capture hooks", async () => {
+    const harness = createLifecycleHarness();
+    const agentEnd = harness.hooks.get("agent_end")!;
+    const beforeCompaction = harness.hooks.get("before_compaction")!;
+    const context = {
+      agentId: "main",
+      sessionId: "session-marker-prose",
+      sessionKey: "agent:main:telegram:direct:user-1",
+    };
+    const sentences = ["Explain the meaning of NO_REPLY", "HEARTBEAT_OK is the expected response."];
+    const turns = [...sentences, "HEARTBEAT_OK", "NO_REPLY"];
+
+    for (const [index, content] of turns.entries()) {
+      const messages = [{ role: "user", content }];
+      await agentEnd({ success: true, runId: `run-marker-${index}`, messages }, context);
+      await beforeCompaction({ messageCount: messages.length, messages }, context);
+    }
+
+    expect(harness.capturedContents).toEqual(
+      sentences.flatMap((sentence) => [`User: ${sentence}`, `User: ${sentence}`]),
+    );
+    expect(harness.warnings).toEqual([]);
+  });
+
   it("cleans mixed messages identically for strings and text blocks while preserving literal quotations", async () => {
     const harness = createLifecycleHarness();
     const agentEnd = harness.hooks.get("agent_end")!;
