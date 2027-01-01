@@ -17,6 +17,7 @@
 import {
   useEffect,
   useId,
+  useLayoutEffect,
   useRef,
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
@@ -471,6 +472,8 @@ function ScopeMenu({
   const [error, setError] = useState<unknown>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const menuContainerRef = useRef<HTMLDivElement>(null);
+  const paginationRef = useRef<HTMLDivElement>(null);
+  const focusScopeId = useRef<string | null>(null);
   const requestIdRef = useRef(0);
   const showSearch = !preview && list;
   const trimmedQuery = searchQuery.trim();
@@ -481,6 +484,16 @@ function ScopeMenu({
     searchInputRef.current?.focus();
   }, [showSearch]);
 
+  useLayoutEffect(() => {
+    const id = focusScopeId.current;
+    if (!id) return;
+    focusScopeId.current = null;
+    const option = focusableMenuItems().find(
+      (item) => item.dataset.scopeId === id,
+    );
+    (option ?? searchInputRef.current)?.focus();
+  }, [page]);
+
   useEffect(() => {
     if (!list || preview) return;
     const reqId = ++requestIdRef.current;
@@ -490,6 +503,18 @@ function ScopeMenu({
     void desktopApi.scopes(generation, request.query, request.cursor).then(
       (next) => {
         if (!current || reqId !== requestIdRef.current) return;
+        // The last page removes the focused pager. Do not steal focus if the
+        // user moved away while the request was pending.
+        if (paginationRef.current === document.activeElement) {
+          const listed = new Set(
+            focusableMenuItems().map((item) => item.dataset.scopeId),
+          );
+          const first = next.items.find(
+            (item) => !request.cursor || !listed.has(item.scope_id),
+          );
+          if (first) focusScopeId.current = first.scope_id;
+          else searchInputRef.current?.focus();
+        }
         setPage((previous) =>
           request.cursor && previous
             ? { ...next, items: appendScopes(previous.items, next.items) }
@@ -725,6 +750,7 @@ function ScopeMenu({
           <DropdownMenuRadioItem
             key={scope.scope_id}
             value={scope.scope_id}
+            data-scope-id={scope.scope_id}
             className="menu-item"
           >
             <span className="min-w-0">
@@ -757,6 +783,7 @@ function ScopeMenu({
       )}
       {(restart || nextCursor) && (
         <DropdownMenuItem
+          ref={paginationRef}
           disabled={paginationPending}
           aria-busy={paginationPending}
           onSelect={(event) => {
@@ -793,6 +820,7 @@ function ScopeMenu({
           className="menu-item"
           onSelect={(event) => {
             event.preventDefault();
+            searchInputRef.current?.focus();
             setError(null);
             setLoading(true);
             setRequest((previous) => ({

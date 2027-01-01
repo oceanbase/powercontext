@@ -31,6 +31,9 @@ import type {
 } from "../src/generated/ipc";
 import { desktopApi } from "../src/shared/ipc";
 
+// Pagination replaces a focused menu item. Exercise the real Radix focus behavior.
+vi.unmock("radix-ui");
+
 vi.mock("../src/shared/ipc", () => ({
   getFoundationInfo: vi.fn(async () => null),
   desktopApi: {
@@ -196,6 +199,7 @@ test("searches beyond the first 50 spaces, disambiguates duplicate titles, and s
 });
 
 test("deduplicates pagination results, resets cursor on query edit/clear, and ignores stale query/connection responses", async () => {
+  const nextPage = deferred<ScopePage>();
   const staleQuery = deferred<ScopePage>();
   const staleConnection = deferred<ScopePage>();
   const dup = makeScope("scope-dup", "Match One");
@@ -211,7 +215,7 @@ test("deduplicates pagination results, resets cursor on query edit/clear, and ig
         return { items: [dup], next_cursor: "c2" };
       }
       if (gen === 1 && query === "new" && cursor === "c2") {
-        return { items: [dup, extra], next_cursor: null };
+        return nextPage.promise;
       }
       if (gen === 1 && query === "drop") return staleConnection.promise;
       if (gen === 2) {
@@ -249,7 +253,10 @@ test("deduplicates pagination results, resets cursor on query edit/clear, and ig
   await user.click(
     await screen.findByRole("menuitem", { name: "Load more spaces" }),
   );
+  await user.click(searchInput);
+  nextPage.resolve({ items: [dup, extra], next_cursor: null });
   expect(await screen.findByText("scope-extra")).toBeTruthy();
+  expect(document.activeElement).toBe(searchInput);
   expect(screen.getAllByText("scope-dup")).toHaveLength(1);
 
   // Late response from older query "old" must not overwrite "new" results.
@@ -321,6 +328,7 @@ test("shows empty and retryable error states separately and preserves exact-ID a
   expect(await screen.findByText("Unable to reach the Server.")).toBeTruthy();
   await user.click(screen.getByRole("menuitem", { name: "Retry" }));
   expect(await screen.findByText("scope-recovered")).toBeTruthy();
+  expect(document.activeElement).toBe(searchInput);
 
   // Clear restores normal list (query = "", cursor = null).
   await user.click(screen.getByRole("button", { name: "Clear search" }));
@@ -415,4 +423,41 @@ test("selecting the only match with Enter closes the menu and clears search on r
   expect(
     ((await screen.findByRole("searchbox")) as HTMLInputElement).value,
   ).toBe("");
+});
+
+test("keeps keyboard focus on the first new match when the last page replaces Load more", async () => {
+  const matches = Array.from({ length: 51 }, (_, index) =>
+    makeScope(`scope-${index + 1}`, "Release Assistant"),
+  );
+  vi.mocked(desktopApi.scopes).mockImplementation(
+    async (_gen, _query, cursor) =>
+      cursor
+        ? { items: matches.slice(50), next_cursor: null }
+        : { items: matches.slice(0, 50), next_cursor: "page-two" },
+  );
+  const user = userEvent.setup();
+  const onSelectScope = vi.fn(async () => undefined);
+  render(
+    <TopBar
+      state={makeState()}
+      language="en"
+      onManageConnections={() => undefined}
+      onSelectScope={onSelectScope}
+    />,
+  );
+  await user.click(
+    screen.getByRole("button", { name: /Current memory space/ }),
+  );
+  await user.type(await screen.findByRole("searchbox"), "Release");
+  const more = await screen.findByRole("menuitem", {
+    name: "Load more spaces",
+  });
+  // One pinned space and 50 matching names precede the pagination action.
+  await user.keyboard("{ArrowDown>52/}");
+  expect(document.activeElement).toBe(more);
+  await user.keyboard("{Enter}");
+  const target = await screen.findByRole("menuitemradio", { name: /scope-51/ });
+  expect(document.activeElement).toBe(target);
+  await user.keyboard("{Enter}");
+  expect(onSelectScope).toHaveBeenCalledWith(1, "scope-51");
 });
