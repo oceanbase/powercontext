@@ -49,7 +49,7 @@ openclaw
 | 事件/入口 | 发送的数据 | 直接接收方 | 默认/触发条件 | 关闭方式 | 关闭后影响 |
 | --- | --- | --- | --- | --- | --- |
 | `before_prompt_build` | 最新用户文本（或从 prompt 兜底提取的文本），识别出的凭据替换为 `[REDACTED]` 后去掉首尾空白，超过 8192 个字符或 8192 个 UTF-8 字节时保留同时满足两项上限的最近文本；以及 Scope 和 prepare 预算 | 配置的 PowerContext Server；返回上下文进入宿主模型请求 | `autoRecall=true`，符合条件的私密会话 | `autoRecall=false` | 停止自动准备/注入；捕获和显式工具仍独立工作 |
-| 成功的 `agent_end` | 加上 `User:` 前缀的最新用户文本、确定性 Source ID 和来源元数据；文本含有识别出的凭据时不发送 | 配置的 PowerContext Server | `autoCapture=true`，符合条件的私密会话 | `autoCapture=false` | 停止新增自动 Source；召回和显式写入仍可用 |
+| 成功的 `agent_end` | 去掉 [OpenClaw 添加的文本](#捕获时去掉的内容)并加上 `User:` 前缀的最新用户消息、确定性 Source ID 和来源元数据；没有剩余用户文本或消息含有识别出的凭据时不发送 | 配置的 PowerContext Server | `autoCapture=true`，符合条件的私密会话 | `autoCapture=false` | 停止新增自动 Source；召回和显式写入仍可用 |
 | `before_compaction` | 捕获启用时发送同样有界的最新用户 Source；发送 Scope 执行有界 flush | 配置的 PowerContext Server | best-effort 边界事件 | `autoCapture=false` 关闭新增捕获，不关闭 pending flush | 仍可 flush 已接受的 position；不会阻止压缩 |
 | `session_end` / `gateway_stop` | 用于 flush 已接受 pending position 的 Scope；不发送新 transcript | 配置的 PowerContext Server | 存在 pending position 且 extraction 可用 | 没有独立的 flush 关闭设置 | 关闭捕获会阻止新增 Source，但不会取消已有 pending 工作 |
 | 显式 search/get/store/revise/retire | 请求的 query、引用或修改载荷 | 配置的 PowerContext Server | 显式工具执行，受宿主控制和访问检查约束 | 不调用，或在 OpenClaw 中限制工具 | 自动召回/捕获开关不会关闭显式工具 |
@@ -57,8 +57,32 @@ openclaw
 ### 捕获边界与隐私策略
 
 - **会话与长度上限**：自动捕获排除 group、channel 和 incognito 会话。`captureMaxChars` 默认 `4000`（范围 `128`–`20000`）；加 `User: ` 前缀后的最新用户文本超限时按 JS 字符串长度截断，不上传完整 transcript。
-- **凭据脱敏与跳过**：遵循[自动 prompt 隐私策略](index.md#自动-prompt-隐私策略)，覆盖常见凭据赋值、`Authorization`/`Cookie` 请求头、Bearer 与服务商 token、私钥及 `tokenEnv` 凭据。召回查询截断前替换为 `[REDACTED]`；自动捕获截断前检查全文，命中即整条跳过。
+- **凭据脱敏与跳过**：遵循[自动 prompt 隐私策略](index.md#自动-prompt-隐私策略)，覆盖常见凭据赋值、`Authorization`/`Cookie` 请求头、Bearer 与服务商 token、私钥及 `tokenEnv` 凭据。召回查询截断前替换为 `[REDACTED]`；自动捕获在去掉宿主文本和截断之前检查完整消息，命中即整条跳过。
 - **完全静默**：如需阻止自动路径发送任何 prompt 文本，请同时关闭 `autoCapture=false` 与 `autoRecall=false`（显式工具仍独立可用）。
+
+### 捕获时去掉的内容
+
+OpenClaw 可能在用户消息中加入自己的文本。在成功的 `agent_end` 和 `before_compaction` 时，自动捕获会去掉这些文本，并原样保留用户的措辞。以多个文本块发送的消息与以单个字符串发送的同一消息处理方式相同。
+
+| OpenClaw 文本 | 去掉的位置 |
+| --- | --- |
+| 只含 `HEARTBEAT_OK` 或 `NO_REPLY` 的行、`[OpenClaw heartbeat poll]` 等轮次占位符，或 `[media attached: …]` 附件说明 | 用户文本之前或之后 |
+| 时间戳，例如 `[Thu 2026-12-31 09:40 UTC]` | 消息开头 |
+| `Current time: …` 行及紧随其后的 `Reference UTC: …` 行 | 用户文本之前或之后 |
+| 带 `⟦openclaw:ctx⟧` 标题或旧版 `(untrusted metadata)` 标题的元数据及其 JSON 块 | 代码块之外 |
+| 带 `⟦openclaw:ctx⟧` 标题的聊天历史和频道上下文 | 历史在用户文本之前；频道上下文在其之后 |
+| 之前注入的上下文，例如完整的 `<powercontext_memory>` 块 | 代码块之外 |
+
+例如，下面的消息会捕获为 `User: I only drink unsweetened coffee.`：
+
+```text
+HEARTBEAT_OK
+[Thu 2026-12-31 09:40 UTC] I only drink unsweetened coffee.
+```
+
+如果没有剩余内容，该轮次不会创建 Source，捕获也不会回退到更早的问题。最新消息没有文本（例如只有一张图片）或轮次由 OpenClaw 作为心跳启动时同样如此。工具结果和助手回复不会被捕获。
+
+仅仅与这些格式相似的文本会保留：`Why does it return HEARTBEAT_OK?`、引号或代码块中的标记、用户自己各行之间的标记、位于以冒号或问号结尾的行下方的末尾标记，以及不完整的块。召回查询仍包含完整消息。
 
 ### 数据流向与保护配置
 

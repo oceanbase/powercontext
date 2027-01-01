@@ -20,10 +20,11 @@ import { normalizeAgentId, parseAgentSessionKey } from "openclaw/plugin-sdk/rout
 import type { PowerContextConfig } from "./config.js";
 import { opaqueSessionId } from "./config.js";
 import {
-  captureTranscript,
+  captureContent,
   deterministicSourceId,
   escapePowerContextBoundary,
   lifecycleEventIdentity,
+  latestUserMessageText,
   latestUserText,
   truncateUtf8,
 } from "./content.js";
@@ -390,12 +391,13 @@ export function registerPowerContextLifecycle(api: OpenClawPluginApi, deps: Life
     ) {
       return;
     }
-    // Check the whole latest user text, because truncation can shorten a credential below a recognizable shape.
-    const text = latestUserText(params.messages);
+    // Check the whole latest user text: a credential can stand in host text that capture removes, and truncation can
+    // shorten one below a recognizable shape.
+    const text = latestUserMessageText(params.messages);
     if (!text || containsSecret(text, serverToken(config))) {
       return;
     }
-    const content = captureTranscript(params.messages, config.captureMaxChars);
+    const content = captureContent(text, config.captureMaxChars);
     if (!content) {
       return;
     }
@@ -544,7 +546,8 @@ export function registerPowerContextLifecycle(api: OpenClawPluginApi, deps: Life
   api.on("agent_end", async (event, ctx) => {
     const runProjects = completeRunProjects(ctx.runId ?? event.runId);
     const agentId = readAgentId(ctx.agentId);
-    if (!event.success || !agentId) {
+    // OpenClaw starts a heartbeat turn itself, so its prompt, which a deployment can configure, is not the user's text.
+    if (!event.success || !agentId || ctx.trigger === "heartbeat") {
       return;
     }
     try {
