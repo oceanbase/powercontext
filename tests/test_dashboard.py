@@ -739,6 +739,48 @@ def test_memory_search_modes_surface_semantic_hits_and_keep_navigation(tmp_path:
         assert 'class="text-secondary memory-search-mode"' not in invalid.text
 
 
+@pytest.mark.parametrize("language", ["zh", "en"])
+def test_memory_search_explains_modes_the_server_does_not_support(dashboard: TestClient, language: str) -> None:
+    labels = CATALOGS[language]
+    scope = create_scope(dashboard, "Memory without embeddings")["scope_id"]
+    saved = dashboard.post(
+        "/v1/memory/remember", json={"scope_id": scope, "kind": "fact", "text": "Invoices use euros."}
+    )
+    assert saved.status_code == 200
+
+    def search(mode: str) -> tuple[str, str | None]:
+        response = dashboard.get(
+            "/dashboard/notes", params={"scope": scope, "q": "Invoices", "mode": mode, "lang": language}
+        )
+        assert response.status_code == 200
+        alert = re.search(r'<section class="alert alert-warning my-3" role="alert">.*?</section>', response.text, re.S)
+        return response.text, unescape(alert[0]) if alert else None
+
+    explanation = {
+        "zh": "这台服务器不支持所选的搜索模式，请改用“自动”或“全文检索（FTS）”。",  # noqa: RUF001
+        "en": "This server doesn't support the selected search mode. Try Auto or Full-text (FTS).",
+    }[language]
+    for mode in ("vector", "hybrid"):
+        text, alert = search(mode)
+        assert alert is not None
+        assert explanation in alert
+        assert labels["error_422"] not in alert
+        # A link in the alert would only repeat the same search; the form offers the other modes.
+        assert "<a " not in alert
+        assert f'<option value="{mode}" selected>' in text
+        assert f'<option value="auto" >{labels["memory_mode_auto"]}</option>' in text
+        assert f'<option value="fts" >{labels["memory_mode_fts"]}</option>' in text
+    for mode in ("auto", "fts"):
+        text, alert = search(mode)
+        assert alert is None
+        assert len(record_links(text, "/dashboard/notes", "artifact")) == 1
+    _, alert = search("keyword")
+    assert alert is not None
+    assert labels["error_422"] in alert
+    assert explanation not in alert
+    assert f">{labels['retry']}</a>" in alert
+
+
 def test_collection_errors_return_to_a_readable_list(dashboard: TestClient) -> None:
     scope = create_scope(dashboard, "Recoverable collections")["scope_id"]
     for page, selection, empty_label in [

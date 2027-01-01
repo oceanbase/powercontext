@@ -212,6 +212,7 @@
   "error_409": "The reading conditions have changed. Reopen the list.",
   "error_422": "The content format or request parameters could not be read.",
   "error_503": "The service is temporarily unavailable. Try again later.",
+  "error_search_mode": "This server doesn't support the selected search mode. Try {auto} or {fts}.",
   "request_id": "Request ID",
   "login": "Sign in",
   "token": "Access token",
