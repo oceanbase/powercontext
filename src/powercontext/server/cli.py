@@ -69,6 +69,13 @@ from powercontext.server.configuration import (
     server_settings_context,
 )
 from powercontext.server.database_migration import app as database_migration_app
+from powercontext.server.gateway_capture_check import (
+    check_gateway_capture as evaluate_gateway_capture,
+)
+from powercontext.server.gateway_capture_check import (
+    exit_code_for_finding,
+    format_gateway_capture_check_text,
+)
 from powercontext.server.identity import open_server_identity_repository
 from powercontext.server.inference_notice import write_inference_capability_notice
 from powercontext.server.observability_notice import write_observability_notice
@@ -826,6 +833,64 @@ async def _atomic_memory_maintenance(
                 )
         typer.echo(report.model_dump_json())
         return report.ready if action != "plan" else not report.errors
+
+
+@app.command("check-gateway-capture")
+def check_gateway_capture_command(
+    context: typer.Context,
+    env_file: Annotated[
+        Path | None,
+        typer.Option(help="Load Core deployment settings from this environment file."),
+    ] = None,
+    no_env_file: Annotated[
+        bool,
+        typer.Option(
+            "--no-env-file", help="Do not discover or load an environment file; use process environment only."
+        ),
+    ] = False,
+    process_env_overrides: Annotated[
+        bool,
+        typer.Option(
+            "--process-env-overrides",
+            help="Let process environment variables override --env-file (matches 'powercontext server run').",
+        ),
+    ] = False,
+    gateway_url: Annotated[
+        str | None,
+        typer.Option(help="Gateway model base URL to compare against (for example, http://127.0.0.1:8787/gateway/v1)."),
+    ] = None,
+    gateway_capture: Annotated[
+        str | None,
+        typer.Option(help="Gateway capture setting (PC_GATEWAY_SEDIMENT): on, off, or unknown."),
+    ] = None,
+    verified_direct: Annotated[
+        bool,
+        typer.Option(
+            "--verified-direct",
+            help="Confirm that Core's background generation route reaches the model provider directly without passing through the Gateway.",
+        ),
+    ] = False,
+    json_output: Annotated[
+        bool,
+        typer.Option("--json", help="Emit the check result as JSON."),
+    ] = False,
+) -> None:
+    """Check offline whether Core's background generation route risks a Gateway capture loop."""
+
+    result = evaluate_gateway_capture(
+        env_file=env_file,
+        no_env_file=no_env_file,
+        process_environment_overrides=process_env_overrides,
+        gateway_url=gateway_url,
+        gateway_capture=gateway_capture,
+        verified_direct=verified_direct,
+    )
+    overrides = context.meta.get("powercontext.client.overrides")
+    emit_json = json_output or bool(getattr(overrides, "json_output", False))
+    typer.echo(result.model_dump_json(indent=2) if emit_json else format_gateway_capture_check_text(result))
+    exit_code = exit_code_for_finding(result.finding)
+    if exit_code != 0:
+        raise typer.Exit(code=exit_code)
 
 
 @app.command()

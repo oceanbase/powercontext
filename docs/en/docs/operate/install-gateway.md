@@ -140,6 +140,38 @@ Model HTTP requests continue to inherit environment proxies, including bypass ru
 
 A loopback listener without `PC_GATEWAY_API_KEY` retains its existing behavior and warns that local processes may invoke model routes. An explicitly empty or invalid key is rejected before listening. Non-loopback listeners still require a valid key. Core tokens retain header-safe formats, including colons; they do not use the Gateway key character restrictions. Required mode requires separate Core and Gateway credentials; compatible mode retains shared credentials with a startup warning. Health checks establish listener availability, not model readiness or target binding.
 
+## Check background capture feedback loops
+
+Before deploying a standalone Gateway alongside Core background generation (such as Topic Memory generation), run the read-only offline check to inspect Core's effective background generation route against your Gateway settings without starting any service, connecting to a database, or calling a model:
+
+```bash
+powercontext server check-gateway-capture \
+  --env-file core.env \
+  --gateway-url http://127.0.0.1:8787/gateway/v1 \
+  --gateway-capture on
+```
+
+Add `--json` for machine-readable output containing the same `finding`, `reason`, `next_step`, and `scope_note` fields as the terminal summary. Pass `--no-env-file` to inspect process environment variables only, `--process-env-overrides` to match `powercontext server run` precedence over `--env-file`, or `--verified-direct` only when you have verified that the background generation endpoint reaches the model provider directly without passing through the Gateway.
+
+| Option | Meaning |
+| --- | --- |
+| `--env-file` | Core environment file loaded with Core's configuration loader (defaults to discovering `.env` in the current directory unless `--no-env-file` is set). |
+| `--no-env-file` | Ignore `.env` files and inspect process environment variables only. |
+| `--process-env-overrides` | Let process environment variables override `--env-file`, matching `powercontext server run`. |
+| `--gateway-url` | Gateway model base URL (for example, `http://127.0.0.1:8787/gateway/v1`). Endpoints differing only by a trailing slash are treated as equal; different URL strings alone do not prove a direct route. |
+| `--gateway-capture` | Gateway capture setting (`PC_GATEWAY_SEDIMENT`): `on`, `off`, or `unknown`. |
+| `--verified-direct` | Operator confirmation that the background generation route bypasses the Gateway directly (rejected if the effective endpoint matches `--gateway-url`). |
+| `--json` | Emit structured JSON matching the terminal summary. |
+
+| `finding` | Exit code | Meaning |
+| --- | --- | --- |
+| `ruled_out` | `0` | This specific capture path is ruled out for the checked route (valid single ASCII case-insensitive `X-PowerContext-Turn: internal` marker, explicitly disabled capture with no invalid turn header, verified direct route with no active proxy, or no background generation model configured). |
+| `potential_feedback_loop` | `1` | Core's effective background generation route reaches the supplied Gateway with capture enabled and `X-PowerContext-Turn` absent. Verify whether the Gateway captures into the same Scope that Core processes; a configuration check cannot establish that a loop occurred. |
+| `input_error` | `2` | Invalid configuration or input, including malformed Core settings, malformed effective `OPENAI_BASE_URL` or `ANTHROPIC_BASE_URL`, invalid proxy or `NO_PROXY` entries, invalid CLI options, or an invalid `X-PowerContext-Turn` value (such as `true`) on a known Gateway route that the Gateway rejects with HTTP 400. |
+| `insufficient_information` | `3` | Active environment proxy routing, an unverified non-matching or provider-default endpoint, a missing `--gateway-url`, or an unknown `--gateway-capture` setting prevents a conclusion. |
+
+The check inspects both `POWERCONTEXT_SERVER_INFERENCE_GENERATION_HEADERS` and SDK custom header environment variables (`OPENAI_CUSTOM_HEADERS` / `ANTHROPIC_CUSTOM_HEADERS`), honors `NO_PROXY` scheme/host/port exclusions matching `httpx2`, never modifies configuration files, and omits credentials, complete headers, and raw configuration from normal, error, and debug output. Keep `X-PowerContext-Turn: internal` limited to Core's background generation route; never apply it to ordinary user traffic.
+
 ## Build from source
 
 Check out the matching release tag and run `cargo build --locked --manifest-path gateway/Cargo.toml --release -p pc-gateway-app`.

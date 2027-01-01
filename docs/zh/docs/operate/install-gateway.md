@@ -104,6 +104,38 @@ pc-gateway
 
 升级时先停止 Gateway，下载并校验与 Core 匹配的新版本，替换可执行文件后使用原配置重启；Core 的数据库迁移需按 Server 规范单独执行。建议保留旧版二进制以便回退进程；回退 Gateway 二进制不会回退 Core 数据库状态。
 
+## 检查后台捕获反馈回路
+
+在独立 Gateway 与 Core 后台生成（例如 Topic Memory 生成）协同部署前，可运行只读离线检查，将 Core 实际生效的后台生成路由与 Gateway 配置进行比对。该命令不启动任何服务，不连接数据库，也不调用模型：
+
+```bash
+powercontext server check-gateway-capture \
+  --env-file core.env \
+  --gateway-url http://127.0.0.1:8787/gateway/v1 \
+  --gateway-capture on
+```
+
+添加 `--json` 可输出与终端摘要包含相同 `finding`、`reason`、`next_step` 和 `scope_note` 字段的结构化 JSON。传入 `--no-env-file` 仅检查进程环境变量；传入 `--process-env-overrides` 可按 `powercontext server run` 的优先级让进程环境变量覆盖 `--env-file`；仅在已确认后台生成端点直连模型服务商、不经过 Gateway 时再传入 `--verified-direct`。
+
+| 参数 | 说明 |
+| --- | --- |
+| `--env-file` | 使用 Core 现有配置加载器读取的 Core 环境文件（未传 `--no-env-file` 时默认自动发现当前目录的 `.env`）。 |
+| `--no-env-file` | 忽略 `.env` 文件，仅检查当前进程环境变量。 |
+| `--process-env-overrides` | 允许进程环境变量覆盖 `--env-file`，与 `powercontext server run` 优先级一致。 |
+| `--gateway-url` | Gateway 模型基础 URL（例如 `http://127.0.0.1:8787/gateway/v1`）。仅末尾斜杠不同的端点视为相等；仅凭不同的 URL 字符串不能证明是直连路由。 |
+| `--gateway-capture` | Gateway 捕获配置（`PC_GATEWAY_SEDIMENT`）：`on`、`off` 或 `unknown`。 |
+| `--verified-direct` | 运维人员确认后台生成路由直连模型服务商、绕过 Gateway（若生效端点与 `--gateway-url` 相同则报错）。 |
+| `--json` | 输出与终端摘要一致的 JSON 结果。 |
+
+| `finding` | 退出码 | 含义 |
+| --- | --- | --- |
+| `ruled_out` | `0` | 已排除所检查路由上的这一特定捕获路径（存在单个 ASCII 大小写不敏感的 `X-PowerContext-Turn: internal` 标记、显式关闭捕获且无非法轮次头、无活动代理的已验证直连路由，或未配置后台生成模型）。 |
+| `potential_feedback_loop` | `1` | Core 实际生效的后台生成路由会到达所提供的 Gateway，且捕获已开启、缺少 `X-PowerContext-Turn` 头。请核实 Gateway 是否写回 Core 后台处理的同一 Scope；离线配置检查无法证明循环已实际发生。 |
+| `input_error` | `2` | 配置或输入错误，包括 Core 配置语法/校验失败、生效回退变量 `OPENAI_BASE_URL` 或 `ANTHROPIC_BASE_URL` 格式错误、代理或 `NO_PROXY` 项非法、CLI 参数非法，或已知 Gateway 路由上存在 Gateway 会返回 HTTP 400 的非法 `X-PowerContext-Turn` 值（例如 `true`）。 |
+| `insufficient_information` | `3` | 活动的环境代理、未经验证的不同端点或默认端点、缺少 `--gateway-url` 或未知的 `--gateway-capture` 配置导致无法得出结论。 |
+
+该检查同时解析 `POWERCONTEXT_SERVER_INFERENCE_GENERATION_HEADERS` 与 SDK 自定义请求头环境变量（`OPENAI_CUSTOM_HEADERS` / `ANTHROPIC_CUSTOM_HEADERS`），按 `httpx2` 规则匹配 `NO_PROXY` 的协议、主机与端口排除项，绝不修改配置文件，并在正常输出、错误输出和调试日志中省略凭据、完整请求头及原始配置。请仅在 Core 后台生成路由上使用 `X-PowerContext-Turn: internal`，切勿将普通用户流量标记为 `internal`。
+
 ## 从源码构建
 
 如需从源码编译，检出对应发布标签并执行：
