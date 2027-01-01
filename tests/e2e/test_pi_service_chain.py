@@ -37,6 +37,7 @@ from typing import Any, Literal
 
 import httpx
 import pytest
+from fastapi import Request, Response
 from pydantic import AnyHttpUrl, SecretStr
 from starlette.types import ASGIApp, Receive, Scope, Send
 
@@ -57,6 +58,19 @@ PI_PROVIDER = "continuity"
 TOKEN = "pi-service-chain-token"  # noqa: S105 - non-secret test credential.
 PENDING_FACT_MARKER = "amber-314"
 PENDING_FACT = f"In the synthetic heron project, the verification color is {PENDING_FACT_MARKER}."
+
+
+class PiModel(HostModelFixture):
+    """Let the RPC client change the pause while Pi is waiting for a compaction summary."""
+
+    hold_next_reply: threading.Event | None = None
+
+    async def complete(self, request: Request) -> Response:
+        release = self.hold_next_reply
+        if release is not None and (await request.json())["model"] == "fixture":
+            self.hold_next_reply = None
+            assert await asyncio.to_thread(release.wait, 30), "pi_model_not_released"
+        return await super().complete(request)
 
 
 class FlushOutage:
@@ -89,16 +103,18 @@ class PiStack:
     node: str
     workspace: Path
     environment: dict[str, str]
-    model: HostModelFixture
+    model: PiModel
     wire: WireEvidence
     outage: FlushOutage
     server: httpx.Client
     scope_id: str
     diagnostics: Path
 
-    def open(self, **settings: str) -> PiHost:
+    def open(self, *, session_dir: Path | None = None, **settings: str) -> PiHost:
         """Start a Pi process, which is also a new Pi session."""
-        return PiHost(self.node, PI_CLI, PI_PLUGIN, self.workspace, {**self.environment, **settings})
+        return PiHost(
+            self.node, PI_CLI, PI_PLUGIN, self.workspace, {**self.environment, **settings}, session_dir=session_dir
+        )
 
     def memories(self) -> dict[str, dict[str, Any]]:
         response = self.server.post("/v1/memory/entries/list", json={"scope_id": self.scope_id})
@@ -150,7 +166,7 @@ def pi_stack(tmp_path: Path) -> Iterator[PiStack]:
     home = tmp_path / "home"
     for directory in (workspace, agent, home):
         directory.mkdir()
-    model = HostModelFixture()
+    model = PiModel()
     wire = WireEvidence()
     with ExitStack() as stack:
         model_url = stack.enter_context(serve(model.app))
@@ -252,6 +268,223 @@ def test_pi_prompt_is_recalled_in_a_later_pi_session(pi_stack: PiStack) -> None:
     sent = "\n".join(strings(pi_stack.model.requests[start]["messages"]))
     assert prepared["content"] in sent
     assert 0 <= sent.find("PowerContext host-supplied context.") < sent.find(prepared["content"])
+
+
+def _pc_command(host: PiHost, arguments: str) -> str:
+    """A slash command returns an RPC notification without starting an agent turn."""
+    before = len(host.events)
+    host.request("prompt", message=f"/pc {arguments}")
+    return next(
+        event["message"]
+        for event in host.events[before:]
+        if event.get("type") == "extension_ui_request" and event.get("method") == "notify"
+    )
+
+
+def test_pi_capture_pause_skips_one_prompt_and_stays_local_to_the_session(pi_stack: PiStack, tmp_path: Path) -> None:
+    first = "We normally release on Wednesday"
+    skipped = "What if we moved to Thursday?"
+    last = "Friday is confirmed for the release"
+    host = pi_stack.open(session_dir=tmp_path / "sessions")
+    try:
+        session = host.prompt(first)
+        original_file = host.request("get_state")["sessionFile"]
+        assert "paused" in _pc_command(host, "capture pause")
+        assert "paused" in _pc_command(host, "capture status")
+        host.prompt(skipped)
+        assert "enabled" in _pc_command(host, "capture resume")
+        host.prompt(last)
+        assert "paused" in _pc_command(host, "capture pause")
+        assert host.request("new_session") == {"cancelled": False}
+        assert "enabled" in _pc_command(host, "capture status")
+        # Check both actual writes and persisted Sources. Idempotent Source IDs could hide duplicate requests.
+        assert pi_stack.sources() == [first, last]
+        second = "Check the release calendar"
+        assert host.prompt(second) != session
+        # Pi reloads the extension on both switches. Returning to an existing session must preserve its pause.
+        assert host.request("switch_session", sessionPath=original_file) == {"cancelled": False}
+        assert "paused" in _pc_command(host, "capture status")
+        private = "Another tentative date in the original session"
+        assert host.prompt(private) == session
+    finally:
+        host.close()
+    # The pause must not follow the saved session file into a new process.
+    restarted = pi_stack.open()
+    try:
+        assert restarted.request("switch_session", sessionPath=original_file) == {"cancelled": False}
+        assert restarted.request("get_state")["sessionId"] == session
+        assert "enabled" in _pc_command(restarted, "capture status")
+    finally:
+        restarted.close()
+    captures = [item["request"]["content"] for item in pi_stack.wire.arrivals if item["path"] == "/v1/sources/content"]
+    queries = [item["request"]["query"] for item in pi_stack.wire.arrivals if item["path"] == "/v1/context/prepare"]
+    assert captures == [first, last, second]
+    assert queries == [first, skipped, last, second, private]
+
+
+@pytest.mark.parametrize(
+    ("earlier_hook", "submission"),
+    [
+        (False, "/proposal"),
+        (True, "/proposal"),
+        (True, "Expand the draft"),
+        (True, "Reuse the list"),
+        (True, "literal"),
+    ],
+)
+def test_pi_capture_pause_after_handled_input(
+    pi_stack: PiStack, tmp_path: Path, earlier_hook: bool, submission: str
+) -> None:
+    text = "What if we moved to Thursday?"
+    template = tmp_path / "proposal.md"
+    template.write_text(text, encoding="utf-8")
+    # The first literal never starts an agent. Pi can then reach the same text by expansion,
+    # a later input transform or a fresh submission of the literal.
+    later = tmp_path / "consume.ts"
+    later.write_text(
+        f"""export default function (pi) {{
+  const text = {json.dumps(text)}
+  let first = true
+  let cached
+  pi.on('input', event => {{
+    if (first && event.text === text) {{
+      first = false
+      cached = event.images
+      return {{ action: 'handled' }}
+    }}
+    if (event.text === 'Expand the draft') return {{ action: 'transform', text }}
+    if (event.text === 'Reuse the list') {{
+      const images = cached
+      cached = undefined
+      return {{ action: 'transform', text, images }}
+    }}
+  }})
+}}""",
+        encoding="utf-8",
+    )
+    extensions = [PI_PLUGIN / "extensions/powercontext.ts", later]
+    if earlier_hook:
+        earlier = tmp_path / "earlier.ts"
+        earlier.write_text(
+            """import { setImmediate } from 'node:timers/promises'
+export default pi => pi.on('input', async () => {
+  await setImmediate()
+  return { action: 'continue' }
+})""",
+            encoding="utf-8",
+        )
+        extensions.insert(0, earlier)
+    host = PiHost(
+        pi_stack.node,
+        PI_CLI,
+        PI_PLUGIN,
+        pi_stack.workspace,
+        pi_stack.environment,
+        extensions=tuple(extensions),
+        prompt_template=template,
+    )
+    try:
+        retry = submission == "literal"
+        if retry:
+            assert "paused" in _pc_command(host, "capture pause")
+        # A later extension can retain the actual list it received and reuse it on another input.
+        host.request("prompt", message=text, **({"images": []} if submission == "Reuse the list" else {}))
+        assert not pi_stack.model.requests
+        if not retry:
+            assert "paused" in _pc_command(host, "capture pause")
+            host.prompt(submission)
+            assert pi_stack.sources() == []
+            assert "/v1/sources/content" not in pi_stack.wire.received_paths
+            assert "/v1/memory/flush" not in pi_stack.wire.received_paths
+        assert "enabled" in _pc_command(host, "capture resume")
+        if retry:
+            host.prompt(text)
+        host.prompt(text if retry else submission)
+    finally:
+        host.close()
+
+    # Both turns have identical content, so checking Source content alone can hide a write for the wrong turn.
+    expected = [("1", text), ("2", text)] if retry else [("2", text)]
+    sent = [item["request"] for item in pi_stack.wire.arrivals if item["path"] == "/v1/sources/content"]
+    response = pi_stack.server.get(f"/v1/scopes/{pi_stack.scope_id}/sources")
+    response.raise_for_status()
+    for sources in (sent, response.json()["items"]):
+        assert [(item["metadata"]["turn_id"], item["content"]) for item in sources] == expected
+    assert [item["request"]["query"] for item in pi_stack.wire.arrivals if item["path"] == "/v1/context/prepare"] == [
+        text,
+        text,
+    ]
+
+
+def test_pi_capture_pause_survives_resume_during_prompt_compaction(pi_stack: PiStack) -> None:
+    # Leave a large measured context in the session, then enable Pi's pre-prompt compaction.
+    pi_stack.model.streamed_prompt_tokens = 60_000
+    host = pi_stack.open()
+    release = threading.Event()
+    skipped = "What if we moved to Thursday?"
+    confirmed = "Friday is confirmed for the release"
+    try:
+        host.prompt(PENDING_FACT)
+        pi_stack.model.streamed_prompt_tokens = 100
+        host.request("set_auto_compaction", enabled=True)
+        assert "paused" in _pc_command(host, "capture pause")
+        pi_stack.model.hold_next_reply = release
+        host.send({"id": "private", "type": "prompt", "message": skipped})
+        deadline = time.monotonic() + 30
+        while host.next(deadline)["type"] != "compaction_start":
+            pass
+        assert "enabled" in _pc_command(host, "capture resume")
+        release.set()
+        while host.next(deadline)["type"] != "agent_end":
+            pass
+        host.prompt(confirmed)
+    finally:
+        release.set()
+        host.close()
+    assert pi_stack.sources() == [PENDING_FACT, confirmed]
+    captures = [item["request"]["content"] for item in pi_stack.wire.arrivals if item["path"] == "/v1/sources/content"]
+    assert captures == [PENDING_FACT, confirmed]
+    assert [item["request"]["query"] for item in pi_stack.wire.arrivals if item["path"] == "/v1/context/prepare"] == [
+        PENDING_FACT,
+        skipped,
+        confirmed,
+    ]
+
+
+def test_pi_capture_pause_keeps_search_and_confirmed_saves_available(pi_stack: PiStack) -> None:
+    host = pi_stack.open()
+    try:
+        assert "paused" in _pc_command(host, "capture pause")
+        decision = "The launch checklist needs a final review."
+        command = f"remember {decision}"
+        host.allowed = set()
+        assert json.loads(_pc_command(host, command))["code"] == "cancelled"
+        assert pi_stack.memories() == {}
+        host.allowed = {"remember"}
+        assert json.loads(_pc_command(host, command))["ok"]
+        assert host.confirmations == ["remember"]
+        assert decision in pi_stack.memories()
+        result = json.loads(_pc_command(host, "search launch checklist"))
+        assert result["ok"] and decision in json.dumps(result["data"])
+        assert "paused" in _pc_command(host, "capture status")
+    finally:
+        host.close()
+
+
+def test_pi_capture_resume_cannot_override_disabled_prompt_capture(pi_stack: PiStack) -> None:
+    host = pi_stack.open(POWERCONTEXT_PI_CAPTURE_PROMPTS="false")
+    try:
+        assert "Session pause is on" in _pc_command(host, "capture pause")
+        resumed = _pc_command(host, "capture resume")
+        assert "POWERCONTEXT_PI_CAPTURE_PROMPTS=false" in resumed
+        assert "Session pause is off" in resumed
+        assert _pc_command(host, "capture status") == resumed
+        host.prompt("Check whether the release date is final")
+    finally:
+        host.close()
+    assert "/v1/context/prepare" in pi_stack.wire.received_paths
+    assert "/v1/sources/content" not in pi_stack.wire.received_paths
+    assert "/v1/memory/flush" not in pi_stack.wire.received_paths
 
 
 def test_pi_compaction_checkpoints_a_pending_prompt_source(pi_stack: PiStack) -> None:

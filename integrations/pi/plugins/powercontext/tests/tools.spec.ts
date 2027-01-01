@@ -30,6 +30,7 @@ import type { PluginRuntime } from '../src/recall.ts'
 
 function createRuntime(fetch: FetchFn): PluginRuntime {
   return {
+    pausedCaptureSessions: new Set(),
     client: new PowerContextClient({
       baseUrl: 'http://127.0.0.1:8000',
       requestTimeoutMs: 1000,

@@ -60,7 +60,39 @@ pi
 
 ## 控制提示词采集
 
-默认开启提示词采集。若当前工作不应留存记录，请在启动 Pi 前关闭：
+Pi 扩展默认会把符合条件的用户提示词采集为 Source。如果想讨论备选发布日期，又不想自动保存讨论内容，可以在 Pi 中逐行输入以下内容。
+
+```text
+We normally release on Wednesday
+/pc capture pause
+/pc capture status
+What if we moved to Thursday?
+/pc search release
+/pc capture resume
+Friday is confirmed for the release
+```
+
+扩展只会采集提到周三和周五的两条陈述。扩展在收到 Pi 的 `input` 事件时检查暂停状态，此时本轮的自动压缩和召回尚未开始。
+暂停前已提交的输入仍能完成写入和 flush。即使在压缩或召回期间恢复采集，扩展也不会补采暂停期间已提交的输入。
+
+通过 Pi RPC 操作时，请等上一条命令或提示词收到响应后再发送下一条。排在前面的扩展可能延迟向 PowerContext 传递输入，
+期间并发的 `resume` 命令可能先执行。暂停状态以 PowerContext 收到输入时为准。即使模板展开或改写后的文本与之前的输入相同，
+也不会沿用之前允许采集的决定。
+
+通过 RPC 发送没有附件的纯文本时，请省略 `images`。Pi 0.82.1 的 `input` 和 `before_agent_start` 事件没有共用的提交 ID。
+暂停采集时，后置扩展会在纯文本提示词中看到空图片列表。PowerContext 保留原文和图片内容。
+
+只要仍有暂停期间的输入可能在等待启动，扩展就会跳过带图片列表的提示词，包括显式传入的 `[]`。
+Pi 将输入排队、拒绝输入或由其他扩展处理输入后，可能不会报告对应的启动事件。
+在这种情况下，即使恢复采集，这种歧义也可能持续到会话结束。恢复后，未带图片列表的新提示词仍可采集。召回遵循自身设置。
+
+重复执行 `pause` 或 `resume` 不会改变结果。即使 Server 离线，也能用 `/pc capture status` 查看本地状态。
+新会话使用配置的默认值。在同一 Pi 进程中切回已暂停的会话时，该会话仍保持暂停。重启 Pi 会清除所有会话的暂停状态。
+
+暂停只影响 Pi 扩展对用户输入的自动采集。若已开启提示词召回，扩展仍会把召回查询发给 Server。
+暂停期间仍可使用 `/pc search`，通过 `/pc remember` 显式保存时仍需确认。Pi 历史记录、模型请求和 Gateway 的独立采集各自遵循原有设置。
+
+若要关闭所有会话的自动采集，请在启动 Pi 前设置以下环境变量。`/pc capture resume` 只能解除当前会话的暂停，无法覆盖此设置。
 
 ```bash
 export POWERCONTEXT_PI_CAPTURE_PROMPTS=false
@@ -182,7 +214,8 @@ Candidate 查看工具仅用于只读检查，不包含审批、安装或执行�
 
 所有持久化写入在交互式 Pi 会话中均须经交互确认（无交互 UI 时拒绝写入），返回的 Handoff、引用和结果须按原值传递（`handoff_receipt_ref` 只能引用已接受的 committed Handoff Receipt）。
 
-你也可以使用 `/pc doctor`、`/pc search <query>`、`/pc remember <text>`、`/pc flush` 和 `/pc stats` 直接检查状态或操作记忆。
+使用 `/pc help` 查看命令列表，使用 `/pc` 查看 Scope 和采集状态。会话控制命令见[控制提示词采集](#控制提示词采集)。
+也可以使用 `/pc doctor`、`/pc search <query>`、`/pc remember <text>`、`/pc flush` 和 `/pc stats` 直接检查状态或操作记忆。
 
 ## 连接启用鉴权的 Server
 

@@ -27,18 +27,30 @@ from uuid import uuid4
 
 
 class PiHost:
-    def __init__(self, node: str, cli: Path, plugin: Path, workspace: Path, environment: dict[str, str]) -> None:
+    def __init__(
+        self,
+        node: str,
+        cli: Path,
+        plugin: Path,
+        workspace: Path,
+        environment: dict[str, str],
+        *,
+        session_dir: Path | None = None,
+        extensions: tuple[Path, ...] = (),
+        prompt_template: Path | None = None,
+    ) -> None:
         self.messages: queue.Queue[dict[str, Any] | None] = queue.Queue()
         self.events: list[dict[str, Any]] = []
         self.confirmations: list[str] = []
         self.allowed = {"create_work_contract", "capture_content_source", "handoff_current_work", "commit_handoff"}
+        paths = extensions or (plugin / "extensions/powercontext.ts",)
         self.process = subprocess.Popen(
             [
                 node,
                 str(cli),
                 "--mode",
                 "rpc",
-                "--no-session",
+                *(["--session-dir", str(session_dir)] if session_dir is not None else ["--no-session"]),
                 "--no-extensions",
                 "--no-skills",
                 "--no-prompt-templates",
@@ -49,8 +61,8 @@ class PiHost:
                 "fixture",
                 "--thinking",
                 "off",
-                "-e",
-                str(plugin / "extensions/powercontext.ts"),
+                *(arg for path in paths for arg in ("-e", str(path))),
+                *(["--prompt-template", str(prompt_template)] if prompt_template is not None else []),
             ],
             cwd=workspace,
             env=environment,

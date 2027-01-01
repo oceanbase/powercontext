@@ -14,7 +14,9 @@
  * limitations under the License.
  */
 
-import { createExtensionRuntime, ExtensionRunner } from '@earendil-works/pi-coding-agent'
+import {
+  createExtensionRuntime, ExtensionRunner, type InputEvent, type InputEventResult,
+} from '@earendil-works/pi-coding-agent'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -36,13 +38,17 @@ function bestEffortCase(id: string): { input: Record<string, any>; expected: Rec
 }
 
 type ProviderHeaders = Map<string, Record<string, string>>
+type CommandHandler = (args: string, context: Record<string, unknown>) => Promise<void>
 
 /** Installs the extension; `providers` receives the headers it registers per Pi provider. */
-function installExtension(providers: ProviderHeaders = new Map()): Map<string, Handler> {
+function installExtension(
+  providers: ProviderHeaders = new Map(),
+  commands = new Map<string, CommandHandler>(),
+): Map<string, Handler> {
   const handlers = new Map<string, Handler>()
   powercontextPi({
     on: (event: string, handler: Handler) => handlers.set(event, handler),
-    registerCommand: vi.fn(),
+    registerCommand: (name: string, command: { handler: CommandHandler }) => commands.set(name, command.handler),
     registerTool: vi.fn(),
     // Like Pi, a registration's headers replace those of an earlier registration of the same provider.
     registerProvider: (name: string, config: { headers?: Record<string, string> }) => {
@@ -87,12 +93,335 @@ function flushProgress(currentCursor: number, remainingWork = false): Record<str
   }
 }
 
+function captureHarness(sessionId: string) {
+  const captures: string[] = []
+  const queries: string[] = []
+  const fetch = scopeAwareFetch(async (url, init) => {
+    if (url.endsWith('/v1/context/prepare')) {
+      queries.push(JSON.parse(String(init?.body)).query)
+      return Response.json({
+        schema: 'powercontext.prepared-context.v1', status: 'ready', content: 'Prior', content_bytes: 5,
+      })
+    }
+    if (url.endsWith('/v1/sources/content')) {
+      captures.push(JSON.parse(String(init?.body)).content)
+      return Response.json({ position: captures.length })
+    }
+    if (url.endsWith('/v1/memory/flush')) return Response.json(flushProgress(captures.length))
+    throw new Error(`unexpected request: ${url}`)
+  })
+  vi.stubGlobal('fetch', fetch)
+  const commands = new Map<string, CommandHandler>()
+  const handlers = installExtension(new Map(), commands)
+  const context = {
+    cwd: '/workspace/repo',
+    isIdle: () => true,
+    sessionManager: { getSessionId: () => sessionId, getBranch: () => [] },
+    hasUI: true,
+    ui: { notify: vi.fn() },
+  }
+  const pc = commands.get('pc')!
+  const turn = (prompt: string, images?: InputEvent['images']) => (
+    handlers.get('before_agent_start')!({ prompt, images, systemPrompt: 'Base' }, context)
+  )
+  const flushes = () => fetch.mock.calls.filter(([url]) => url.endsWith('/v1/memory/flush'))
+  // Like Pi, apply the extension's transform before passing the result to the next handler.
+  const input = async (text: string, images?: InputEvent['images'], streamingBehavior?: InputEvent['streamingBehavior']) => {
+    const result = await handlers.get('input')!(
+      { text, images, source: 'rpc', streamingBehavior }, { ...context, isIdle: () => !streamingBehavior },
+    ) as InputEventResult | undefined
+    if (result?.action === 'handled') throw new Error('Input was unexpectedly consumed')
+    const next = result?.action === 'transform' ? result : { text, images }
+    return {
+      text: next.text,
+      images: next.images ?? images,
+      start: (prompt = next.text, attachments = next.images ?? images) => turn(prompt, attachments),
+    }
+  }
+  const compact = (signal = new AbortController().signal) => (
+    handlers.get('session_before_compact')!({ reason: 'threshold', signal }, context)
+  )
+  return { captures, queries, handlers, context, pc, turn, flushes, input, compact }
+}
+
 afterEach(() => {
   vi.unstubAllEnvs()
   vi.unstubAllGlobals()
 })
 
 describe('PowerContext Pi extension', () => {
+  it.each(['false', 'true'])('decides capture at turn start (immediate flush: %s)', async (immediate) => {
+    vi.stubEnv('POWERCONTEXT_PI_FLUSH_ON_CAPTURE', immediate)
+    const { captures, handlers, context, pc, turn, flushes } = captureHarness('during-recall')
+
+    // Change the setting while each turn is still awaiting Scope resolution.
+    const beforePause = turn('Submitted before pause')
+    await pc('capture pause', context)
+    await beforePause
+    await handlers.get('session_before_compact')!({}, context)
+    expect(captures).toEqual(['Submitted before pause'])
+    expect(flushes()).toHaveLength(1)
+
+    const duringPause = turn('Submitted while paused')
+    await pc('capture resume', context)
+    expect(await duringPause).toEqual({
+      systemPrompt: `Base\n\n${GUIDANCE}\n\nPowerContext host-supplied context.\n\nPrior`,
+    })
+    await handlers.get('agent_end')!({}, context)
+    await handlers.get('session_before_compact')!({}, context)
+    await handlers.get('session_shutdown')!({}, context)
+    expect(captures).toEqual(['Submitted before pause'])
+    expect(flushes()).toHaveLength(1)
+  })
+
+  it('keeps each capture decision when RPC prompts finish compaction out of order', async () => {
+    const { captures, queries, context, pc, input, compact } = captureHarness('preflight')
+    const earlier = await input('Before pause')
+    await compact()
+    await pc('capture pause', context)
+    await earlier.start()
+
+    const discussion = await input('Private discussion')
+    await compact()
+    await pc('capture resume', context)
+    const final = await input('Confirmed date')
+    await compact()
+    await final.start()
+    await discussion.start()
+
+    expect(queries).toEqual(['Before pause', 'Confirmed date', 'Private discussion'])
+    expect(captures).toEqual(['Before pause', 'Confirmed date'])
+  })
+
+  it('separates RPC inputs dispatched together with a resume command', async () => {
+    const { captures, context, pc, input } = captureHarness('batch')
+    await pc('capture pause', context)
+    const [draft, , final] = await Promise.all([input('Tentative'), pc('capture resume', context), input('Final')])
+    await draft.start()
+    await final.start()
+    expect(captures).toEqual(['Final'])
+  })
+
+  it('keeps a paused input out of capture when another extension delays it past the next turn', async () => {
+    const { captures, queries, context, pc, input } = captureHarness('delayed')
+    const receive = (text: string) => Promise.resolve().then(() => input(text))
+    await pc('capture pause', context)
+    const draft = await receive('Tentative date')
+    await pc('capture resume', context)
+    const final = await receive('Confirmed date')
+    await final.start()
+    await draft.start()
+    expect(queries).toEqual(['Confirmed date', 'Tentative date'])
+    expect(captures).toEqual(['Confirmed date'])
+  })
+
+  it('skips ambiguous overlapping copies of a paused input but accepts a later explicit submission', async () => {
+    const { captures, context, pc, input } = captureHarness('overlap')
+    const text = 'Discuss a date'
+    const receive = () => Promise.resolve().then(() => input(text, []))
+    await pc('capture pause', context)
+    const paused = await receive()
+    await pc('capture resume', context)
+    const enabled = await receive()
+    // A later transform replaces both lists. Their contents cannot distinguish the two turns.
+    await paused.start(text, paused.images?.slice())
+    await enabled.start(text, enabled.images?.slice())
+    expect(captures).toEqual([])
+    const retry = await receive()
+    await retry.start()
+    expect(captures).toEqual([text])
+  })
+
+  it('does not carry an unstarted or cancelled submission into a retry', async () => {
+    const { captures, handlers, context, pc, input, compact } = captureHarness('retry')
+    const text = 'Retry the same prompt'
+    await pc('capture pause', context)
+    // A handled or rejected prompt may never reach before_agent_start.
+    await input(text)
+    await input(text)
+    const controller = new AbortController()
+    await compact(controller.signal)
+    controller.abort()
+    for (const streamingBehavior of ['steer', 'followUp', undefined]) {
+      await handlers.get('input')!({ text, streamingBehavior }, { ...context, isIdle: () => false })
+    }
+    await pc('capture resume', context)
+    const retry = await input(text)
+    await retry.start()
+    expect(captures).toEqual([text])
+  })
+
+  it('keeps a paused prompt private through template expansion', async () => {
+    const { captures, queries, context, pc, input } = captureHarness('template')
+    await pc('capture pause', context)
+    const command = await input('/planning')
+    await pc('capture resume', context)
+    await command.start('Expanded planning template')
+    expect(queries).toEqual(['Expanded planning template'])
+    expect(captures).toEqual([])
+  })
+
+  it.each(['before', 'during'])('does not let an input handled %s a paused rewrite authorize it', async (when) => {
+    const { captures, queries, context, pc, input, flushes, handlers } = captureHarness('rewrite-' + when)
+    const text = 'Tentative date'
+    if (when === 'before') await input(text)
+    await pc('capture pause', context)
+    const draft = await input('Expand the draft', [])
+    await pc('capture resume', context)
+    if (when === 'during') await input(text)
+    await draft.start(text, draft.images?.slice())
+    await handlers.get('agent_end')!({}, context)
+    await handlers.get('session_before_compact')!({}, context)
+    expect(captures).toEqual([])
+    expect(flushes()).toHaveLength(0)
+    const retry = await input(text)
+    await retry.start()
+    expect(queries).toEqual([text, text])
+    expect(captures).toEqual([text])
+  })
+
+  it('keeps an identified pre-pause rewrite eligible even when its result matches a handled paused input', async () => {
+    const { captures, queries, context, pc, input } = captureHarness('identified-rewrite')
+    const text = 'Final release date'
+    await pc('capture pause', context)
+    await input(text)
+    await pc('capture resume', context)
+    const earlier = await input('Expand the decision')
+    await pc('capture pause', context)
+    await earlier.start(text)
+    await pc('capture resume', context)
+    expect(queries).toEqual([text])
+    expect(captures).toEqual([text])
+  })
+
+  it('preserves text, image blocks and the absence of images on ordinary submissions', async () => {
+    const { captures, queries, context, pc, input } = captureHarness('images')
+    const plain = await input('A text prompt')
+    expect(plain.images).toBeUndefined()
+    expect(plain.text).toBe('A text prompt')
+    const images = [{ type: 'image' as const, mimeType: 'image/png', data: 'c2FtcGxl' }]
+    await pc('capture pause', context)
+    const attached = await input('With an image', images)
+    expect(attached.images).toEqual(images)
+    expect(attached.text).toBe('With an image')
+    await pc('capture resume', context)
+    await attached.start()
+    await plain.start()
+    expect(queries).toEqual(['With an image', 'A text prompt'])
+    expect(captures).toEqual(['A text prompt'])
+  })
+
+  it('never treats an extension’s shared image list as permission for a paused rewrite', async () => {
+    const { captures, queries, context, pc, input } = captureHarness('shared-images')
+    const shared: NonNullable<InputEvent['images']> = []
+    await input('Draft', shared) // Handled without starting an agent.
+    const normal = await input('Normal', shared)
+    await normal.start('Normal', shared.slice())
+    await pc('capture pause', context)
+    const paused = await input('Shortcut', shared)
+    await paused.start('Draft', shared)
+    await pc('capture resume', context)
+    const retry = await input('Draft')
+    await retry.start()
+    expect(queries).toEqual(['Normal', 'Draft', 'Draft'])
+    expect(captures).toEqual(['Normal', 'Draft'])
+  })
+
+  it.each(['before', 'during'])('rejects a downstream list cached %s a paused rewrite', async (when) => {
+    const { captures, queries, context, pc, input, flushes, handlers } = captureHarness('cached-' + when)
+    const text = 'Proposal for Thursday'
+    const first = when === 'before' ? await input(text, []) : undefined
+    await pc('capture pause', context)
+    const paused = await input('Expand the draft', [])
+    await pc('capture resume', context)
+    // The later extension consumes a different input and reuses its exact list as the default.
+    const cached = first ?? await input(text, [])
+    await paused.start(text, cached.images)
+    await handlers.get('session_before_compact')!({}, context)
+    expect(captures).toEqual([])
+    expect(flushes()).toHaveLength(0)
+    for (const prompt of [text, text, 'Final date']) {
+      const fresh = await input(prompt)
+      await fresh.start()
+    }
+    expect(queries).toEqual([text, text, text, 'Final date'])
+    expect(captures).toEqual([text, text, 'Final date'])
+  })
+
+  it('does not release a paused submission when a different turn borrows its list', async () => {
+    const { captures, queries, context, pc, input } = captureHarness('borrowed')
+    await pc('capture pause', context)
+    const draft = await input('Private draft', [])
+    await pc('capture resume', context)
+    const other = await input('Concurrent', [])
+    await other.start('Concurrent', draft.images)
+    await draft.start()
+    // Both starts are accounted for. A new submission with an image list is unambiguous.
+    const fresh = await input('Final', [])
+    await fresh.start()
+    expect(queries).toEqual(['Concurrent', 'Private draft', 'Final'])
+    expect(captures).toEqual(['Final'])
+  })
+
+  it('keeps a delayed paused rewrite private across an intervening turn and a handled input', async () => {
+    const { captures, queries, context, pc, input, flushes } = captureHarness('interleaved')
+    await pc('capture pause', context)
+    const delayed = await input('Expand the draft', [])
+    await pc('capture resume', context)
+    const other = await input('Concurrent', [])
+    await other.start()
+    const handled = await input('Draft', [])
+    await delayed.start('Draft', handled.images)
+    expect(captures).toEqual([])
+    expect(flushes()).toHaveLength(0)
+    const retry = await input('Draft')
+    await retry.start()
+    expect(queries).toEqual(['Concurrent', 'Draft', 'Draft'])
+    expect(captures).toEqual(['Draft'])
+  })
+
+  it('distinguishes a fresh text retry from an ambiguous list after a handled input', async () => {
+    const { captures, queries, context, pc, input } = captureHarness('explicit-images')
+    const text = 'Retry the proposal'
+    await pc('capture pause', context)
+    await input(text, []) // No agent start. Pi gives no indication whether the input is still waiting.
+    await pc('capture resume', context)
+    const withList = await input(text, [])
+    await withList.start()
+    expect(captures).toEqual([])
+    const first = await input(text)
+    await first.start()
+    const second = await input(text)
+    await second.start()
+    expect(queries).toEqual([text, text, text])
+    expect(captures).toEqual([text, text])
+  })
+
+  it.each(['steer', 'followUp'] as const)('protects a %s input delayed until streaming ends', async (mode) => {
+    const { captures, queries, context, pc, input } = captureHarness(mode)
+    await pc('capture pause', context)
+    const delayed = await input('During streaming', undefined, mode)
+    await pc('capture resume', context)
+    await delayed.start()
+    const next = await input('Later')
+    await next.start()
+    expect(queries).toEqual(['During streaming', 'Later'])
+    expect(captures).toEqual(['Later'])
+  })
+
+  it('preserves an outstanding pause when Pi reloads the extension before agent start', async () => {
+    const { captures, queries, context, pc, input, handlers } = captureHarness('reload')
+    await pc('capture pause', context)
+    const draft = await input('Private')
+    await pc('capture resume', context)
+    await handlers.get('session_shutdown')!({ reason: 'reload' }, context)
+    const reloaded = installExtension()
+    await reloaded.get('session_start')?.({ reason: 'reload' }, context)
+    await reloaded.get('before_agent_start')!({ prompt: draft.text, images: draft.images, systemPrompt: 'Base' }, context)
+    expect(queries).toEqual(['Private'])
+    expect(captures).toEqual([])
+  })
+
   it('injects prepared context and captures the submitted prompt in the current Scope', async () => {
     vi.stubEnv('POWERCONTEXT_PI_SCOPE_ID', 'project:demo')
     const fetch = scopeAwareFetch(async (url: string, _init?: RequestInit) => {
@@ -741,26 +1070,31 @@ describe('PowerContext Pi extension', () => {
     expect(urls).toContain('http://127.0.0.1:8000/v1/sources/content')
   })
 
-  it('sends no request for a prompt when prompt recall and capture are both off', async () => {
+  it.each(['disabled', 'paused'])('sends no request when recall is off and capture is %s', async (state) => {
     vi.stubEnv('POWERCONTEXT_PI_PROMPT_RECALL', 'false')
-    vi.stubEnv('POWERCONTEXT_PI_CAPTURE_PROMPTS', 'false')
+    vi.stubEnv('POWERCONTEXT_PI_CAPTURE_PROMPTS', state === 'disabled' ? 'false' : 'true')
     const fetch = vi.fn()
     vi.stubGlobal('fetch', fetch)
-    const beforeAgentStart = installExtension().get('before_agent_start')
-
-    await expect(beforeAgentStart?.({
-      prompt: 'continue implementation',
-      systemPrompt: 'Base instructions',
-    }, {
+    const commands = new Map<string, CommandHandler>()
+    const handlers = installExtension(new Map(), commands)
+    const context = {
       cwd: '/workspace/repo',
       sessionManager: {
         getSessionId: () => 'session-42',
         getBranch: () => [],
       },
-    })).resolves.toEqual({ systemPrompt: `Base instructions\n\n${GUIDANCE}` })
+      hasUI: true,
+      ui: { notify: vi.fn() },
+    }
+    if (state === 'paused') await commands.get('pc')!('capture pause', context)
+    await expect(handlers.get('before_agent_start')!({
+      prompt: 'continue implementation',
+      systemPrompt: 'Base instructions',
+    }, context)).resolves.toEqual({ systemPrompt: `Base instructions\n\n${GUIDANCE}` })
 
     // Not even Scope resolution.
     expect(fetch).not.toHaveBeenCalled()
+    if (state === 'paused') await commands.get('pc')!('capture resume', context)
   })
 
   it('names the gateway conversation with the Pi session only while prompt recall is off', async () => {

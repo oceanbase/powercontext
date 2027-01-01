@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-import type { ExtensionAPI } from '@earendil-works/pi-coding-agent'
+import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent'
 import { PowerContextClient } from '../src/client.ts'
 import { registerCommands } from '../src/commands.ts'
 import { resolveConfig } from '../src/config.ts'
@@ -43,6 +43,16 @@ const GATEWAY_SCOPE_ID = /^[\x21-\x2b\x2d-\x7e]{1,256}$/
  */
 const GATEWAY_REQUEST_MARKER = 'x-powercontext-pi-gateway-request'
 
+// Pi reloads extensions on session switches. Only the pause follows a saved session ID.
+// A hot reload keeps the same session manager, including submissions waiting for agent start.
+const PAUSED_SESSIONS = Symbol.for('powercontext.pi.paused-capture-sessions.v1')
+const PENDING_INPUTS = Symbol.for('powercontext.pi.pending-inputs.v1')
+type PendingInputs = { open: number; mayBePaused: boolean }
+const processState = globalThis as typeof globalThis & {
+  [PAUSED_SESSIONS]?: Set<string>
+  [PENDING_INPUTS]?: WeakMap<ExtensionContext['sessionManager'], PendingInputs>
+}
+
 function createRuntime(): PluginRuntime {
   const config = resolveConfig()
   const client = new PowerContextClient({
@@ -67,6 +77,7 @@ function createRuntime(): PluginRuntime {
   return {
     client,
     config,
+    pausedCaptureSessions: processState[PAUSED_SESSIONS] ??= new Set<string>(),
     resolveScope(cwd) {
       return resolveScopeId(client, cwd, config.scopeId)
     },
@@ -99,6 +110,24 @@ export default function powercontextPi(pi: ExtensionAPI): void {
     registerTools(pi, runtime)
     registerCommands(pi, runtime)
   }
+  const pendingInputs = processState[PENDING_INPUTS] ??= new WeakMap()
+  if (runtime?.config.capturePrompts) {
+    const { pausedCaptureSessions } = runtime
+    pi.on('input', (event, ctx) => {
+      // Pi decides whether to queue a streaming input only *after* all input handlers finish.
+      const session = ctx.sessionManager
+      const paused = pausedCaptureSessions.has(session.getSessionId())
+      const pending = pendingInputs.get(session) ?? { open: 0, mayBePaused: false }
+      pending.open++
+      pending.mayBePaused ||= paused
+      pendingInputs.set(session, pending)
+
+      // Pi 0.82 keeps a supplied image list when a later transform omits images. An empty
+      // list adds no message blocks. Only the absence of a list can rule out a paused input:
+      // both text and list identities can be replaced or reused by another extension.
+      if (paused && event.images === undefined) return { action: 'transform', text: event.text, images: [] }
+    })
+  }
 
   // Compaction and branch summaries are standalone model requests inside the Pi session. They are not turns of the
   // gateway conversation, so they carry no conversation header and are marked internal. Pi emits no end event for a
@@ -112,12 +141,22 @@ export default function powercontextPi(pi: ExtensionAPI): void {
     summarizing = false
     if (!runtime) return undefined
     const systemPrompt = `${event.systemPrompt}\n\n${GUIDANCE}`
+    const session = ctx.sessionManager
+    const sessionId = session.getSessionId()
+    const pending = pendingInputs.get(session)
+    const capturePaused = pending
+      ? pending.mayBePaused && event.images !== undefined
+      : event.images !== undefined || runtime.pausedCaptureSessions.has(sessionId)
+    // No completion event identifies inputs consumed by another extension. Only a start for
+    // every input rules out a delayed paused turn. Keep just two scalars per live session.
+    if (pending && --pending.open === 0) pendingInputs.delete(session)
     const recalled = await recallBeforeAgentStart({
       prompt: event.prompt,
       systemPrompt,
       cwd: ctx.cwd,
-      sessionId: ctx.sessionManager.getSessionId(),
-      branch: ctx.sessionManager.getBranch(),
+      sessionId,
+      capturePaused,
+      branch: session.getBranch(),
       signal: ctx.signal,
       runtime,
     })

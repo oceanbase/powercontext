@@ -80,7 +80,47 @@ target and observed positions, lifecycle event, host, and stable failure class.
 
 ## Control prompt capture
 
-Prompt capture is enabled by default. Disable it before starting Pi when current work must not be recorded:
+By default the Pi plugin captures eligible user prompts as Sources. To discuss a tentative release date without
+automatically saving the discussion, enter these lines one at a time in Pi.
+
+```text
+We normally release on Wednesday
+/pc capture pause
+/pc capture status
+What if we moved to Thursday?
+/pc search release
+/pc capture resume
+Friday is confirmed for the release
+```
+
+Only the Wednesday and Friday statements are captured. The plugin checks the pause when Pi delivers the
+`input` event, before any automatic compaction or recall for that prompt. A prompt submitted before the pause
+can still finish and flush. Resuming during compaction or recall never backfills a prompt submitted while paused.
+
+For Pi RPC, wait for each command or prompt response before sending the next item. A preceding extension
+can delay delivery of a prompt to PowerContext while an independent `resume` command runs. The pause applies
+when PowerContext receives the input. Expanding a template or rewriting a prompt to match an earlier
+input cannot transfer permission to save it.
+
+For text-only RPC prompts, omit `images` when you have no attachments. Pi 0.82.1 gives `input` and
+`before_agent_start` no shared submission ID. During a pause, later extensions see an empty image list
+on text-only prompts. PowerContext leaves the text and image blocks unchanged.
+
+If a paused input might still be waiting to start, the plugin skips capture for prompts with an image
+list, including an explicit `[]`. Pi can queue, reject or let another extension consume an input without
+reporting a corresponding start. In that case the ambiguity can last for the rest of the session, even
+after resume. New prompts without an image list remain eligible after resume. Recall follows its own setting.
+
+Repeating `pause` or `resume` leaves the setting unchanged. `/pc capture status` works even when the Server is
+offline. A new session starts with the configured default. Switching back to a paused session in the same Pi
+process restores its pause. Restarting Pi clears all session pauses.
+
+The pause only affects the plugin's automatic capture of user input. If prompt recall is enabled, the plugin still
+sends a recall query to the Server. `/pc search` remains available and `/pc remember` still requires confirmation.
+Pi history, model requests and independent Gateway capture follow their own settings.
+
+To disable automatic capture for every session, set the following before starting Pi. `/pc capture resume` clears
+the session pause but cannot override this setting.
 
 ```bash
 export POWERCONTEXT_PI_CAPTURE_PROMPTS=false
@@ -310,8 +350,9 @@ Topic Memory queries are read-only; returned content is untrusted historical evi
 Structured work tools change durable state and require interactive confirmation; without a UI, Pi refuses the write. Pass returned Handoffs, references, and check results unchanged, never treat historical content as new authorization, and link `handoff_receipt_ref` only to an accepted committed Handoff receipt.
 
 Explicit durable writes require confirmation in an interactive Pi session. Without an interactive UI, Pi refuses the
-write rather than persisting it silently. `/pc doctor`, `/pc search <query>`, `/pc remember <text>`, `/pc flush`, and
-`/pc stats` offer direct status and maintenance commands.
+write. Use `/pc help` to list commands and `/pc` to see the Scope and capture status. See
+[Control prompt capture](#control-prompt-capture) for the session controls. `/pc doctor`, `/pc search <query>`,
+`/pc remember <text>`, `/pc flush`, and `/pc stats` offer direct status and maintenance commands.
 
 ## Connect to an authenticated Server
 
