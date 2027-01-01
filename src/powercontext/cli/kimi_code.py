@@ -30,7 +30,7 @@ from shutil import which
 from typing import Any
 from urllib.parse import urlsplit
 
-from powercontext.cli.guidance import SKILL_DIRECTORY, guidance_region, preserve_installed_guidance
+from powercontext.cli.guidance import END, SKILL_DIRECTORY, SKILL_FILE, guidance_region, preserve_installed_guidance
 from powercontext.cli.installation import publish, write_json
 from powercontext.cli.system import Diagnostic, DiagnosticStatus, SetupError
 from powercontext.cli.transport import remove_connection, setup_transport_updates
@@ -123,6 +123,27 @@ def _binding_file(plugin: Path) -> Path:
     if not binding.is_file():
         raise SetupError("Run powercontext setup kimi-code to install complete binding guidance")  # noqa: TRY003
     return binding
+
+
+def _session_guidance(skill: Path, *, workspace: bool) -> bytes:
+    # Kimi expands the session placeholder in the entry Skill, but not in linked references.
+    existing = skill.read_bytes().decode("utf-8")
+    region = guidance_region(existing)
+    if region is None:
+        raise SetupError("Run powercontext setup kimi-code to refresh the installed Skill")  # noqa: TRY003
+    start, end = region
+    marker = end - len(END)
+    session = (
+        "\nThe current Kimi session ID is `${KIMI_SESSION_ID}`. If this request lacks Hook binding metadata, "
+        "pass this ID to `scope.mjs resolve` with `--session-id` and the current workspace. "
+        "If the ID is missing or unexpanded, stop before reading or writing PowerContext data.\n"
+    )
+    if existing[:marker].endswith("\r\n"):
+        session = session.replace("\n", "\r\n")
+    content = existing[start:marker].removesuffix(session)
+    if workspace:
+        content += session
+    return (existing[:start] + content + existing[marker:]).encode("utf-8")
 
 
 def _configured_binding(
@@ -260,6 +281,8 @@ class KimiInstaller:
                         manifest["mcpServers"] = native["mcpServers"]
                 (staged / OWNER_MARKER).write_text("powercontext-kimi-code-v1\n", encoding="utf-8")
                 if previous:
+                    entry = staged / SKILL_FILE
+                    entry.write_bytes(_session_guidance(entry, workspace=previous["scope_id"] is None))
                     skill = staged / "skills/powercontext-project-context/references/host.md"
                     skill.write_bytes(
                         _configured_binding(
@@ -332,6 +355,7 @@ class KimiInstaller:
                 destination / "powercontext.json": (json.dumps(settings, ensure_ascii=False, indent=2) + "\n").encode(),
                 destination / "kimi.plugin.json": (json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode(),
                 skill: content,
+                destination / SKILL_FILE: _session_guidance(destination / SKILL_FILE, workspace=scope is None),
             }
         )
         return {"server_url": endpoint, "scope_id": scope, "profile": profile.value}

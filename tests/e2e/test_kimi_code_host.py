@@ -303,6 +303,20 @@ def model_gateway():
         gateway.server_close()
 
 
+def _session_id(result: subprocess.CompletedProcess[str]) -> str:
+    return next(
+        event["session_id"]
+        for line in result.stdout.splitlines()
+        if line.startswith("{") and isinstance((event := json.loads(line)).get("session_id"), str)
+    )
+
+
+def _source_contents(client: httpx.Client, scope_id: str) -> list[str]:
+    response = client.get(f"/v1/scopes/{scope_id}/sources")
+    response.raise_for_status()
+    return [item["content"] for item in response.json()["items"]]
+
+
 @pytest.mark.skipif(
     not os.environ.get("KIMI_CLI_BIN"), reason="Set KIMI_CLI_BIN to a real Kimi binary or built main.mjs"
 )
@@ -365,14 +379,14 @@ def test_real_kimi_memory_capture_recall_and_fail_open(tmp_path: Path, monkeypat
         command = [node, str(cli)] if cli.suffix in {".mjs", ".js", ".cjs"} else [str(cli)]
         version = subprocess.run([*command, "--version"], capture_output=True, text=True, check=True, timeout=15)
 
-        def invoke(prompt, token: str | None = "kimi-synthetic-server-token", *, cwd: Path = workspace):  # noqa: S107 - disposable fixture credential.
+        def invoke(prompt, token: str | None = "kimi-synthetic-server-token", *, cwd: Path = workspace, resume=None):  # noqa: S107 - disposable fixture credential.
             environment = dict(os.environ)
             if token is None:
                 environment.pop("POWERCONTEXT_KIMI_TOKEN", None)
             else:
                 environment["POWERCONTEXT_KIMI_TOKEN"] = token
             result = subprocess.run(
-                [*command, "-p", prompt, "--output-format", "stream-json"],
+                [*command, "-p", prompt, "--output-format", "stream-json", *(["-S", resume] if resume else [])],
                 env=environment,
                 cwd=cwd,
                 capture_output=True,
@@ -439,11 +453,7 @@ def test_real_kimi_memory_capture_recall_and_fail_open(tmp_path: Path, monkeypat
             for request in gateway.requests[start:]
         )
 
-        session_id = next(
-            event["session_id"]
-            for line in recall.stdout.splitlines()
-            if line.startswith("{") and isinstance((event := json.loads(line)).get("session_id"), str)
-        )
+        session_id = _session_id(recall)
         history = subprocess.run(
             [
                 node,
@@ -532,10 +542,8 @@ def test_real_kimi_memory_capture_recall_and_fail_open(tmp_path: Path, monkeypat
             other_workspace.mkdir()
             scope_script = Path(installed["plugin_path"]) / "scripts/scope.mjs"
 
-            def scope_action(action, cwd, target=None):
-                arguments = [node, str(scope_script), action, "--cwd", str(cwd)]
-                if target is not None:
-                    arguments.extend(["--scope-id", target])
+            def scope_action(action, cwd, *options):
+                arguments = [node, str(scope_script), action, "--cwd", str(cwd), *options]
                 result = subprocess.run(
                     arguments, capture_output=True, text=True, encoding="utf-8", check=True, timeout=6
                 )
@@ -545,7 +553,7 @@ def test_real_kimi_memory_capture_recall_and_fail_open(tmp_path: Path, monkeypat
                 (workspace, gateway.scope_id, "FIRST", "second-workspace"),
                 (other_workspace, other_scope_id, "SECOND", "first-workspace"),
             ):
-                bound = scope_action("bind", cwd, target)
+                bound = scope_action("bind", cwd, "--scope-id", target)
                 assert bound["binding"]["status"] == "saved"
                 assert bound["scope_id"] == target
                 invoke(f"PC_KIMI_SAVE WORKSPACE_{label}: Save this workspace decision.", token=None, cwd=cwd)
@@ -576,11 +584,38 @@ def test_real_kimi_memory_capture_recall_and_fail_open(tmp_path: Path, monkeypat
                 captured.raise_for_status()
                 assert any(item["source_id"].startswith("kimi-user-prompt:") for item in captured.json()["items"])
             install_plugin("kimi-code", source=str(REPOSITORY), scope_id=gateway.scope_id)
-            shadowed = scope_action("bind", other_workspace, other_scope_id)
+            shadowed = scope_action("bind", other_workspace, "--scope-id", other_scope_id)
             assert shadowed["binding"]["status"] == "saved"
             assert shadowed["bound_scope_is_current"] is False
             assert shadowed["scope_id"] == gateway.scope_id
             install_plugin("kimi-code", source=str(REPOSITORY), workspace_scope=True)
+            assert scope_action("resolve", other_workspace)["scope_id"] == other_scope_id
+            session = _session_id(recall)
+            scope_action("bind", other_workspace, "--scope-id", gateway.scope_id, "--session-id", session)
+            marker = "Synthetic Kimi session-specific routing."
+            invoke(marker, token=None, cwd=other_workspace, resume=session)
+
+            assert marker in _source_contents(basic, gateway.scope_id)
+            assert marker not in _source_contents(basic, other_scope_id)
+
+            # Start without recall so no earlier Hook binding can supply the Scope on resume.
+            with monkeypatch.context() as no_recall:
+                no_recall.setenv("POWERCONTEXT_KIMI_PROMPT_RECALL", "false")
+                fresh = invoke("Start an isolated conversation.", token=None, cwd=other_workspace)
+                session = _session_id(fresh)
+                scope_action("bind", other_workspace, "--scope-id", gateway.scope_id, "--session-id", session)
+                marker = "Synthetic session routing without prompt recall."
+                start = len(gateway.requests)
+                invoke(marker, token=None, cwd=other_workspace, resume=session)
+                messages = gateway.requests[start]["messages"]
+                assert "powercontext.kimi-code.request-binding.v1" not in json.dumps(messages)
+                assert any("plugin_session_start" in json.dumps(m) and session in json.dumps(m) for m in messages)
+                resolved = scope_action("resolve", other_workspace, "--session-id", session)
+                assert resolved["selection"] == "session_workspace_or_default"
+                assert resolved["scope_id"] == gateway.scope_id
+                assert marker in _source_contents(basic, resolved["scope_id"])
+                assert marker not in _source_contents(basic, other_scope_id)
+
             assert scope_action("resolve", other_workspace)["scope_id"] == other_scope_id
             assert scope_action("unbind", other_workspace)["binding"]["status"] == "cleared"
             assert scope_action("resolve", other_workspace)["scope_id"] == gateway.scope_id
@@ -603,7 +638,7 @@ def test_real_kimi_memory_capture_recall_and_fail_open(tmp_path: Path, monkeypat
                 check=True,
                 timeout=6,
             )
-            assert scope_action("bind", other_workspace, other_scope_id)["scope_id"] == other_scope_id
+            assert scope_action("bind", other_workspace, "--scope-id", other_scope_id)["scope_id"] == other_scope_id
             variants = [alias]
             if os.name == "nt":
                 variants.extend([Path(str(other_workspace).lower()), Path(str(other_workspace).upper())])
@@ -620,13 +655,13 @@ def test_real_kimi_memory_capture_recall_and_fail_open(tmp_path: Path, monkeypat
                 for message in request["messages"]
                 if message["role"] == "tool"
             )
-            assert scope_action("bind", alias, gateway.scope_id)["scope_id"] == gateway.scope_id
+            assert scope_action("bind", alias, "--scope-id", gateway.scope_id)["scope_id"] == gateway.scope_id
             assert scope_action("resolve", other_workspace)["scope_id"] == gateway.scope_id
             assert scope_action("unbind", alias)["binding"]["status"] == "cleared"
             lexical = alias_parent / "other workspace"
             lexical.mkdir()
-            scope_action("bind", lexical, gateway.scope_id)
-            scope_action("bind", other_workspace, other_scope_id)
+            scope_action("bind", lexical, "--scope-id", gateway.scope_id)
+            scope_action("bind", other_workspace, "--scope-id", other_scope_id)
             compound = alias / ".." / "other workspace"
             expected = gateway.scope_id if os.name == "nt" else other_scope_id
             untouched = other_workspace if os.name == "nt" else lexical
@@ -635,7 +670,7 @@ def test_real_kimi_memory_capture_recall_and_fail_open(tmp_path: Path, monkeypat
             observed = KimiInstaller().verify(cwd=compound)
             assert observed["scope"].checks is not None
             assert observed["scope"].checks["scope_id"] == expected
-            assert scope_action("bind", compound, other_scope_id)["scope_id"] == other_scope_id
+            assert scope_action("bind", compound, "--scope-id", other_scope_id)["scope_id"] == other_scope_id
             assert scope_action("resolve", untouched)["scope_id"] == untouched_scope
             assert scope_action("unbind", compound)["binding"]["status"] == "cleared"
             assert scope_action("resolve", untouched)["scope_id"] == untouched_scope

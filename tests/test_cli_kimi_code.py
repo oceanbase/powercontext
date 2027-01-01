@@ -395,6 +395,24 @@ def test_workspace_scope_setup_preserves_mode_and_can_restore_explicit_scope(kim
     assert json.loads((installed / "powercontext.json").read_text(encoding="utf-8"))["scope_id"] is None
 
 
+def test_session_identity_is_only_requested_in_workspace_mode(kimi_home, installed_agent_checks):
+    skill = Path(install()["plugin_path"]) / "skills/powercontext-project-context/SKILL.md"
+    notes = b"\r\nPersonal notes.\r\n"
+    original = skill.read_text(encoding="utf-8").replace("\n", "\r\n").encode() + notes
+    assert b"${KIMI_SESSION_ID}" not in original
+    skill.write_bytes(original)
+    command = ["config", "agent", "kimi-code"]
+    for _ in range(2):
+        result = CliRunner().invoke(create_cli(), [*command, "--workspace-scope"])
+        assert result.exit_code == 0, result.output
+        assert skill.read_bytes().count(b"${KIMI_SESSION_ID}") == 1
+        assert skill.read_bytes().endswith(notes)
+        assert b"\n" not in skill.read_bytes().replace(b"\r\n", b"")
+    result = CliRunner().invoke(create_cli(), [*command, "--scope-id", "scope-explicit"])
+    assert result.exit_code == 0, result.output
+    assert skill.read_bytes() == original
+
+
 def test_workspace_mode_rejects_an_ambiguous_explicit_scope_before_writing(kimi_home):
     with pytest.raises(SetupError, match="mutually exclusive"):
         install_plugin("kimi-code", source=str(REPOSITORY), workspace_scope=True, scope_id="scope-conflict")
