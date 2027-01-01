@@ -226,7 +226,7 @@ pub(crate) const MAX_REPLAY_MS: u64 = 5 * 60 * 1000;
 const MAX_RECOVERY_MS: u64 = 30 * 60 * 1000;
 // Avoid repeatedly renewing a newly issued short proof.
 const MIN_RENEW_AGE_MS: u64 = 60 * 1000;
-// Allow for the managed HTTP timeout (120 s) plus a small margin for Core checks.
+// Allow for the default managed HTTP timeout (120 s) plus a small margin for Core checks.
 const RENEW_LEAD_MS: u64 = 125 * 1000;
 
 /// 一次准备的结果。
