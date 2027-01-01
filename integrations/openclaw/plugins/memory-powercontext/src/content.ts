@@ -55,16 +55,66 @@ export function latestUserText(messages: unknown[], fallback?: string): string |
   return value || undefined;
 }
 
-export function captureTranscript(messages: unknown[], maxChars: number): string | undefined {
-  for (let index = messages.length - 1; index >= 0; index--) {
-    const part = textBlocks(messages[index]);
-    if (!part || part.role !== "user") {
+function captureText(text: string): string {
+  const lines = text.split("\n");
+  const markers = lines.map((line) => line.trim());
+  const kept: string[] = [];
+  let fence = "";
+  for (let i = 0; i < lines.length; i++) {
+    const line = markers[i];
+    // Preserve examples, including literal control tokens inside Markdown fences.
+    if (fence) {
+      kept.push(lines[i]);
+      if (line.startsWith(fence) && [...line].every((c) => c === fence[0])) {
+        fence = "";
+      }
       continue;
     }
-    const value = `User: ${part.text}`;
-    return value.length > maxChars ? value.slice(0, maxChars) : value;
+    const opening = line.match(/^(?:`{3,}|~{3,})/u);
+    if (opening) {
+      fence = opening[0];
+      kept.push(lines[i]);
+      continue;
+    }
+    if (/^(?:Conversation info|Sender|Replied message|Forwarded message context) \(untrusted metadata\):$/u.test(line)
+      && markers[i + 1] === "```json") {
+      const end = markers.indexOf("```", i + 2);
+      if (end !== -1) {
+        i = end;
+        continue;
+      }
+    }
+    if (line === "<powercontext_memory>" || line === "<relevant-memories>") {
+      const end = markers.indexOf(line.replace("<", "</"), i + 1);
+      if (end !== -1) {
+        i = end;
+        continue;
+      }
+    }
+    // OpenClaw appends the local clock and UTC reference as a pair.
+    if (/^Current time: [^?？]+ \([^)]+\)$/u.test(line)
+      && /^Reference UTC: \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC$/u.test(markers[i + 1] ?? "")) {
+      i++;
+      continue;
+    }
+    if (/^(?:HEARTBEAT_OK|NO_REPLY)$/u.test(line)
+      || /^Current time: (?:\.\.\.|(?:[A-Za-z]+, )?\d{4}-\d{2}-\d{2} \d{2}:\d{2}(?::\d{2})? UTC)$/u.test(line)
+      || /^Tool result: (?:completed|success|failed)$/u.test(line)
+      || /^\[cron:[\da-f-]{36} [^\]]+\]$/iu.test(line)) {
+      continue;
+    }
+    kept.push(lines[i]);
   }
-  return undefined;
+  return kept.join("\n").trim();
+}
+
+export function captureTranscript(messages: unknown[], maxChars: number): string | undefined {
+  const latest = latestUserText(messages);
+  if (!latest) {
+    return undefined;
+  }
+  const text = captureText(latest);
+  return text ? `User: ${text}`.slice(0, maxChars) : undefined;
 }
 
 function updateCanonicalHash(digest: Hash, value: unknown, ancestors = new Set<object>()): void {
