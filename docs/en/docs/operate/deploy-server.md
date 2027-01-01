@@ -198,6 +198,47 @@ cache reads separately in [Gateway evidence](gateway-evidence.md).
 
 Do not route Core's own generation through automatic Gateway recall or capture without a separate recursion boundary.
 
+### Check Gateway capture before deployment
+
+When Core sends background generation, such as Topic Memory generation, through a Gateway with capture enabled (`PC_GATEWAY_SEDIMENT=on`), the Gateway can store those requests as Sources. If it writes them to a Scope that Core processes, the generated content can trigger more background work. Before deploying a standalone Core and Gateway, check the background generation route offline. The check follows the route as Topic Memory opens it:
+
+```bash
+powercontext server check-gateway-capture --env-file core.env \
+  --gateway-url http://127.0.0.1:8787/gateway/v1 --gateway-capture on
+```
+
+The command loads Core settings with the same loader as `powercontext server run`, including nested `POWERCONTEXT_SERVER_INFERENCE` JSON, flat `POWERCONTEXT_SERVER_INFERENCE_*` fields that override it, `OPENAI_BASE_URL` or `ANTHROPIC_BASE_URL` provider fallbacks, `OPENAI_CUSTOM_HEADERS` or `ANTHROPIC_CUSTOM_HEADERS` read by the provider SDK, and outbound proxy variables. Configured generation headers override SDK headers of the same name, and `NO_PROXY` entries are matched by host and port as the HTTP client does. Proxy variables do not apply when inference protection is enabled, because protection uses its own transport. Process variables override the file as they do for `server run`; add `--no-process-env-overrides` to check the file-authoritative configuration that native services use. Without `--env-file`, the command discovers `.env` in the working directory; `--no-env-file` uses only the process environment. The command does not start a service, open the database, resolve host names, call a model or change any file.
+
+Supply the Gateway inputs you know:
+
+- `--gateway-url`: the Gateway model base URL without credentials. A complete `/chat/completions` or `/responses` URL is also accepted. Endpoints that differ only by a trailing slash are equal.
+- `--gateway-capture on|off`: the Gateway's `PC_GATEWAY_SEDIMENT` setting. Omit it when unknown.
+- `--verified-route gateway|direct`: use this only after you have confirmed where background generation requests are delivered, for example through a load balancer, proxy or DNS alias. Different URLs alone do not prove a direct route.
+
+| Finding | Exit | Meaning |
+|---|---:|---|
+| `potential_feedback_loop` | 1 | The route is known to reach this Gateway, capture is on and the background generation headers do not contain `X-PowerContext-Turn: internal`. Verify the Scope the Gateway captures into. The check cannot establish that a loop occurred. |
+| `ruled_out` | 0 | A valid `internal` marker, disabled capture or a verified direct route rules out this capture path for the background generation route. |
+| `input_error` | 2 | The Core configuration or an option is invalid, or background generation cannot work as configured. This covers a model provider that Core refuses with a custom base URL, custom headers or inference protection (only `openai`, `openai-chat`, `openai-responses` and `anthropic` accept them, and `claude-cli` cannot run background generation). It also covers a header value that Core's HTTP client refuses to send (leading or trailing whitespace, a line break, NUL, or a non-ASCII character for any provider except `anthropic`, whose SDK sends UTF-8) or an invalid header name, an `OPENAI_BASE_URL` or `ANTHROPIC_BASE_URL` that is not an absolute HTTP(S) URL, a `NO_PROXY` entry that the HTTP client cannot parse, and a known Gateway route whose turn marker is not a single `internal`, which the Gateway rejects with HTTP 400. |
+| `insufficient_information` | 3 | A proxy, a differing or provider-default endpoint, a missing Gateway URL or an unknown capture setting prevents a conclusion. An `anthropic` model also lands here: Core sends Anthropic Messages requests to `/v1/messages` below the base URL, and the Gateway captures only `/gateway/v1/chat/completions` and `/gateway/v1/responses`, so the remaining question is whether a proxy translates the protocol. The next step says what to verify. |
+
+The marker accepts a single `internal` value in any ASCII letter case. Add it only to the background generation headers in `POWERCONTEXT_SERVER_INFERENCE_GENERATION_HEADERS` and keep their authentication headers; ordinary client requests must stay unmarked so their turns are still captured. The finding covers only the background generation route.
+
+`--json` prints the same fields as the terminal summary: `checked_route`, `finding`, `reason`, `next_step`, `route`, `route_basis`, `turn_marker` and `capture`. `--debug` adds the configuration source, precedence, protection state, header count, known provider prefix, endpoint setting name and proxy variable names on stderr. Configuration errors name the schema field or environment-file line and the kind of problem. No output contains endpoints, header names or values, model IDs, proxy addresses, file content or raw settings.
+
+To reproduce the decisions, run the check against copies of one configuration:
+
+| Configuration change | Options | Finding |
+|---|---|---|
+| None, no marker | `--gateway-capture on` | `potential_feedback_loop` |
+| Marker `Internal` | `--gateway-capture on` | `ruled_out` |
+| Marker `true` | `--gateway-capture on` | `input_error` |
+| None, no marker | `--gateway-capture off` | `ruled_out` |
+| Base URL of the model provider | `--gateway-capture on --verified-route direct` | `ruled_out` |
+| Base URL of an unverified proxy | `--gateway-capture on` | `insufficient_information` |
+| Model `anthropic:...` | `--gateway-capture on` | `insufficient_information` |
+| Model `deepseek:...` with the Gateway base URL | `--gateway-capture on` | `input_error` |
+
 ### Startup discovery and independent model traffic
 
 The Gateway reads `/v1/capabilities` at startup. When both access control and inference protection are `disabled`, Core includes `powercontext.gateway-independent.v1` in `context_protection.check_versions`. Compatible routes with a local upstream then call the model directly without another switch. Required target binding, access-controlled deployments, other protection settings and older Core releases retain both checks. The `enforcing=false` flag alone cannot enable independent execution.

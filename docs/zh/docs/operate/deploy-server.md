@@ -180,6 +180,47 @@ PC_GATEWAY_UPSTREAM_PROFILE=approved-qwen \
 - 独立路由中，符合条件的 Codex 流式 Responses 请求默认使用上游 WebSocket，客户端无需调整。Gateway 沿用现有线程或会话标识，按已知任务延续服务端路由状态，仅在完整历史匹配时发送增量。受管请求和前缀抽取沿用 HTTP。网络拒绝升级时，Gateway 可在发送模型消息前改用 HTTP。设置 `PC_GATEWAY_CODEX_WEBSOCKET=off` 可直接使用 HTTP。在[网关证据](gateway-evidence.md)中分别对比 `request_body_bytes` 与模型返回的缓存读取量。
 - 请勿在未设置递归隔离边界时，将 Core 内部模型生成流量导回自动召回或采集对话的 Gateway。
 
+### 部署前检查 Gateway 采集
+
+Core 通过开启采集（`PC_GATEWAY_SEDIMENT=on`）的 Gateway 发送后台生成请求（例如 Topic Memory 生成）时，Gateway 可能把这些请求存为 Source。若写入的是 Core 正在处理的 Scope，生成的内容可能触发更多后台工作。部署独立的 Core 和 Gateway 前，可离线检查后台生成路由。检查按 Topic Memory 打开路由的方式进行：
+
+```bash
+powercontext server check-gateway-capture --env-file core.env \
+  --gateway-url http://127.0.0.1:8787/gateway/v1 --gateway-capture on
+```
+
+该命令使用与 `powercontext server run` 相同的加载器读取 Core 配置，包括嵌套的 `POWERCONTEXT_SERVER_INFERENCE` JSON、覆盖其中字段的扁平 `POWERCONTEXT_SERVER_INFERENCE_*` 变量、`OPENAI_BASE_URL` 或 `ANTHROPIC_BASE_URL` 服务商回退地址、服务商 SDK 读取的 `OPENAI_CUSTOM_HEADERS` 或 `ANTHROPIC_CUSTOM_HEADERS`，以及出站代理变量。配置的生成请求头优先于 SDK 的同名请求头，`NO_PROXY` 条目按 HTTP 客户端的规则匹配主机和端口。开启推理保护时，保护使用自己的传输层，代理变量不生效。与 `server run` 一样，进程变量覆盖文件；添加 `--no-process-env-overrides` 可检查原生服务使用的以文件为准的配置。未指定 `--env-file` 时，命令在工作目录中查找 `.env`；`--no-env-file` 只使用进程环境。该命令不启动服务、不打开数据库、不解析主机名、不调用模型，也不修改任何文件。
+
+传入已知的 Gateway 信息：
+
+- `--gateway-url`：不含凭据的 Gateway 模型基础地址，也可传入完整的 `/chat/completions` 或 `/responses` 地址。仅末尾斜杠不同的地址视为相同。
+- `--gateway-capture on|off`：Gateway 的 `PC_GATEWAY_SEDIMENT` 设置。不清楚时省略。
+- `--verified-route gateway|direct`：仅在确认后台生成请求的实际去向（例如经过负载均衡、代理或 DNS 别名）后使用。仅凭地址不同无法证明直连。
+
+| 结果 | 退出码 | 含义 |
+|---|---:|---|
+| `potential_feedback_loop` | 1 | 已知路由到达该 Gateway，采集已开启，且后台生成请求头不含 `X-PowerContext-Turn: internal`。请核实 Gateway 采集写入的 Scope。该检查无法确定循环是否已经发生。 |
+| `ruled_out` | 0 | 有效的 `internal` 标记、已关闭的采集或已核实的直连路由排除了后台生成路由的这条采集路径。 |
+| `input_error` | 2 | Core 配置或选项无效，或后台生成按当前配置无法工作。包括：Core 拒绝的模型服务商与自定义基础地址、自定义请求头或推理保护的组合（只有 `openai`、`openai-chat`、`openai-responses` 和 `anthropic` 支持这些设置，`claude-cli` 不能运行后台生成）；Core 的 HTTP 客户端拒绝发送的请求头的值（首尾空白、换行、NUL，或 `anthropic` 以外服务商的非 ASCII 字符；`anthropic` 的 SDK 以 UTF-8 发送）或无效的请求头名称；不是绝对 HTTP(S) URL 的 `OPENAI_BASE_URL` 或 `ANTHROPIC_BASE_URL`；HTTP 客户端无法解析的 `NO_PROXY` 条目；以及已知 Gateway 路由携带的回合标记不是单个 `internal`，Gateway 会以 HTTP 400 拒绝。 |
+| `insufficient_information` | 3 | 代理、不同的地址或服务商默认地址、缺少 Gateway 地址或采集设置未知，无法得出结论。`anthropic` 模型也属于此类：Core 向基础地址下的 `/v1/messages` 发送 Anthropic Messages 请求，而 Gateway 只采集 `/gateway/v1/chat/completions` 和 `/gateway/v1/responses`，因此还需确认是否有代理转换协议。下一步说明需要核实的内容。 |
+
+标记只接受单个 `internal`，ASCII 字母大小写不限。仅将其加入 `POWERCONTEXT_SERVER_INFERENCE_GENERATION_HEADERS` 中的后台生成请求头，并保留其中的认证头；普通客户端请求必须保持无标记，以便其回合仍被采集。结论仅适用于后台生成路由。
+
+`--json` 输出与终端摘要相同的字段：`checked_route`、`finding`、`reason`、`next_step`、`route`、`route_basis`、`turn_marker` 和 `capture`。`--debug` 在标准错误中补充配置来源、优先级、保护状态、请求头数量、已知的服务商前缀、地址所在的配置项名称和代理变量名称。配置错误只给出架构字段或环境文件行号，以及问题类型。任何输出都不包含地址、请求头的名称或值、模型 ID、代理地址、文件内容或原始配置。
+
+如需复现各项判断，可对同一配置的副本分别运行检查：
+
+| 配置变化 | 选项 | 结果 |
+|---|---|---|
+| 不变，无标记 | `--gateway-capture on` | `potential_feedback_loop` |
+| 标记 `Internal` | `--gateway-capture on` | `ruled_out` |
+| 标记 `true` | `--gateway-capture on` | `input_error` |
+| 不变，无标记 | `--gateway-capture off` | `ruled_out` |
+| 基础地址改为模型服务商 | `--gateway-capture on --verified-route direct` | `ruled_out` |
+| 基础地址改为未核实的代理 | `--gateway-capture on` | `insufficient_information` |
+| 模型 `anthropic:...` | `--gateway-capture on` | `insufficient_information` |
+| 模型 `deepseek:...` 搭配 Gateway 基础地址 | `--gateway-capture on` | `input_error` |
+
 ### 启动确认与独立模型调用
 
 Gateway 启动时读取 `/v1/capabilities`。Core 的访问控制和推理保护均为 `disabled` 时，`context_protection.check_versions` 会包含 `powercontext.gateway-independent.v1`。使用本地上游的兼容路由据此直接调用模型，无需额外开关。强制目标绑定、需要访问授权、其他保护配置及旧 Core 保留两阶段检查。单凭 `enforcing=false` 无法启用独立调用。
