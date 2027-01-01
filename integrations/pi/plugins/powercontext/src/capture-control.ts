@@ -25,14 +25,27 @@ export interface CapturePauseController {
 }
 
 const DEFAULT_SESSION_KEY = '__default__'
+const PROCESS_PAUSED_SESSIONS_KEY = Symbol.for('powercontext.pi.capturePause.pausedSessions')
 
 function normalizeSessionKey(sessionId?: string): string {
   const trimmed = sessionId?.trim()
   return trimmed ? trimmed : DEFAULT_SESSION_KEY
 }
 
-export function createCapturePauseController(): CapturePauseController {
-  const pausedSessions = new Set<string>()
+function getProcessPausedSessions(): Set<string> {
+  const store = globalThis as Record<symbol, unknown>
+  const existing = store[PROCESS_PAUSED_SESSIONS_KEY]
+  if (existing instanceof Set) {
+    return existing as Set<string>
+  }
+  const created = new Set<string>()
+  store[PROCESS_PAUSED_SESSIONS_KEY] = created
+  return created
+}
+
+export function createCapturePauseController(
+  pausedSessions: Set<string> = new Set<string>(),
+): CapturePauseController {
   return {
     isPaused(sessionId?: string): boolean {
       return pausedSessions.has(normalizeSessionKey(sessionId))
@@ -51,6 +64,21 @@ export function createCapturePauseController(): CapturePauseController {
       pausedSessions.delete(normalizeSessionKey(sessionId))
     },
   }
+}
+
+/**
+ * Returns a controller backed by a process-wide Set keyed by session ID.
+ * Pi reloads extensions on session switches (`new_session`, `switch_session`,
+ * `fork`, `reload`) with jiti `moduleCache: false`, so storing paused session
+ * IDs on `globalThis` preserves each session's pause across in-process
+ * switches while keeping new sessions at their configured defaults.
+ */
+export function getProcessCapturePauseController(): CapturePauseController {
+  return createCapturePauseController(getProcessPausedSessions())
+}
+
+export function resetProcessCapturePauseState(): void {
+  getProcessPausedSessions().clear()
 }
 
 const fallbackControllers = new WeakMap<object, CapturePauseController>()

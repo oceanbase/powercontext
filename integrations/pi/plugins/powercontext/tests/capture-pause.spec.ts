@@ -18,6 +18,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import type { AddressInfo } from 'node:net'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import powercontextPi from '../extensions/powercontext.ts'
+import { resetProcessCapturePauseState } from '../src/capture-control.ts'
 import { GUIDANCE } from '../src/guidance.ts'
 
 type EventHandler = (event: Record<string, unknown>, context: Record<string, unknown>) => Promise<unknown>
@@ -81,6 +82,7 @@ function writeJson(response: ServerResponse, status: number, payload: unknown): 
 }
 
 afterEach(() => {
+  resetProcessCapturePauseState()
   vi.unstubAllEnvs()
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
@@ -433,5 +435,113 @@ describe('Pi automatic capture pause and resume', () => {
     await handlers.get('before_agent_start')!({ prompt: 'from fresh session 2', systemPrompt: 'Base' }, makeContext('session-2', notes))
 
     expect(captured).toEqual([{ sessionId: 'session-2', content: 'from fresh session 2' }])
+  })
+
+  it('preserves session A pause across new_session B and switch_session back to A within the same process', async () => {
+    vi.stubEnv('POWERCONTEXT_PI_SCOPE_ID', 'project:demo')
+    const captured: Array<{ sessionId: string; content: string }> = []
+    const prepareCalls: string[] = []
+    const fetch = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith('/v1/scope-bindings/resolve')) {
+        return new Response(JSON.stringify({ scope_id: 'project:demo' }))
+      }
+      const body = init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : {}
+      if (url.endsWith('/v1/context/prepare')) {
+        prepareCalls.push(String(body.query))
+        return new Response(JSON.stringify({
+          schema: 'powercontext.prepared-context.v1',
+          status: 'empty',
+          content: null,
+          content_bytes: 0,
+        }))
+      }
+      if (url.endsWith('/v1/sources/content')) {
+        const metadata = body.metadata as Record<string, unknown>
+        captured.push({ sessionId: String(metadata.session_id), content: String(body.content) })
+        return new Response(JSON.stringify({ position: captured.length }))
+      }
+      if (url.endsWith('/v1/memory/flush')) {
+        return new Response(JSON.stringify({
+          status: 'processed',
+          previous_cursor: 0,
+          current_cursor: captured.length,
+          high_watermark: captured.length,
+          processed_source_count: captured.length,
+          remaining_work: false,
+        }))
+      }
+      throw new Error(`unexpected request: ${url}`)
+    })
+    vi.stubGlobal('fetch', fetch)
+
+    // 1. Start session A and pause automatic capture
+    const loadA1 = installPlugin()
+    const notesA1: Array<{ message: string; level: 'info' | 'error' }> = []
+    const ctxA1 = makeContext('session-A', notesA1)
+    await loadA1.commands.get('pc')!('capture pause', ctxA1)
+    await loadA1.commands.get('pc')!('capture status', ctxA1)
+    expect(notesA1.at(-1)?.message).toContain('Automatic capture: paused')
+
+    // 2. Simulate Pi `new_session`: tears down A with reason='new' and loads extension fresh for B
+    await loadA1.handlers.get('session_before_switch')!({ type: 'session_before_switch', reason: 'new' }, ctxA1)
+    await loadA1.handlers.get('session_shutdown')!({ type: 'session_shutdown', reason: 'new' }, ctxA1)
+
+    const loadB = installPlugin()
+    const notesB: Array<{ message: string; level: 'info' | 'error' }> = []
+    const ctxB = makeContext('session-B', notesB)
+    await loadB.commands.get('pc')!('capture status', ctxB)
+    expect(notesB.at(-1)?.message).toContain('Automatic capture: active (resumed)')
+
+    // Session B starts at configured defaults and captures normally
+    await loadB.handlers.get('before_agent_start')!({
+      prompt: 'prompt in fresh session B',
+      systemPrompt: 'Base',
+    }, ctxB)
+    expect(captured).toEqual([{ sessionId: 'session-B', content: 'prompt in fresh session B' }])
+
+    // 3. Simulate Pi `switch_session` back to A's saved file: tears down B with reason='resume' and reloads extension for A
+    await loadB.handlers.get('session_before_switch')!({ type: 'session_before_switch', reason: 'resume' }, ctxB)
+    await loadB.handlers.get('session_shutdown')!({ type: 'session_shutdown', reason: 'resume' }, ctxB)
+
+    const loadA2 = installPlugin()
+    const notesA2: Array<{ message: string; level: 'info' | 'error' }> = []
+    const ctxA2 = makeContext('session-A', notesA2)
+    await loadA2.commands.get('pc')!('capture status', ctxA2)
+    expect(notesA2.at(-1)?.message).toContain('Automatic capture: paused')
+
+    // Next prompt in A must NOT be captured while still paused
+    await loadA2.handlers.get('before_agent_start')!({
+      prompt: 'prompt in returned paused session A',
+      systemPrompt: 'Base',
+    }, ctxA2)
+    expect(captured).toEqual([{ sessionId: 'session-B', content: 'prompt in fresh session B' }])
+    expect(prepareCalls).toEqual(['prompt in fresh session B', 'prompt in returned paused session A'])
+
+    // 4. Reloading extension in A preserves pause; quitting clears it
+    await loadA2.handlers.get('session_shutdown')!({ type: 'session_shutdown', reason: 'reload' }, ctxA2)
+    const loadA3 = installPlugin()
+    const notesA3: Array<{ message: string; level: 'info' | 'error' }> = []
+    const ctxA3 = makeContext('session-A', notesA3)
+    await loadA3.commands.get('pc')!('capture status', ctxA3)
+    expect(notesA3.at(-1)?.message).toContain('Automatic capture: paused')
+
+    // Explicit resume restores automatic capture in A
+    await loadA3.commands.get('pc')!('capture resume', ctxA3)
+    await loadA3.handlers.get('before_agent_start')!({
+      prompt: 'prompt after resume in session A',
+      systemPrompt: 'Base',
+    }, ctxA3)
+    expect(captured).toEqual([
+      { sessionId: 'session-B', content: 'prompt in fresh session B' },
+      { sessionId: 'session-A', content: 'prompt after resume in session A' },
+    ])
+
+    // Process quit clears pause state for the exiting session
+    await loadA3.commands.get('pc')!('capture pause', ctxA3)
+    await loadA3.handlers.get('session_shutdown')!({ type: 'session_shutdown', reason: 'quit' }, ctxA3)
+    const loadA4 = installPlugin()
+    const notesA4: Array<{ message: string; level: 'info' | 'error' }> = []
+    await loadA4.commands.get('pc')!('capture status', makeContext('session-A', notesA4))
+    expect(notesA4.at(-1)?.message).toContain('Automatic capture: active (resumed)')
   })
 })
