@@ -176,14 +176,18 @@ def test_empty_catalog_is_supported_with_two_byte_array() -> None:
 
 def test_top_ten_ranking_uses_stable_name_tie_break_and_includes_all_fields() -> None:
     # 12 tools: 10 equal-sized tools inserted out of alphabetical order, plus 1 larger via extra field and 1 smaller.
-    equal_tools = [{"name": f"tool_{suffix}", "description": "same"} for suffix in reversed("abcdefghij")]
+    equal_tools = [
+        {"name": f"tool_{suffix}", "description": "same", "inputSchema": {"type": "object"}}
+        for suffix in reversed("abcdefghij")
+    ]
     extra_field_tool = {
         "name": "tool_extra",
         "description": "same",
+        "inputSchema": {"type": "object"},
         "annotations": {"readOnlyHint": True, "openWorldHint": False},
         "customExtra": {"nested": [1, 2, 3, 4, 5]},
     }
-    small_tool = {"name": "a_tiny"}
+    small_tool = {"name": "a_tiny", "inputSchema": {"type": "object"}}
     tools = [*equal_tools, extra_field_tool, small_tool]
 
     report = analyze_catalog(tools)
@@ -198,7 +202,7 @@ def test_top_ten_ranking_uses_stable_name_tie_break_and_includes_all_fields() ->
     ("raw_input", "expected_fragment"),
     [
         ("{not valid json", "Invalid JSON"),
-        ('{"result": {"tools": [{"name": "a", "score": NaN}]}}', "Invalid JSON constant"),
+        ('{"result": {"tools": [{"name": "a", "inputSchema": {}, "score": NaN}]}}', "Invalid JSON constant"),
         ("[]", "top-level JSON object"),
         ('{"jsonrpc": "2.0", "id": 1, "error": {"code": -32000, "message": "secret_err"}}', "error response"),
         ('{"jsonrpc": "2.0", "id": 1}', "Missing or invalid 'result'"),
@@ -206,16 +210,137 @@ def test_top_ten_ranking_uses_stable_name_tie_break_and_includes_all_fields() ->
         ('{"result": {"tools": [], "nextCursor": "page-2"}}', "Incomplete paginated"),
         ('{"result": {"tools": [], "nextCursor": ""}}', "Incomplete paginated"),
         ('{"result": {"tools": [], "nextCursor": 123}}', "Incomplete paginated"),
-        ('{"result": {"tools": ["bad"]}}', "must be a JSON object"),
-        ('{"result": {"tools": [{"description": "missing name"}]}}', "non-empty string 'name'"),
-        ('{"result": {"tools": [{"name": "   "}]}}', "non-empty string 'name'"),
-        ('{"result": {"tools": [{"name": "dup"}, {"name": "dup"}]}}', "Duplicate tool name(s) in result.tools: dup"),
+        ('{"result": {"tools": ["bad"]}}', "Tool definition at index 0 must be a JSON object."),
+        (
+            '{"result": {"tools": [{"description": "SECRET_BODY", "inputSchema": {"type": "object"}}]}}',
+            "Tool definition at index 0: field 'name' is required and must be a non-empty string.",
+        ),
+        (
+            '{"result": {"tools": [{"name": "   ", "inputSchema": {"type": "object"}}]}}',
+            "Tool definition at index 0: field 'name' is required and must be a non-empty string.",
+        ),
+        (
+            '{"result": {"tools": [{"name": "lookup"}]}}',
+            "Tool definition at index 0: field 'inputSchema' is required and must be a JSON object.",
+        ),
+        (
+            '{"result": {"tools": [{"name": "lookup", "inputSchema": null}]}}',
+            "Tool definition at index 0: field 'inputSchema' is required and must be a JSON object.",
+        ),
+        (
+            '{"result": {"tools": [{"name": "lookup", "inputSchema": ["SECRET_BODY"]}]}}',
+            "Tool definition at index 0: field 'inputSchema' is required and must be a JSON object.",
+        ),
+        (
+            '{"result": {"tools": [{"name": "lookup", "inputSchema": "SECRET_BODY"}]}}',
+            "Tool definition at index 0: field 'inputSchema' is required and must be a JSON object.",
+        ),
+        (
+            '{"result": {"tools": [{"name": "ok", "inputSchema": {}}, {"name": "bad", "description": 12, "inputSchema": {"type": "object"}}]}}',
+            "Tool definition at index 1: field 'description' must be a string or null.",
+        ),
+        (
+            '{"result": {"tools": [{"name": "bad", "title": 99, "inputSchema": {"type": "object"}}]}}',
+            "Tool definition at index 0: field 'title' must be a string or null.",
+        ),
+        (
+            '{"result": {"tools": [{"name": "bad", "outputSchema": ["SECRET_BODY"], "inputSchema": {"type": "object"}}]}}',
+            "Tool definition at index 0: field 'outputSchema' must be a JSON object or null.",
+        ),
+        (
+            '{"result": {"tools": [{"name": "bad", "_meta": "SECRET_BODY", "inputSchema": {"type": "object"}}]}}',
+            "Tool definition at index 0: field '_meta' must be a JSON object or null.",
+        ),
+        (
+            '{"result": {"tools": [{"name": "bad", "annotations": "SECRET_BODY", "inputSchema": {"type": "object"}}]}}',
+            "Tool definition at index 0: field 'annotations' must be a JSON object or null.",
+        ),
+        (
+            '{"result": {"tools": [{"name": "bad", "annotations": {"title": 7}, "inputSchema": {"type": "object"}}]}}',
+            "Tool definition at index 0: field 'annotations.title' must be a string or null.",
+        ),
+        (
+            '{"result": {"tools": [{"name": "bad", "annotations": {"readOnlyHint": "yes"}, "inputSchema": {"type": "object"}}]}}',
+            "Tool definition at index 0: field 'annotations.readOnlyHint' must be a boolean or null.",
+        ),
+        (
+            '{"result": {"tools": [{"name": "bad", "icons": "SECRET_BODY", "inputSchema": {"type": "object"}}]}}',
+            "Tool definition at index 0: field 'icons' must be a JSON array or null.",
+        ),
+        (
+            '{"result": {"tools": [{"name": "bad", "icons": [{}], "inputSchema": {"type": "object"}}]}}',
+            "Tool definition at index 0: field 'icons[0].src' is required and must be a string.",
+        ),
+        (
+            '{"result": {"tools": [{"name": "bad", "icons": [{"src": "https://example.invalid/i.png", "sizes": [48]}], "inputSchema": {"type": "object"}}]}}',
+            "Tool definition at index 0: field 'icons[0].sizes' must be a JSON array of strings or null.",
+        ),
+        (
+            '{"result": {"tools": [{"name": "bad", "execution": {"taskSupport": "SECRET_BODY"}, "inputSchema": {"type": "object"}}]}}',
+            "Tool definition at index 0: field 'execution.taskSupport' must be one of 'forbidden', 'optional', 'required', or null.",
+        ),
+        (
+            '{"result": {"tools": [{"name": "dup", "inputSchema": {}}, {"name": "dup", "inputSchema": {}}]}}',
+            "Duplicate tool name(s) in result.tools: dup",
+        ),
     ],
 )
 def test_validation_rejects_malformed_paginated_and_duplicate_inputs(raw_input: str, expected_fragment: str) -> None:
     with pytest.raises(CatalogValidationError, match=re.escape(expected_fragment)) as exc_info:
         parse_tools_list_json(raw_input)
-    assert "secret_err" not in str(exc_info.value)
+    message = str(exc_info.value)
+    assert "secret_err" not in message
+    assert "SECRET_BODY" not in message
+
+
+def test_validation_accepts_full_mcp_tool_optional_fields_and_extras() -> None:
+    payload = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": {
+            "tools": [
+                {
+                    "name": "rich_tool",
+                    "title": "Rich Tool",
+                    "description": "Valid typed fields plus allowed extra keys.",
+                    "inputSchema": {"type": "object", "properties": {}},
+                    "outputSchema": {"type": "object"},
+                    "annotations": {
+                        "title": "Hint Title",
+                        "readOnlyHint": True,
+                        "destructiveHint": False,
+                        "idempotentHint": True,
+                        "openWorldHint": False,
+                        "extraHint": 1,
+                    },
+                    "icons": [
+                        {
+                            "src": "https://example.invalid/icon.svg",
+                            "mimeType": "image/svg+xml",
+                            "sizes": ["48x48"],
+                            "extraIconField": True,
+                        }
+                    ],
+                    "execution": {"taskSupport": "optional", "extraExec": "ok"},
+                    "_meta": {"owner": "mcp"},
+                    "customExtra": {"counted": True},
+                },
+                {
+                    "name": "nullable_tool",
+                    "title": None,
+                    "description": None,
+                    "inputSchema": {"type": "object"},
+                    "outputSchema": None,
+                    "annotations": None,
+                    "icons": None,
+                    "execution": None,
+                    "_meta": None,
+                },
+            ]
+        },
+    }
+    tools = parse_tools_list_json(json.dumps(payload))
+    assert [tool["name"] for tool in tools] == ["rich_tool", "nullable_tool"]
 
 
 def test_text_and_json_outputs_match_and_redact_descriptions_and_schemas() -> None:
@@ -352,7 +477,10 @@ def test_cli_report_returns_exit_code_2_for_missing_or_invalid_files(
     # Valid UTF-8 JSON carrying an escaped unpaired UTF-16 surrogate must exit 2 without leaking content.
     surrogate_file = tmp_path / "surrogate.json"
     surrogate_file.write_text(
-        '{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"bad_tool","description":"\\ud800LEAK_MARKER_4455"}]}}',
+        (
+            '{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"bad_tool",'
+            '"description":"\\ud800LEAK_MARKER_4455","inputSchema":{"type":"object"}}]}}'
+        ),
         encoding="utf-8",
     )
     assert main(["report", str(surrogate_file)]) == 2
@@ -360,6 +488,42 @@ def test_cli_report_returns_exit_code_2_for_missing_or_invalid_files(
     assert captured.out == ""
     assert "unpaired Unicode surrogate" in captured.err
     assert "LEAK_MARKER_4455" not in captured.err
+
+
+def test_cli_report_under_isolated_no_site_python_rejects_malformed_tool_fields(tmp_path: Path) -> None:
+    missing_schema = tmp_path / "missing-schema.json"
+    missing_schema.write_text('{"result":{"tools":[{"name":"lookup"}]}}', encoding="utf-8")
+    missing_run = subprocess.run(
+        [sys.executable, "-I", "-S", str(SCRIPT_PATH), "report", str(missing_schema), "--json"],
+        check=False,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+    )
+    assert missing_run.returncode == 2
+    assert missing_run.stdout == ""
+    assert "index 0" in missing_run.stderr
+    assert "inputSchema" in missing_run.stderr
+    assert "lookup" not in missing_run.stderr
+
+    bad_description = tmp_path / "bad-description.json"
+    bad_description.write_text(
+        '{"result":{"tools":[{"name":"lookup","description":12,"inputSchema":{"type":"object","x":"SECRET_SCHEMA"}}]}}',
+        encoding="utf-8",
+    )
+    bad_desc_run = subprocess.run(
+        [sys.executable, "-I", "-S", str(SCRIPT_PATH), "report", str(bad_description), "--json"],
+        check=False,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+    )
+    assert bad_desc_run.returncode == 2
+    assert bad_desc_run.stdout == ""
+    assert "index 0" in bad_desc_run.stderr
+    assert "description" in bad_desc_run.stderr
+    assert "SECRET_SCHEMA" not in bad_desc_run.stderr
+    assert "lookup" not in bad_desc_run.stderr
 
 
 def test_cli_report_rejects_non_utf8_stdin_under_isolated_python() -> None:

@@ -174,24 +174,99 @@ def parse_tools_list_json(raw_text: str) -> list[dict[str, Any]]:
     return extract_tools(payload)
 
 
+_TOOL_ANNOTATION_BOOL_FIELDS = ("readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint")
+_TASK_EXECUTION_MODES = frozenset({"forbidden", "optional", "required"})
+
+
+def _tool_field_error(index: int, field: str, requirement: str) -> CatalogValidationError:
+    return CatalogValidationError(f"Tool definition at index {index}: field '{field}' {requirement}.")
+
+
+def _validate_tool_annotations(index: int, annotations: Any) -> None:
+    if annotations is None:
+        return
+    if not isinstance(annotations, dict):
+        raise _tool_field_error(index, "annotations", "must be a JSON object or null")
+    title = annotations.get("title")
+    if title is not None and not isinstance(title, str):
+        raise _tool_field_error(index, "annotations.title", "must be a string or null")
+    for field in _TOOL_ANNOTATION_BOOL_FIELDS:
+        value = annotations.get(field)
+        if value is not None and not isinstance(value, bool):
+            raise _tool_field_error(index, f"annotations.{field}", "must be a boolean or null")
+
+
+def _validate_tool_icons(index: int, icons: Any) -> None:
+    if icons is None:
+        return
+    if not isinstance(icons, list):
+        raise _tool_field_error(index, "icons", "must be a JSON array or null")
+    for icon_index, icon in enumerate(icons):
+        prefix = f"icons[{icon_index}]"
+        if not isinstance(icon, dict):
+            raise _tool_field_error(index, prefix, "must be a JSON object")
+        if not isinstance(icon.get("src"), str):
+            raise _tool_field_error(index, f"{prefix}.src", "is required and must be a string")
+        mime_type = icon.get("mimeType")
+        if mime_type is not None and not isinstance(mime_type, str):
+            raise _tool_field_error(index, f"{prefix}.mimeType", "must be a string or null")
+        sizes = icon.get("sizes")
+        if sizes is not None and (not isinstance(sizes, list) or not all(isinstance(item, str) for item in sizes)):
+            raise _tool_field_error(index, f"{prefix}.sizes", "must be a JSON array of strings or null")
+
+
+def _validate_tool_execution(index: int, execution: Any) -> None:
+    if execution is None:
+        return
+    if not isinstance(execution, dict):
+        raise _tool_field_error(index, "execution", "must be a JSON object or null")
+    task_support = execution.get("taskSupport")
+    if task_support is not None and (not isinstance(task_support, str) or task_support not in _TASK_EXECUTION_MODES):
+        raise _tool_field_error(
+            index,
+            "execution.taskSupport",
+            "must be one of 'forbidden', 'optional', 'required', or null",
+        )
+
+
+def _validate_tool_entry(index: int, entry: Any) -> dict[str, Any]:
+    if not isinstance(entry, dict):
+        message = f"Tool definition at index {index} must be a JSON object."
+        raise CatalogValidationError(message)
+    name = entry.get("name")
+    if not isinstance(name, str) or not name.strip():
+        raise _tool_field_error(index, "name", "is required and must be a non-empty string")
+    if not isinstance(entry.get("inputSchema"), dict):
+        raise _tool_field_error(index, "inputSchema", "is required and must be a JSON object")
+
+    for field in ("title", "description"):
+        value = entry.get(field)
+        if value is not None and not isinstance(value, str):
+            raise _tool_field_error(index, field, "must be a string or null")
+    for field in ("outputSchema", "_meta"):
+        value = entry.get(field)
+        if value is not None and not isinstance(value, dict):
+            raise _tool_field_error(index, field, "must be a JSON object or null")
+
+    _validate_tool_annotations(index, entry.get("annotations"))
+    _validate_tool_icons(index, entry.get("icons"))
+    _validate_tool_execution(index, entry.get("execution"))
+    return cast("dict[str, Any]", entry)
+
+
 def _validate_tool_entries(tools: list[Any]) -> list[dict[str, Any]]:
     validated: list[dict[str, Any]] = []
     seen_names: set[str] = set()
     duplicate_names: list[str] = []
     for index, entry in enumerate(tools):
-        if not isinstance(entry, dict):
-            message = f"Tool definition at index {index} must be a JSON object."
-            raise CatalogValidationError(message)
-        name = entry.get("name")
-        if not isinstance(name, str) or not name.strip():
-            message = f"Tool definition at index {index} must have a non-empty string 'name'."
-            raise CatalogValidationError(message)
+        tool = _validate_tool_entry(index, entry)
+        name = cast("str", tool["name"])
         if name in seen_names:
             if name not in duplicate_names:
                 duplicate_names.append(name)
         else:
             seen_names.add(name)
-        validated.append(cast("dict[str, Any]", entry))
+        validated.append(tool)
 
     if duplicate_names:
         message = f"Duplicate tool name(s) in result.tools: {', '.join(duplicate_names)}."
