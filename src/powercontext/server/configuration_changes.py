@@ -1,0 +1,149 @@
+# Copyright (c) 2026 OceanBase.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Atomic multi-instance edits to existing configuration records."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from typing import Any
+
+from sqlalchemy import select, tuple_
+from sqlalchemy.ext.asyncio import AsyncConnection
+
+from powercontext.builtin.persistence.database import AsyncDatabase
+from powercontext.server.configuration_seed import Level
+from powercontext.server.configuration_store import (
+    DEFAULT_CONFIG_ID,
+    WRITABLE,
+    StoredValue,
+    heads,
+    parameters,
+    read_heads,
+    read_values,
+    update_scope,
+)
+from powercontext.server.configuration_values import parameter_value, resolve_settings
+
+
+@dataclass(frozen=True, slots=True)
+class Change:
+    name: str
+    value: Any
+    config_id: str | None = None
+    level: Level | None = None
+
+    def scope(self) -> tuple[Level, str]:
+        item = WRITABLE.get(self.name)
+        if not item or (self.level is not None and self.level != item.level):
+            raise ValueError("Unknown, mismatched or read-only configuration parameter")  # noqa: TRY003
+        if item.level == "global":
+            if self.config_id is not None:
+                raise ValueError("A global parameter cannot specify config_id")  # noqa: TRY003
+            return "global", ""
+        return "server", DEFAULT_CONFIG_ID if self.config_id is None else self.config_id
+
+
+def writable_inputs(records: Mapping[str, StoredValue]) -> dict[str, Any]:
+    return {name: json.loads(value.encoded) for name, value in records.items() if name in WRITABLE}
+
+
+def _group_changes(changes: Sequence[Change]) -> dict[str, dict[str, Any]]:
+    if not changes:
+        raise ValueError("Empty configuration update")  # noqa: TRY003
+    grouped: dict[str, dict[str, Any]] = {}
+    for change in changes:
+        level, key = change.scope()
+        if level == "server" and not key:
+            raise ValueError("Empty instance identifier")  # noqa: TRY003
+        group = grouped.setdefault(key, {})
+        if change.name in group:
+            raise ValueError("Duplicate configuration parameter")  # noqa: TRY003
+        group[change.name] = change.value
+
+    return grouped
+
+
+async def _lock_changes(
+    connection: AsyncConnection, targets: list[str], shared: Mapping[str, Any], changes: Sequence[Change]
+) -> None:
+    if connection.dialect.name == "sqlite":
+        await connection.exec_driver_sql("BEGIN IMMEDIATE")
+    else:
+        # A shared model and its per-instance addresses can change in separate
+        # transactions. Acquire their common head before reading either side.
+        keys = [("server", target) for target in targets]
+        if shared or any(c.name in {"rerank_base_url", "decision_base_url"} for c in changes):
+            keys.append(("global", ""))
+        await connection.execute(
+            select(heads.c.revision)
+            .where(tuple_(heads.c.level, heads.c.config_id).in_(keys))
+            .order_by(heads.c.level, heads.c.config_id)
+            .with_for_update()
+        )
+
+
+async def _check_addresses(connection: AsyncConnection, shared: Mapping[str, Any]) -> None:
+    for purpose in ("rerank", "decision"):
+        if shared.get(f"{purpose}_model", False) is None:
+            still_set = await connection.scalar(
+                select(parameters.c.config_id)
+                .where(
+                    parameters.c.level == "server",
+                    parameters.c.name == f"{purpose}_base_url",
+                    parameters.c.value != "null",
+                )
+                .limit(1)
+            )
+            if still_set is not None:
+                raise ValueError("Clear all independent service addresses before removing the model")  # noqa: TRY003
+
+
+async def save_changes(
+    database: AsyncDatabase,
+    deployment: Mapping[str, Any],
+    current_id: str,
+    changes: Sequence[Change],
+    actor: str,
+) -> list[Change]:
+    """Validate the final combinations under the same locks as the write."""
+    grouped = _group_changes(changes)
+    shared = grouped.get("", {})
+    targets = sorted(grouped.keys() - {""}) or [current_id]
+    saved: dict[tuple[str, str], Any] = {}
+    async with database.transaction() as connection:
+        await _lock_changes(connection, targets, shared, changes)
+        for target in targets:
+            versions = await read_heads(connection, target)
+            records = await read_values(connection, target)
+            if len(versions) != 2 or not WRITABLE.keys() <= records.keys():
+                raise ValueError("Unknown or incomplete instance configuration")  # noqa: TRY003
+            local = grouped.get(target, {})
+            validated = resolve_settings(deployment, {**writable_inputs(records), **shared, **local})
+            for level, key in (("global", ""), ("server", target)):
+                if not key and target != targets[0]:
+                    continue
+                version = versions[level].revision
+                updates = {}
+                for name in grouped.get(key, {}):
+                    previous = records[name]
+                    row = parameter_value(validated, WRITABLE[name], previous=previous, revision=version + 1)
+                    if row != previous:
+                        updates[name] = row
+                    saved[key, name] = json.loads(row.encoded)
+                await update_scope(connection, level, key, version, updates, actor)
+        await _check_addresses(connection, shared)
+    return [Change(c.name, saved[c.scope()[1], c.name], c.scope()[1] or None, c.scope()[0]) for c in changes]

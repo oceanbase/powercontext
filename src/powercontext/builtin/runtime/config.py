@@ -99,6 +99,14 @@ if TYPE_CHECKING:
     from powercontext.builtin.inference.pydantic_ai import InferenceLimits
 
 
+PROCESSING_ALIASES = (
+    ("schedule_seconds", "memory_schedule_seconds"),
+    ("profile_max_concurrency", "profile_max_workers"),
+    ("artifact_processing_max_workers", "topic_memory_max_workers"),
+    ("artifact_processing_worker_timeout_seconds", "topic_memory_worker_timeout_seconds"),
+)
+
+
 class RuntimeConfig(BaseModel):
     """Built-in runtime policy and scheduler configuration."""
 
@@ -110,16 +118,7 @@ class RuntimeConfig(BaseModel):
     def record_processing_aliases(cls, value: Any, handler: Any) -> Any:
         result = handler(value)
         if isinstance(value, Mapping):
-            result._processing_aliases_used = tuple(
-                name
-                for name in (
-                    "schedule_seconds",
-                    "profile_max_concurrency",
-                    "artifact_processing_max_workers",
-                    "artifact_processing_worker_timeout_seconds",
-                )
-                if name in value
-            )
+            result._processing_aliases_used = tuple(name for name, _ in PROCESSING_ALIASES if name in value)
         return result
 
     @model_validator(mode="before")
@@ -128,12 +127,7 @@ class RuntimeConfig(BaseModel):
         if not isinstance(value, Mapping):
             return value
         normalized = dict(value)
-        for old, new in (
-            ("schedule_seconds", "memory_schedule_seconds"),
-            ("profile_max_concurrency", "profile_max_workers"),
-            ("artifact_processing_max_workers", "topic_memory_max_workers"),
-            ("artifact_processing_worker_timeout_seconds", "topic_memory_worker_timeout_seconds"),
-        ):
+        for old, new in PROCESSING_ALIASES:
             if (
                 old in normalized
                 and new in normalized
