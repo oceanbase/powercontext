@@ -20,6 +20,7 @@ import asyncio
 import json
 import sqlite3
 from contextlib import asynccontextmanager, contextmanager
+from dataclasses import replace
 from pathlib import Path
 from typing import cast
 
@@ -29,9 +30,11 @@ import pytest
 from powercontext.builtin.authz import (
     AccessAction,
     AccessAuditContext,
+    AccessControlService,
     AccessDecision,
     AccessUnavailableError,
     BuiltinAuthorizationProvider,
+    GroupRef,
     PrincipalRef,
     ResourceRef,
     bounded_idempotency_key,
@@ -64,16 +67,23 @@ def _reject_owner_insert(path: Path):
 
 
 class _Authentication:
+    def __init__(self, group: GroupRef | None = None):
+        self.groups = () if group is None else (group,)
+
     async def authenticate(self, request):
         identity = request.headers.get("authorization", "Bearer admin").removeprefix("Bearer ")
-        return AuthenticationResult(subject=ADMIN if identity == "admin" else PrincipalRef(type="user", id=identity))
+        if identity == "admin":
+            return AuthenticationResult(subject=ADMIN)
+        return AuthenticationResult(subject=PrincipalRef(type="user", id=identity), subject_groups=self.groups)
 
     async def readiness(self):
         return ProviderReadiness(ready=True)
 
 
 @asynccontextmanager
-async def _server(tmp_path: Path, backend="builtin", *, inference: InferenceConfig | None = None):
+async def _server(
+    tmp_path: Path, backend="builtin", *, inference: InferenceConfig | None = None, group: GroupRef | None = None
+):
     database = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'regressions.db'}")
     settings = ServerSettings(
         database=database,
@@ -86,9 +96,18 @@ async def _server(tmp_path: Path, backend="builtin", *, inference: InferenceConf
     await asyncio.to_thread(prepare_server_database, settings)
     opener = open_builtin_access_control if backend == "builtin" else open_casbin_access_control
     async with opener(database, bootstrap_administrators=(ADMIN,), deployment_id="regressions") as access:
+        if group is not None:
+            access = AccessControlService(
+                access.provider,
+                relationships=access.relationships,
+                audit=access.audit,
+                deployment_id=access.deployment_id,
+                provider_capabilities=replace(access.provider_capabilities, group_subjects=True),
+                static_scope_principal=ADMIN,
+            )
         app = create_server_app(
             settings=settings,
-            authentication_provider=_Authentication(),
+            authentication_provider=_Authentication(group),
             access_control=access,
         )
         async with (
@@ -297,6 +316,40 @@ def test_subscription_checks_cold_targets_independently_and_audits_denials(tmp_p
             first = {**request, "targets": request["targets"][:1]}
             (subscribed,) = (await client.post("/v1/source-subscriptions", json=first)).json()["results"]
             assert subscribed["status"] == "subscribed" and subscribed["subscription"]["revision"] == 1
+
+    asyncio.run(scenario())
+
+
+def test_stop_subscription_accepts_direct_recipient_admin_despite_group_admin_on_origin(tmp_path):
+    async def scenario():
+        group = GroupRef(type="group", id="team")
+        async with _server(tmp_path, group=group) as (_, client, _):
+            origin = await _scope(client)
+            target = (await client.get("/v1/scopes/default")).json()["scope_id"]
+            request = {"source_scope_id": origin, "targets": [{"scope_id": target}]}
+            result = await client.post("/v1/source-subscriptions", json=request)
+            assert result.json()["results"][0]["status"] == "subscribed", result.text
+
+            granted = await client.post(
+                "/v1/access/bindings/create",
+                json={
+                    "subject": {"type": "group", "id": group.id},
+                    "resource": {"type": "scope", "scope_id": origin},
+                    "role": "scope.admin",
+                    "idempotency_key": "group-origin-admin",
+                },
+            )
+            assert granted.status_code == 201, granted.text
+            path = f"/v1/scopes/{target}/source-subscriptions/{origin}/stop"
+            recipient = {"Authorization": "Bearer recipient"}
+            stop = {"expected_revision": 1}
+            assert (await client.post(path, headers=recipient, json=stop)).status_code == 403
+
+            await _grant(client, target, "recipient", "scope.admin")
+            stopped = await client.post(path, headers=recipient, json=stop)
+            assert stopped.status_code == 200, stopped.text
+            assert stopped.json()["revision"] == 2
+            assert (await client.post(path, headers=recipient, json=stop)).json() == stopped.json()
 
     asyncio.run(scenario())
 

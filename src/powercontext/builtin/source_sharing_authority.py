@@ -17,7 +17,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Literal
 
@@ -144,6 +144,10 @@ async def capture_authority(
         # For purge the source and target are the same Scope. Stop allows either administrator.
         actions = stop_checks(source_scope_id, target_scope_id)
         alternatives = actions[:1] if source_scope_id == target_scope_id else actions
+        # Only direct grants can be locked. A group grant could otherwise mask a
+        # direct grant on either Scope, even within a single policy decision.
+        if context.subject_groups:
+            context = replace(context, subject_groups=())
         decisions = await bound.require_any(principal, alternatives, context=context)
         check, decision = next((c, d) for c, d in zip(alternatives, decisions, strict=True) if d.allowed)
         binding = _binding_id(decision, principal)
