@@ -324,7 +324,13 @@ def test_pi_capture_pause_skips_one_prompt_and_stays_local_to_the_session(pi_sta
 
 @pytest.mark.parametrize(
     ("earlier_hook", "submission"),
-    [(False, "/proposal"), (True, "/proposal"), (True, "Expand the draft"), (True, "literal")],
+    [
+        (False, "/proposal"),
+        (True, "/proposal"),
+        (True, "Expand the draft"),
+        (True, "Reuse the list"),
+        (True, "literal"),
+    ],
 )
 def test_pi_capture_pause_after_handled_input(
     pi_stack: PiStack, tmp_path: Path, earlier_hook: bool, submission: str
@@ -339,12 +345,19 @@ def test_pi_capture_pause_after_handled_input(
         f"""export default function (pi) {{
   const text = {json.dumps(text)}
   let first = true
+  let cached
   pi.on('input', event => {{
     if (first && event.text === text) {{
       first = false
+      cached = event.images
       return {{ action: 'handled' }}
     }}
     if (event.text === 'Expand the draft') return {{ action: 'transform', text }}
+    if (event.text === 'Reuse the list') {{
+      const images = cached
+      cached = undefined
+      return {{ action: 'transform', text, images }}
+    }}
   }})
 }}""",
         encoding="utf-8",
@@ -374,7 +387,8 @@ export default pi => pi.on('input', async () => {
         retry = submission == "literal"
         if retry:
             assert "paused" in _pc_command(host, "capture pause")
-        host.request("prompt", message=text)
+        # A later extension can retain the actual list it received and reuse it on another input.
+        host.request("prompt", message=text, **({"images": []} if submission == "Reuse the list" else {}))
         assert not pi_stack.model.requests
         if not retry:
             assert "paused" in _pc_command(host, "capture pause")

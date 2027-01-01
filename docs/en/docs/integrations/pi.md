@@ -102,10 +102,11 @@ can delay delivery of a prompt to PowerContext while an independent `resume` com
 when PowerContext receives the input. A prompt consumed by another extension does not decide whether a later
 prompt with the same text is saved, even if that text comes from a template or a rewrite.
 
-Pi 0.82.1 has no shared submission ID for the two prompt events. When outstanding inputs have different
-pause settings, a later extension may see an empty image list on a text-only prompt. PowerContext leaves
-the text and image blocks unchanged. If another extension replaces the list and the plugin can no longer
-identify which input was paused, it skips automatic capture. Recall continues as configured.
+Pi 0.82.1 has no shared submission ID for `input` and `before_agent_start`. While capture is paused,
+later extensions see an empty image list on text-only prompts. PowerContext leaves the text and image
+blocks unchanged. When a later extension handles an input or reuses an image list, the plugin may be
+unable to tell which of several submissions was paused. It skips automatic capture for those ambiguous
+turns, even if an eligible submission is among them. Recall continues as configured.
 
 Repeating `pause` or `resume` leaves the setting unchanged. `/pc capture status` works even when the Server is
 offline. A new session starts with the configured default. Switching back to a paused session in the same Pi

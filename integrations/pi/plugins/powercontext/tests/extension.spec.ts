@@ -323,6 +323,27 @@ describe('PowerContext Pi extension', () => {
     expect(captures).toEqual(['Normal', 'Draft'])
   })
 
+  it.each(['before', 'during'])('rejects a downstream list cached %s a paused rewrite', async (when) => {
+    const { captures, queries, context, pc, input, flushes, handlers } = captureHarness('cached-' + when)
+    const text = 'Proposal for Thursday'
+    const first = when === 'before' ? await input(text, []) : undefined
+    await pc('capture pause', context)
+    const paused = await input('Expand the draft', [])
+    await pc('capture resume', context)
+    // The later extension consumes a different input and reuses its exact list as the default.
+    const cached = first ?? await input(text, [])
+    await paused.start(text, cached.images)
+    await handlers.get('session_before_compact')!({}, context)
+    expect(captures).toEqual([])
+    expect(flushes()).toHaveLength(0)
+    for (const prompt of [text, text, 'Final date']) {
+      const fresh = await input(prompt, [])
+      await fresh.start()
+    }
+    expect(queries).toEqual([text, text, text, 'Final date'])
+    expect(captures).toEqual([text, text, 'Final date'])
+  })
+
   it('injects prepared context and captures the submitted prompt in the current Scope', async () => {
     vi.stubEnv('POWERCONTEXT_PI_SCOPE_ID', 'project:demo')
     const fetch = scopeAwareFetch(async (url: string, _init?: RequestInit) => {

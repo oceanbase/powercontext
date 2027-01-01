@@ -30,9 +30,10 @@ Use `/pc capture pause` to stop the Pi plugin from automatically saving user pro
 Earlier writes can finish. Resuming during automatic compaction or recall never backfills a paused input.
 With RPC, wait for each prompt or command response before submitting the next item. Earlier extensions
 can delay input delivery. A template or rewrite keeps its own pause decision even if another extension
-handled an earlier input with the same text. With conflicting outstanding decisions, later extensions
-may see an empty image list on a text-only prompt. Text and image blocks stay unchanged. If a replacement
-list makes attribution ambiguous, PowerContext skips capture and keeps configured recall.
+handled an earlier input with the same text. During a pause, later extensions see an empty image list
+on text-only prompts. Text and image blocks stay unchanged. If handled inputs or reused lists make
+attribution ambiguous, PowerContext skips capture for those turns and keeps configured recall.
+
 A new session uses the configured default. Switching back in the same Pi process preserves the original
 session's pause. Restarting Pi clears it. Recall can still send queries to the Server. Search and confirmed saves remain
 available, and Pi history, model requests and Gateway capture follow their own settings.

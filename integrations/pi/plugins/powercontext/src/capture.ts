@@ -28,42 +28,48 @@ export const MAX_SOURCE_BYTES = 200_000
 
 type CaptureDecision = { sessionId: string; paused: boolean }
 
-// Pi does not report inputs consumed by a later extension. Group outstanding submissions
-// with the same decision so handled inputs never leave a per-prompt record in memory.
+// Pi has no submission ID across input and before_agent_start. A text rewrite can match an
+// unrelated handled input, and a later extension can even reuse its image list. The absence
+// of a list is stable in one direction: Pi keeps a supplied list when a transform omits images.
 export function createCaptureDecisions(pausedSessions: Set<string>) {
-  let group: (CaptureDecision & { count: number }) | undefined
-  let conflicts = 0
-  const decisions = new WeakMap<NonNullable<InputEvent['images']>, CaptureDecision>()
+  let decisions = new WeakMap<NonNullable<InputEvent['images']>, CaptureDecision>()
+  let outstanding = 0
+  let pausedInputs = 0
+  let lostAssociation = false
   return {
     receive(sessionId: string, event: InputEvent) {
       const paused = pausedSessions.has(sessionId)
-      group ??= { sessionId, paused, count: 0 }
-      const same = group.sessionId === sessionId && group.paused === paused
-      if (same) group.count++
-      else conflicts++
-      if (same && !event.images) return
+      if (outstanding === 0) lostAssociation = false
+      outstanding++
+      if (!paused && !event.images) return
 
-      // Pi 0.82 forwards the public transform's image list through text rewrites and
-      // template expansion. Only key on our own copies: extensions can reuse input arrays.
-      // The blocks and text are unchanged, and the weak keys do not retain attachments.
+      // Keep enabled text-only prompts untouched. A paused prompt always has a list, even
+      // through expansion. A fresh shallow copy keeps all image blocks and no extra content.
       const images = event.images?.slice() ?? []
-      decisions.set(images, same ? group : { sessionId, paused })
+      decisions.set(images, { sessionId, paused })
+      if (paused) pausedInputs++
       return { action: 'transform' as const, text: event.text, images }
     },
     takePause(sessionId: string, images: InputEvent['images']): boolean {
-      const decision = images && decisions.get(images)
-      if (images) decisions.delete(images)
-      if (decision && decision !== group) {
-        conflicts--
-        return decision.sessionId !== sessionId || decision.paused
+      if (!outstanding) return pausedSessions.has(sessionId)
+      outstanding--
+      if (!images) return false
+      const decision = decisions.get(images)
+      decisions.delete(images)
+      if (decision?.paused) {
+        pausedInputs--
+        return true
       }
-      // Pi preserves a supplied list when a transform omits images. A replacement list
-      // can lose that association. With conflicting decisions, skip instead of guessing.
-      if (conflicts && images && !decision) return true
-      if (!group) return conflicts > 0 || pausedSessions.has(sessionId)
-      const paused = group.sessionId !== sessionId || group.paused
-      if (--group.count === 0) group = undefined
-      return paused
+      // An enabled list cannot authorize a turn while a paused submission could have
+      // borrowed it. Revoke all overlapping permissions, including the ones still in
+      // flight. Each such turn accounts for at most one paused input.
+      if (pausedInputs > 0) {
+        decisions = new WeakMap()
+        pausedInputs--
+        lostAssociation = true
+        return true
+      }
+      return decision ? decision.sessionId !== sessionId : lostAssociation
     },
   }
 }
