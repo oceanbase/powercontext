@@ -265,14 +265,22 @@ def test_lost_access_discards_pending_answers_in_every_layout(panel) -> None:
 def test_temporary_failures_elsewhere_keep_the_comparison(panel) -> None:
     page, expect = panel.page, panel.expect
     refresh = page.locator("[data-processing-refresh]")
-    answers: list[Callable[[Any], None]] = [
-        lambda route: route.fulfill(status=503, body=""),
-        lambda route: route.abort("connectionfailed"),
+    status = re.compile(r"/dashboard/artifact-processing-status\?")
+    answers: list[tuple[Callable[[Any], None], Callable[[], Any]]] = [
+        (
+            lambda route: route.fulfill(status=503, body=""),
+            # The page may cancel the rest of a refused answer, so wait for the answer and not for its completion.
+            lambda: page.expect_response(lambda response: bool(status.search(response.url)) and response.status == 503),
+        ),
+        (
+            lambda route: route.abort("connectionfailed"),
+            lambda: page.expect_event("requestfailed", lambda request: bool(status.search(request.url))),
+        ),
     ]
     panel.show_comparison()
-    for answer in answers:
-        page.route("**/dashboard/artifact-processing-status?*", answer)
-        with page.expect_event("requestfinished" if answer is answers[0] else "requestfailed"):
+    for answer, arrival in answers:
+        page.route(status, answer)
+        with arrival():
             refresh.click()
         expect(refresh).to_be_enabled()
         expect(page.locator("[data-processing-feedback]")).not_to_be_empty()
