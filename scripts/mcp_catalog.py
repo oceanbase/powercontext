@@ -196,6 +196,43 @@ def _validate_tool_annotations(index: int, annotations: Any) -> None:
             raise _tool_field_error(index, f"annotations.{field}", "must be a boolean or null")
 
 
+def _is_string_list(value: Any) -> bool:
+    return isinstance(value, list) and all(isinstance(item, str) for item in value)
+
+
+def _validate_schema_mapping(index: int, field: str, value: Any) -> None:
+    if not isinstance(value, dict):
+        raise _tool_field_error(index, field, "must be a JSON object")
+    if not all(isinstance(entry, (dict, bool)) for entry in value.values()):
+        raise _tool_field_error(index, field, "must map keys to JSON Schema objects or booleans")
+
+
+def _validate_object_schema_keywords(index: int, field: str, schema: dict[str, Any]) -> None:
+    for mapping_key in ("properties", "$defs", "definitions"):
+        if mapping_key in schema:
+            _validate_schema_mapping(index, f"{field}.{mapping_key}", schema[mapping_key])
+    if "required" in schema and not _is_string_list(schema["required"]):
+        raise _tool_field_error(index, f"{field}.required", "must be a JSON array of strings")
+    if "additionalProperties" in schema and not isinstance(schema["additionalProperties"], (bool, dict)):
+        raise _tool_field_error(index, f"{field}.additionalProperties", "must be a boolean or JSON object")
+
+
+def _validate_object_schema(index: int, field: str, schema: Any, *, required: bool) -> None:
+    if schema is None:
+        if required:
+            raise _tool_field_error(index, field, "is required and must be a JSON object")
+        return
+    if not isinstance(schema, dict):
+        requirement = "is required and must be a JSON object" if required else "must be a JSON object or null"
+        raise _tool_field_error(index, field, requirement)
+    if schema.get("type") != "object":
+        raise _tool_field_error(index, f"{field}.type", "must be 'object'")
+    for text_key in ("title", "description"):
+        if text_key in schema and not isinstance(schema[text_key], str):
+            raise _tool_field_error(index, f"{field}.{text_key}", "must be a string")
+    _validate_object_schema_keywords(index, field, cast("dict[str, Any]", schema))
+
+
 def _validate_tool_icons(index: int, icons: Any) -> None:
     if icons is None:
         return
@@ -211,7 +248,7 @@ def _validate_tool_icons(index: int, icons: Any) -> None:
         if mime_type is not None and not isinstance(mime_type, str):
             raise _tool_field_error(index, f"{prefix}.mimeType", "must be a string or null")
         sizes = icon.get("sizes")
-        if sizes is not None and (not isinstance(sizes, list) or not all(isinstance(item, str) for item in sizes)):
+        if sizes is not None and not _is_string_list(sizes):
             raise _tool_field_error(index, f"{prefix}.sizes", "must be a JSON array of strings or null")
 
 
@@ -236,17 +273,16 @@ def _validate_tool_entry(index: int, entry: Any) -> dict[str, Any]:
     name = entry.get("name")
     if not isinstance(name, str) or not name.strip():
         raise _tool_field_error(index, "name", "is required and must be a non-empty string")
-    if not isinstance(entry.get("inputSchema"), dict):
-        raise _tool_field_error(index, "inputSchema", "is required and must be a JSON object")
+    _validate_object_schema(index, "inputSchema", entry.get("inputSchema"), required=True)
+    _validate_object_schema(index, "outputSchema", entry.get("outputSchema"), required=False)
 
     for field in ("title", "description"):
         value = entry.get(field)
         if value is not None and not isinstance(value, str):
             raise _tool_field_error(index, field, "must be a string or null")
-    for field in ("outputSchema", "_meta"):
-        value = entry.get(field)
-        if value is not None and not isinstance(value, dict):
-            raise _tool_field_error(index, field, "must be a JSON object or null")
+    meta = entry.get("_meta")
+    if meta is not None and not isinstance(meta, dict):
+        raise _tool_field_error(index, "_meta", "must be a JSON object or null")
 
     _validate_tool_annotations(index, entry.get("annotations"))
     _validate_tool_icons(index, entry.get("icons"))

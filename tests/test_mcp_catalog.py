@@ -236,8 +236,56 @@ def test_top_ten_ranking_uses_stable_name_tie_break_and_includes_all_fields() ->
             "Tool definition at index 0: field 'inputSchema' is required and must be a JSON object.",
         ),
         (
-            '{"result": {"tools": [{"name": "ok", "inputSchema": {}}, {"name": "bad", "description": 12, "inputSchema": {"type": "object"}}]}}',
+            '{"result": {"tools": [{"name": "ok", "inputSchema": {"type": "object"}}, {"name": "bad", "description": 12, "inputSchema": {"type": "object"}}]}}',
             "Tool definition at index 1: field 'description' must be a string or null.",
+        ),
+        (
+            '{"result": {"tools": [{"name": "lookup", "inputSchema": {}}]}}',
+            "Tool definition at index 0: field 'inputSchema.type' must be 'object'.",
+        ),
+        (
+            '{"result": {"tools": [{"name": "lookup", "inputSchema": {"type": "string"}}]}}',
+            "Tool definition at index 0: field 'inputSchema.type' must be 'object'.",
+        ),
+        (
+            '{"result": {"tools": [{"name": "lookup", "inputSchema": {"type": "object", "properties": 1}}]}}',
+            "Tool definition at index 0: field 'inputSchema.properties' must be a JSON object.",
+        ),
+        (
+            '{"result": {"tools": [{"name": "lookup", "inputSchema": {"type": "object", "properties": {"SECRET_BODY": "bad"}}}]}}',
+            "Tool definition at index 0: field 'inputSchema.properties' must map keys to JSON Schema objects or booleans.",
+        ),
+        (
+            '{"result": {"tools": [{"name": "lookup", "inputSchema": {"type": "object", "required": "SECRET_BODY"}}]}}',
+            "Tool definition at index 0: field 'inputSchema.required' must be a JSON array of strings.",
+        ),
+        (
+            '{"result": {"tools": [{"name": "lookup", "inputSchema": {"type": "object", "required": [1]}}]}}',
+            "Tool definition at index 0: field 'inputSchema.required' must be a JSON array of strings.",
+        ),
+        (
+            '{"result": {"tools": [{"name": "lookup", "inputSchema": {"type": "object", "required": [true]}}]}}',
+            "Tool definition at index 0: field 'inputSchema.required' must be a JSON array of strings.",
+        ),
+        (
+            '{"result": {"tools": [{"name": "lookup", "inputSchema": {"type": "object", "additionalProperties": "SECRET_BODY"}}]}}',
+            "Tool definition at index 0: field 'inputSchema.additionalProperties' must be a boolean or JSON object.",
+        ),
+        (
+            '{"result": {"tools": [{"name": "lookup", "inputSchema": {"type": "object", "$defs": ["SECRET_BODY"]}}]}}',
+            "Tool definition at index 0: field 'inputSchema.$defs' must be a JSON object.",
+        ),
+        (
+            '{"result": {"tools": [{"name": "lookup", "inputSchema": {"type": "object", "definitions": {"SECRET_BODY": 7}}}]}}',
+            "Tool definition at index 0: field 'inputSchema.definitions' must map keys to JSON Schema objects or booleans.",
+        ),
+        (
+            '{"result": {"tools": [{"name": "lookup", "inputSchema": {"type": "object", "title": 123}}]}}',
+            "Tool definition at index 0: field 'inputSchema.title' must be a string.",
+        ),
+        (
+            '{"result": {"tools": [{"name": "lookup", "inputSchema": {"type": "object", "description": ["SECRET_BODY"]}}]}}',
+            "Tool definition at index 0: field 'inputSchema.description' must be a string.",
         ),
         (
             '{"result": {"tools": [{"name": "bad", "title": 99, "inputSchema": {"type": "object"}}]}}',
@@ -246,6 +294,18 @@ def test_top_ten_ranking_uses_stable_name_tie_break_and_includes_all_fields() ->
         (
             '{"result": {"tools": [{"name": "bad", "outputSchema": ["SECRET_BODY"], "inputSchema": {"type": "object"}}]}}',
             "Tool definition at index 0: field 'outputSchema' must be a JSON object or null.",
+        ),
+        (
+            '{"result": {"tools": [{"name": "bad", "outputSchema": {"type": "array"}, "inputSchema": {"type": "object"}}]}}',
+            "Tool definition at index 0: field 'outputSchema.type' must be 'object'.",
+        ),
+        (
+            '{"result": {"tools": [{"name": "bad", "outputSchema": {"type": "object", "properties": 1}, "inputSchema": {"type": "object"}}]}}',
+            "Tool definition at index 0: field 'outputSchema.properties' must be a JSON object.",
+        ),
+        (
+            '{"result": {"tools": [{"name": "bad", "outputSchema": {"type": "object", "required": [1]}, "inputSchema": {"type": "object"}}]}}',
+            "Tool definition at index 0: field 'outputSchema.required' must be a JSON array of strings.",
         ),
         (
             '{"result": {"tools": [{"name": "bad", "_meta": "SECRET_BODY", "inputSchema": {"type": "object"}}]}}',
@@ -280,7 +340,7 @@ def test_top_ten_ranking_uses_stable_name_tie_break_and_includes_all_fields() ->
             "Tool definition at index 0: field 'execution.taskSupport' must be one of 'forbidden', 'optional', 'required', or null.",
         ),
         (
-            '{"result": {"tools": [{"name": "dup", "inputSchema": {}}, {"name": "dup", "inputSchema": {}}]}}',
+            '{"result": {"tools": [{"name": "dup", "inputSchema": {"type": "object"}}, {"name": "dup", "inputSchema": {"type": "object"}}]}}',
             "Duplicate tool name(s) in result.tools: dup",
         ),
     ],
@@ -303,8 +363,22 @@ def test_validation_accepts_full_mcp_tool_optional_fields_and_extras() -> None:
                     "name": "rich_tool",
                     "title": "Rich Tool",
                     "description": "Valid typed fields plus allowed extra keys.",
-                    "inputSchema": {"type": "object", "properties": {}},
-                    "outputSchema": {"type": "object"},
+                    "inputSchema": {
+                        "type": "object",
+                        "title": "RichInput",
+                        "description": "Schema description",
+                        "properties": {"q": {"type": "string"}, "flag": True},
+                        "required": ["q"],
+                        "additionalProperties": False,
+                        "$defs": {"Item": {"type": "object"}, "Never": False},
+                    },
+                    "outputSchema": {
+                        "type": "object",
+                        "properties": {"ok": {"type": "boolean"}},
+                        "required": ["ok"],
+                        "additionalProperties": {"type": "string"},
+                        "definitions": {"Meta": {"type": "object"}},
+                    },
                     "annotations": {
                         "title": "Hint Title",
                         "readOnlyHint": True,
@@ -524,6 +598,24 @@ def test_cli_report_under_isolated_no_site_python_rejects_malformed_tool_fields(
     assert "description" in bad_desc_run.stderr
     assert "SECRET_SCHEMA" not in bad_desc_run.stderr
     assert "lookup" not in bad_desc_run.stderr
+
+    bad_schema_props = tmp_path / "bad-schema-properties.json"
+    bad_schema_props.write_text(
+        '{"result":{"tools":[{"name":"lookup","inputSchema":{"type":"object","properties":1}}]}}',
+        encoding="utf-8",
+    )
+    bad_props_run = subprocess.run(
+        [sys.executable, "-I", "-S", str(SCRIPT_PATH), "report", str(bad_schema_props), "--json"],
+        check=False,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+    )
+    assert bad_props_run.returncode == 2
+    assert bad_props_run.stdout == ""
+    assert "index 0" in bad_props_run.stderr
+    assert "inputSchema.properties" in bad_props_run.stderr
+    assert "lookup" not in bad_props_run.stderr
 
 
 def test_cli_report_rejects_non_utf8_stdin_under_isolated_python() -> None:
