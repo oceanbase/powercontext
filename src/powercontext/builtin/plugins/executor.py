@@ -40,6 +40,7 @@ from powercontext.builtin.plugins.families import register_plugin_family, revisi
 from powercontext.builtin.plugins.manifest import PluginManifest, load_plugin
 from powercontext.builtin.plugins.writer import PluginArtifactWriter, PluginWriteError
 from powercontext.builtin.runtime.config import DatabaseConfig
+from powercontext.builtin.runtime.errors import InvalidRuntimeRequestError
 from powercontext.builtin.runtime.processing_contracts import (
     ArtifactProcessingWorkAssignment,
     ArtifactProcessingWorkerCompletion,
@@ -164,16 +165,13 @@ async def execute_plugin(  # noqa: C901 - one window from selection through ackn
                 )
 
             async def begin(connection) -> None:
-                if inputs is not None:
-                    await check_processing_inputs(
-                        connection,
-                        scope_id,
-                        sources,
-                        tuple(item.ref for item in window),
-                        expected_version=version,
-                        for_update=True,
-                    )
+                # Purge and publication take the original rows before the intent and Scope.
+                refs = tuple(item.ref for item in window)
+                if refs and not await sources.check_inputs(connection, scope_id, refs, for_update=True):
+                    raise InvalidRuntimeRequestError("source_input_unavailable")
                 await invocation.guard(connection)
+                if inputs is not None:
+                    await require_processing_enabled(connection, scope_id, expected_version=version, for_update=True)
 
             async def complete(connection) -> None:
                 await begin(connection)

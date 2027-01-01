@@ -23,7 +23,12 @@ from powercontext.builtin.persistence.cursors import SourceCursorRepository
 from powercontext.builtin.persistence.database import AsyncDatabase
 from powercontext.builtin.persistence.processing_intents import ArtifactProcessingIntentRepository
 from powercontext.builtin.persistence.supervision import ArtifactProcessingFence, ArtifactProcessingLeaseRepository
-from powercontext.builtin.persistence.tables import PROFILE_POLICIES_TABLE, SCOPES_TABLE, SOURCE_JOURNAL_HEADS_TABLE
+from powercontext.builtin.persistence.tables import (
+    ARTIFACT_PROCESSING_INTENTS_TABLE,
+    PROFILE_POLICIES_TABLE,
+    SCOPES_TABLE,
+    SOURCE_JOURNAL_HEADS_TABLE,
+)
 
 
 async def enabled_processing_scopes(
@@ -76,7 +81,7 @@ async def runnable_source_scopes(
     from powercontext.builtin.runtime.processing_schedule import cursor_time
 
     if binding == PROFILE_SOURCE_WINDOW_BINDING:
-        allowed = await enabled_profile_scopes(connection, scope_ids)
+        allowed = await enabled_profile_scopes(connection, scope_ids, binding)
         scope_ids = tuple(scope for scope in scope_ids if scope in allowed)
     if not scope_ids:
         return frozenset()
@@ -103,7 +108,9 @@ async def runnable_source_scopes(
     return frozenset(scope_ids).difference(waiting).union(dreams)
 
 
-async def enabled_profile_scopes(connection: AsyncConnection, scope_ids: tuple[str, ...]) -> frozenset[str]:
+async def enabled_profile_scopes(
+    connection: AsyncConnection, scope_ids: tuple[str, ...], binding: str
+) -> frozenset[str]:
     """Qualify one bounded automatic page before accepting any invocation.
 
     Hold enabled Policy rows through admission so concurrent policy changes
@@ -113,6 +120,16 @@ async def enabled_profile_scopes(connection: AsyncConnection, scope_ids: tuple[s
 
     if not scope_ids:
         return frozenset()
+    # Policy changes and publication lock the intent before the policy. Take the same
+    # locks here before admit_many revisits these intents. SQLite already holds the writer.
+    if connection.dialect.name != "sqlite":
+        intents = ARTIFACT_PROCESSING_INTENTS_TABLE.c
+        await connection.execute(
+            select(intents.scope_id)
+            .where(intents.binding_name == binding, intents.scope_id.in_(scope_ids))
+            .order_by(intents.scope_id)
+            .with_for_update()
+        )
     table = PROFILE_POLICIES_TABLE
     rows = await connection.scalars(
         select(table.c.scope_id)

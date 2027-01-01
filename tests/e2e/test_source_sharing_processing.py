@@ -952,6 +952,37 @@ def test_profile_validation_retry_must_not_resend_a_purged_source():
     asyncio.run(run())
 
 
+def test_paused_topic_flush_rolls_back_the_pending_request_and_worker_intent():
+    from powercontext.builtin.artifacts.topic_memory import TOPIC_MEMORY_SOURCE_WINDOW_BINDING
+    from powercontext.builtin.persistence.processing_intents import ArtifactProcessingIntentRepository
+    from powercontext.builtin.runtime.composition import open_builtin_contexts
+
+    async def run():
+        binding = TOPIC_MEMORY_SOURCE_WINDOW_BINDING
+        async with open_builtin_contexts(BuiltinConfig(database=SQLiteConfig())) as contexts:
+            origin, user = await _scopes(contexts, enabled=False)
+            source = await contexts.records.create_source(origin, "content", "Plan")
+            await contexts.source_sharing.subscribe(
+                origin, [{"scope_id": user, "subject_id": "lin"}], source_id=source.source_id
+            )
+
+            async def generations():
+                async with contexts.database.transaction() as connection:
+                    pending = await contexts.repositories.processing_pending.load(connection, user, binding)
+                    intent = await ArtifactProcessingIntentRepository().load(connection, user, binding)
+                    return (pending.flush_generation if pending else 0, intent.requested_generation if intent else 0)
+
+            assert await generations() == (0, 0)
+            with pytest.raises(InvalidRuntimeRequestError, match="disabled"):
+                await contexts.request_topic_memory_flush(user)
+            assert await generations() == (0, 0)
+            await _set_processing(contexts, user, True)
+            assert await contexts.request_topic_memory_flush(user)
+            assert await generations() == (1, 1)
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("fragmented", [False, True])
 def test_topic_memory_and_plugin_keep_independent_progress_across_a_purged_reference(tmp_path, fragmented):
     from dataclasses import replace

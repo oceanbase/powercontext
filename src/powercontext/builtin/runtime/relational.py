@@ -1212,7 +1212,6 @@ class RelationalContexts:
 
         scope = validate_scope_id(scope_id)
         async with self.database.transaction() as connection:
-            await require_processing_enabled(connection, scope, for_update=True)
             pending = await self.repositories.processing_pending.request_flush(
                 connection,
                 scope,
@@ -1222,6 +1221,8 @@ class RelationalContexts:
                 await ArtifactProcessingIntentRepository().request(
                     connection, scope, TOPIC_MEMORY_SOURCE_WINDOW_BINDING
                 )
+            # Match the worker's head, intent, Scope order. A pause rolls back both requests.
+            await require_processing_enabled(connection, scope, for_update=True)
         return pending is not None
 
     async def browse_topic_memories(
