@@ -72,6 +72,7 @@ async def runnable_source_scopes(
     *,
     binding: str,
     enabled: bool,
+    automatic: bool = True,
 ) -> frozenset[str]:
     """Skip automatic worker starts while all origins are backing off and there is no room for new input."""
     from powercontext.builtin.artifacts.profile.models import PROFILE_SOURCE_WINDOW_BINDING
@@ -80,7 +81,7 @@ async def runnable_source_scopes(
     from powercontext.builtin.persistence.errors import InvalidStoredPayloadError
     from powercontext.builtin.runtime.processing_schedule import cursor_time
 
-    if binding == PROFILE_SOURCE_WINDOW_BINDING:
+    if automatic and binding == PROFILE_SOURCE_WINDOW_BINDING:
         allowed = await enabled_profile_scopes(connection, scope_ids, binding)
         scope_ids = tuple(scope for scope in scope_ids if scope in allowed)
     if not scope_ids:
@@ -142,10 +143,22 @@ async def enabled_profile_scopes(
 class SourceProcessingPendingProvider:
     """Inspect journal metadata, never Source bodies, prompts, or models."""
 
-    def __init__(self, database: AsyncDatabase, binding_name: str, artifact_family: str) -> None:
+    def __init__(
+        self, database: AsyncDatabase, binding_name: str, artifact_family: str, *, independent_cursors: bool = True
+    ) -> None:
         self._database = database
         self._binding = binding_name
         self._family = artifact_family
+        self._independent_cursors = independent_cursors
+
+    async def ready_requests(self, connection: AsyncConnection, scopes: frozenset[str]) -> frozenset[str]:
+        # An accepted continuation survives a restart. Keep it out of the queue
+        # during backoff, without taking policy locks outside automatic admission.
+        if not scopes or self._family not in {"memory", "profile", "experience"}:
+            return scopes
+        return await runnable_source_scopes(
+            connection, tuple(scopes), binding=self._binding, enabled=self._independent_cursors, automatic=False
+        )
 
     async def reconcile(self, after_scope_id: str | None, limit: int, *, fence: ArtifactProcessingFence) -> str | None:
         heads = SOURCE_JOURNAL_HEADS_TABLE

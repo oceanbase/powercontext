@@ -4152,13 +4152,13 @@ export interface components {
             running_seconds: number | null;
             next_check_seconds: number | null;
             retry_failures: number | null;
-            /** @description Known failure category of the failure report stored on this Scope and binding's processing intent. */
+            /** @description Known failure category from the processing intent or, if it has no failure, the origin due to retry first. An origin failure remains visible while other origins run. */
             last_error_code?: string | null;
             /** @description Safe observation boundary of that failure, when known. */
             last_error_stage?: string | null;
             /**
              * Format: date-time
-             * @description Database time of that failed attempt. Kept while the Scope is blocked; absent once it succeeds.
+             * @description Database time of the reported failure, when available. An origin retry records whole UTC seconds.
              */
             last_error_at?: string | null;
         };
@@ -4276,13 +4276,13 @@ export interface components {
             attempt_generation?: number | null;
             retry_failures?: number | null;
             block_code?: string | null;
-            /** @description Content-free failure category of the failure report stored on this Scope and binding's processing intent. Survives restarts and leadership changes, and is kept while the Scope is blocked. Absent when the Scope has not failed or after it succeeds. Never an exception message. */
+            /** @description Content-free failure category from the processing intent or, if it has no failure, the origin due to retry first. The failure survives restarts and leadership changes. Success for another origin does not clear it. Never an exception message. */
             last_error_code?: string | null;
             /** @description Owning observation boundary such as authorization, inference, worker, work_admission, or completion. Does not locate an internal domain operation. */
             last_error_stage?: string | null;
             /**
              * Format: date-time
-             * @description UTC database time at which the failure was reported, not the child event time or a durable history.
+             * @description UTC database time at which the failure was reported, when available. An origin retry records whole seconds.
              */
             last_error_at?: string | null;
             /** @description Existing execution identity of the invocation that reported the failure. Not a metric label. */

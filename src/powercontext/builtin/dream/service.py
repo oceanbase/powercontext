@@ -81,6 +81,7 @@ from powercontext.builtin.inference.errors import (
 from powercontext.builtin.inference.models import InferenceUsage
 from powercontext.builtin.persistence.artifacts import ArtifactRepository
 from powercontext.builtin.persistence.candidates import CandidateRepository, attach_candidate_audit, proposal_digest
+from powercontext.builtin.persistence.cursors import SourceCursorRepository
 from powercontext.builtin.persistence.database import AsyncDatabase
 from powercontext.builtin.persistence.dream import DreamRepository, database_now
 from powercontext.builtin.persistence.errors import ArtifactProcessingClaimLostError
@@ -406,10 +407,25 @@ class DreamService:
             operations_for_binding(work.binding_name),
             binding=work.binding_name,
         )
-        if remaining is not None and current.requested_generation == work.claimed_request_generation:
-            await self.intents.request(connection, work.scope_id, work.binding_name)
+        cursor = None
+        if current.requested_generation == work.claimed_request_generation:
+            if remaining is not None:
+                await self.intents.request(connection, work.scope_id, work.binding_name)
+            elif (
+                work.artifact_family in {"memory", "experience", "profile"}
+                and current.dirty_generation > current.clean_generation
+            ):
+                # The last Dream can acknowledge a coalesced continuation. Keep
+                # the registered page runnable without admitting a manual-only Scope.
+                stored = await SourceCursorRepository().load(connection, work.scope_id, work.binding_name)
+                if stored is not None and stored.cursor.progress is not None and stored.cursor.progress.background:
+                    cursor = stored.cursor
+                    if work.artifact_family == "profile":
+                        policy = await ProfilePolicyRepository().get(connection, work.scope_id)
+                        if policy is None or not policy.generation_enabled or policy.pending_candidate_id is not None:
+                            cursor = None
         # Dream never consumes or clears the Family's ordinary Source progress.
-        await self.processing.complete(connection, remaining_work=True, dream=True)
+        await self.processing.complete(connection, remaining_work=True, dream=True, cursor=cursor)
 
     async def _execute(self, record: DreamRecord, scope_version: int | None) -> None:  # noqa: C901 - bounded execution and audit checks
         run = record.run

@@ -242,3 +242,28 @@ def test_infrequent_schedule_services_new_origins_and_rotates_due_retries(limit)
             assert cursor == SourceCursor(sequence=4)
 
     asyncio.run(run())
+
+
+def test_retry_diagnostics_fit_at_capacity_and_older_checkpoints_remain_readable():
+    from powercontext.builtin.sources.origin_cursor import OriginWindow, register_page
+
+    # Wide origin names and long journal positions leave the least room for retry metadata.
+    origins = tuple(str(i).zfill(254) for i in range(64))
+    start = 10**18
+    cursor = register_page(SourceCursor(sequence=start), tuple(key for key in origins for _ in range(4)))
+    assert cursor.progress is not None
+    for key, row in cursor.progress.pending.items():
+        cursor = OriginWindow(cursor, key, row.positions).park(
+            retry_at=1_800_000_030, failed_at=1_800_000_000, error_code="inference_budget_exceeded"
+        )
+    payload = cursor.model_dump_json().encode()
+    assert len(payload) <= 32 * 1024
+    restored = SourceCursor.model_validate_json(payload)
+    assert restored == cursor and restored.progress is not None
+    assert restored.progress.next_retry is not None and restored.progress.next_retry.attempts == 1
+
+    # The original full page has no diagnostic fields. It must drain before admitting a new page.
+    old = {key: {"positions": [pos], "attempts": 1, "retry_at": 30} for pos, key in enumerate(origins, 1)}
+    current = SourceCursor.model_validate({"sequence": {"v": 2, "through": len(old), "pending": old}})
+    assert not current.runnable(65, 29)
+    assert current.runnable(65, 30)

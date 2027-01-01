@@ -509,6 +509,7 @@ class RelationalProfileService:
                 head=high,
                 limit=limit,
                 enabled=self.independent_cursors,
+                mode="worker" if processing is not None else "manual" if high_watermark is None else "scheduled",
             )
 
             async def checkpoint(conn, next_state):
@@ -532,7 +533,7 @@ class RelationalProfileService:
                     )
                     await checkpoint(connection, selection.cursor)
                 if processing is not None:
-                    await processing.complete(connection, remaining_work=True)
+                    await processing.complete(connection, remaining_work=True, cursor=selection.cursor)
                 base["current_cursor"] = selection.cursor.sequence
                 return ProfileFlushResult(status="noop", **base)
             else:
@@ -620,10 +621,10 @@ class RelationalProfileService:
                         connection, scope_id, expected_version=scope_version, for_update=True
                     )
                     if await self.policies.get(connection, scope_id, for_update=True) == policy:
-                        deferred = await selection.defer(connection, shrink=decision == "shrink")
+                        deferred = await selection.defer(connection, error, shrink=decision == "shrink")
                         await checkpoint(connection, deferred)
                         if processing is not None:
-                            await processing.complete(connection, remaining_work=True)
+                            await processing.complete(connection, remaining_work=True, cursor=deferred)
                 raise
         count = len(window)
         processed = len(evidence)
@@ -721,7 +722,11 @@ class RelationalProfileService:
                     if on_commit is not None:
                         await on_commit(connection, artifact, candidate)
                     if processing is not None:
-                        await processing.complete(connection, remaining_work=next_state.sequence < high)
+                        await processing.complete(
+                            connection,
+                            remaining_work=next_state.sequence < high,
+                            cursor=None if candidate_id else next_state,
+                        )
                     return ProfileFlushResult(
                         status="review_pending" if candidate_id else ("updated" if artifact else "noop"),
                         previous_cursor=after,

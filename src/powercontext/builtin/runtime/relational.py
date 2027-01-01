@@ -2086,6 +2086,7 @@ class _RelationalExperienceIncubator:
                     head=high,
                     limit=limit,
                     enabled=self._independent_cursors,
+                    mode="manual" if processing is None else "worker",
                 )
                 if window is None:
                     next_state = self._trigger.activate(SourceHighWatermark(sequence=high, limit=limit), state).state
@@ -2115,7 +2116,7 @@ class _RelationalExperienceIncubator:
                     context = expanded[len(rows) :]
                 if next_state == state:
                     if processing is not None:
-                        await processing.complete(connection, remaining_work=state.sequence < high)
+                        await processing.complete(connection, remaining_work=state.sequence < high, cursor=state)
                     return self._result(state, state, high)
 
             plans = ()
@@ -2128,10 +2129,10 @@ class _RelationalExperienceIncubator:
                     if window is not None and retry is not None:
                         async with commit_lock, self._services.database.transaction() as connection:
                             await self._guard_commit(connection, processing, version, ())
-                            deferred = await window.defer(connection, shrink=retry == "shrink")
+                            deferred = await window.defer(connection, error, shrink=retry == "shrink")
                             await cursors.save(connection, scope_id, binding, deferred, expected_generation=generation)
                             if processing is not None:
-                                await processing.complete(connection, remaining_work=True)
+                                await processing.complete(connection, remaining_work=True, cursor=deferred)
                     raise
                 if len(consumed) < len(rows):
                     # Stop before the first deferred input, settling any earlier tombstones.
@@ -2155,7 +2156,7 @@ class _RelationalExperienceIncubator:
                     for candidate in candidates:
                         await self._services.approve_generated(connection, candidate)
                 if processing is not None:
-                    await processing.complete(connection, remaining_work=next_state.sequence < high)
+                    await processing.complete(connection, remaining_work=next_state.sequence < high, cursor=next_state)
             return self._result(state, next_state, high, len(rows), tuple(c.candidate_id for c in candidates))
 
     async def _guard_commit(

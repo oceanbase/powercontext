@@ -1531,7 +1531,7 @@ class ProcessingObservation(BaseModel):
     last_error_code: Annotated[
         StrictStr | None,
         Field(
-            description="Content-free failure category of the failure report stored on this Scope and binding's processing intent. Survives restarts and leadership changes, and is kept while the Scope is blocked. Absent when the Scope has not failed or after it succeeds. Never an exception message."
+            description="Content-free failure category from the processing intent or, if it has no failure, the origin due to retry first. The failure survives restarts and leadership changes. Success for another origin does not clear it. Never an exception message."
         ),
     ] = None
     last_error_stage: Annotated[
@@ -1543,7 +1543,7 @@ class ProcessingObservation(BaseModel):
     last_error_at: Annotated[
         AwareDatetime | None,
         Field(
-            description="UTC database time at which the failure was reported, not the child event time or a durable history."
+            description="UTC database time at which the failure was reported, when available. An origin retry records whole seconds."
         ),
     ] = None
     last_error_worker_id: Annotated[
@@ -5639,7 +5639,7 @@ class ArtifactProcessingExecutor(BaseModel):
     last_error_code: Annotated[
         StrictStr | None,
         Field(
-            description="Known failure category of the failure report stored on this Scope and binding's processing intent."
+            description="Known failure category from the processing intent or, if it has no failure, the origin due to retry first. An origin failure remains visible while other origins run."
         ),
     ] = None
     last_error_stage: Annotated[
@@ -5648,7 +5648,7 @@ class ArtifactProcessingExecutor(BaseModel):
     last_error_at: Annotated[
         AwareDatetime | None,
         Field(
-            description="Database time of that failed attempt. Kept while the Scope is blocked; absent once it succeeds."
+            description="Database time of the reported failure, when available. An origin retry records whole UTC seconds."
         ),
     ] = None
 

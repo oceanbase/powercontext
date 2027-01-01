@@ -28,6 +28,7 @@ if TYPE_CHECKING:
 from powercontext.builtin.sources.journal import (
     MAX_ORIGIN_BYTES,
     MAX_PENDING_ORIGINS,
+    ORIGIN_FAILURE_RESERVE,
     OriginProgress,
     PendingOrigin,
     SourceCursor,
@@ -56,10 +57,12 @@ def origin_retry(error: Exception) -> Literal["shrink", "retry"] | None:
     return None
 
 
-def _cursor(through: int, pending: dict[str, PendingOrigin]) -> SourceCursor:
+def _cursor(through: int, pending: dict[str, PendingOrigin], *, background: bool) -> SourceCursor:
     if not pending:
         return SourceCursor(sequence=through)
-    return SourceCursor.model_validate({"sequence": OriginProgress(v=2, through=through, pending=pending)})
+    return SourceCursor.model_validate({
+        "sequence": OriginProgress(v=2, through=through, pending=pending, background=background)
+    })
 
 
 def register_page(cursor: SourceCursor, origins: tuple[str, ...]) -> SourceCursor:
@@ -67,7 +70,7 @@ def register_page(cursor: SourceCursor, origins: tuple[str, ...]) -> SourceCurso
 
     parked = cursor.progress.pending if cursor.progress else {}
     pending = parked.copy()
-    budget = cursor.progress.free_bytes if cursor.progress else MAX_ORIGIN_BYTES
+    budget = cursor.progress.registration_budget if cursor.progress else MAX_ORIGIN_BYTES
     through = cursor.through
     fresh: dict[str, list[int]] = {}
     for key in origins:
@@ -78,14 +81,14 @@ def register_page(cursor: SourceCursor, origins: tuple[str, ...]) -> SourceCurso
             )
         else:
             if key not in fresh:
-                budget -= origin_bytes(key)
+                budget -= origin_bytes(key) + ORIGIN_FAILURE_RESERVE
                 if budget < 0 or len(parked) + len(fresh) == MAX_PENDING_ORIGINS:
                     break
                 fresh[key] = []
             fresh[key].append(through + 1)
         through += 1
     pending.update((key, PendingOrigin(positions=tuple(positions))) for key, positions in fresh.items())
-    return _cursor(through, pending)
+    return _cursor(through, pending, background=cursor.progress is not None and cursor.progress.background)
 
 
 def recover_page(progress: OriginProgress, origin: str, origins: tuple[str, ...], limit: int) -> SourceCursor:
@@ -108,7 +111,7 @@ def recover_page(progress: OriginProgress, origin: str, origins: tuple[str, ...]
         remaining=remaining,
         batch_limit=row.batch_limit,
     )
-    return _cursor(progress.through, {**progress.pending, origin: current})
+    return _cursor(progress.through, {**progress.pending, origin: current}, background=progress.background)
 
 
 @dataclass(frozen=True, slots=True)
@@ -128,14 +131,21 @@ class OriginWindow:
             return ()
         return await sources.list_origin_window(connection, scope_id, self.origin_scope_id, self.positions)
 
-    async def defer(self, connection: AsyncConnection, *, shrink: bool = False) -> SourceCursor:
+    async def defer(self, connection: AsyncConnection, error: Exception, *, shrink: bool = False) -> SourceCursor:
         """Compute a deadline on the database clock, independent of the worker host."""
+        from powercontext.builtin.processing_diagnostics import processing_exception_code
         from powercontext.builtin.runtime.processing_schedule import cursor_time, retry_delay_seconds
 
         if self.origin_scope_id is None:
             raise ValueError("cannot defer an empty Source batch")  # noqa: TRY003
         delay = retry_delay_seconds(self.origin_scope_id, self.attempts + 1)
-        return self.park(await cursor_time(connection) + math.ceil(delay), shrink=shrink and len(self.positions) > 1)
+        now = await cursor_time(connection)
+        return self.park(
+            now + math.ceil(delay),
+            shrink=shrink and len(self.positions) > 1,
+            failed_at=now,
+            error_code=processing_exception_code(error),
+        )
 
     def consume(self, count: int | None = None) -> SourceCursor:
         """Remove exactly this successful batch and forget caught-up origins."""
@@ -153,9 +163,11 @@ class OriginWindow:
             pending[key] = PendingOrigin(
                 positions=rest, resume_from=row.resume_from, remaining=row.remaining, batch_limit=row.batch_limit
             )
-        return _cursor(progress.through, pending)
+        return _cursor(progress.through, pending, background=progress.background)
 
-    def park(self, retry_at: int, *, shrink: bool = False) -> SourceCursor:
+    def park(
+        self, retry_at: int, *, shrink: bool = False, failed_at: int = 0, error_code: str | None = None
+    ) -> SourceCursor:
         """Freeze a retry prefix. Later arrivals cannot change the next attempt."""
 
         progress, key = self.cursor.progress, self.origin_scope_id
@@ -168,8 +180,10 @@ class OriginWindow:
             positions=row.positions[:count],
             attempts=row.attempts + 1,
             retry_at=retry_at,
+            failed_at=failed_at,
+            error_code=error_code,
             resume_from=rest[0] if rest else row.resume_from,
             remaining=len(rest) + row.remaining,
             batch_limit=count if shrink else row.batch_limit,
         )
-        return _cursor(progress.through, {**progress.pending, key: parked})
+        return _cursor(progress.through, {**progress.pending, key: parked}, background=progress.background)

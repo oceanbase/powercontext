@@ -138,8 +138,6 @@ def test_origin_failure_leaves_healthy_groups_runnable_and_retries_only_the_froz
             await _shared(runtime, group, user, "late", "Android QA asked for more time.")
             await _shared(runtime, other, user, "late", "iOS test complete.")
             assert (await memory.flush()).source_count == 1
-            waiting = await memory.flush()
-            assert not waiting.processed and waiting.remaining_work
             assert extractor.windows == [(1, 4), (2, 5), (3,), (7,)]
             await _check_counts(runtime, user, 4, 3)
         async with (
@@ -161,6 +159,31 @@ def test_origin_failure_leaves_healthy_groups_runnable_and_retries_only_the_froz
             assert extractor.windows[-2:] == [(1, 4), (6,)]
             await _check_counts(runtime, user, 7, 0)
             assert len((await memory.list()).items) == 7
+
+    asyncio.run(run())
+
+
+def test_manual_flush_retries_the_earliest_failure_only_after_all_ready_work(tmp_path, monkeypatch):
+    async def run():
+        clock = AsyncMock(return_value=datetime.fromtimestamp(100, UTC))
+        monkeypatch.setattr("powercontext.builtin.runtime.processing_schedule.database_utc_now", clock)
+        extractor = _RecordingExtractor()
+        async with open_builtin_runtime(
+            _config(tmp_path / "early.db"), candidate_pipeline=atomic_memory_pipeline(extractor)
+        ) as runtime:
+            _, _, user = await _deliver(runtime)
+            assert runtime.atomic_memory is not None
+            memory = runtime.atomic_memory.for_scope(user)
+            for instant in (100, 115):
+                clock.return_value = datetime.fromtimestamp(instant, UTC)
+                extractor.fail = True
+                with pytest.raises(InvalidInferenceOutputError):
+                    await memory.flush()
+            assert (await memory.flush()).source_count == 1
+            # The DB clock is still before both deadlines. One flush can retry only one group.
+            assert (await memory.flush()).current_cursor == 1
+            assert (await memory.flush()).current_cursor == 5
+            assert extractor.windows == [(1, 4), (2, 5), (3,), (1, 4), (2, 5)]
 
     asyncio.run(run())
 

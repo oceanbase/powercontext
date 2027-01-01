@@ -198,7 +198,10 @@ class ArtifactProcessingBinding:
             self.binding_name not in DREAM_BINDINGS.values()
         ):
             return frozenset(scopes)
-        return await enabled_processing_scopes(connection, scopes, requested_binding=self.binding_name)
+        enabled = await enabled_processing_scopes(connection, scopes, requested_binding=self.binding_name)
+        if isinstance(self.pending_provider, SourceProcessingPendingProvider):
+            return await self.pending_provider.ready_requests(connection, enabled)
+        return enabled
 
     def __post_init__(self) -> None:
         if not self.binding_name or self.binding_name != self.binding_name.strip():

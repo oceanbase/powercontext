@@ -117,13 +117,12 @@ def test_incubation_waiting_origin_does_not_replay_a_later_candidate(tmp_path, m
             tombstone = await app.incubate()
             assert tombstone.processed and tombstone.previous_cursor == tombstone.current_cursor == 0
             assert tombstone.source_count == tombstone.candidate_count == 0
-            assert not (await app.incubate()).processed
             approved = await runtime.review.for_scope(user).approve(
                 ApproveCandidateRequest(candidate_id=ready.candidate_ids[0], expected_version=1)
             )
             assert approved.result_artifact is not None
 
-        clock.return_value = datetime.fromtimestamp(200, UTC)
+        # A manual call after restart can retry the frozen batch before its deadline.
         async with open_builtin_runtime(config, experience_pipeline=pipeline) as runtime:
             app = runtime.experience.for_scope(user)
             assert (await app.incubate()).current_cursor == 4

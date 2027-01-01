@@ -210,7 +210,12 @@ The first Atomic Memory window can consume positions 1 and 3, leaving the contig
 2 and 4, moving it to 4. If generation produces invalid output for inventory, orders can proceed while
 inventory waits to retry. In that case `status` can be `processed` while `current_cursor` stays at 0.
 Use `processed_source_count` for the number of primary inputs and `remaining_work` to detect a backlog.
-When only retries remain, wait for the next scheduled run to avoid polling in a loop.
+
+One scheduled scan can start work on both groups for Atomic Memory, Profile and Experience. Each invocation takes one batch and commits the request for the next registered batch with the cursor. A restart preserves the request. Worker capacity, model latency and review can still delay processing. A new page can wait until the next scan.
+
+Later messages from the same origin wait behind the failed batch. Automatic retries have no attempt limit. The delay starts around 30 seconds and doubles up to 30 minutes. When all batches are waiting and no new page can be scanned, a manual Atomic Memory or Profile flush or Experience incubation can retry the earliest one immediately. Use this after repairing the model. Polling the flush endpoint can repeat billable requests.
+
+**Diagnosis.** On a process that observes the scheduler, `GET /v1/scopes/{scope_id}/processing-status` and `POST /v1/stats` with `include_processing` show `retry_wait` when only delayed work remains. The earliest pending retry supplies `retry_failures`, `next_check_seconds` and `last_error_code`. An invocation failure takes precedence. Success on another origin does not clear the error. The response omits origin identifiers and model text. An API-only process without a Supervisor reports durable progress, with no executor observation.
 
 - Topic Memory can process several batches per run. It catches up when every position is complete. Use the Topic Memory recovery workflow for exhausted budgets.
 - All origins update one Profile. Even an unchanged result can consume inputs. Pending review pauses later batches. Approval or explicit rejection consumes only the reviewed batch. In free-form Profiles covering multiple facts, paraphrases may lose their link to a specific original. A late message can still overwrite a newer fact. Use `review_required` when messages can arrive out of order.

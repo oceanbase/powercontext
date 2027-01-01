@@ -17,7 +17,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel
 from sqlalchemy import select, update
@@ -69,6 +69,7 @@ class SourceCursorRepository:
         head: int,
         limit: int,
         enabled: bool,
+        mode: Literal["manual", "worker", "scheduled"] = "scheduled",
     ) -> OriginWindow | None:
         """Select a single origin or leave the family's contiguous path in control.
 
@@ -81,14 +82,23 @@ class SourceCursorRepository:
             cursor.sequence == head or not enabled or not await sources.has_deliveries(connection, scope_id)
         ):
             return None
+        head = head if enabled else min(head, cursor.through)
+        now = await cursor_time(connection) if cursor.progress is not None else 0
+        # A manual retry never jumps ahead of ready work or another readable page.
+        # The normal selector still enforces the frozen prefix and its batch limit.
+        if mode == "manual" and cursor.progress is not None and not cursor.runnable(head, now):
+            retry = cursor.progress.next_retry
+            if retry is not None:
+                now = retry.retry_at
         return await self.select_origin_window(
             connection,
             scope_id,
             cursor,
             binding_name=binding_name,
-            head=head if enabled else min(head, cursor.through),
+            head=head,
             limit=limit,
-            now=await cursor_time(connection) if cursor.progress is not None else 0,
+            now=now,
+            background=mode == "worker",
         )
 
     async def select_origin_window(
@@ -100,6 +110,7 @@ class SourceCursorRepository:
         head: int,
         limit: int,
         now: int,
+        background: bool = False,
         binding_name: str = SOURCE_WINDOW_TRIGGER_NAME,
     ) -> OriginWindow:
         """Select one origin. Scan at most one bounded metadata page per invocation."""
@@ -129,6 +140,9 @@ class SourceCursorRepository:
             cursor = recover_page(progress, key, page, limit)
 
         progress = cursor.progress
+        if background and progress is not None and not progress.background:
+            progress = progress.model_copy(update={"background": True})
+            cursor = SourceCursor.model_validate({"sequence": progress})
         if progress is not None and key is None:
             key = progress.ready(now)
         if progress is None or key is None or not progress.pending[key].positions:

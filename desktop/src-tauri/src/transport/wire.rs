@@ -2646,7 +2646,7 @@ pub struct ProcessingObservation {
         skip_serializing_if = "Option::is_none"
     )]
     pub block_code: Option<Option<String>>,
-    /// Content-free failure category of the failure report stored on this Scope and binding's processing intent. Survives restarts and leadership changes, and is kept while the Scope is blocked. Absent when the Scope has not failed or after it succeeds. Never an exception message.
+    /// Content-free failure category from the processing intent or, if it has no failure, the origin due to retry first. The failure survives restarts and leadership changes. Success for another origin does not clear it. Never an exception message.
     #[ts(optional)]
     #[ts(type = "string | null")]
     #[serde(
@@ -2666,7 +2666,7 @@ pub struct ProcessingObservation {
         skip_serializing_if = "Option::is_none"
     )]
     pub last_error_stage: Option<Option<String>>,
-    /// UTC database time at which the failure was reported, not the child event time or a durable history.
+    /// UTC database time at which the failure was reported, when available. An origin retry records whole seconds.
     #[ts(optional)]
     #[ts(type = "string | null")]
     #[serde(

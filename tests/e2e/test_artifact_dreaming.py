@@ -220,6 +220,85 @@ def config(database: DatabaseConfig) -> BuiltinConfig:
     return BuiltinConfig(database=database, runtime=RuntimeConfig())
 
 
+@pytest.mark.parametrize("mode", ["automatic", "review_required", "private", "manual_only", "manual_after_scan"])
+def test_last_profile_dream_preserves_only_runnable_source_continuations(tmp_path, mode):
+    from powercontext.builtin.persistence.processing_intents import ArtifactProcessingIntentRepository
+    from powercontext.builtin.runtime import open_builtin_contexts
+    from powercontext.builtin.runtime.family_processing import FAMILY_BINDINGS, process_family_invocation
+    from tests.e2e.test_profile_origin_cursor import _Profile
+    from tests.e2e.test_source_sharing_processing import _scopes
+    from tests.e2e.test_source_window_continuations import _take
+
+    async def run():
+        cfg = config(SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'dream.db'}"))
+        binding = FAMILY_BINDINGS["profile"]
+        intents = ArtifactProcessingIntentRepository()
+        generator = NoChangeGenerator()
+        async with open_builtin_contexts(cfg) as ctx:
+            group, user = await _scopes(ctx)
+            ctx.profiles.generator = _Profile()
+            await ctx.profiles.put_policy(user, generation_enabled=True, expected_version=0)
+            await ctx.records.create_source(user, "content", "Tea")
+
+            async def scan():
+                async with ctx.database.transaction() as conn:
+                    states = ctx.repositories.processing_binding_states
+                    current = await states.start_scan(conn, binding)
+                    await intents.admit_many(conn, (user,), binding, current.scan_generation)
+                    await states.finish_scan(conn, binding)
+                await process_family_invocation(ctx, await _take(ctx, user, "profile"), config=cfg)
+
+            if mode == "manual_after_scan":
+                await scan()
+            else:
+                await ctx.profiles.flush(user)
+            if mode == "review_required":
+                policy = await ctx.profiles.get_policy(user)
+                await ctx.profiles.put_policy(
+                    user, generation_enabled=True, activation_mode=mode, expected_version=policy.version
+                )
+            if mode != "private":
+                message = await ctx.records.create_source(group, "content", "Thursday")
+                await ctx.source_sharing.subscribe(group, [{"scope_id": user}], source_id=message.source_id)
+            note = await ctx.records.create_source(user, "content", "Afternoon")
+            if mode in {"manual_only", "manual_after_scan"}:
+                await ctx.profiles.flush(user)
+            else:
+                await scan()
+            async with ctx.database.transaction() as conn:
+                target = await ctx.profiles.latest(conn, user)
+            assert target is not None
+            service = ctx.dream(
+                generator, budget=cfg.runtime.dream_budget, max_pending_per_scope=32, operations=("revise_profile",)
+            )
+            for key in ("first", "second"):
+                await service.create(
+                    user,
+                    "runtime",
+                    CreateDreamRunRequest(
+                        operation="revise_profile",
+                        target=target.as_ref(),
+                        artifacts=(target.as_ref(),),
+                        sources=(SourceRef(source_type="content", source_id=note.source_id),),
+                        idempotency_key=key,
+                    ),
+                )
+            for _ in range(2):
+                await process_family_invocation(
+                    ctx, await _take(ctx, user, "profile"), config=cfg, dream_generator=generator
+                )
+            assert len(generator.inputs) == 2
+            if mode == "automatic":
+                await process_family_invocation(ctx, await _take(ctx, user, "profile"), config=cfg)
+                assert ctx.profiles.generator.batches == [["Tea"], ["Thursday"], ["Afternoon"]]
+            async with ctx.database.transaction() as conn:
+                assert not await intents.scan_schedule(conn, binding)
+            policy = await ctx.profiles.get_policy(user)
+            assert (policy.pending_candidate_id is not None) == (mode == "review_required")
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize(
     "processing", ["noop_queued", "noop_generation", "noop_review", "pending", "activation", "head"]
 )

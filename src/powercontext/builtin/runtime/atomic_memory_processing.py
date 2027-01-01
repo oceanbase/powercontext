@@ -308,13 +308,14 @@ class AtomicMemorySourceWindowProcessor:
                 head=high_watermark,
                 limit=limit,
                 enabled=self.config.independent_cursors,
+                mode="manual" if processing is None else "worker",
             )
             if selection is not None:
                 if not selection.positions:
                     if selection.cursor != state:
                         await self._checkpoint(connection, scope_id, cursor, selection.cursor, scope_version)
                     if processing is not None:
-                        await processing.complete(connection, remaining_work=True)
+                        await processing.complete(connection, remaining_work=True, cursor=selection.cursor)
                     return self._result(state.sequence, selection.cursor.sequence, high_watermark, 0, settled=False)
                 next_state = selection.consume()
             else:
@@ -357,9 +358,13 @@ class AtomicMemorySourceWindowProcessor:
                 isinstance(error, InvalidInferenceOutputError) and error.operation == "atomic-memory-input-budget"
             )
             if selection is not None and action is not None:
-                await self._defer_origin(scope_id, processing, cursor, selection, scope_version, shrink=reducible)
+                await self._defer_origin(
+                    scope_id, processing, cursor, selection, scope_version, error, shrink=reducible
+                )
             elif reducible and len(window) > 1:
-                await self._reduce_window(scope_id, processing, cursor, state, len(window), high_watermark)
+                await self._reduce_window(
+                    scope_id, processing, cursor, state, len(window), high_watermark, scope_version
+                )
             raise
         try:
             finalized = await self._publish(
@@ -402,7 +407,8 @@ class AtomicMemorySourceWindowProcessor:
         return window
 
     async def _checkpoint(self, connection, scope_id, cursor, state, scope_version):
-        await require_processing_enabled(connection, scope_id, expected_version=scope_version, for_update=True)
+        # Match publication by locking the cursor before the Scope. A pause or version
+        # change rolls back this CAS in the same transaction, including the first insert.
         await self.cursors.save(
             connection,
             scope_id,
@@ -410,29 +416,22 @@ class AtomicMemorySourceWindowProcessor:
             state,
             expected_generation=None if cursor is None else cursor.generation,
         )
+        await require_processing_enabled(connection, scope_id, expected_version=scope_version, for_update=True)
 
-    async def _defer_origin(self, scope_id, processing, cursor, selection, scope_version, *, shrink):
+    async def _defer_origin(self, scope_id, processing, cursor, selection, scope_version, error, *, shrink):
         async with self.application.database.transaction() as connection:
             if processing is not None:
                 await processing.guard(connection)
-            deferred = await selection.defer(connection, shrink=shrink)
+            deferred = await selection.defer(connection, error, shrink=shrink)
             await self._checkpoint(connection, scope_id, cursor, deferred, scope_version)
             if processing is not None:
-                # Keep the binding dirty. Its next invocation can select another origin.
-                await processing.complete(connection, remaining_work=True)
+                await processing.complete(connection, remaining_work=True, cursor=deferred)
 
-    async def _reduce_window(self, scope_id, processing, cursor, state, size, high_watermark):
+    async def _reduce_window(self, scope_id, processing, cursor, state, size, high_watermark, scope_version):
         async with self.application.database.transaction() as connection:
             if processing is not None:
                 await processing.guard(connection)
-            await require_processing_enabled(connection, scope_id, for_update=True)
-            await self.cursors.save(
-                connection,
-                scope_id,
-                SOURCE_WINDOW_TRIGGER_NAME,
-                state,
-                expected_generation=None if cursor is None else cursor.generation,
-            )
+            await self._checkpoint(connection, scope_id, cursor, state, scope_version)
             await self.windows.reduce(
                 connection,
                 scope_id,
@@ -606,7 +605,9 @@ class AtomicMemorySourceWindowProcessor:
                 await self._checkpoint(connection, scope_id, cursor, next_state, scope_version)
                 await self.windows.clear_consumed(connection, scope_id, next_state.sequence)
                 if processing is not None:
-                    await processing.complete(connection, remaining_work=next_state.sequence < high_watermark)
+                    await processing.complete(
+                        connection, remaining_work=next_state.sequence < high_watermark, cursor=next_state
+                    )
         return finalized
 
     async def _prepare(self, scope_id, eligible, pipeline, context, *, primary_count, history):  # noqa: C901

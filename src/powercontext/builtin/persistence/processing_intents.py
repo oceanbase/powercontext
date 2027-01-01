@@ -388,6 +388,7 @@ class ArtifactProcessingIntentRepository:
         *,
         clean_generation: int | None = None,
         dream: bool = False,
+        request_next: bool = False,
         claim_token: str | None = None,
     ) -> StoredArtifactProcessingIntent:
         """Acknowledge an invocation; with ``claim_token``, as its holder, ending the claim and its report."""
@@ -408,6 +409,9 @@ class ArtifactProcessingIntentRepository:
                 raise InvalidRepositoryArgumentError("clean_generation", "cannot acknowledge unseen domain work")
             clean = max(clean, clean_generation)
         handled = max(current.handled_generation, generation)
+        # Reuse an overlapping request or queue the next registered batch
+        # in the same statement that retires this claim.
+        requested = max(current.requested_generation, handled + 1) if request_next else current.requested_generation
         table = ARTIFACT_PROCESSING_INTENTS_TABLE
         await connection.execute(
             update(table)
@@ -417,7 +421,8 @@ class ArtifactProcessingIntentRepository:
                 clean_generation=clean,
                 consecutive_dream_attempts=min(current.consecutive_dream_attempts + 1, 4) if dream else 0,
                 # The row lock above keeps all four counters current for both markers.
-                is_requested=current.requested_generation > handled,
+                requested_generation=requested,
+                is_requested=requested > handled,
                 is_dirty=current.dirty_generation > clean,
                 **(
                     {}

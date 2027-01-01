@@ -41,6 +41,9 @@ MAX_PENDING_POSITIONS = 256
 # Reserve the other half of the 32 KiB cursor for bounded 64-bit positions,
 # retry metadata and one continuation per origin, including after a failure.
 MAX_ORIGIN_BYTES = 16 * 1024
+# Reserve room at registration for a failure time and a safe error code
+# on every origin. Existing v2 checkpoints keep their original read limit.
+ORIGIN_FAILURE_RESERVE = 76
 _Counter = Annotated[int, Field(ge=0, le=2**63 - 1, strict=True)]
 
 
@@ -54,6 +57,12 @@ class PendingOrigin(BaseModel, extra="forbid", frozen=True):
     positions: tuple[_Counter, ...]
     attempts: _Counter = Field(default=0, exclude_if=lambda n: not n)
     retry_at: _Counter = Field(default=0, exclude_if=lambda n: not n)
+    failed_at: _Counter = Field(default=0, exclude_if=lambda n: not n)
+    error_code: str | None = Field(
+        default=None,
+        pattern="^(invalid_model_output|model_timeout|inference_budget_exceeded|processing_failed)$",
+        exclude_if=lambda value: value is None,
+    )
     resume_from: _Counter = Field(default=0, exclude_if=lambda n: not n)
     remaining: _Counter = Field(default=0, exclude_if=lambda n: not n)
     # Keep a reduced batch size only until this origin drains its registered backlog.
@@ -69,6 +78,8 @@ class OriginProgress(BaseModel, extra="forbid", frozen=True):
 
     v: Literal[2]
     through: _Counter
+    # A Dream shares the request queue. Only resume pages admitted to a worker.
+    background: bool = Field(default=False, strict=True, exclude_if=lambda value: not value)
     pending: dict[str, PendingOrigin] = Field(min_length=1, max_length=MAX_PENDING_ORIGINS)
 
     @property
@@ -81,12 +92,21 @@ class OriginProgress(BaseModel, extra="forbid", frozen=True):
         return MAX_ORIGIN_BYTES - sum(map(origin_bytes, self.pending))
 
     @property
+    def registration_budget(self) -> int:
+        return self.free_bytes - len(self.pending) * ORIGIN_FAILURE_RESERVE
+
+    @property
     def first(self) -> int:
         return min(row.first for row in self.pending.values())
 
     @property
     def processed_count(self) -> int:
         return self.through - sum(len(row.positions) + row.remaining for row in self.pending.values())
+
+    @property
+    def next_retry(self) -> PendingOrigin | None:
+        waiting = (row for row in self.pending.values() if row.attempts)
+        return min(waiting, key=lambda row: (row.retry_at, row.first), default=None)
 
     def ready(self, now: int) -> str | None:
         available = (key for key, row in self.pending.items() if row.retry_at <= now)
@@ -99,7 +119,7 @@ class OriginProgress(BaseModel, extra="forbid", frozen=True):
         return (
             len(self.pending) < MAX_PENDING_ORIGINS
             and self.free_positions > 0
-            and self.free_bytes >= 6 * MAX_SCOPE_ID_LENGTH + 2
+            and self.registration_budget >= 6 * MAX_SCOPE_ID_LENGTH + 2 + ORIGIN_FAILURE_RESERVE
         )
 
     @model_validator(mode="after")

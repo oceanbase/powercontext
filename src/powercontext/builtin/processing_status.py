@@ -32,7 +32,7 @@ from powercontext.builtin.artifacts.topic_memory import TOPIC_MEMORY_SOURCE_WIND
 from powercontext.builtin.dream.bindings import DREAM_OPERATIONS, FAMILY_DREAM_BINDINGS
 from powercontext.builtin.dream.models import DreamCandidateRef, DreamOperation, DreamRecord, DreamRun, DreamStatus
 from powercontext.builtin.persistence.codec import load_model, stored_bytes
-from powercontext.builtin.persistence.cursors import SourceCursorRepository
+from powercontext.builtin.persistence.cursors import SourceCursorRepository, StoredSourceCursor
 from powercontext.builtin.persistence.errors import InvalidStoredColumnError, InvalidStoredPayloadError
 from powercontext.builtin.persistence.profile import ProfilePolicyRepository
 from powercontext.builtin.persistence.supervision import database_utc_now
@@ -197,6 +197,8 @@ async def _executor(
     binding: str,
     family: str,
     supervisors: ArtifactProcessingSupervisors | None,
+    cursor: StoredSourceCursor | None,
+    source_head: int,
 ) -> ProcessingObservation | None:
     """Project the scheduling state of an intent row read in the caller's snapshot.
 
@@ -221,6 +223,8 @@ async def _executor(
         await database_utc_now(connection),
         datetime.now(UTC),
         _local_observations(supervisors, row["scope_id"]),
+        cursor=cursor.cursor if cursor else None,
+        source_head=source_head,
     )
 
 
@@ -252,10 +256,12 @@ class ProcessingStatusInspector:
             raise ScopeNotFoundError(scope_id)
         binding = FAMILY_BINDINGS[processing_family]
         observed_at = datetime.now(UTC)
-        progress = await self._source_progress(connection, scope_id, binding)
+        progress, cursor = await self._source_progress(connection, scope_id, binding)
         intent = await _intent_row(connection, scope_id, binding)
         policy = await ProfilePolicyRepository().get(connection, scope_id) if processing_family == "profile" else None
-        executor = await _executor(connection, intent, binding, processing_family, supervisors)
+        executor = await _executor(
+            connection, intent, binding, processing_family, supervisors, cursor, progress.source_head
+        )
         return SourceConsumptionStatus(
             scope_id=scope_id,
             family="atomic-memory" if processing_family == "memory" else processing_family,
@@ -302,9 +308,9 @@ class ProcessingStatusInspector:
             )
         intent = await _intent_row(connection, scope_id, binding)
         invocation = None if intent is None else project_processing_observation(intent, processing_family, now)
-        progress = await self._source_progress(connection, scope_id, binding) if source_family else None
+        progress, cursor = await self._source_progress(connection, scope_id, binding) if source_family else (None, None)
         block = (
-            await self._topic_block(connection, scope_id, binding, progress, intent)
+            await self._topic_block(connection, scope_id, binding, progress, intent, cursor)
             if processing_family == "topic-memory" and progress is not None
             else None
         )
@@ -316,7 +322,9 @@ class ProcessingStatusInspector:
                 runs, pending = await self._dream_status(connection, scope_id, processing_family)
             except (SQLAlchemyError, InvalidStoredColumnError, InvalidStoredPayloadError):
                 unavailable = "dream_query_failed"
-        executor = await _executor(connection, intent, binding, processing_family, supervisors)
+        executor = await _executor(
+            connection, intent, binding, processing_family, supervisors, cursor, progress.source_head if progress else 0
+        )
         has_work = (
             (progress is not None and (progress.pending_inputs or progress.target_source_through is not None))
             or (invocation is not None and invocation.state in {"pending", "dirty"})
@@ -347,7 +355,7 @@ class ProcessingStatusInspector:
 
     async def _source_progress(
         self, connection: AsyncConnection, scope_id: str, binding: str
-    ) -> ProcessingStatusProgress:
+    ) -> tuple[ProcessingStatusProgress, StoredSourceCursor | None]:
         cursor = await SourceCursorRepository().load(connection, scope_id, binding)
         head = await connection.scalar(
             select(SOURCE_JOURNAL_HEADS_TABLE.c.position).where(SOURCE_JOURNAL_HEADS_TABLE.c.scope_id == scope_id)
@@ -360,7 +368,7 @@ class ProcessingStatusInspector:
                     TOPIC_MEMORY_PROCESSING_TARGETS_TABLE.c.binding_name == binding,
                 )
             )
-        return ProcessingStatusProgress(0 if cursor is None else cursor.cursor.sequence, head or 0, target)
+        return ProcessingStatusProgress(0 if cursor is None else cursor.cursor.sequence, head or 0, target), cursor
 
     async def _topic_block(
         self,
@@ -369,13 +377,14 @@ class ProcessingStatusInspector:
         binding: str,
         progress: ProcessingStatusProgress,
         intent: Mapping[Any, Any] | None,
+        cursor: StoredSourceCursor | None,
     ) -> ProcessingStatusBlock | None:
         after = progress.source_cursor
         through = progress.source_head if progress.target_source_through is None else progress.target_source_through
         budget = await load_topic_memory_work_budget(connection, scope_id, binding, after)
         if through <= after or budget is None or not (reason := exhausted_reason(budget)):
             return None
-        if has_fresh_topic_work(await SourceCursorRepository().load(connection, scope_id, binding)):
+        if has_fresh_topic_work(cursor):
             return None
         table = TOPIC_MEMORY_WORK_BLOCKS_TABLE
         row = (
