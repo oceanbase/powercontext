@@ -34,8 +34,18 @@ _TURN = "X-PowerContext-Turn"
 @pytest.fixture(autouse=True)
 def _isolate_deployment(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     for name in list(os.environ):
-        if name.upper().startswith("POWERCONTEXT_SERVER_") or name in {"OPENAI_BASE_URL", "OPENAI_CUSTOM_HEADERS"}:
+        if name.upper().startswith("POWERCONTEXT_SERVER_") or name.upper() in {
+            "OPENAI_BASE_URL",
+            "OPENAI_CUSTOM_HEADERS",
+            "HTTP_PROXY",
+            "HTTPS_PROXY",
+            "ALL_PROXY",
+            "NO_PROXY",
+            "REQUEST_METHOD",
+        }:
             monkeypatch.delenv(name)
+    # Keep proxy discovery from falling back to machine-wide settings on macOS and Windows.
+    monkeypatch.setenv("NO_PROXY", "unused.invalid")
     monkeypatch.setenv("POWERCONTEXT_HOME", str(tmp_path / "unused-home"))
 
     def unexpected_io(*args: object, **kwargs: object) -> None:
@@ -265,3 +275,81 @@ def test_distinct_destinations_do_not_prove_bypass(tmp_path: Path, destination: 
     report = _run(env_file, "--gateway-base-url", _GATEWAY, "--capture", "on", code=3)
     assert report["finding"] == "insufficient information"
     assert "proxy" in report["next_step"]
+
+
+@pytest.mark.parametrize(
+    ("proxy_settings", "proxied"),
+    [
+        ("HTTP_PROXY=http://fixture-user:fixture-private@127.0.0.1:9000\nNO_PROXY=127.0.0.1:8989", True),
+        ("HTTP_PROXY=http://127.0.0.1:9000\nNO_PROXY=127.0.0.1:8787", False),
+        ("HTTP_PROXY=http://127.0.0.1:9000\nNO_PROXY=127.0.0.1", False),
+        ("ALL_PROXY=http://127.0.0.1:9000", True),
+        ("http_proxy=http://127.0.0.1:9000\nno_proxy=*", False),
+        ("HTTPS_PROXY=http://127.0.0.1:9000", False),
+    ],
+    ids=["wrong-port", "same-port", "full-host", "all-proxy", "wildcard", "wrong-scheme"],
+)
+def test_matching_gateway_depends_on_the_sdk_proxy_route(tmp_path: Path, proxy_settings: str, proxied: bool) -> None:
+    gateway = "http://127.0.0.1:8787/gateway/v1"
+    env_file = tmp_path / "core.env"
+    env_file.write_text(_core(gateway + "/") + proxy_settings, encoding="utf-8")
+    report = _run(env_file, "--gateway-base-url", gateway, "--capture", "on", code=3 if proxied else 1, debug=True)
+    if proxied:
+        assert report["finding"] == "insufficient information"
+        assert "proxy" in report["reason"]
+        assert "NO_PROXY" in report["next_step"]
+        assert "forward" in report["next_step"]
+        assert "127.0.0.1" not in json.dumps(report)
+    else:
+        assert report["finding"] == "potential feedback loop"
+
+
+def test_process_proxy_and_file_bypass_follow_core_precedence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HTTPS_PROXY", "http://fixture-private.example:9000")
+    monkeypatch.setenv("NO_PROXY", "unrelated.example")
+    env_file = tmp_path / "core.env"
+    env_file.write_text(_core() + "NO_PROXY=other.example,.example\n", encoding="utf-8")
+    options = ["--gateway-base-url", _GATEWAY, "--capture", "on"]
+    assert _run(env_file, *options, code=1)["finding"] == "potential feedback loop"
+    assert _run(env_file, *options, "--process-env-overrides", code=3)["finding"] == "insufficient information"
+    assert os.environ["NO_PROXY"] == "unrelated.example"
+
+
+def test_unresolved_proxy_cannot_establish_gateway_header_rejection(tmp_path: Path) -> None:
+    env_file = tmp_path / "core.env"
+    env_file.write_text(
+        _core(headers={_TURN: "true"}) + "https_proxy=http://fixture-proxy.example:9000", encoding="utf-8"
+    )
+    report = _run(env_file, "--gateway-base-url", _GATEWAY, "--capture", "on", code=3)
+    assert report["finding"] == "insufficient information"
+    assert "HTTP 400" not in report["reason"]
+    assert (
+        _run(env_file, "--gateway-base-url", _GATEWAY, "--capture", "off", code=0)["finding"]
+        == "capture path ruled out"
+    )
+
+
+def test_protected_generation_uses_its_own_transport(tmp_path: Path) -> None:
+    env_file = tmp_path / "core.env"
+    env_file.write_text(
+        _core()
+        + """POWERCONTEXT_SERVER_INFERENCE_PROTECTION='{"mode":"shadow"}'\nHTTPS_PROXY=http://fixture-proxy.example:9000""",
+        encoding="utf-8",
+    )
+    assert (
+        _run(env_file, "--gateway-base-url", _GATEWAY, "--capture", "on", code=1)["finding"]
+        == "potential feedback loop"
+    )
+
+
+@pytest.mark.parametrize(
+    "proxy_settings",
+    ["HTTPS_PROXY=http://fixture-private@127.0.0.1:bad", "NO_PROXY=fixture-private.example:bad"],
+    ids=["invalid-proxy", "invalid-bypass"],
+)
+def test_bad_proxy_configuration_is_redacted(tmp_path: Path, proxy_settings: str) -> None:
+    env_file = tmp_path / "core.env"
+    env_file.write_text(_core() + proxy_settings, encoding="utf-8")
+    report = _run(env_file, "--gateway-base-url", _GATEWAY, "--capture", "on", code=2, debug=True)
+    assert report["finding"] == "input error"
+    assert "proxy" in report["reason"]

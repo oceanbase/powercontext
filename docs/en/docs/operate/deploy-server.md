@@ -220,8 +220,8 @@ powercontext config check-gateway-loop --env-file core.env \
   --gateway-base-url https://gateway.example/gateway/v1 --capture on
 ```
 
-The example returns `potential feedback loop` (exit 1). Verify whether the request Scope or `PC_GATEWAY_DEFAULT_SCOPE`
-points back to the originating Scope. The configuration alone cannot establish that a loop occurred.
+When no proxy applies, this example returns `potential feedback loop` (exit 1). Verify whether the request Scope or
+`PC_GATEWAY_DEFAULT_SCOPE` points back to the originating Scope. The configuration alone cannot establish that a loop occurred.
 
 | Exit | Finding | Interpretation for this background route |
 | --- | --- | --- |
@@ -235,6 +235,12 @@ only after independently verifying that the background request bypasses this Gat
 The flag conflicts with matching endpoints. For background generation only, check for one `X-PowerContext-Turn`
 value of `internal` in `POWERCONTEXT_SERVER_INFERENCE_GENERATION_HEADERS`. ASCII case is ignored, so `Internal`
 also works. Keep ordinary user traffic unmarked.
+
+Even when the URLs match, the background client may select an environment proxy through `HTTP_PROXY`,
+`HTTPS_PROXY` or `ALL_PROXY`. Verify forwarding and turn-marker handling at that proxy. For example, with
+`HTTP_PROXY` set and capture on, `NO_PROXY=127.0.0.1:8989` leaves an HTTP request to `127.0.0.1:8787` proxied
+and the result is `insufficient information`. `NO_PROXY=127.0.0.1:8787` bypasses the proxy for that endpoint.
+With inference protection enabled, Core supplies its own transport and skips environment proxy selection.
 
 The Core loader treats the file as authoritative for `POWERCONTEXT_SERVER_*`. Flat settings override matching
 fields in the `POWERCONTEXT_SERVER_INFERENCE` JSON object. Add `--process-env-overrides` to reproduce the foreground

@@ -201,7 +201,7 @@ powercontext config check-gateway-loop --env-file core.env \
   --gateway-base-url https://gateway.example/gateway/v1 --capture on
 ```
 
-示例返回 `potential feedback loop`（退出码 1）。请核实请求指定的 Scope 或 `PC_GATEWAY_DEFAULT_SCOPE`
+未使用代理时，示例返回 `potential feedback loop`（退出码 1）。请核实请求指定的 Scope 或 `PC_GATEWAY_DEFAULT_SCOPE`
 是否指向触发生成的 Scope。仅凭配置无法确认循环已经发生。
 
 | 退出码 | 结论 | 对当前后台路由的含义 |
@@ -215,6 +215,12 @@ powercontext config check-gateway-loop --env-file core.env \
 才可使用 `--verified-direct`。端点相同时该参数会引发冲突。仅对后台生成请求检查
 `POWERCONTEXT_SERVER_INFERENCE_GENERATION_HEADERS` 中是否有且只有一个值为 `internal` 的
 `X-PowerContext-Turn`。ASCII 字母不区分大小写，`Internal` 也有效。普通用户流量应保持无标记。
+
+即使 URL 相同，后台客户端也可能根据 `HTTP_PROXY`、`HTTPS_PROXY` 或 `ALL_PROXY` 选择代理。
+请核实代理的转发目标以及是否保留回合标记。例如，设置了 `HTTP_PROXY` 且开启采集时，
+`NO_PROXY=127.0.0.1:8989` 仍会让发往 `127.0.0.1:8787` 的 HTTP 请求经过代理，
+检查返回 `insufficient information`。设置 `NO_PROXY=127.0.0.1:8787` 时，该端点会绕过代理。
+启用推理保护时，Core 使用自己的传输层，跳过环境代理选择。
 
 Core 加载器默认以指定文件中的 `POWERCONTEXT_SERVER_*` 为准。扁平设置会覆盖
 `POWERCONTEXT_SERVER_INFERENCE` JSON 对象中的同名字段。添加 `--process-env-overrides`

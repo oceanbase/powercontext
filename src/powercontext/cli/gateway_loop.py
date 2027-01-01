@@ -64,7 +64,44 @@ def _turn_marker(inference: InferenceConfig) -> Literal["absent", "internal", "i
     return "internal" if value.isascii() and value.lower() == "internal" else "invalid"
 
 
-def _gateway_report(inference: InferenceConfig, capture: str | None) -> _Report:
+def _proxy_report(background: AnyHttpUrl, capture: str | None) -> _Report | None:
+    """Resolve HTTPX2's first matching proxy or bypass without opening a client."""
+    import httpx2
+    from httpx2._utils import URLPattern, get_environment_proxies
+
+    try:
+        target = httpx2.URL(str(background))
+        # Use the SDK's own pattern priority and port matching, including NO_PROXY.
+        routes = {
+            URLPattern(pattern): httpx2.Proxy(proxy) if proxy is not None else None
+            for pattern, proxy in get_environment_proxies().items()
+        }
+    except (httpx2.InvalidURL, ValueError):
+        return _Report(
+            "input error",
+            "The background generation client cannot parse the proxy settings.",
+            "Check proxy URLs and NO_PROXY entries in the Topic Memory worker environment.",
+        )
+    selected = next((routes[rule] for rule in sorted(routes) if rule.matches(target)), None)
+    if selected is None:
+        return None
+    if capture == "off":
+        return _CAPTURE_OFF
+    return _Report(
+        "insufficient information",
+        "The background generation client selects a proxy even though the model base URLs match.",
+        "Verify NO_PROXY for the background host and port or check whether the proxy forwards requests "
+        "to this Gateway and preserves the turn marker.",
+    )
+
+
+def _gateway_report(inference: InferenceConfig, background: AnyHttpUrl, capture: str | None) -> _Report:
+    # Core's protected client supplies its own transport, disabling environment proxy routing.
+    if inference.protection.mode == "disabled":
+        proxy_report = _proxy_report(background, capture)
+        if proxy_report is not None:
+            return proxy_report
+
     marker = _turn_marker(inference)
     if marker == "invalid":
         return _Report(
@@ -152,7 +189,7 @@ def _inspect(
             "The generation provider does not identify a Gateway Chat Completions or Responses route.",
             "Verify the model protocol and destination used by background generation.",
         )
-    return _gateway_report(inference, capture)
+    return _gateway_report(inference, background, capture)
 
 
 def _check(
