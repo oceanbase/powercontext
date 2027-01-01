@@ -1065,6 +1065,16 @@ def test_thick_rule_covering_native_text_is_not_decoration():
     assert caught.value.report.code == "pdf_fusion_ambiguous"
 
 
+@pytest.mark.parametrize("mode", [3, 7], ids=["invisible", "clip-only"])
+def test_graphic_over_nonpainting_text_preserves_visible_heading(mode):
+    footer = f"q BT /F1 12 Tf 30 60 Td {mode} Tr (Old OCR) Tj ET Q\n"
+    source = pdf_bytes([text("Visible heading", 30, 450) + footer + "25 50 200 40 re f"])
+    document = parse_pdf(source)
+
+    assert [block.text for block in document.blocks] == ["Visible heading"]
+    assert "pdf_visual_content" in {warning.feature for warning in document.pages[0].warnings}
+
+
 def mixed_pdf(commands, *, scan_text="Scanned maintenance body.", scan_xy=(80, 330), to_unicode=None):
     from PIL import Image, ImageDraw, ImageFont
 
@@ -1313,6 +1323,22 @@ def test_table_grid_is_a_structure_gap_but_simple_border_is_decoration():
     structured = parse_pdf(pdf_bytes([body + border + grid]))
     assert structured.coverage.covered == 0
     assert "pdf_table_structure" in {w.feature for w in structured.pages[0].warnings}
+
+
+def test_disconnected_borders_are_decoration():
+    borders = "".join(f"{x} 160 m {x + 80} 160 l {x + 80} 260 l {x} 260 l {x} 160 l S\n" for x in (20, 140, 260))
+    document = parse_pdf(pdf_bytes([text("Visible heading", 30, 450) + borders]))
+
+    assert [block.text for block in document.blocks] == ["Visible heading"]
+    assert document.coverage.covered == 1 and not document.pages[0].warnings
+
+
+@pytest.mark.parametrize("split", [100, 130], ids=["aligned", "staggered"])
+def test_touching_cell_borders_form_a_table_grid(split):
+    cells = f"20 160 80 50 re S 100 160 80 50 re S 20 210 {split - 20} 50 re S {split} 210 {180 - split} 50 re S"
+    document = parse_pdf(pdf_bytes([text("Visible heading", 30, 450) + cells]))
+
+    assert "pdf_table_structure" in {warning.feature for warning in document.pages[0].warnings}
 
 
 @pytest.mark.parametrize("cropbox", [(0, 0, 100, 100), (0, 0, 275, 275)])
@@ -1566,6 +1592,19 @@ def test_clipped_page_retains_coverage_obligation_for_visible_text_missed_by_rea
     if clip_small_line:
         assert "pdf_unrepresented_text" in {warning.feature for warning in document.pages[0].warnings}
     assert read_parsed_document(serialize_parsed_document(document)) == document
+
+
+def test_blank_separator_in_layered_document_counts_as_covered():
+    builder = PdfBuilder()
+    group = builder.add(b"<< /Type /OCG /Name (Layer) >>")
+    builder.page(text("Visible heading", 30, 450))
+    builder.page()
+    source = builder.build(root_extra=b"/OCProperties << /OCGs [%d 0 R] /D << /BaseState /ON >> >>" % group)
+    document = read_parsed_document(serialize_parsed_document(parse_pdf(source)))
+
+    assert [block.text for block in document.blocks] == ["Visible heading"]
+    assert document.pages[1].method == "blank" and not document.pages[1].warnings
+    assert document.coverage.covered == document.coverage.total == 2
 
 
 def optional_content_pdf(commands, enabled, *, decoration=""):

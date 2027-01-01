@@ -15,6 +15,7 @@
 """Settle visible text and graphics obligations after full-page recognition."""
 
 import ctypes
+from collections import Counter
 
 import cv2
 import numpy as np
@@ -124,7 +125,38 @@ def _add_grid_segment(segments, start, end, position, *, along, across):
     low, high = sorted((start, end))
     low, high = max(low, along[0]), min(high, along[1])
     if low < high and across[0] <= position <= across[1]:
-        segments.append((low, high, position))
+        segments.append((position, low, high))
+
+
+def _continuous_rules(segments):
+    """Join touching cell edges and count shared borders only once."""
+    rules = []
+    for position, start, end in sorted(segments):
+        if rules and position == rules[-1][0] and start <= rules[-1][2]:
+            _, first, last = rules[-1]
+            rules[-1] = (position, first, max(last, end))
+        else:
+            rules.append((position, start, end))
+    return rules
+
+
+def _has_table_grid(horizontal, vertical):
+    if len(horizontal) < 3 or len(vertical) < 3:
+        return False
+    rows, columns = _continuous_rules(horizontal), _continuous_rules(vertical)
+    # Three rules must share both continuous borders and each meet an
+    # interior divider. Cell widths or heights may vary across the grid.
+    for parallel, perpendicular in ((rows, columns), (columns, rows)):
+        counts = Counter()
+        for position, start, end in parallel:
+            crossings = [line for line in perpendicular if start <= line[0] <= end and line[1] <= position <= line[2]]
+            if len(crossings) < 3:
+                continue
+            borders = crossings[0], crossings[-1]
+            counts[borders] += 1
+            if counts[borders] >= 3:
+                return True
+    return False
 
 
 def structural_warnings(objects, geometry, index, native):
@@ -151,8 +183,7 @@ def structural_warnings(objects, geometry, index, native):
                 elif abs(point[0] - previous[0]) < 1e-4:
                     _add_grid_segment(vertical, previous[1], point[1], point[0], along=y_bounds, across=x_bounds)
             previous = point
-    intersections = sum(a <= x <= b and c <= y <= d for a, b, y in horizontal for c, d, x in vertical)
-    if len(horizontal) >= 3 and len(vertical) >= 3 and intersections >= 9:
+    if _has_table_grid(horizontal, vertical):
         warnings.append(
             ParseWarning(
                 code="unsupported_content",

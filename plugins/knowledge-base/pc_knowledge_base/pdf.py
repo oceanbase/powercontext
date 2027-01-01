@@ -653,7 +653,7 @@ def _native_lines(page, geometry, objects, *, allow_unreliable=False, text_pixel
     if text_pixels is not None:
         height, width = text_pixels.shape
         for obj in objects:
-            if obj.type == raw.FPDF_PAGEOBJ_TEXT and raw.FPDFTextObj_GetTextRenderMode(obj) != 3:
+            if obj.type == raw.FPDF_PAGEOBJ_TEXT:
                 left, bottom, right, top = obj.get_bounds()
                 polygon = ((left, bottom), (right, bottom), (right, top), (left, top))
                 pixel_bounds[ctypes.cast(obj.raw, ctypes.c_void_p).value] = geometry.raster_bounds(
@@ -683,11 +683,7 @@ def _native_lines(page, geometry, objects, *, allow_unreliable=False, text_pixel
         if obj.container is not None or any(
             other_ordinal != ordinal
             and (
-                (
-                    allow_unreliable
-                    and other.type == raw.FPDF_PAGEOBJ_TEXT
-                    and raw.FPDFTextObj_GetTextRenderMode(other) != 3
-                )
+                (allow_unreliable and other.type == raw.FPDF_PAGEOBJ_TEXT)
                 or (other_ordinal > ordinal and _requires_visual(other, [obj.get_bounds()]))
             )
             and left < other.get_bounds()[2]
@@ -1132,6 +1128,8 @@ class PdfSession:
             raise self.fail("pdf_invalid", "native", page=index)
         if index in self.assembly._results:
             return self.assembly._results[index]
+        import pypdfium2.raw as raw
+
         try:
             with ExitStack() as resources:
                 page = resources.enter_context(closing(self.document[index]))
@@ -1146,12 +1144,19 @@ class PdfSession:
                     page = resources.enter_context(closing(self.document[index]))
                     if self.geometry(page, index) != geometry:
                         raise self.fail("pdf_render_failed", "render", page=index)  # noqa: TRY301
-                objects = list(page.get_objects())
-                text_bounds = [obj.get_bounds() for obj in objects if obj.type == 1]
+                # Invisible and clip-only text has bounds but paints no glyphs.
+                # Keep the original page intact so PDFium still applies clipping.
+                nonpainting = (raw.FPDF_TEXTRENDERMODE_INVISIBLE, raw.FPDF_TEXTRENDERMODE_CLIP)
+                objects = [
+                    obj
+                    for obj in page.get_objects()
+                    if obj.type != raw.FPDF_PAGEOBJ_TEXT or raw.FPDFTextObj_GetTextRenderMode(obj) not in nonpainting
+                ]
+                text_bounds = [obj.get_bounds() for obj in objects if obj.type == raw.FPDF_PAGEOBJ_TEXT]
                 visual = (
                     any(_requires_visual(obj, text_bounds) for obj in objects)
                     or annotations
-                    or self.metadata.optional_content
+                    or (self.metadata.optional_content and bool(objects))
                 )
                 regions = None
                 if not visual:
