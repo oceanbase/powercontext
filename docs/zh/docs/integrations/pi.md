@@ -182,7 +182,14 @@ Candidate 查看工具仅用于只读检查，不包含审批、安装或执行�
 
 所有持久化写入在交互式 Pi 会话中均须经交互确认（无交互 UI 时拒绝写入），返回的 Handoff、引用和结果须按原值传递（`handoff_receipt_ref` 只能引用已接受的 committed Handoff Receipt）。
 
-你也可以使用 `/pc doctor`、`/pc search <query>`、`/pc remember <text>`、`/pc flush` 和 `/pc stats` 直接检查状态或操作记忆。
+你也可以使用 `/pc doctor`、`/pc search <query>`、`/pc remember <text>`、`/pc flush`、`/pc stats` 和 `/pc capture <pause|resume|status>` 直接检查状态、控制自动采集或操作记忆。
+
+`/pc capture pause`、`/pc capture resume` 和 `/pc capture status` 仅在当前进程内存中针对当前 Pi 会话生效，不访问 Server：
+
+- `pause` 与 `resume` 幂等；`status` 只读，在 Server 不可达时同样返回本地状态。
+- 每轮在开始时快照是否允许采集。暂停期间提交的提示词不会进入延迟写入或 flush 队列，恢复后也不会补采；暂停期间自动召回、`/pc search` 和显式写入确认流程保持可用。
+- 新会话使用其配置的默认值，不受其他会话暂停状态影响；若全局设置了 `POWERCONTEXT_PI_CAPTURE_PROMPTS=false`，恢复后仍不会自动写入，状态消息会说明原因。
+- 这些命令仅控制 Pi 插件对用户输入的自动采集；宿主历史记录、模型请求和独立的 Gateway 采集仍各自遵循其设置。
 
 ## 连接启用鉴权的 Server
 
