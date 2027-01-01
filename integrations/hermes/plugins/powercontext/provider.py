@@ -40,7 +40,12 @@ from .client import (
 from .git_worktree import SHARED_WORKSPACE_INTEGRATION, workspace_identity, workspace_locations
 from .helpers import (
     CAPTURE_COVERAGE_KEY,
+    ContextKind,
+    SessionAdmission,
     capture_coverage,
+    classify_session_context,
+    resolve_session_admission,
+    transition_session_context,
 )
 from .helpers import (
     DEFAULT_BASE_URL as _DEFAULT_BASE_URL,
@@ -121,10 +126,6 @@ _SERVER_URL_ENVIRONMENT_NAMES = (
 _MAX_MEMORY_WRITE_QUEUE = 128
 _MEMORY_WRITE_DRAIN_TIMEOUT = 5.0
 _DIAGNOSTIC_COOLDOWN_SECONDS = 60.0
-# Automatic writes stay off in non-primary agent contexts: scheduler runs and delegated children are
-# marked as such, and their transcripts must not be captured as the user's own memory.
-_NON_PRIMARY_AGENT_CONTEXTS = frozenset({"cron", "flush", "subagent"})
-_NON_PRIMARY_PLATFORMS = frozenset({"cron", "subagent"})
 _COMPATIBILITY_OR_AVAILABILITY_PATHS = frozenset({
     "/health/live",
     "/health/ready",
@@ -333,7 +334,7 @@ class PowerContextMemoryProvider(MemoryProvider):
         self._hermes_home = ""
         self._profile = ""
         self._parent_session_id = ""
-        self._automatic_writes_enabled = True
+        self._context_kind: ContextKind = "primary"
         self._trace_dir: Path | None = None
         self._trace_enabled = False
         self._trace_turn = 0
@@ -488,11 +489,11 @@ class PowerContextMemoryProvider(MemoryProvider):
         self._config = merged_config
         self._hermes_home = hermes_home
         self._session_id = session_id
-        self._parent_session_id = str(kwargs.get("parent_session_id") or "")
-        agent_context = str(kwargs.get("agent_context") or "").strip().lower()
-        platform = str(kwargs.get("platform") or "").strip().lower()
-        self._automatic_writes_enabled = (
-            agent_context not in _NON_PRIMARY_AGENT_CONTEXTS and platform not in _NON_PRIMARY_PLATFORMS
+        self._parent_session_id = str(kwargs.get("parent_session_id") or "").strip()
+        self._context_kind = classify_session_context(
+            agent_context=str(kwargs.get("agent_context") or ""),
+            platform=str(kwargs.get("platform") or ""),
+            parent_session_id=self._parent_session_id,
         )
         self._memory_extraction_supported = None
         self._precompress_stream_id = session_id
@@ -924,17 +925,33 @@ class PowerContextMemoryProvider(MemoryProvider):
             raise PowerContextInvalidResponseError(error)
         return content
 
-    def _prompt_recall_enabled(self) -> bool:
+    def _prompt_recall_configured(self) -> bool:
         return _as_bool(
             _config_value(self._config, "prompt_recall", "POWERCONTEXT_HERMES_PROMPT_RECALL", True),
             True,
         )
 
+    def _capture_pre_compress_configured(self) -> bool:
+        return _as_bool(_config_value(self._config, "capture_pre_compress", "POWERCONTEXT_HERMES_CAPTURE_PRE_COMPRESS"))
+
+    def _session_admission(self) -> SessionAdmission:
+        return resolve_session_admission(
+            context_kind=self._context_kind,
+            prompt_recall_configured=self._prompt_recall_configured(),
+            capture_pre_compress_configured=self._capture_pre_compress_configured(),
+        )
+
     def prefetch(self, query: str, *, session_id: str = "") -> str:
+        admission = self._session_admission()
+        if not admission.allow_prompt_recall:
+            self._last_recall = None
+            self._last_recall_scope_id = ""
+            logger.debug("Skipping PowerContext prompt recall in %s context", admission.context_kind)
+            return ""
         scope_id = self._scope_id
         client = self._client
         recall_query = _automatic_recall_query(query, getattr(client, "authorization", None))
-        if not client or not recall_query or not scope_id or not self._prompt_recall_enabled():
+        if not client or not recall_query or not scope_id:
             self._last_recall = None
             self._last_recall_scope_id = ""
             return ""
@@ -990,7 +1007,9 @@ class PowerContextMemoryProvider(MemoryProvider):
         """
 
     def recall_status(self):
-        if self._last_recall_scope_id and self._last_recall_scope_id != self._scope_id:
+        if not self._session_admission().allow_prompt_recall or (
+            self._last_recall_scope_id and self._last_recall_scope_id != self._scope_id
+        ):
             self._last_recall = None
         status = self._last_recall
         self._last_recall = None
@@ -998,9 +1017,10 @@ class PowerContextMemoryProvider(MemoryProvider):
         return status
 
     def _automatic_writes_suppressed(self, event: str) -> bool:
-        if self._automatic_writes_enabled:
+        admission = self._session_admission()
+        if admission.allow_automatic_writes:
             return False
-        logger.debug("Skipping PowerContext %s outside a primary agent context", event)
+        logger.debug("Skipping PowerContext %s in %s context", event, admission.context_kind)
         return True
 
     def sync_turn(
@@ -1069,6 +1089,8 @@ class PowerContextMemoryProvider(MemoryProvider):
                 raise conflict from retry_error
 
     def on_session_end(self, messages: list[dict[str, Any]]) -> None:
+        if self._automatic_writes_suppressed("session-end flush"):
+            return
         if not self._client or not self._scope_id:
             return
         if not _as_bool(
@@ -1114,14 +1136,17 @@ class PowerContextMemoryProvider(MemoryProvider):
     ) -> None:
         """Keep per-session prefetch state aligned with Hermes session changes."""
         self._session_id = new_session_id
-        self._parent_session_id = parent_session_id
+        self._parent_session_id = str(parent_session_id or "").strip()
+        self._context_kind = transition_session_context(
+            self._context_kind, agent_context=kwargs.get("agent_context"), platform=kwargs.get("platform")
+        )
         self._trace_turn = 0
         self._last_recall = None
         self._last_recall_scope_id = ""
         self._record_trace_event(
             "session_switch",
             session_id=new_session_id,
-            parent_session_id=parent_session_id or None,
+            parent_session_id=self._parent_session_id or None,
         )
         if reset or rewound:
             self._precompress_stream_id = new_session_id
@@ -1143,28 +1168,31 @@ class PowerContextMemoryProvider(MemoryProvider):
         With ``require_checkpoint`` set, a checkpoint that cannot be committed raises so the
         caller keeps the uncompressed transcript.
         """
-        scope_id = self._scope_id
-        client = self._client
-        if not _as_bool(
-            _config_value(
-                self._config,
-                "capture_pre_compress",
-                "POWERCONTEXT_HERMES_CAPTURE_PRE_COMPRESS",
-                False,
-            ),
-            False,
-        ):
+        admission = self._session_admission()
+        if not require_checkpoint and not admission.allow_automatic_writes:
+            logger.debug("Skipping PowerContext pre-compression capture in %s context", admission.context_kind)
+            return ""
+        if not admission.allow_required_checkpoint:
             self._fail_required_checkpoint(
                 require_checkpoint, "capture_pre_compress is disabled, so no transcript was stored"
             )
             return ""
+        evidence = evidence_messages if evidence_messages is not None else messages
+        return self._capture_precompress_window(
+            evidence, require_checkpoint=require_checkpoint, allow_flush=admission.allow_checkpoint_flush
+        )
+
+    def _capture_precompress_window(
+        self, evidence: list[dict[str, Any]], *, require_checkpoint: bool, allow_flush: bool
+    ) -> str:
+        scope_id = self._scope_id
+        client = self._client
         if not client or not scope_id:
             self._fail_required_checkpoint(
                 require_checkpoint, "the provider has no client or active Scope to store the transcript in"
             )
             return ""
 
-        evidence = evidence_messages if evidence_messages is not None else messages
         authorization = getattr(client, "authorization", None)
         # A message is redacted in place rather than left out, so a credential in the transcript never makes a required
         # checkpoint fail, and fingerprints still hash the original messages.
@@ -1241,7 +1269,8 @@ class PowerContextMemoryProvider(MemoryProvider):
             return ""
         # The transcript is durable once capture_content returns, so a later memory
         # extraction failure must not turn a committed checkpoint into a failed one.
-        self._flush_memory_if_supported(scope_id=scope_id)
+        if allow_flush:
+            self._flush_memory_if_supported(scope_id=scope_id)
         self._precompress_snapshot = _precompress_snapshot_after_capture(
             entries,
             new_entries,
@@ -1482,7 +1511,7 @@ class PowerContextMemoryProvider(MemoryProvider):
 
     def get_tool_schemas(self) -> list[dict[str, Any]]:
         schemas = commands.get_tool_schemas()
-        if self._prompt_recall_enabled():
+        if self._session_admission().allow_prompt_recall:
             return schemas
         return [schema for schema in schemas if schema.get("name") != _PREPARE_CONTEXT_TOOL]
 
@@ -1492,7 +1521,7 @@ class PowerContextMemoryProvider(MemoryProvider):
 
     def handle_tool_call(self, tool_name: str, args: dict[str, Any], **kwargs: Any) -> str:
         # Hermes indexes tool routes before initialize() merges the config file, so refuse the call here too.
-        if tool_name == _PREPARE_CONTEXT_TOOL and not self._prompt_recall_enabled():
+        if tool_name == _PREPARE_CONTEXT_TOOL and not self._session_admission().allow_prompt_recall:
             return commands.tool_error(f"Unknown PowerContext tool: {tool_name}")
         return commands.handle_tool_call(self, tool_name, args, **kwargs)
 

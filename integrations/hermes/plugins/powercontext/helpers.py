@@ -22,8 +22,9 @@ import logging
 import os
 import re
 from collections.abc import Callable, Iterable
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 logger = logging.getLogger(__name__)
 
@@ -35,6 +36,11 @@ DEFAULT_GENERATION_TIMEOUT = 120.0
 MAX_TURN_CHARS = 50_000
 MAX_PRECOMPRESS_CHARS = 30_000
 PRECOMPRESS_ROLES = {"user", "assistant"}
+ContextKind = Literal["primary", "fork", "background"]
+NON_PRIMARY_AGENT_CONTEXTS = frozenset({"cron", "flush", "subagent"})
+NON_PRIMARY_PLATFORMS = frozenset({"cron", "subagent"})
+FORK_AGENT_CONTEXTS = frozenset({"subagent"})
+FORK_PLATFORMS = frozenset({"subagent"})
 CAPTURE_COVERAGE_KEY = "powercontext_capture_coverage"
 CAPTURE_COVERAGE_SCHEMA = "powercontext.capture-coverage.v1"
 _CAPTURE_PROFILES = {
@@ -54,6 +60,53 @@ SECRET_PATTERNS = (
     re.compile(r"\b(?:sk-[A-Za-z0-9]{16,}|gh[pousr]_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{10,})\b"),
     re.compile(r"-----BEGIN [^-]*PRIVATE KEY-----.*?-----END [^-]*PRIVATE KEY-----", re.DOTALL),
 )
+
+
+@dataclass(frozen=True, slots=True)
+class SessionAdmission:
+    """Ordinary session permissions and the minimum capability for a required checkpoint."""
+
+    context_kind: ContextKind
+    allow_automatic_writes: bool
+    allow_prompt_recall: bool
+    allow_diagnostic_trace: bool
+    allow_required_checkpoint: bool
+    allow_checkpoint_flush: bool
+
+
+def classify_session_context(
+    *, agent_context: str = "", platform: str = "", parent_session_id: str = ""
+) -> ContextKind:
+    context = agent_context.strip().lower()
+    platform = platform.strip().lower()
+    if context in FORK_AGENT_CONTEXTS or platform in FORK_PLATFORMS or parent_session_id.strip():
+        return "fork"
+    if context in NON_PRIMARY_AGENT_CONTEXTS or platform in NON_PRIMARY_PLATFORMS:
+        return "background"
+    return "primary"
+
+
+def transition_session_context(
+    current: ContextKind, *, agent_context: str | None = None, platform: str | None = None
+) -> ContextKind:
+    # Hermes also names a parent when rotating a primary session after compression.
+    if current == "fork":
+        return current
+    requested = classify_session_context(agent_context=agent_context or "", platform=platform or "")
+    return current if requested == "primary" else requested
+
+
+def resolve_session_admission(
+    *, context_kind: ContextKind, prompt_recall_configured: bool, capture_pre_compress_configured: bool
+) -> SessionAdmission:
+    return SessionAdmission(
+        context_kind=context_kind,
+        allow_automatic_writes=context_kind == "primary",
+        allow_prompt_recall=context_kind != "fork" and prompt_recall_configured,
+        allow_diagnostic_trace=context_kind != "fork",
+        allow_required_checkpoint=capture_pre_compress_configured,
+        allow_checkpoint_flush=context_kind == "primary",
+    )
 
 
 def capture_coverage(projection: str, *, reasons: Iterable[str] = ()) -> dict[str, Any]:

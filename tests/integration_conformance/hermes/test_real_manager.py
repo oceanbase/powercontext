@@ -29,7 +29,7 @@ import pytest
 from tests.integration_conformance.hermes.run_manager import reject_checkout_dotenv
 from tests.integration_conformance.hermes.support import FIXTURE_HASH, FIXTURE_ID
 
-HERMES_SHA = "4131fd95700685444c3522bf1ea07578c4003523"
+HERMES_SHA = "466591fe65d0257c96083df16fcd39636032304c"
 ROOT = Path(__file__).resolve().parents[3]
 ENTRY = "tests.integration_conformance.hermes.run_manager"
 
@@ -59,6 +59,7 @@ def test_real_memory_manager_http_storage(tmp_path, request):
         "hermes_model": "not-used",
         "evidence": {
             "adapter-only": {"status": "unverified", "executed": False},
+            "real-fork": {"status": "unverified", "executed": False},
             "real-manager": {"status": "skipped", "executed": False, "failure_category": "checkout_not_configured"},
             "real-compaction": {
                 "status": "unverified",
@@ -143,6 +144,8 @@ def test_real_memory_manager_http_storage(tmp_path, request):
         assert child["adapter-only"]["status"] == "passed"
         stage = child["real-compaction"].get("failure_category") or "compaction_scenario_failed"
         assert child["real-compaction"]["status"] == "passed"
+        stage = child["real-fork"].get("failure_category") or "fork_scenario_failed"
+        assert child["real-fork"]["status"] == "passed"
         stage = "subprocess_error"
         assert result.returncode == 0
         report.update(status="passed", failure_category=None)

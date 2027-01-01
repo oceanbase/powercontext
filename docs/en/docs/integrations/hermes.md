@@ -108,12 +108,31 @@ Turning off turn capture does not turn off recall, pre-compression capture, or e
 
 | Event/entry | Data sent | Direct recipient | Default/trigger | Disable | Effect when disabled |
 | --- | --- | --- | --- | --- | --- |
-| Recall / prefetch | Query (trimmed; when longer than 8192 characters or 8192 UTF-8 bytes, cut to its most recent text within both bounds; recognized credentials replaced with `[REDACTED]`), Scope and preparation options; prepared context returns to Hermes | PowerContext Server | `prompt_recall=true`, active provider, nonempty query and resolved Scope; each turn prepares its own prompt, and the post-turn background prefetch sends nothing | `POWERCONTEXT_HERMES_PROMPT_RECALL=false`; selecting a different memory provider stops all of this provider's operations | No preparation request and no injected context, and `powercontext_prepare_context` is not offered; capture, the other tools and flushes keep working. Capture switches alone leave recall available |
+| Recall / prefetch | Query (trimmed; when longer than 8192 characters or 8192 UTF-8 bytes, cut to its most recent text within both bounds; recognized credentials replaced with `[REDACTED]`), Scope and preparation options; prepared context returns to Hermes | PowerContext Server | `prompt_recall=true`, primary or background session, active provider, nonempty query and resolved Scope; each turn prepares its own prompt, and the post-turn background prefetch sends nothing | `POWERCONTEXT_HERMES_PROMPT_RECALL=false`; selecting a different memory provider stops all of this provider's operations | No preparation request and no injected context, and `powercontext_prepare_context` is not offered; capture, the other tools and flushes keep working. Capture switches alone leave recall available |
 | Completed turn | Bounded user/assistant text pair, plus session metadata; not the complete tool transcript. A turn whose user or assistant text contains a recognized credential is skipped as a whole | PowerContext Server, as a Source | `capture_turns=true`; automatic writes are suppressed outside the primary agent context | Set `POWERCONTEXT_HERMES_CAPTURE_TURNS=false` before entering sensitive text | Stops this Source capture; recall, pre-compression capture and explicit writes remain independent |
-| Session end | Flush request for already accepted inputs, not another upload of the session transcript | PowerContext Server | `flush_on_session_end=true`; waits for background writes and checks extraction capability | `POWERCONTEXT_HERMES_FLUSH_ON_SESSION_END=false` | Stops this flush trigger; accepted Sources remain and other processing triggers are unaffected |
-| Before compression | New user/assistant evidence window, excluding system/tool messages; recognized credentials in each message are replaced with `[REDACTED]`, and the message stays in the window | PowerContext Server, as a Source | `capture_pre_compress=false`; opt in with `POWERCONTEXT_HERMES_CAPTURE_PRE_COMPRESS=true` | `POWERCONTEXT_HERMES_CAPTURE_PRE_COMPRESS=false` | Stops this capture and its subsequent extraction attempt; a required checkpoint fails rather than reporting success |
+| Session end | Flush request for already accepted inputs, not another upload of the session transcript | PowerContext Server | `flush_on_session_end=true` in primary sessions. Waits for background writes and checks extraction capability | `POWERCONTEXT_HERMES_FLUSH_ON_SESSION_END=false` | Stops this flush trigger; accepted Sources remain and other processing triggers are unaffected |
+| Before compression | New user/assistant evidence window, excluding system/tool messages; recognized credentials in each message are replaced with `[REDACTED]`, and the message stays in the window | PowerContext Server, as a Source | `capture_pre_compress=false`. Set `POWERCONTEXT_HERMES_CAPTURE_PRE_COMPRESS=true` for primary captures and required checkpoints in all sessions | `POWERCONTEXT_HERMES_CAPTURE_PRE_COMPRESS=false` | Stops this capture and its subsequent extraction attempt; a required checkpoint fails rather than reporting success |
 | Explicit remember / built-in memory mirror | Requested Memory content or change, with exact references for updates | PowerContext Server | Explicit operation, or primary-context `on_memory_write` for add/replace/remove | Do not invoke the write or mirror-producing built-in operation; no dedicated mirror switch | Turning off turn capture does not disable these writes |
-| Evaluation trace | Prompt/query, recalled context and correlation metadata; detected secrets are redacted | Local JSONL files, by default under `$HERMES_HOME/powercontext/evaluation-trace/` | `evaluation_trace=false`; opt in with `POWERCONTEXT_HERMES_EVALUATION_TRACE=true` | `POWERCONTEXT_HERMES_EVALUATION_TRACE=false` | Stops new trace records without disabling recall or capture; existing files remain sensitive |
+| Evaluation trace | Prompt/query, recalled context and correlation metadata; detected secrets are redacted | Local JSONL files, by default under `$HERMES_HOME/powercontext/evaluation-trace/` | `evaluation_trace=false`. Set `POWERCONTEXT_HERMES_EVALUATION_TRACE=true` in primary or background sessions | `POWERCONTEXT_HERMES_EVALUATION_TRACE=false` | Stops new trace records without disabling recall or capture; existing files remain sensitive |
+
+At `initialize`, the provider treats a session as a fork if Hermes supplies `agent_context="subagent"`,
+`platform="subagent"` or a nonblank `parent_session_id`. This includes delegated subagents and parent-linked
+internal sessions. A fork stays a fork across session switches. A parent ID supplied only to
+`on_session_switch` during compression keeps a primary session primary.
+
+- Forks suppress automatic turn capture, built-in memory mirroring, session-end flush and optional
+  pre-compression capture. They also disable prompt recall (`prefetch` and `powercontext_prepare_context`)
+  and local evaluation traces.
+- Background sessions (`agent_context="cron"` or `"flush"`, or `platform="cron"`) suppress the same automatic
+  writes. Configured recall and evaluation traces remain available. Fork signals take precedence.
+- With `capture_pre_compress=true`, a required checkpoint (`require_checkpoint=true`) can store a Source
+  in a fork or background session. It skips the memory extraction flush and grants no additional permission
+  for ordinary capture, recall or tracing. The checkpoint includes eligible user and assistant text,
+  including any instructions the host puts in those messages.
+
+The conformance tests use pinned Hermes code and stub models to check these local boundaries and SQLite
+readback. With the provider loaded for checkpoints and no explicit `memory` toolset, Hermes omits `MEMORY.md`
+and `USER.md` from the delegated agent's prompt. Live models and automatic or gateway compression remain unverified.
 
 Recall queries and completed-turn capture follow the [automatic prompt privacy](index.md#automatic-prompt-privacy)
 policy: recognized credentials are replaced in the query, and a turn whose user or assistant text contains one is not captured.

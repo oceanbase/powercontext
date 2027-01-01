@@ -1131,7 +1131,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: NousResearch/hermes-agent
-          ref: 4131fd95700685444c3522bf1ea07578c4003523 # 2026-11-03, pinned by the conformance harness
+          ref: 466591fe65d0257c96083df16fcd39636032304c # 2026-11-09, pinned by the conformance harness
           # Under the ignored .powercontext/ so the evidence does not report a dirty PowerContext tree.
           path: .powercontext/hermes-agent
           persist-credentials: false

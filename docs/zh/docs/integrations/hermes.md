@@ -100,12 +100,20 @@ hermes powercontext search "Python package manager"
 
 | 事件/入口 | 发送的数据 | 直接接收方 | 默认/触发条件 | 关闭方式 | 关闭后影响 |
 | --- | --- | --- | --- | --- | --- |
-| 召回 / prefetch | query（去掉首尾空白；超过 8192 个字符或 8192 个 UTF-8 字节时保留同时满足两项上限的最近文本；识别到的凭据替换为 `[REDACTED]`）、Scope 和准备选项；Prepared Context 返回 Hermes | PowerContext Server | `prompt_recall=true`、provider 已激活、query 非空且 Scope 已解析；每轮按当前 prompt 准备，turn 结束后的后台预取不发请求 | `POWERCONTEXT_HERMES_PROMPT_RECALL=false`；切换 memory provider 会停止该 provider 的全部操作 | 不发送准备请求，也不注入上下文，不提供 `powercontext_prepare_context`；捕获、其他工具和 flush 照常工作。仅关闭捕获不影响召回 |
+| 召回 / prefetch | query（去掉首尾空白；超过 8192 个字符或 8192 个 UTF-8 字节时保留同时满足两项上限的最近文本；识别到的凭据替换为 `[REDACTED]`）、Scope 和准备选项；Prepared Context 返回 Hermes | PowerContext Server | `prompt_recall=true`、主会话或后台会话、provider 已激活、query 非空且 Scope 已解析；每轮按当前 prompt 准备，turn 结束后的后台预取不发请求 | `POWERCONTEXT_HERMES_PROMPT_RECALL=false`；切换 memory provider 会停止该 provider 的全部操作 | 不发送准备请求，也不注入上下文，不提供 `powercontext_prepare_context`；捕获、其他工具和 flush 照常工作。仅关闭捕获不影响召回 |
 | 完成 turn | 有长度上限的 user/assistant 文本对，以及 session 元数据；不是完整工具 transcript。用户或助手文本含可识别凭据的 turn 整条跳过 | PowerContext Server，保存为 Source | `capture_turns=true`；非主 Agent 上下文抑制自动写入 | 输入敏感文本前设置 `POWERCONTEXT_HERMES_CAPTURE_TURNS=false` | 停止该 Source 捕获；召回、压缩前捕获和显式写入仍独立工作 |
-| 会话结束 | 针对已接受输入的 flush 请求，不会重新上传会话 transcript | PowerContext Server | `flush_on_session_end=true`；等待后台写入并检查提取能力 | `POWERCONTEXT_HERMES_FLUSH_ON_SESSION_END=false` | 停止此 flush 触发；已接受的 Source 保留，其他处理触发不受影响 |
-| 压缩前 | 新 user/assistant 证据窗口，排除 system/tool 消息；每条消息中识别到的凭据替换为 `[REDACTED]`，消息仍保留在窗口中 | PowerContext Server，保存为 Source | `capture_pre_compress=false`；用 `POWERCONTEXT_HERMES_CAPTURE_PRE_COMPRESS=true` 显式开启 | `POWERCONTEXT_HERMES_CAPTURE_PRE_COMPRESS=false` | 停止此捕获及其后续提取尝试；必需 checkpoint 会失败而非报告成功 |
+| 会话结束 | 针对已接受输入的 flush 请求，不会重新上传会话 transcript | PowerContext Server | 主会话中 `flush_on_session_end=true`。等待后台写入并检查提取能力 | `POWERCONTEXT_HERMES_FLUSH_ON_SESSION_END=false` | 停止此 flush 触发；已接受的 Source 保留，其他处理触发不受影响 |
+| 压缩前 | 新 user/assistant 证据窗口，排除 system/tool 消息；每条消息中识别到的凭据替换为 `[REDACTED]`，消息仍保留在窗口中 | PowerContext Server，保存为 Source | `capture_pre_compress=false`。设置 `POWERCONTEXT_HERMES_CAPTURE_PRE_COMPRESS=true` 可开启主会话捕获和所有会话的必需 checkpoint | `POWERCONTEXT_HERMES_CAPTURE_PRE_COMPRESS=false` | 停止此捕获及其后续提取尝试；必需 checkpoint 会失败而非报告成功 |
 | 显式 remember / 内置 Memory mirror | 请求的 Memory 内容或变更，更新携带精确引用 | PowerContext Server | 显式操作，或主上下文中 add/replace/remove 的 `on_memory_write` | 不调用该写入或产生 mirror 的内置操作；没有专用 mirror 开关 | 关闭 turn 捕获不会禁用这些写入 |
-| Evaluation trace | prompt/query、召回上下文及关联元数据；检测到的 secret 会脱敏 | 本地 JSONL 文件，默认位于 `$HERMES_HOME/powercontext/evaluation-trace/` | `evaluation_trace=false`；用 `POWERCONTEXT_HERMES_EVALUATION_TRACE=true` 显式开启 | `POWERCONTEXT_HERMES_EVALUATION_TRACE=false` | 停止新增 trace，不禁用召回或捕获；已有文件仍是敏感数据 |
+| Evaluation trace | prompt/query、召回上下文及关联元数据；检测到的 secret 会脱敏 | 本地 JSONL 文件，默认位于 `$HERMES_HOME/powercontext/evaluation-trace/` | `evaluation_trace=false`。主会话或后台会话可用 `POWERCONTEXT_HERMES_EVALUATION_TRACE=true` 开启 | `POWERCONTEXT_HERMES_EVALUATION_TRACE=false` | 停止新增 trace，不禁用召回或捕获；已有文件仍是敏感数据 |
+
+在 `initialize` 时，Hermes 传入 `agent_context="subagent"`、`platform="subagent"` 或去掉首尾空白后非空的 `parent_session_id`，provider 就会将会话识别为 fork。这包括委派的子 Agent 和关联父会话的内部会话。fork 切换会话后仍是 fork。主会话在压缩续接时仅向 `on_session_switch` 传入父会话 ID，仍按主会话处理。
+
+- fork 关闭自动 turn 捕获、内置 Memory 镜像、会话结束 flush 和非必需的压缩前捕获，同时关闭提示词召回（`prefetch` 和 `powercontext_prepare_context`）及本地 evaluation trace。
+- 后台会话（`agent_context="cron"`、`"flush"` 或 `platform="cron"`）关闭相同的自动写入，召回和 evaluation trace 仍按配置生效。fork 信号优先。
+- 启用 `capture_pre_compress=true` 后，fork 和后台会话的必需 checkpoint（`require_checkpoint=true`）可以保存 Source。此操作跳过 Memory 提取 flush，普通捕获、召回和 trace 仍遵循各自的会话权限。checkpoint 会保存符合条件的用户和助手文本，包括宿主放入这些消息的指令。
+
+一致性测试使用固定版本的 Hermes 代码和模型桩，验证本地边界和 SQLite 读回。当宿主为 checkpoint 加载 provider 且未显式请求 `memory` 工具集时，Hermes 会从委派子 Agent 的提示词中排除 `MEMORY.md` 和 `USER.md`。真实模型、自动压缩和 gateway 压缩流程仍待验证。
 
 ### 隐私处理与数据流边界
 
