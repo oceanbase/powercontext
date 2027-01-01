@@ -568,8 +568,8 @@ test("hands over to connection recovery when a retry loses the connection", asyn
   expect(reads).toHaveLength(2);
 });
 
-test("retries one read at a time when the search and the selected revision both failed", async () => {
-  // Another memory stays selected while a forgotten one refreshes the search.
+// Another memory stays selected while a forgotten one refreshes the search.
+async function selectFailedDetailDuringForget() {
   otherCommands
     .set("list_atomic_memories", () => ({ items: [], next_cursor: null }))
     .set("atomic_memory_state", () => ({
@@ -608,12 +608,18 @@ test("retries one read at a time when the search and the selected revision both 
   );
   fireEvent.click(screen.getByRole("button", { name: "Notes row" }));
   await fail(reads[2], "timeout");
-  await act(async () =>
-    finishForget({
-      record: { status: "succeeded", references: [], error: null },
-      result: { changed: true, records: [] },
-    }),
-  );
+  return () =>
+    act(async () =>
+      finishForget({
+        record: { status: "succeeded", references: [], error: null },
+        result: { changed: true, records: [] },
+      }),
+    );
+}
+
+test("retries one read at a time when the search and the selected revision both failed", async () => {
+  const completeForget = await selectFailedDetailDuringForget();
+  await completeForget();
   await settle();
   await fail(reads[3], "timeout");
 
@@ -640,6 +646,57 @@ test("retries one read at a time when the search and the selected revision both 
       .mock.calls.filter(([command]) => command === "forget_atomic_memory"),
   ).toHaveLength(1);
 });
+
+test("does not retry a revision while a forgotten memory refreshes the search", async () => {
+  const completeForget = await selectFailedDetailDuringForget();
+  await completeForget();
+  const panel = within(detailPanel());
+  const retry = () => panel.getByRole("button", { name: "Retry" });
+
+  // The refresh is scheduled first and then pending.
+  fireEvent.click(retry());
+  expect(retry().getAttribute("aria-disabled")).toBe("true");
+  await settle();
+  fireEvent.click(retry());
+  expect(reads.slice(3).map(({ command }) => command)).toEqual([
+    "search_memory",
+  ]);
+
+  await succeed(reads[3], results([notes, "Notes row"]));
+  expect(retry().getAttribute("aria-disabled")).toBe("false");
+  fireEvent.click(retry());
+  await succeed(reads[4], detail(notes, "Text of the notes"));
+  expect(panel.getByText("Text of the notes")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Notes row" })).toBeTruthy();
+});
+
+test.each(["succeeds", "fails"])(
+  "refreshes the search after a pending revision retry %s",
+  async (outcome) => {
+    const completeForget = await selectFailedDetailDuringForget();
+    const panel = within(detailPanel());
+    fireEvent.click(panel.getByRole("button", { name: "Retry" }));
+    await completeForget();
+    await settle();
+    expect(reads).toHaveLength(4);
+
+    if (outcome === "succeeds")
+      await succeed(reads[3], detail(notes, "Text of the notes"));
+    else await fail(reads[3], "timeout");
+    expect(reads[4].command).toBe("search_memory");
+    await succeed(reads[4], results([notes, "Notes row"]));
+    expect(screen.getByRole("button", { name: "Notes row" })).toBeTruthy();
+    if (outcome === "succeeds")
+      expect(panel.getByText("Text of the notes")).toBeTruthy();
+    else
+      expect(
+        panel
+          .getByRole("button", { name: "Retry" })
+          .getAttribute("aria-disabled"),
+      ).toBe("false");
+    expect(reads).toHaveLength(5);
+  },
+);
 
 test("shows the retry action, progress and missing revision in Chinese", async () => {
   renderWorkspace("zh");

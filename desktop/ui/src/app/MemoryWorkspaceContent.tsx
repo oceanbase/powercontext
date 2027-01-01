@@ -1151,6 +1151,10 @@ export function MemoryWorkspaceContent({
   const [readAccessError, setReadAccessError] = useState<unknown>(null);
   const [searchRetry, setSearchRetry] = useState(0);
   const [detailRetry, setDetailRetry] = useState(0);
+  // True from the moment a search is scheduled, whatever caused it.
+  const [searchPending, setSearchPending] = useState(false);
+  const detailRetryRequested = useRef(false);
+  const pendingDetailRetry = useRef<Promise<void> | null>(null);
   // Responses started before access was denied cannot restore private results.
   const readAccessVersion = useRef(0);
   const searchVersion = useRef(0);
@@ -1353,10 +1357,17 @@ export function MemoryWorkspaceContent({
       return;
     let current = true;
     const version = searchVersion.current;
-    const timer = window.setTimeout(() => {
+    setSearchPending(true);
+    const timer = window.setTimeout(async () => {
       const access = readAccessVersion.current;
+      if (pendingDetailRetry.current) {
+        // Searching now would cancel the detail retry and clear the results.
+        await pendingDetailRetry.current;
+        if (!current || access !== readAccessVersion.current) return;
+      }
       void desktopApi.search(generation, searchTerm).then(
         ({ hits }) => {
+          if (current) setSearchPending(false);
           if (
             current &&
             access === readAccessVersion.current &&
@@ -1373,6 +1384,7 @@ export function MemoryWorkspaceContent({
           }
         },
         (error: unknown) => {
+          if (current) setSearchPending(false);
           if (access !== readAccessVersion.current) return;
           // A superseded denial still revokes cached access, but must not
           // replace a fresh query with an obsolete error.
@@ -1385,6 +1397,7 @@ export function MemoryWorkspaceContent({
     return () => {
       current = false;
       window.clearTimeout(timer);
+      setSearchPending(false);
     };
   }, [
     canSearch,
@@ -1553,6 +1566,7 @@ export function MemoryWorkspaceContent({
   // Native runs one search or revision read at a time and cancels the earlier
   // one, so a retry must not start while the other read is pending.
   const readPending =
+    searchPending ||
     !!search?.retrying ||
     (canRead &&
       !!selectedReference &&
@@ -1628,7 +1642,7 @@ export function MemoryWorkspaceContent({
     );
     let current = true;
     const access = readAccessVersion.current;
-    void desktopApi
+    const request = desktopApi
       .atomicEntry(generation, {
         family: selectedFamily,
         artifact_id: selectedArtifact,
@@ -1648,7 +1662,13 @@ export function MemoryWorkspaceContent({
           )
             setReadAccessError(error);
         },
-      );
+      )
+      .finally(() => {
+        if (pendingDetailRetry.current === request)
+          pendingDetailRetry.current = null;
+      });
+    if (detailRetryRequested.current) pendingDetailRetry.current = request;
+    detailRetryRequested.current = false;
     return () => {
       current = false;
     };
@@ -1671,6 +1691,7 @@ export function MemoryWorkspaceContent({
   }
 
   function retryDetail() {
+    detailRetryRequested.current = true;
     setDetail((failed) =>
       failed && "error" in failed ? { ...failed, retrying: true } : failed,
     );
