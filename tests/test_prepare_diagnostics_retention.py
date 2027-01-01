@@ -544,6 +544,28 @@ def test_cli_cleanup_does_not_create_missing_sqlite_database(tmp_path: Path, mon
     assert not list(tmp_path.glob("missing.db*"))
 
 
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_cli_cleanup_does_not_initialize_empty_sqlite_database(tmp_path: Path, monkeypatch, dry_run: bool) -> None:
+    from typer.testing import CliRunner
+
+    from powercontext.cli.app import create_cli
+
+    database_path = tmp_path / "empty.db"
+    database_path.write_bytes(b"")
+    monkeypatch.setenv("POWERCONTEXT_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("POWERCONTEXT_SERVER_DATABASE_KIND", "sqlite")
+    monkeypatch.setenv("POWERCONTEXT_SERVER_DATABASE_URL", f"sqlite+aiosqlite:///{database_path}")
+    monkeypatch.setenv("POWERCONTEXT_SERVER_DIAGNOSTICS_MAX_RECORDS", "1")
+    monkeypatch.setenv("POWERCONTEXT_SERVER_DIAGNOSTICS_SWEEP_SECONDS", "0")
+    monkeypatch.chdir(tmp_path)
+
+    argv = ["server", "diagnostics", "cleanup"] + (["--dry-run"] if dry_run else [])
+    result = CliRunner().invoke(create_cli([server_app]), argv)
+
+    assert result.exit_code != 0
+    assert database_path.read_bytes() == b""
+
+
 def test_cli_cleanup_reports_json_and_is_durable(tmp_path: Path, monkeypatch) -> None:
     from typer.testing import CliRunner
 

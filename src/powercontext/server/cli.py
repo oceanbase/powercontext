@@ -133,8 +133,15 @@ diagnostics_app = typer.Typer(
 app.add_typer(diagnostics_app, name="diagnostics")
 
 
+async def _require_managed_cleanup_store(profile: Any) -> None:
+    async with profile.database.transaction() as connection:
+        initialized = await connection.run_sync(lambda sync: inspect(sync).has_table("pc_schema_revision"))
+    if not initialized:
+        raise typer.BadParameter("cleanup requires a Server-initialized database (pc_schema_revision is missing)")  # noqa: TRY003
+
+
 @asynccontextmanager
-async def _diagnostics_database(settings: ServerSettings, *, dry_run: bool):
+async def _diagnostics_database(settings: ServerSettings, *, dry_run: bool):  # noqa: C901
     """Open the database needed by cleanup without initializing missing targets."""
 
     database = settings.database
@@ -145,18 +152,23 @@ async def _diagnostics_database(settings: ServerSettings, *, dry_run: bool):
             # Probe existing read-only storage for both previews and real runs:
             # a writable runtime open would create a schema-less SQLite file.
             async with SQLiteProfile.open_readonly(database) as profile:
+                await _require_managed_cleanup_store(profile)
                 if dry_run:
                     yield profile.database
                     return
-        elif dry_run:
-            if isinstance(database, OceanBaseConfig):
-                async with OceanBaseProfile.open_existing(database, tables=()) as profile:
+        elif isinstance(database, OceanBaseConfig):
+            async with OceanBaseProfile.open_existing(database, tables=()) as profile:
+                await _require_managed_cleanup_store(profile)
+                if dry_run:
                     yield profile.database
-                return
-            if isinstance(database, SeekDBConfig):
-                async with SeekDBProfile.open_existing(database, tables=()) as profile:
+                    return
+        elif isinstance(database, SeekDBConfig):
+            async with SeekDBProfile.open_existing(database, tables=()) as profile:
+                await _require_managed_cleanup_store(profile)
+                if dry_run:
                     yield profile.database
-                return
+                    return
+        else:
             raise typer.BadParameter("unsupported cleanup database")  # noqa: TRY003
 
         # Match the deployed runtime's retrieval shape; a default BuiltinConfig would validate a
