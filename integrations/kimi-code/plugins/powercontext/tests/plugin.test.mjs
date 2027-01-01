@@ -111,11 +111,11 @@ async function fixture(t, overrides = {}, settings = {}, listenHost = '127.0.0.1
   }))
   t.after(async () => { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); await rm(root, { recursive: true, force: true }) })
   async function invoke(input = { hook_event_name: 'UserPromptSubmit', session_id: 'session-test', cwd: workspace, prompt },
-    environment = {}) {
+    environment = {}, hook = 'user_prompt_submit') {
     const env = { ...process.env, KIMI_CODE_HOME: home, ...environment }
     if (!Object.hasOwn(environment, 'POWERCONTEXT_KIMI_TOKEN')) delete env.POWERCONTEXT_KIMI_TOKEN
     if (!Object.hasOwn(environment, 'POWERCONTEXT_KIMI_PROMPT_RECALL')) delete env.POWERCONTEXT_KIMI_PROMPT_RECALL
-    const child = spawn(process.execPath, [join(installed, 'hooks/user_prompt_submit.mjs')], { cwd: installed,
+    const child = spawn(process.execPath, [join(installed, 'hooks', hook + '.mjs')], { cwd: installed,
       env, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] })
     let stdout = '', stderr = ''
     child.stdout.on('data', chunk => stdout += chunk)
@@ -154,6 +154,81 @@ async function fixture(t, overrides = {}, settings = {}, listenHost = '127.0.0.1
   }
   return { captures, requests, invoke, installed, home, workspace, status, scope, doctor }
 }
+
+test('resume restores project context once for the exact session without a second capture', async t => {
+  const f = await fixture(t, {
+    '/v1/context/prepare': (_, res, body) => {
+      const content = body.query === prompt ? 'Prompt context.' : 'Project decisions.'
+      res.end(JSON.stringify({ schema: 'powercontext.prepared-context.v1', status: 'ready', content,
+        content_bytes: Buffer.byteLength(content) }))
+    },
+  })
+  const event = { hook_event_name: 'SessionStart', source: 'resume', cwd: f.workspace, session_id: 'session-test' }
+  const start = await f.invoke(event, {}, 'session_start')
+  assert.equal(start.stdout, '')
+  assert.equal(f.requests.length, 0)
+  for (const changed of [{ session_id: 'another' }, { cwd: f.home }]) {
+    const other = await f.invoke({ ...event, ...changed, hook_event_name: 'UserPromptSubmit', prompt })
+    assert.doesNotMatch(other.output.message, /Project decisions/)
+  }
+  const resumed = await f.invoke()
+  assert.match(resumed.output.message, /Prompt context\.\n\nProject decisions\.$/u)
+  const prepare = f.requests.at(-1)
+  assert.equal(prepare.path, '/v1/context/prepare')
+  assert.equal(prepare.body.scope_id, 'scope-test')
+  assert.equal(prepare.body.max_bytes, 8000 - Buffer.byteLength('Prompt context.\n\n'))
+  assert.equal(prepare.body.query, 'Current project decisions, constraints, and outstanding work')
+  assert.doesNotMatch((await f.invoke()).output.message, /Project decisions/)
+  assert.deepEqual(f.captures.map(c => c.content), [prompt, prompt, prompt, prompt])
+})
+
+test('recovery survives failed Scope resolution and a full prompt until one eligible submission', async t => {
+  let available = false, full = true
+  const f = await fixture(t, {
+    '/v1/scope-bindings/resolve': (_, res) => {
+      if (!available) return res.writeHead(503).end()
+      res.end(JSON.stringify({ scope_id: 'scope-test' }))
+    },
+    '/v1/context/prepare': (_, res, { query }) => {
+      const content = query !== prompt ? 'Project decisions.' : full ? 'x'.repeat(7500) : 'Prompt context.'
+      res.end(JSON.stringify({ schema: 'powercontext.prepared-context.v1', status: 'ready', content,
+        content_bytes: Buffer.byteLength(content) }))
+    },
+  }, { scope_id: null })
+  await f.invoke({ hook_event_name: 'PostCompact', cwd: f.workspace, session_id: 'session-test' }, {}, 'session_start')
+  assert.equal((await f.invoke()).stdout, '')
+  available = true
+  assert.ok((await f.invoke()).output.message.endsWith('x'.repeat(7500)))
+  full = false
+  const replies = await Promise.all([f.invoke(), f.invoke()])
+  assert.equal(replies.filter(r => r.output.message.includes('Project decisions.')).length, 1)
+  assert.equal(f.requests.filter(r => r.path === '/v1/context/prepare' && r.body.query !== prompt).length, 1)
+})
+
+test('PostCompact recovery respects the gateway switch, startup and the combined byte budget', async t => {
+  const f = await fixture(t, {
+    '/v1/context/prepare': (_, res, { query }) => {
+      const content = query === prompt ? 'prompt' : 'x'.repeat(8000)
+      res.end(JSON.stringify({ schema: 'powercontext.prepared-context.v1', status: 'ready', content,
+        content_bytes: Buffer.byteLength(content) }))
+    },
+  }, { capture_prompts: false })
+  const compact = { hook_event_name: 'PostCompact', cwd: f.workspace, session_id: 'session-test' }
+  const mark = () => f.invoke(compact, {}, 'session_start')
+  await mark()
+  assert.equal((await f.invoke(undefined, { POWERCONTEXT_KIMI_PROMPT_RECALL: 'off' })).stdout, '')
+  assert.equal(f.requests.length, 0)
+  await f.invoke()
+  await mark()
+  await f.invoke({ ...compact, hook_event_name: 'SessionStart', source: 'startup' }, {}, 'session_start')
+  await f.invoke()
+  assert.equal(f.requests.filter(r => r.path === '/v1/context/prepare').length, 2)
+  await mark()
+  const result = await f.invoke()
+  assert.match(result.output.message, /prompt$/u)
+  assert.match(result.stderr, /invalid_response/u)
+  assert.equal(f.requests.filter(r => r.path === '/v1/context/prepare').length, 4)
+})
 
 test('context and capture use the explicit Scope and shared runtime token', async t => {
   const f = await fixture(t, {}, { use_token: true })

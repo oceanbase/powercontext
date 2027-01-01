@@ -40,7 +40,7 @@ const STALE_MS = 300000
 const TRANSIENT_REMOVE_CODES = new Set(['EACCES', 'EBUSY', 'EPERM'])
 const hash = value => createHash('sha256').update(value).digest('hex')
 
-function identity(input, settings) {
+export function identity(input, settings) {
   if (!isAbsolute(input.cwd ?? '')) throw new Error('workspace_required')
   if (input.session_id !== undefined && (typeof input.session_id !== 'string' ||
       !input.session_id.trim() || input.session_id.length > 256)) throw new Error('invalid_session')
@@ -50,7 +50,7 @@ function identity(input, settings) {
       ...settings.promptRecall === false ? [false] : []])) }
 }
 
-function directory() {
+export function directory() {
   const configured = process.env.KIMI_CODE_HOME
   return join(resolve(configured?.trim() ? configured : join(homedir(), '.kimi-code')), 'powercontext', 'runtime')
 }

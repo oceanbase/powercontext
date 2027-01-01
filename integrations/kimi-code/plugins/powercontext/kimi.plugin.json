@@ -24,6 +24,16 @@
   },
   "hooks": [
     {
+      "event": "SessionStart",
+      "command": "node ./hooks/session_start.mjs",
+      "timeout": 2
+    },
+    {
+      "event": "PostCompact",
+      "command": "node ./hooks/session_start.mjs",
+      "timeout": 2
+    },
+    {
       "event": "UserPromptSubmit",
       "command": "node ./hooks/user_prompt_submit.mjs",
       "timeout": 5

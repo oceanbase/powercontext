@@ -119,6 +119,14 @@ powercontext doctor kimi-code --mcp --json
 - **Experience、Skill 与 Candidate（`full`）**：审核批准或拒绝候选时须传入当前 `expected_version`（发生版本冲突时先重读提案再重新确认）。待审核候选批准后才会成为正式 Artifact，批准后使用返回的精确 `ArtifactRef` 读回。外部 Skill 通过已检查的 `external_skill_id` 和 `fingerprint` 解析导入（Server 的外部注册表与 Kimi 本地 Skill 目录相互独立）。
 - **工具调用边界**：所有操作均在当前 Scope 下执行，工具名称以 Kimi 实际原生工具目录为准；工具缺失、被拒绝或报错时应如实保留未完成状态，不通过 shell 或直接 HTTP 写入绕过宿主审批。
 
+## 恢复项目上下文
+
+收到 `source=resume` 的 `SessionStart` 或 `PostCompact` 通知时，插件会标记下一次文本提交需要恢复。Kimi 2.1.1 会忽略 `SessionStart` 输出的上下文，因此插件通过 `UserPromptSubmit` 一起交付两份结果。新会话只执行常规提示词召回。
+
+完成提示词召回与采集后，插件在同一个已解析的 Scope 中查询当前项目决策、约束和未完成工作。恢复只使用剩余时间和 8,000 字节上下文预算中的剩余空间。若 Scope 解析失败、已到截止时间或剩余空间不足 512 字节，标记会保留到后续提交。插件在尝试恢复时消耗一次性标记，即使请求失败也保留提示词召回结果。只有当提示词召回结果已包含完整的恢复文本时，插件才跳过这份文本。两份结果仍可能包含部分相同的记忆。插件不会采集恢复查询。`POWERCONTEXT_KIMI_PROMPT_RECALL=false` 会关闭恢复，并在提交时清除标记。
+
+两个事件之间只在 Kimi 主目录的 `powercontext/restore` 下保留一个空的一次性标记文件。文件名取工作区、会话和插件配置的哈希，24 小时后失效。恢复依赖宿主投递事件以及后续的文本提交。
+
 ## 把提示词时上下文交给 gateway
 
 下例使用受管路由，上游通过 API key 认证。如果在[独立路由](../operate/deploy-server.md#启动确认与独立模型调用)上使用 Kimi 订阅，gateway 会在 Chat Completions 和 Responses 两个接口上实时转发上游 SSE。

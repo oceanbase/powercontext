@@ -1377,6 +1377,12 @@ capabilities = ["external_skill"]
 id = "kimi-code-prompt-hook"
 probe = "kimi_code_prompt_hook"
 [[toolsets.tools]]
+id = "kimi-code:SessionStart"
+capabilities = ["context_injection"]
+[[toolsets.tools]]
+id = "kimi-code:PostCompact"
+capabilities = ["context_injection"]
+[[toolsets.tools]]
 id = "kimi-code:UserPromptSubmit"
 capabilities = ["source_capture", "context_injection"]
 

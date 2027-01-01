@@ -47,21 +47,38 @@ class KimiProfile(StrEnum):
     FULL = "full"
 
 
-HOOK = {"event": "UserPromptSubmit", "command": "node ./hooks/user_prompt_submit.mjs", "timeout": 5}
-REQUIRED_FILES = (
+@dataclass(frozen=True)
+class _Hook:
+    event: str
+    path: str
+    timeout: int
+
+
+_PLUGIN_FILES = (
     "kimi.plugin.json",
     "profiles.json",
+    _Hook("SessionStart", "hooks/session_start.mjs", 2),
+    _Hook("PostCompact", "hooks/session_start.mjs", 2),
+    "shared/restore.mjs",
     "shared/mcp.mjs",
-    "hooks/user_prompt_submit.mjs",
+    _Hook("UserPromptSubmit", "hooks/user_prompt_submit.mjs", 5),
     "shared/runtime.mjs",
     "shared/git-worktree.mjs",
     "shared/observations.mjs",
+    "shared/prompt-privacy.mjs",
+    "shared/recall-query.mjs",
     "scripts/doctor.mjs",
     "scripts/scope.mjs",
     "scripts/status.mjs",
     "skills/powercontext-project-context/SKILL.md",
     "skills/powercontext-project-context/references/host.md",
 )
+REQUIRED_FILES = frozenset(entry.path if isinstance(entry, _Hook) else entry for entry in _PLUGIN_FILES)
+HOOKS = [
+    {"event": entry.event, "command": f"node ./{entry.path}", "timeout": entry.timeout}
+    for entry in _PLUGIN_FILES
+    if isinstance(entry, _Hook)
+]
 
 
 def kimi_home() -> Path:
@@ -229,7 +246,7 @@ class KimiInstaller:
             manifest = _read_json(plugin / "kimi.plugin.json")
             if (
                 manifest.get("name") != "powercontext"
-                or manifest.get("hooks") != [HOOK]
+                or manifest.get("hooks") != HOOKS
                 or manifest.get("skills") != "./skills/"
                 or manifest.get("sessionStart") != {"skill": "powercontext-project-context"}
             ):
@@ -402,9 +419,7 @@ class KimiInstaller:
                 ok if configured else failed,
                 "configured (not a live MCP check)" if configured else "disabled or configuration mismatch",
             )
-            hooks_ok = manifest.get("hooks") == [HOOK] and all(
-                (destination / name).is_file() for name in REQUIRED_FILES
-            )
+            hooks_ok = manifest.get("hooks") == HOOKS and all((destination / name).is_file() for name in REQUIRED_FILES)
             skill_ok = (
                 manifest.get("skills") == "./skills/"
                 and manifest.get("sessionStart") == {"skill": "powercontext-project-context"}
