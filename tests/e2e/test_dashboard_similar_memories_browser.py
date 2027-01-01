@@ -269,3 +269,63 @@ def test_access_loss_clears_comparison(dashboard: TestClient, action: str) -> No
             playwright.expect(page.locator("[data-similar-comparison-region] *")).to_have_count(0)
         finally:
             browser.close()
+
+
+def test_session_loss_from_processing_clears_both_layouts(dashboard: TestClient) -> None:
+    playwright = pytest.importorskip("playwright.sync_api")
+    ids = _seed(dashboard)
+    holding: list[bool] = []
+    held: list[tuple[Any, dict[str, Any]]] = []
+
+    def hold(route: Any) -> bool:
+        if holding and "/dashboard/notes/compare" in route.request.url:
+            held.append((route, _fulfillment(dashboard, route.request)))
+            return True
+        return False
+
+    with playwright.sync_playwright() as runtime:
+        browser = _launch_playwright_browser(playwright, runtime)
+        try:
+            page = browser.new_page(viewport={"width": 1400, "height": 900})
+            errors: list[Any] = []
+            page.on("pageerror", lambda error: errors.append(error))
+            _route(page, dashboard, hold)
+            desktop = _open(page, dashboard, ids)
+            mobile = page.locator("#memory-accordion [data-similar-memories]")
+            for viewport, root in (({"width": 1400, "height": 900}, desktop), ({"width": 390, "height": 844}, mobile)):
+                page.set_viewport_size(viewport)
+                root.locator("[data-similar-search]").click()
+                root.locator(f'[data-similar-compare][data-right-artifact="{ids["P"]}"]').click()
+                playwright.expect(root.locator("[data-similar-comparison] ins")).to_have_text("3.12")
+            holding.append(True)
+            mobile.locator(f'[data-similar-compare][data-right-artifact="{ids["D"]}"]').click()
+            for _ in range(100):
+                if held:
+                    break
+                page.wait_for_timeout(50)
+            assert len(held) == 1
+            assert held[0][1]["status"] == 200
+            playwright.expect(desktop.locator("[data-similar-comparison] ins")).to_have_text("3.12")
+            playwright.expect(mobile.locator("[data-similar-compare]")).to_have_count(2)
+
+            page.set_viewport_size({"width": 1400, "height": 900})
+            page.context.clear_cookies()
+            with page.expect_response("**/dashboard/artifact-processing-status?**") as status:
+                page.locator("[data-artifact-processing] [data-processing-refresh]").click()
+            assert status.value.status == 401
+            message = CATALOGS["en"]["similar_memories_sign_in_required"]
+
+            def assert_cleared() -> None:
+                for root in (desktop, mobile):
+                    playwright.expect(root.locator("[data-similar-feedback]")).to_have_text(message)
+                    playwright.expect(root.locator("[data-similar-results-region] *")).to_have_count(0)
+                    playwright.expect(root.locator("[data-similar-comparison-region] *")).to_have_count(0)
+
+            assert_cleared()
+            route, response = held[0]
+            route.fulfill(**response)
+            page.wait_for_timeout(500)
+            assert_cleared()
+            assert errors == []
+        finally:
+            browser.close()

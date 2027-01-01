@@ -61,6 +61,25 @@ limitations under the License.
     }
   }
 
+  function sameOrigin(input) {
+    try {
+      return new URL(input instanceof Request ? input.url : String(input), location.href).origin === location.origin;
+    } catch {
+      return false;
+    }
+  }
+
+  // Other components on this page (Processing, the scope picker) read with fetch, which htmx never observes.
+  const nativeFetch = window.fetch;
+  window.fetch = function (...args) {
+    const pending = nativeFetch.apply(this, args);
+    if (!sameOrigin(args[0])) return pending;
+    return pending.then(response => {
+      if (response.status === 401 && instances.size) revoke(401);
+      return response;
+    });
+  };
+
   async function request(root, state, kind, url, matches, render) {
     const controller = new AbortController();
     state[`${kind}Controller`]?.abort();
@@ -69,7 +88,7 @@ limitations under the License.
     const current = () => root.isConnected && !state.suspended && seq === state[`${kind}Seq`];
     const deadline = setTimeout(() => controller.abort(), DEADLINE_MS);
     try {
-      const response = await fetch(url, {credentials: 'same-origin', cache: 'no-store', signal: controller.signal});
+      const response = await nativeFetch.call(window, url, {credentials: 'same-origin', cache: 'no-store', signal: controller.signal});
       if (!current()) return;
       if (response.status === 401 || response.status === 403) {
         revoke(response.status);
