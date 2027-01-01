@@ -52,6 +52,43 @@ limitations under the License.
     });
   }
 
+  // The tracked batch only accepts a snapshot that publishes consistent positions for this panel.
+  function positions(root) {
+    const snapshot = root.querySelector('[data-processing-result] [data-processing-snapshot]');
+    if (!snapshot) return null;
+    const cursor = Number(snapshot.dataset.cursor);
+    const head = Number(snapshot.dataset.head);
+    if (!Number.isInteger(cursor) || !Number.isInteger(head) || head < cursor) return null;
+    return {cursor, head};
+  }
+
+  function renderTracking(root, state) {
+    const block = root.querySelector('[data-processing-tracking]');
+    const track = root.querySelector('[data-processing-track]');
+    if (!block || !track) return;
+    track.hidden = Boolean(state.tracking);
+    track.disabled = !positions(root);
+    block.hidden = !state.tracking;
+    if (!state.tracking) return;
+    const reading = state.lastValid;
+    block.querySelector('[data-processing-track-target]').textContent = state.tracking.target;
+    block.querySelector('[data-processing-track-cursor]').textContent = reading.cursor;
+    block.querySelector('[data-processing-track-head]').textContent = reading.head;
+    block.querySelector('[data-processing-track-stale]').hidden = !state.tracking.stale;
+    block.querySelector('[data-processing-track-status]').textContent = state.tracking.complete
+      ? block.dataset.complete + (reading.head > state.tracking.target ? ' ' + block.dataset.newer : '')
+      : block.dataset.pending;
+  }
+
+  function startTracking(root, state) {
+    const reading = positions(root);
+    if (!reading) return;
+    state.lastValid = reading;
+    // The target is the input head at the moment tracking starts; a cursor that has caught up completes immediately.
+    state.tracking = {target: reading.head, complete: reading.cursor >= reading.head, stale: !state.fresh};
+    renderTracking(root, state);
+  }
+
   async function load(root, state) {
     state.controller?.abort();
     const controller = new AbortController();
@@ -72,6 +109,10 @@ limitations under the License.
         if (!root.isConnected || state.controller !== controller || state.suspended) return;
         result.replaceChildren();
         feedback.textContent = root.dataset.denied;
+        // Lost access clears the tracked batch together with the progress it was measured against.
+        state.tracking = null;
+        state.fresh = false;
+        renderTracking(root, state);
         return;
       }
       if (!response.ok) throw new Error('unavailable');
@@ -99,9 +140,22 @@ limitations under the License.
       // Using request start conservatively includes time spent fetching and rendering the snapshot.
       const lifetime = Date.parse(snapshot.dataset.expires) - Date.parse(snapshot.dataset.queried);
       expire(root, state, requestedAt + lifetime);
+      const reading = positions(root);
+      state.fresh = Boolean(reading);
+      if (reading) state.lastValid = reading;
+      if (state.tracking) {
+        // Only a fresh, consistent reading may complete the tracked batch; the target never moves by itself.
+        state.tracking.stale = !reading;
+        if (reading && reading.cursor >= state.tracking.target) state.tracking.complete = true;
+      }
+      renderTracking(root, state);
     } catch {
       if (!root.isConnected || state.controller !== controller || state.suspended) return;
       feedback.textContent = root.dataset.error + (result.childElementCount ? ' ' + root.dataset.previous : '');
+      // A failed refresh retains the displayed readings as the last known result and never completes the batch.
+      state.fresh = false;
+      if (state.tracking) state.tracking.stale = true;
+      renderTracking(root, state);
     } finally {
       clearTimeout(deadline);
       if (root.isConnected && state.controller === controller && !state.suspended) {
@@ -122,9 +176,24 @@ limitations under the License.
     }
     document.querySelectorAll('[data-artifact-processing]').forEach(root => {
       if (instances.has(root)) return;
-      const state = {controller: null, timer: null, suspended: false};
+      const state = {controller: null, timer: null, suspended: false, tracking: null, lastValid: null, fresh: false};
       instances.set(root, state);
       root.querySelector('[data-processing-refresh]').addEventListener('click', () => load(root, state));
+      root.querySelector('[data-processing-track]')?.addEventListener('click', () => startTracking(root, state));
+      root.querySelector('[data-processing-track-reset]')?.addEventListener('click', () => {
+        if (!state.tracking || !state.lastValid) return;
+        // Reset re-baselines the target to the most recent valid head and re-judges completion from it.
+        state.tracking = {
+          target: state.lastValid.head,
+          complete: state.lastValid.cursor >= state.lastValid.head,
+          stale: state.tracking.stale,
+        };
+        renderTracking(root, state);
+      });
+      root.querySelector('[data-processing-track-cancel]')?.addEventListener('click', () => {
+        state.tracking = null;
+        renderTracking(root, state);
+      });
       expire(root, state);
       void load(root, state);
     });
@@ -142,6 +211,8 @@ limitations under the License.
       if (url.pathname !== location.pathname || scopeChanged || (family && family !== root.dataset.family)) {
         state.suspended = true;
         root.querySelector('[data-processing-refresh]').disabled = true;
+        const track = root.querySelector('[data-processing-track]');
+        if (track) track.disabled = true;
         const navigation = event.detail.xhr;
         state.navigation = navigation;
         state.controller?.abort();
@@ -174,13 +245,17 @@ limitations under the License.
     }
   });
   document.addEventListener('htmx:beforeHistorySave', () => {
-    // Cached pages must not restore an open drawer or a process-local execution claim.
+    // Cached pages must not restore an open drawer, a process-local execution claim, or a tracked batch target.
     for (const [root, state] of instances) {
       state.suspended = true;
       state.controller?.abort();
       clearTimeout(state.timer);
       void closeDrawer(root);
+      state.tracking = null;
+      state.lastValid = null;
+      state.fresh = false;
       root.querySelector('[data-processing-result]')?.replaceChildren();
+      renderTracking(root, state);
     }
   });
   document.addEventListener('htmx:load', mount);

@@ -14,13 +14,21 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 {% if scope and not record_only %}
+{% set track_panel = processing_family == 'atomic-memory' %}
 <section class="artifact-processing mb-4" data-artifact-processing data-scope="{{ scope }}" data-family="{{ processing_family }}"
          data-url="/dashboard/artifact-processing-status?{{ {'scope':scope,'family':processing_family,'lang':language}|urlencode }}"
          data-error="{{ t.ps_error }}" data-denied="{{ t.ps_denied }}" data-stale="{{ t.ps_stale }}" data-previous="{{ t.ps_previous }}">
   <div class="d-flex justify-content-between align-items-center gap-3 flex-wrap mb-2"><h2 class="h3 m-0">{{ t.ps_title }}</h2>
-    <button type="button" class="btn btn-sm" data-processing-refresh>{{ t.ps_refresh }}</button></div>
+    <div class="d-flex gap-2">{% if track_panel %}<button type="button" class="btn btn-sm" data-processing-track disabled>{{ t.ps_track }}</button>{% endif %}
+      <button type="button" class="btn btn-sm" data-processing-refresh>{{ t.ps_refresh }}</button></div></div>
   <p class="small text-secondary mb-2">{{ scope }} · {{ processing_family|artifact_family_label(t) }}<br>{{ t.ps_scope }}</p>
   <p class="text-secondary mb-0" data-processing-feedback role="status">{{ t.ps_loading }}</p>
+  {% if track_panel %}<div class="small mb-2" data-processing-tracking data-pending="{{ t.ps_track_pending }}" data-complete="{{ t.ps_track_complete }}" data-newer="{{ t.ps_track_newer }}" hidden>
+    <p class="mb-1"><strong>{{ t.ps_track_heading }}</strong></p>
+    <p class="text-secondary mb-1">{{ t.ps_track_cursor }}{{ t.ps_label_separator }}<span data-processing-track-cursor></span> · {{ t.ps_track_target }}{{ t.ps_label_separator }}<span data-processing-track-target></span> · {{ t.ps_track_head }}{{ t.ps_label_separator }}<span data-processing-track-head></span><span class="text-secondary" data-processing-track-stale hidden> {{ t.ps_track_last_known }}</span></p>
+    <p class="mb-2" data-processing-track-status role="status"></p>
+    <div class="d-flex gap-2"><button type="button" class="btn btn-sm" data-processing-track-reset>{{ t.ps_track_reset }}</button><button type="button" class="btn btn-sm" data-processing-track-cancel>{{ t.ps_track_cancel }}</button></div>
+  </div>{% endif %}
   <div data-processing-result></div>
   <noscript>{{ t.ps_no_script }}</noscript>
 </section>
