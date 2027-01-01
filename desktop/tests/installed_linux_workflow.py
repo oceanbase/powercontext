@@ -135,7 +135,7 @@ def exercise_memory(
     page.button("录入记忆")
     page.type("//textarea[@id='memory-content']", NOTE)
     page.button("保存到当前空间")
-    page.wait("return document.body.innerText.includes('已保存到当前空间')")
+    page.wait("return document.body.innerText.includes('已保存 1 条记忆到当前空间')")
 
     search = server.post(
         "/v1/memory/search", json={"scope_id": scope, "query": "desktopinstalledci", "mode": "fts", "limit": 10}
