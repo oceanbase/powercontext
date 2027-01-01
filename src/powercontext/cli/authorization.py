@@ -21,12 +21,16 @@ import os
 import stat
 import sys
 import tempfile
+from collections.abc import Callable
+from contextlib import closing
 from dataclasses import dataclass
+from http.client import HTTPConnection, HTTPResponse, HTTPSConnection
 from importlib import import_module
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
+from urllib.parse import urlsplit
 
-from powercontext.client.transport_policy import normalize_client_url
+from powercontext.transport import normalize_client_url
 
 AuthorizationStatus = Literal["configured", "not_configured", "url_mismatch", "invalid", "unsafe_permissions"]
 SetupAuthorizationStatus = Literal[
@@ -145,12 +149,159 @@ def read_stored_authorization(path: Path, *, server_url: str) -> AuthorizationRe
         return AuthorizationResolution("unsafe_permissions", None)
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
-        if not isinstance(payload, dict) or payload.get("version") != 1:
+    except (OSError, ValueError):
+        return AuthorizationResolution("invalid", None)
+    return _resolve_authorization(payload, server_url)
+
+
+def codex_headers_helper(project: Path, script: Path, credential_file: Path) -> list[str]:
+    """The setup-managed native helper, with paths selected by the caller."""
+    return [
+        "uv",
+        "run",
+        "--frozen",
+        "--quiet",
+        "--project",
+        str(project),
+        "python",
+        str(script),
+        "--credential-file",
+        str(credential_file),
+    ]
+
+
+def inspect_native_header(value: str, *, token_only: bool = False) -> AuthorizationStatus:
+    """Native header mappings pass the value verbatim. Only bearer_token_env_var adds the scheme."""
+    try:
+        normalized = normalize_authorization(value)
+    except ValueError:
+        return "invalid"
+    if token_only:
+        return "configured" if normalized == f"Bearer {value}" else "invalid"
+    return "configured" if value[:7].casefold() == "bearer " and value[7:] == normalized[7:] else "invalid"
+
+
+def inspect_codex_authorization(
+    read_private: Callable[[], bytes], *, server_url: str, helper_url: str | None
+) -> AuthorizationStatus:
+    """Keep URL-bound credential bytes inside the reader and expose only their health."""
+
+    return _codex_record(read_private, server_url=server_url, helper_url=helper_url).status
+
+
+def _unique_fields(items: list[tuple[str, object]]) -> dict[str, object]:
+    result = dict(items)
+    if len(result) != len(items):
+        raise ValueError
+    return result
+
+
+def _codex_record(
+    read_private: Callable[[], bytes], *, server_url: str, helper_url: str | None = None
+) -> AuthorizationResolution:
+    try:
+        payload = json.loads(read_private().decode("utf-8"), object_pairs_hook=_unique_fields)
+    except FileNotFoundError:
+        return AuthorizationResolution("not_configured", None)
+    except PermissionError:
+        return AuthorizationResolution("unsafe_permissions", None)
+    except (OSError, ValueError, RecursionError):
+        return AuthorizationResolution("invalid", None)
+    resolved = _resolve_authorization(payload, server_url)
+    if resolved.status != "configured":
+        return resolved
+    if helper_url is not None:
+        # Codex's helper preserves authority spelling and explicit ports. It
+        # strips the MCP endpoint suffix, then accepts a base or MCP URL.
+        native = urlsplit(helper_url.rstrip("/"))
+        if not native.path.endswith("/mcp"):
+            return AuthorizationResolution("invalid", None)
+        base_path = native.path.removesuffix("/mcp").rstrip("/")
+        expected = native._replace(path=base_path.removesuffix("/mcp").rstrip("/"))
+        if urlsplit(payload["server_url"].rstrip("/")) != expected:
+            return AuthorizationResolution("url_mismatch", None)
+    if inspect_native_header(payload["authorization"]) != "configured":
+        return AuthorizationResolution("invalid", None)
+    return resolved
+
+
+def probe_mcp_access(
+    server_url: str,
+    *,
+    authorization: str | None,
+    read_codex_private: Callable[[], bytes] | None,
+    helper_url: str | None,
+) -> str:
+    """Initialize only the selected server. Never export a helper credential or server response."""
+    if read_codex_private is not None:
+        # Resolve the URL-bound helper record again, using the same private descriptor checks
+        # as discovery. A missing or changed binding must never fall back to anonymous access.
+        resolved = _codex_record(read_codex_private, server_url=server_url, helper_url=helper_url)
+        if resolved.status != "configured":
+            return "mcp_unverified"
+        authorization = resolved.authorization
+
+    endpoint = urlsplit(server_url)
+    if endpoint.scheme not in {"https", "http"} or not endpoint.hostname or endpoint.username is not None:
+        return "mcp_unverified"
+    headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
+    if authorization is not None:
+        headers["Authorization"] = authorization
+    message = {
+        "jsonrpc": "2.0",
+        "id": "agent-health",
+        "method": "initialize",
+        "params": {
+            "protocolVersion": "2025-03-26",
+            "capabilities": {},
+            "clientInfo": {"name": "powercontext-desktop", "version": "1"},
+        },
+    }
+    # A single direct connection consults no proxy settings and cannot follow redirects.
+    connection = HTTPSConnection if endpoint.scheme == "https" else HTTPConnection
+    with closing(connection(endpoint.hostname, endpoint.port, timeout=7)) as client:
+        client.request("POST", endpoint.path.rstrip("/") + "/mcp/", json.dumps(message), headers)
+        with client.getresponse() as response:
+            if response.status == 401:
+                return "mcp_unauthorized"
+            if response.status == 403:
+                return "mcp_forbidden"
+            if response.status != 200 or not _initialized(response):
+                return "mcp_unverified"
+    return "mcp_authorized" if authorization else "mcp_anonymous"
+
+
+def _initialized(response: HTTPResponse) -> bool:
+    """Accept a bounded MCP JSON-RPC result, including the streamable HTTP event format."""
+    body = response.read(65537)
+    if len(body) > 65536:
+        return False
+    content_type = response.headers.get_content_type()
+    if content_type == "text/event-stream":
+        body = b"\n".join(line[5:].lstrip() for line in body.splitlines() if line.startswith(b"data:"))
+    elif content_type != "application/json":
+        return False
+    reply = json.loads(body)
+    if not isinstance(reply, dict) or reply.get("jsonrpc") != "2.0" or reply.get("id") != "agent-health":
+        return False
+    result = reply.get("result")
+    return (
+        "error" not in reply
+        and isinstance(result, dict)
+        and isinstance(result.get("protocolVersion"), str)
+        and isinstance(result.get("capabilities"), dict)
+        and isinstance(result.get("serverInfo"), dict)
+    )
+
+
+def _resolve_authorization(payload: Any, server_url: str) -> AuthorizationResolution:
+    try:
+        if not isinstance(payload, dict) or type(payload.get("version")) is not int or payload.get("version") != 1:
             raise ValueError("invalid persisted authorization record")  # noqa: TRY003, TRY301
         stored_url = normalize_client_url(payload["server_url"])
         authorization = normalize_authorization(payload["authorization"])
         effective_url = normalize_client_url(server_url)
-    except (OSError, TypeError, ValueError, json.JSONDecodeError):
+    except (KeyError, TypeError, ValueError):
         return AuthorizationResolution("invalid", None)
     if stored_url != effective_url:
         return AuthorizationResolution("url_mismatch", None)
@@ -312,3 +463,11 @@ __all__ = [
     "validate_setup_authorization",
     "write_stored_authorization",
 ]
+
+
+if __name__ == "__main__":
+    # Private response pipe for the isolated Codex native MCP client. Bind to
+    # the projected URL again at read time and never put a token in argv.
+    path, url = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+    header = read_stored_authorization(Path(path), server_url=url.rstrip("/").removesuffix("/mcp")).authorization
+    print(json.dumps({"Authorization": header} if header else {}))

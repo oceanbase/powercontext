@@ -11,6 +11,9 @@ on:
       suites:
         description: JSON object of suites selected for this event
         value: ${{ jobs.detect.outputs.suites }}
+      macos:
+        description: JSON object of hosted macOS suites selected for this event
+        value: ${{ jobs.detect.outputs.macos }}
       required-jobs:
         description: Selected root jobs that must succeed
         value: ${{ jobs.detect.outputs.required-jobs }}
@@ -28,6 +31,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       suites: ${{ steps.select.outputs.suites }}
+      macos: ${{ steps.select.outputs.macos }}
       test-matrix: ${{ steps.select.outputs.test-matrix }}
       required-jobs: ${{ steps.select.outputs.required-jobs }}
     steps:
