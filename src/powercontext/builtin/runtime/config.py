@@ -35,7 +35,7 @@ from pydantic import (
 
 from powercontext.builtin.artifacts.memory.prompts import MemoryExtractionProfile
 from powercontext.builtin.artifacts.prompt.models import SYSTEM_PROMPT_ID_PATTERN, SystemPromptEntry
-from powercontext.builtin.artifacts.search import RecallChannelWeights
+from powercontext.builtin.artifacts.search import DEFAULT_ADMISSION_FLOOR, RecallChannelWeights
 from powercontext.builtin.artifacts.skill import AgentSkillTarget, CodexSkillRoot
 from powercontext.builtin.artifacts.topic_memory import MAX_TOPIC_MEMORY_SEARCH_LIMIT
 from powercontext.builtin.artifacts.topic_memory.generation import (
@@ -76,9 +76,8 @@ _HTTP_FIELD_NAME_PATTERN = re.compile(r"[!#$%&'*+\-.^_`|~0-9A-Za-z]+")
 InputEncodingOperation = Literal[
     "atomic_memory.extract", "atomic_memory.reconcile", "experience.generate", "experience.incubate"
 ]
-_RECALL_GATE_BASE_MIN_SEMANTIC_SIMILARITY = 0.3
 _RECALL_GATE_ROUND1_ORDER_ERROR = (
-    "recall_gate_round1_min_semantic_similarity must be less than or equal to the round-zero floor"
+    "recall_gate_round1_min_semantic_similarity must be less than or equal to recall_min_semantic_similarity"
 )
 _RECALL_GATE_ROUND2_ORDER_ERROR = (
     "recall_gate_round2_min_semantic_similarity must be less than or equal to "
@@ -206,6 +205,9 @@ class RuntimeConfig(BaseModel):
             raise ValueError("memory_max_active_entries cannot exceed memory_max_manifest_entries")  # noqa: TRY003
         return self
 
+    recall_min_semantic_similarity: float = Field(
+        default=DEFAULT_ADMISSION_FLOOR.min_semantic_similarity, ge=0.0, le=1.0, allow_inf_nan=False
+    )
     recall_gate_enabled: bool = False
     recall_gate_max_rounds: int = Field(default=2, ge=0, le=2)
     recall_gate_min_candidates: int = Field(default=2, ge=1)
@@ -246,11 +248,18 @@ class RuntimeConfig(BaseModel):
     def validate_recall_gate_threshold_order(self):
         if not self.recall_gate_enabled:
             return self
-        if self.recall_gate_round1_min_semantic_similarity > _RECALL_GATE_BASE_MIN_SEMANTIC_SIMILARITY:
+        if self.recall_gate_round1_min_semantic_similarity > self.recall_min_semantic_similarity:
             raise ValueError(_RECALL_GATE_ROUND1_ORDER_ERROR)
         if self.recall_gate_round2_min_semantic_similarity > self.recall_gate_round1_min_semantic_similarity:
             raise ValueError(_RECALL_GATE_ROUND2_ORDER_ERROR)
         return self
+
+    @field_validator("recall_min_semantic_similarity", mode="before")
+    @classmethod
+    def reject_boolean_recall_similarity(cls, value: Any) -> Any:
+        if isinstance(value, bool):
+            raise ValueError("recall_min_semantic_similarity must be a number")  # noqa: TRY003, TRY004 - Pydantic validation
+        return value
 
     @field_validator("recall_embedding_timeout_seconds", mode="before")
     @classmethod

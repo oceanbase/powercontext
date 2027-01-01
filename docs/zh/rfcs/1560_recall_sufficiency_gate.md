@@ -62,8 +62,8 @@ RFC 0028 有意把内部原因（没有 Memory、没有命中、异常）对调�
   Memory 为 `candidate_limit = max(coarse_limit * 4, 32)`（`service.py:457`，在 prepare 路径的 limit 16 下即 64），
   Experience 为 `limit * 4`（`sqlite/experience_index.py:156`、`oceanbase/experience_index.py:114`），Topic Memory 为
   `min(MAX_TOPIC_MEMORY_SEARCH_LIMIT, limit * 4)`（`persistence/topic_memory.py:441`）；而这个候选池在融合之前先被
-  准入下限过滤——词项证据门槛要求覆盖足够多的不同 query 词项（`search.py:104`，各类别共用），向量通道还有固定的
-  余弦基线 `0.3`（`memory/fusion.py:29`、`topic_memory/fusion.py:33`）。偏薄是**这道下限**造成的，不是 limit 造成的，
+  准入下限过滤——词项证据门槛要求覆盖足够多的不同 query 词项（`search.py:104`，各类别共用），向量通道还有可配置的
+  余弦下限，默认值为 `0.3`（`memory/fusion.py:29`、`topic_memory/fusion.py:33`）。偏薄是**这道下限**造成的，不是 limit 造成的，
   而第 0 轮从不重新审视它。
 - **切换 `mode` 同样不是扩展杠杆。** `_recall_scope` 硬编码了 `mode="auto"`（`application.py:849`），但 `auto` 在
   hybrid 通道可用时已经是 `hybrid`（`service.py:602-607`），所以能同时服务两个通道的 Scope 本来就在这么做。而在
@@ -127,7 +127,8 @@ Stage C  报告召回代价与省略情况                  （进程内）
 cosine 相关度由共享的单位向量 L2 helper 按 `clamp(1 - d² / 2, -1, 1)` 换算。只有当某 Scope 自己的融合第一条命中
 具有向量证据时，该类别的该 Scope 才贡献分数；下位向量命中不能把 FTS-only 的第一条变成弱分数。Memory 按 Scope
 分别搜索，每个 Scope 的融合排序独立判定，因此判定结论与 Scope 的 prepare 顺序无关。`top_relevance` 是这些合格
-类别中已知 cosine 的最大值。差距要求同类别至少有两个 scored 候选达到基础语义准入下限（`0.3`）；不足两个时，
+类别中已知 cosine 的最大值。计算差距要求同类别至少有两个有分数的候选达到 `recall_min_semantic_similarity`
+（默认 `0.3`），扩展轮次也沿用这一基准。不足两个时，
 该类别的差距未知。
 强匹配（顶部相关度 `>= 0.70`）跳过差距检查，但仍应用配置的最低顶部相关度。候选捕获 JSON 保留
 `assessments.candidates[].score` 的归一化融合名次值供外部工具链使用；该值不参与闸门的相关度阈值判断。
@@ -330,7 +331,7 @@ Builder 的上限本身（`application.py:742-743`、`:761`），与上文一致
 阶段二是准入：取回的候选在融合之前先被过滤——词项证据要求，即候选必须覆盖足够多的不同 query 词项
 （`search.py:104`，所需数量在 `fts_query_requirements` 中推导，`search.py:78`）——Memory 在 `memory/fusion.py:34-40`
 应用，Topic Memory 在 `topic_memory/fusion.py:102-107` 应用，Experience 在其索引内部应用
-（`persistence/experience_index.py:309`）；向量通道另有余弦基线 `0.3`（`memory/fusion.py:29`、
+（`persistence/experience_index.py:309`）；向量通道另有余弦下限，默认值为 `0.3`（`memory/fusion.py:29`、
 `topic_memory/fusion.py:33`，分别在 `memory/fusion.py:43-52` 与 `topic_memory/fusion.py:110-117` 应用）。
 
 一个已经是交付上限四倍、却被过滤到几乎无剩余的候选池，正是闸门要检测的情形。因此扩展动作被定义为**准入下限**：
@@ -346,8 +347,8 @@ Builder 的上限本身（`application.py:742-743`、`:761`），与上文一致
 1. **`RecallSufficiencyPolicy`** —— 冻结的、带版本的值对象，持有阈值、最大轮数和每轮扩展的准入下限。
    由 Runtime 配置构造；功能关闭时默认值保持当前行为。
 2. **`AdmissionFloor`** —— 传给每个可搜索类别搜索的共享值，用于覆盖词项覆盖率、最低匹配词项数与最低 cosine。
-   第 0 轮传 `admission=None`，保留历史默认值：词项覆盖率 `0.25`、最低匹配词项数 `2`（受 query 长度约束）、
-   cosine `0.3`。
+   第 0 轮保持词项覆盖率 `0.25` 和最低匹配词项数 `2`（受 query 长度约束）。当 `recall_min_semantic_similarity`
+   取默认值 `0.3` 时传 `admission=None`，取其他值时只覆盖余弦下限。
 3. **`AdmissionCounts`** —— `(family, scope_id, retrieved, admitted)`，每个可搜索类别、每个 Scope、每一轮一个。
 4. **`RecallSufficiencyGate`** —— 纯函数。输入是该轮各类别的视图、query、policy 与一个预算视图：
    `assess(candidates, query, policy, *, scope_has_content, budget, families_expected) -> GateAssessment`。
@@ -388,8 +389,10 @@ policy、闸门、扩展器、预算视图与 effort 位于 `src/powercontext/bu
 **Topic Memory。** `_topic_memory_hits`（`application.py:890`）同样返回裸元组；它需要改为返回一个同时携带命中与其
 `AdmissionCounts` 的结果值，计数在 `_admit_fts` 与 `_admit_vector`（`topic_memory/fusion.py:102-117`）两侧测量。
 
-**第 0 轮行为不变。** 第 0 轮传 `admission=None`，使用历史默认下限。搜索结果始终携带准入计数，无论 Runtime
-闸门是否启用；关闭的闸门不进行评估或扩展。
+**第 0 轮准入规则**与闸门开关无关。`prepare` 将 `recall_min_semantic_similarity` 应用于当前 Scope 及其上下文引用中的
+Atomic Memory 向量，以及当前 Scope 中的 Topic Memory 向量。词法匹配、仅按文本匹配的 Experience 和显式搜索沿用
+各自的规则。启用闸门后，启动时要求 `round2 <= round1 <= recall_min_semantic_similarity`。每轮扩展使用各自的下限，
+可能重新召回较弱的匹配。关闭闸门时跳过评估和扩展。
 
 ## 循环放在哪里
 

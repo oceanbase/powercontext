@@ -169,9 +169,8 @@ class ExpansionDecision:
 class RecallSufficiencyPolicy:
     """A frozen, versioned bundle of thresholds and per-round expansion descriptors.
 
-    Only the *expansion* rounds are tunable. Round 0 passes ``admission=None``, which already
-    means "use this module's historical constants" and is therefore bit-identical to a
-    disabled lookup; a separate ``base_admission`` field would only duplicate that default.
+    The round-zero semantic floor remains the score-gap baseline even when expansion
+    admits weaker vector matches. Each expansion round has its own admission floor.
 
     Runtime assembly supplies the effective rerank strategy, including injected rerankers,
     so the gate decides before searching whether expansion is allowed. Cost accounting
@@ -196,6 +195,7 @@ class RecallSufficiencyPolicy:
     min_lexical_overlap: float = 0.5
     rerank_enabled: bool = False
     allow_expansion_with_rerank: bool = False
+    round0_min_semantic_similarity: float = DEFAULT_ADMISSION_FLOOR.min_semantic_similarity
 
     @classmethod
     def from_runtime_config(cls, runtime_config: RuntimeConfig) -> RecallSufficiencyPolicy | None:
@@ -205,6 +205,7 @@ class RecallSufficiencyPolicy:
             return None
         return cls(
             max_rounds=runtime_config.recall_gate_max_rounds,
+            round0_min_semantic_similarity=runtime_config.recall_min_semantic_similarity,
             round1_admission=AdmissionFloor(
                 0.0,
                 1,
@@ -494,7 +495,7 @@ class RecallSufficiencyGate:
         capped candidate set before committing its assessment.
         """
 
-        signals = _build_signals(candidates, query, families_expected)
+        signals = _build_signals(candidates, query, families_expected, policy.round0_min_semantic_similarity)
         if not scope_has_content:
             return GateAssessment(sufficient=True, reason=REASON_NO_CONTENT, signals=signals)
         if budget is not None and budget.budget_bounded:
@@ -533,12 +534,15 @@ def _build_signals(
     candidates: Sequence[RecallCandidate],
     query: str,
     families_expected: int,
+    round0_min_semantic_similarity: float,
 ) -> RecallSignals:
     candidate_count = len(candidates)
     families_with_candidates = len({candidate.family for candidate in candidates})
     distinct_source_count = len({candidate_identity(candidate) for candidate in candidates})
     lexical_overlap = _lexical_overlap(candidates, query)
-    top_score, mean_score, top_gap, scored_families, gap_families = _score_signals(candidates)
+    top_score, mean_score, top_gap, scored_families, gap_families = _score_signals(
+        candidates, round0_min_semantic_similarity
+    )
     return RecallSignals(
         candidate_count=candidate_count,
         family_count=families_with_candidates,
@@ -572,7 +576,9 @@ def _lexical_overlap(candidates: Sequence[RecallCandidate], query: str) -> float
     return best
 
 
-def _score_signals(candidates: Sequence[RecallCandidate]) -> tuple[float, float, float, int, int]:
+def _score_signals(
+    candidates: Sequence[RecallCandidate], round0_min_semantic_similarity: float
+) -> tuple[float, float, float, int, int]:
     """Aggregate cosine relevance over families with admitted vector hits.
 
     Each Scope runs an independent fusion, so the "first fused hit" rule is applied per
@@ -606,7 +612,7 @@ def _score_signals(candidates: Sequence[RecallCandidate]) -> tuple[float, float,
         scored_families += 1
         family_top = max(family_scores)
         top_score = max(top_score, family_top)
-        baseline_scores = [score for score in family_scores if score >= DEFAULT_ADMISSION_FLOOR.min_semantic_similarity]
+        baseline_scores = [score for score in family_scores if score >= round0_min_semantic_similarity]
         if len(baseline_scores) > 1:
             gap_families += 1
             top_gap = max(top_gap, max(baseline_scores) - sum(baseline_scores) / len(baseline_scores))

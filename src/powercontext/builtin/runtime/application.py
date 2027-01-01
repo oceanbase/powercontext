@@ -91,6 +91,7 @@ from powercontext.builtin.artifacts.prompt import (
 )
 from powercontext.builtin.artifacts.prompt.service import PromptService
 from powercontext.builtin.artifacts.search import (
+    DEFAULT_ADMISSION_FLOOR,
     AdmissionCounts,
     AdmissionFloor,
     analyze_text,
@@ -1571,7 +1572,7 @@ class ScopedContextApplication:
             scope_ids,
             families,
             builder,
-            admission=None,
+            admission=self._runtime._recall_admission,
             reuse=reuse,
             topic_reuse=topic_reuse,
             embedding_budget=embedding_budget,
@@ -4863,6 +4864,7 @@ class BuiltinRuntime:
         code_service: CodeService | None = None,
         source_window_limit: int = 100,
         context_assembly_max_entries: int = 8,
+        recall_min_semantic_similarity: float = DEFAULT_ADMISSION_FLOOR.min_semantic_similarity,
         recall_sufficiency_policy: RecallSufficiencyPolicy | None = None,
         recall_embedding_timeout_seconds: float = 0.5,
         scope_cache_size: int = DEFAULT_SCOPE_CACHE_SIZE,
@@ -5016,6 +5018,11 @@ class BuiltinRuntime:
         self._tracing = tracing
         self.source_window_limit = source_window_limit
         self.context_assembly_max_entries = context_assembly_max_entries
+        self._recall_admission = (
+            None
+            if recall_min_semantic_similarity == DEFAULT_ADMISSION_FLOOR.min_semantic_similarity
+            else AdmissionFloor(min_semantic_similarity=recall_min_semantic_similarity)
+        )
         self.recall_sufficiency_policy = recall_sufficiency_policy
         self.recall_embedding_timeout_seconds = recall_embedding_timeout_seconds
         self._scope_cache = ScopeCache(

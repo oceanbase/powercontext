@@ -150,7 +150,7 @@ class AdmissionFloor:
     that a ``floor=None`` / ``admission=None`` call reproduces today's behaviour bit for bit.
 
     RFC 1560 threads this value into each searchable family's search to override its floor.
-    Round zero passes ``None`` to keep the historical defaults.
+    Round zero passes ``None`` unless automatic recall overrides the semantic floor.
     """
 
     lexical_coverage: float = _FTS_MIN_QUERY_COVERAGE

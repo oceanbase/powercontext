@@ -895,6 +895,7 @@ async def open_builtin_runtime(  # noqa: C901
                     ),
                 ),
                 context_assembly_max_entries=config.runtime.context_assembly_max_entries,
+                recall_min_semantic_similarity=config.runtime.recall_min_semantic_similarity,
                 recall_sufficiency_policy=RecallSufficiencyPolicy.from_runtime_config(
                     config.runtime.model_copy(update={"memory_rerank_enabled": configured_reranker is not None})
                 ),

@@ -204,13 +204,14 @@ still occupies an HTTP slot until it finishes; reserve other slots for concurren
 | `POWERCONTEXT_SERVER_RUNTIME_MEMORY_COMPACTION_ENABLED` | `false` | Legacy collection setting; Atomic Runtime has no compact operation |
 | `POWERCONTEXT_SERVER_RUNTIME_MEMORY_COMPACTION_MIN_TOMBSTONE_REVISIONS` | `10` | Legacy collection setting; Atomic Runtime has no compact operation |
 | `POWERCONTEXT_SERVER_RUNTIME_MEMORY_MAX_HISTORY_REVISIONS` | `100` | Maximum Memory history Revisions read by the Runtime |
-| `POWERCONTEXT_SERVER_RUNTIME_RECALL_GATE_ENABLED` | `false` | Enable the optional recall-sufficiency gate; disabling it keeps recall identical to a deployment without the feature |
+| `POWERCONTEXT_SERVER_RUNTIME_RECALL_MIN_SEMANTIC_SIMILARITY` | `0.3` | Minimum cosine similarity for Atomic Memory and Topic Memory vectors in the first automatic search, from `0.0` to `1.0` inclusive |
+| `POWERCONTEXT_SERVER_RUNTIME_RECALL_GATE_ENABLED` | `false` | Enable the optional recall-sufficiency gate after the first search |
 | `POWERCONTEXT_SERVER_RUNTIME_RECALL_GATE_MAX_ROUNDS` | `2` | Most expansion rounds after the first recall; `0` to `2`, where `0` assesses without expanding |
 | `POWERCONTEXT_SERVER_RUNTIME_RECALL_GATE_MIN_CANDIDATES` | `2` | Fewest candidates a recall needs to count as sufficient |
-| `POWERCONTEXT_SERVER_RUNTIME_RECALL_GATE_MIN_TOP_SCORE` | `0.35` | Lowest top-candidate score still accepted as sufficient |
+| `POWERCONTEXT_SERVER_RUNTIME_RECALL_GATE_MIN_TOP_SCORE` | `0.35` | Minimum top cosine similarity for the gate to judge vector evidence sufficient |
 | `POWERCONTEXT_SERVER_RUNTIME_RECALL_GATE_MIN_TOP_GAP` | `0.02` | Smallest family-local top-minus-mean score gap required; the gate uses the maximum across scoring families |
 | `POWERCONTEXT_SERVER_RUNTIME_RECALL_GATE_MIN_LEXICAL_OVERLAP` | `0.5` | Lowest lexical coverage still accepted as sufficient |
-| `POWERCONTEXT_SERVER_RUNTIME_RECALL_GATE_ROUND1_MIN_SEMANTIC_SIMILARITY` | `0.15` | Semantic-similarity admission floor for the first expansion round; must not exceed the round-zero `0.3` |
+| `POWERCONTEXT_SERVER_RUNTIME_RECALL_GATE_ROUND1_MIN_SEMANTIC_SIMILARITY` | `0.15` | Semantic floor for the first expansion round, at most `RECALL_MIN_SEMANTIC_SIMILARITY` |
 | `POWERCONTEXT_SERVER_RUNTIME_RECALL_GATE_ROUND2_MIN_SEMANTIC_SIMILARITY` | `0.10` | Semantic-similarity admission floor for the second expansion round; must not exceed the first round's value |
 | `POWERCONTEXT_SERVER_RUNTIME_RECALL_GATE_ALLOW_WITH_RERANK` | `false` | Whether expansion may still run when `MEMORY_RERANK_ENABLED` is set; by default reranking ends the expansion |
 | `POWERCONTEXT_SERVER_RUNTIME_RECALL_FTS_WEIGHT` | `1.0` | Relative FTS contribution in hybrid Atomic Memory and Topic Memory RRF; `0` excludes FTS-only matches from hybrid results |
@@ -315,13 +316,28 @@ heavily can move a Topic's normalized score across
 `POWERCONTEXT_SERVER_RUNTIME_TOPIC_MEMORY_HISTORY_RRF_THRESHOLD` (default `70`) and change which historical Topics
 are sent to the planner.
 
-The recall-sufficiency gate is disabled by default. When enabled, the Runtime assesses the first recall's candidate
-count, family coverage, top-candidate score, and lexical coverage during `prepare_context`; when it judges the result
-insufficient, it may expand up to two more rounds and relaxes the semantic-similarity admission floor each round. The
-assessment calls no model, and expansion reuses the same request's Scope, families, limits, and context budget along
-with the query vectors already produced. The round-one and round-two similarity floors must stay in decreasing order, or
-startup fails. Enabling the gate can add search rounds and latency, so evaluate retrieval results and latency on your own
-data.
+The first search in `POST /v1/context/prepare` uses `recall_min_semantic_similarity` for Atomic Memory vectors in the
+current Scope and its context references, and for Topic Memory vectors in the current Scope. This setting applies
+even with the recall gate off. Raising it can remove vector-only matches. Candidates that meet the first search's
+lexical threshold still qualify. Experience uses text only, and explicit searches keep their own `admission` settings.
+
+The recall-sufficiency gate is disabled by default. When enabled, it assesses candidate count, family coverage,
+vector relevance and lexical coverage without calling a model. It uses the first search's floor to calculate the
+score gap in every round. A top vector score below `recall_gate_min_top_score` (default `0.35`) can trigger
+expansion. This check does not filter individual candidates. Only admitted vector matches contribute to the
+score, so if `recall_min_semantic_similarity` is at least `recall_gate_min_top_score`, this check cannot trigger
+expansion after the first search. Other signals still can.
+
+The gate can run up to two more searches with the same Scopes, families, limits, context budget and query vectors.
+With the gate enabled, startup requires `recall_gate_round2_min_semantic_similarity` ≤
+`recall_gate_round1_min_semantic_similarity` ≤ `recall_min_semantic_similarity`. Raising only the first floor lets
+weaker vector matches return in later rounds.
+
+For example, set all three floors to `0.6` to require at least `0.6` for every vector match. To keep the top-score
+check effective after the first search, set `recall_gate_min_top_score` above `0.6`. Both expansion rounds accept
+a lexical match on a single query term regardless of the semantic floors. A candidate below `0.6` can therefore
+still qualify by text. When the two expansion floors are equal, you can set `recall_gate_max_rounds=1` to avoid
+repeating the same search. Check retrieval quality and latency on your own data.
 
 When the gate produces a `RecallEffort`, the relational Runtime adds one observation to `pc_recall_effort_daily`, keyed by
 `(scope_id, usage_date, policy_id, assessment)`. Dates use UTC. The additive counters describe committed search rounds,
