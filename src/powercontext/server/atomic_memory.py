@@ -25,7 +25,6 @@ from powercontext.builtin.artifacts.search import DEFAULT_ADMISSION_FLOOR, lexic
 from powercontext.builtin.records import BaseOperationNotSupportedError, InvalidBaseAccessRequestError
 from powercontext.builtin.tags import TagFilter
 from powercontext.http._generated import models, operations
-from powercontext.sources import SourceRef
 
 
 def record_response(record) -> models.AtomicMemoryRecord:
@@ -194,6 +193,8 @@ def add_atomic_memory_routes(  # noqa: C901
         http_request: Request,
         application: Annotated[Any, Depends(application_dependency)],
     ) -> models.AtomicMemoryMutationResponse:
+        from powercontext.server import mapping  # imports this module
+
         inputs = tuple(
             AtomicMemoryRead(
                 ref=ArtifactRef.model_validate(item.artifact.model_dump(mode="json")),
@@ -207,7 +208,7 @@ def add_atomic_memory_routes(  # noqa: C901
             *[ArtifactRef.model_validate(item.model_dump(mode="json")) for item in request.artifact_refs or ()],
         )
         lineage = ArtifactLineage(
-            sources=tuple(SourceRef.model_validate(item.model_dump(mode="json")) for item in request.source_refs or ()),
+            sources=tuple(mapping.runtime_source_reference(item) for item in request.source_refs or ()),
             artifacts=tuple({(ref.family, ref.artifact_id, ref.revision): ref for ref in artifact_refs}.values()),
         )
         result = await _scoped(application, request.scope_id).merge(
