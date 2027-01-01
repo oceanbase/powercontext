@@ -362,6 +362,9 @@ root._selectors = {
 };
 root._descendants = [findBtn, retryBtn, closeBtn, list, compareBox];
 
+const mobile = makeNode({...root.dataset});
+for (const key of Object.keys(root._selectors)) mobile._selectors[key] = makeNode();
+const mobileFind = mobile.querySelector('[data-similar-find]');
 const docListeners = new Map();
 const fetchQueue = [];
 let fetchCalls = 0;
@@ -374,7 +377,8 @@ const document = {
   dispatch(type, detail = {}) {
     for (const fn of docListeners.get(type) || []) fn({type, detail});
   },
-  querySelectorAll(sel) { return sel === '[data-similar-memories]' ? [root] : []; },
+  dispatchEvent(event) { this.dispatch(event.type); },
+  querySelectorAll(sel) { return sel === '[data-similar-memories]' ? [root, mobile] : []; },
   createElement(tag) { return makeNode({tag}); },
 };
 
@@ -383,7 +387,7 @@ const ctx = {
   location: {href: 'http://test/dashboard/notes?scope=S1'},
   URL,
   URLSearchParams,
-  AbortController,
+  AbortController, Event, performance, setTimeout, clearTimeout,
   Map,
   String,
   fetch: (url, opts) => {
@@ -424,6 +428,59 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
   assert.equal(truncated.hidden, false);
   assert.equal(list.children.length, 1);
 
+  // A denial in the other responsive layout invalidates even a delayed comparison.
+  const compare = () => list.children[0].children[2].children[0].click();
+  const diff = {
+    ok: true, status: 200, json: async () => ({
+      left: {artifact_id: 'A1', revision: 1}, right: {artifact_id: 'B1', revision: 1},
+      rows: [{marker: '+', left: 'before', right: 'after'}],
+    }),
+  };
+  fetchQueue.push(diff);
+  compare();
+  await flush();
+  assert.equal(diffBody.children.length, 1);
+  let finish;
+  fetchQueue.push(() => new Promise(resolve => { finish = resolve; }));
+  compare();
+  fetchQueue.push({ok: false, status: 401});
+  mobileFind.click();
+  await flush();
+  finish(diff);
+  await flush();
+  assert.equal(list.children.length, 0, 'denial must clear the other view');
+  assert.equal(compareBox.hidden, true);
+  assert.equal(diffBody.children.length, 0);
+  assert.equal(compareMeta.textContent, '');
+  assert.equal(feedback.textContent, 'DENIED');
+  assert.equal(mobileFind.disabled, false);
+
+  // Independent processing refresh denies access while a new search is pending.
+  fetchQueue.push(() => new Promise(resolve => { finish = resolve; }));
+  mobileFind.click();
+  const processing = makeNode({url: '/dashboard/artifact-processing-status'});
+  const refresh = makeNode();
+  processing._selectors = {
+    '[data-processing-feedback]': makeNode(),
+    '[data-processing-result]': makeNode(),
+    '[data-processing-refresh]': refresh,
+  };
+  processing.setAttribute = processing.removeAttribute = () => {};
+  document.querySelectorAll = sel => sel === '[data-artifact-processing]' ? [processing] : [root, mobile];
+  vm.runInContext(fs.readFileSync(process.argv[2], 'utf8'), ctx);
+  fetchQueue.push({ok: false, status: 404});
+  document.dispatch('htmx:load');
+  await flush();
+  assert.equal(mobileFind.disabled, true, '404 is local to the processing panel');
+  fetchQueue.push({ok: false, status: 403});
+  refresh.click();
+  await flush();
+  finish({ok: true, status: 200, json: async () => ({suggestions: [{artifact_id: 'B2'}]})});
+  await flush();
+  assert.equal(mobile.querySelector('[data-similar-list]').children.length, 0);
+  assert.equal(mobile.querySelector('[data-similar-feedback]').textContent, 'DENIED');
+  assert.equal(mobileFind.disabled, false);
+
   // Late response ignored after Scope switch clears results
   let resolveLate;
   fetchQueue.push(() => new Promise(res => { resolveLate = res; }));
@@ -444,6 +501,9 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
 })().catch(err => { console.error(err); process.exit(1); });
 """
 
-    result = subprocess.run([node, "-e", harness, str(_SCRIPT_PATH)], capture_output=True, text=True, check=False)
+    processing = _SCRIPT_PATH.with_name("artifact-processing.js")
+    result = subprocess.run(
+        [node, "-e", harness, str(_SCRIPT_PATH), str(processing)], capture_output=True, text=True, check=False
+    )
     assert result.returncode == 0, result.stderr + result.stdout
     assert "ALL_SIMILAR_MEMORIES_JS_ASSERTIONS_PASSED" in result.stdout

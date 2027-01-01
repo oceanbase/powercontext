@@ -28,11 +28,19 @@ limitations under the License.
   function clearAll(root, state) {
     state.searchSeq += 1;
     state.searchController?.abort();
+    root.querySelector('[data-similar-find]').disabled = false;
     root.querySelector('[data-similar-feedback]').textContent = '';
     root.querySelector('[data-similar-truncated]').hidden = true;
     root.querySelector('[data-similar-retry]').hidden = true;
     root.querySelector('[data-similar-list]').replaceChildren();
     clearComparison(root, state);
+  }
+
+  function clearDenied() {
+    for (const [root, state] of instances) {
+      clearAll(root, state);
+      root.querySelector('[data-similar-feedback]').textContent = root.dataset.denied;
+    }
   }
 
   function appendCell(row, text, preserveWhitespace = false) {
@@ -71,8 +79,7 @@ limitations under the License.
       });
       if (!root.isConnected || state.compareSeq !== seq) return;
       if (response.status === 401 || response.status === 403) {
-        clearAll(root, state);
-        root.querySelector('[data-similar-feedback]').textContent = root.dataset.denied;
+        clearDenied();
         return;
       }
       if (response.status === 404) {
@@ -132,8 +139,7 @@ limitations under the License.
       });
       if (!root.isConnected || state.searchSeq !== seq) return;
       if (response.status === 401 || response.status === 403) {
-        clearAll(root, state);
-        feedback.textContent = root.dataset.denied;
+        clearDenied();
         return;
       }
       if (!response.ok) {
@@ -206,6 +212,10 @@ limitations under the License.
     });
   }
 
+  document.addEventListener('powercontext:access-denied', clearDenied);
+  document.addEventListener('htmx:responseError', event => {
+    if ([401, 403].includes(event.detail.xhr?.status)) clearDenied();
+  });
   document.addEventListener('htmx:beforeRequest', event => {
     const path = event.detail.pathInfo?.finalRequestPath || event.detail.pathInfo?.requestPath;
     if (!path) return;
