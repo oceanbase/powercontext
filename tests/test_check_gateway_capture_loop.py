@@ -459,3 +459,197 @@ def test_redacts_secrets_in_normal_error_and_debug_outputs(tmp_path: Path, capsy
     assert "Authorization" not in json.dumps(payload)
     _assert_no_secrets(text_out)
     _assert_no_secrets(json.dumps(payload))
+
+
+@pytest.mark.parametrize(
+    ("model", "url_var", "headers_var"),
+    [
+        ("openai-chat:gpt-4o-mini", "OPENAI_BASE_URL", "OPENAI_CUSTOM_HEADERS"),
+        ("anthropic:tiny-generator", "ANTHROPIC_BASE_URL", "ANTHROPIC_CUSTOM_HEADERS"),
+    ],
+)
+def test_invalid_sdk_fallback_url_is_configuration_error(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    model: str,
+    url_var: str,
+    headers_var: str,
+) -> None:
+    env_file = _write_env_file(
+        tmp_path / "invalid-fallback.env",
+        [
+            f"POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL={model}",
+            f"{url_var}=http://user:{_FAKE_URL_VALUE}@127.0.0.1:invalid/gateway/v1?q={_FAKE_QUERY_VALUE}",
+            f"{headers_var}='Authorization: {_FAKE_HEADER_VALUE}'",
+        ],
+    )
+    before = _sha256(env_file)
+    text_out, payload = _assert_text_and_json_agree(
+        capsys,
+        [
+            "--env-file",
+            str(env_file),
+            "--gateway-url",
+            "http://127.0.0.1:9000/gateway/v1",
+            "--gateway-capture",
+            "enabled",
+            "--verified-direct",
+            "--debug",
+        ],
+        expected_finding="invalid_configuration",
+        expected_exit=2,
+    )
+    assert payload["checks"]["error_fields"] == [url_var]
+    assert payload["checks"]["generation_endpoint_source"] == url_var.lower() + "_env"
+    assert payload["checks"]["effective_endpoint"] is None
+    assert payload["checks"]["route_status"] == "unknown"
+    assert _sha256(env_file) == before
+    _assert_no_secrets(text_out)
+    _assert_no_secrets(json.dumps(payload))
+
+    report = checker.evaluate_gateway_capture_loop(
+        environment={
+            "POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL": model,
+            "POWERCONTEXT_SERVER_INFERENCE_GENERATION_BASE_URL": "http://127.0.0.1:9000/gateway/v1",
+            url_var: "http://127.0.0.1:invalid",
+        },
+        gateway_url="http://127.0.0.1:9000/gateway/v1",
+        gateway_capture="enabled",
+    )
+    assert report.finding == "potential_feedback_loop"
+    assert report.checks.generation_endpoint_source == "generation_base_url"
+
+
+@pytest.mark.parametrize(
+    ("model", "headers_var"),
+    [
+        ("openai-chat:gpt-4o-mini", "OPENAI_CUSTOM_HEADERS"),
+        ("anthropic:tiny-generator", "ANTHROPIC_CUSTOM_HEADERS"),
+    ],
+)
+def test_sdk_ambient_header_cli_uses_effective_environment(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    model: str,
+    headers_var: str,
+) -> None:
+    env_file = _write_env_file(
+        tmp_path / "sdk-headers.env",
+        [
+            f"POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL={model}",
+            "POWERCONTEXT_SERVER_INFERENCE_GENERATION_BASE_URL=http://127.0.0.1:9000/gateway/v1",
+            f"{headers_var}='X-PowerContext-Turn: Internal'",
+            f"OPENAI_API_KEY={_FAKE_API_KEY}",
+        ],
+    )
+    before = _sha256(env_file)
+    text_out, payload = _assert_text_and_json_agree(
+        capsys,
+        [
+            "--env-file",
+            str(env_file),
+            "--gateway-url",
+            "http://127.0.0.1:9000/gateway/v1",
+            "--gateway-capture",
+            "enabled",
+            "--debug",
+        ],
+        expected_finding="ruled_out",
+        expected_exit=0,
+    )
+    assert payload["checks"]["turn_header_status"] == "valid_internal"
+    assert _sha256(env_file) == before
+    _assert_no_secrets(text_out)
+    _assert_no_secrets(json.dumps(payload))
+
+
+@pytest.mark.parametrize(
+    ("model", "headers_var"),
+    [
+        ("openai-chat:gpt-4o-mini", "OPENAI_CUSTOM_HEADERS"),
+        ("anthropic:tiny-generator", "ANTHROPIC_CUSTOM_HEADERS"),
+    ],
+)
+@pytest.mark.parametrize(
+    ("ambient", "core", "expected"),
+    [
+        ("X-PowerContext-Turn: Internal", {}, "Internal"),
+        ("X-PowerContext-Turn: user", {"X-PowerContext-Turn": "internal"}, "internal"),
+        ("X-PowerContext-Turn: user", {"x-powercontext-turn": "internal"}, "internal"),
+        ("X-PowerContext-Turn: internal", {"X-POWERCONTEXT-TURN": "user"}, "user"),
+        ("X-PowerContext-Turn: internal\nx-powercontext-turn: user", {"X-PowerContext-Turn": "internal"}, "user"),
+        ("ignored line\n x-powercontext-turn : Internal \nAuthorization: fake-credential", {}, "Internal"),
+    ],
+)
+def test_sdk_marker_matches_actual_loopback_request(
+    monkeypatch: pytest.MonkeyPatch,
+    model: str,
+    headers_var: str,
+    ambient: str,
+    core: dict[str, str],
+    expected: str,
+) -> None:
+    """Compare the pure offline check with the SDK's actual HTTP header folding."""
+    import asyncio
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    import httpx2
+    from anthropic import AsyncAnthropic
+    from openai import AsyncOpenAI
+
+    observed: list[list[str]] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            observed.append(self.headers.get_all("X-PowerContext-Turn") or [])
+            payload = b'{"object":"list","data":[],"has_more":false}'
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+            pass
+
+    # Ensure only fixture credentials and the loopback listener are used.
+    monkeypatch.setenv("OPENAI_CUSTOM_HEADERS", ambient if headers_var == "OPENAI_CUSTOM_HEADERS" else "")
+    monkeypatch.setenv("ANTHROPIC_CUSTOM_HEADERS", ambient if headers_var == "ANTHROPIC_CUSTOM_HEADERS" else "")
+    monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", "")
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    url = f"http://127.0.0.1:{server.server_address[1]}/v1"
+    env = {
+        "POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL": model,
+        "POWERCONTEXT_SERVER_INFERENCE_GENERATION_BASE_URL": url,
+        "POWERCONTEXT_SERVER_INFERENCE_GENERATION_HEADERS": json.dumps(core),
+        headers_var: ambient,
+    }
+    report = checker.evaluate_gateway_capture_loop(environment=env, gateway_url=url, gateway_capture="enabled")
+
+    async def request() -> None:
+        # Explicit synthetic API key and proxy-free transport, no model calls.
+        async with httpx2.AsyncClient(trust_env=False) as transport:
+            if headers_var == "OPENAI_CUSTOM_HEADERS":
+                async with AsyncOpenAI(
+                    base_url=url, api_key="fixture", default_headers=core, http_client=transport
+                ) as sdk:
+                    await sdk.models.list()
+            else:
+                async with AsyncAnthropic(
+                    base_url=url, api_key="fixture", default_headers=core, http_client=transport
+                ) as sdk:
+                    await sdk.models.list()
+
+    try:
+        asyncio.run(request())
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+    assert observed == [[expected]]
+    assert report.checks.turn_header_status == ("valid_internal" if expected.lower() == "internal" else "invalid")
+    assert report.finding == ("ruled_out" if expected.lower() == "internal" else "invalid_input")
+    assert "fake-credential" not in json.dumps(report.to_dict())

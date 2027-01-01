@@ -9,6 +9,8 @@ description: 在独立部署启用捕获型 Gateway 前，离线只读检查 Cor
 
 该工具严格保持只读：不会启动任何服务、连接数据库、发起网络或模型请求，也不会修改配置文件。它复用 Core 现有的 `powercontext.server.configuration.server_settings_context` 加载器，因此嵌套 JSON、扁平环境变量覆盖与文件优先规则均与 Core 一致。
 
+对于 OpenAI 和 Anthropic SDK 路由，工具先读取生效的 `OPENAI_CUSTOM_HEADERS` 或 `ANTHROPIC_CUSTOM_HEADERS` 环境设置，再按 SDK 的合并顺序应用 Core 显式生成请求头，匹配实际请求头的大小写不敏感行为。已提供但非法的 SDK 备用 URL 属于配置错误，而非端点未知。
+
 ## 用法
 
 ```bash
@@ -37,7 +39,7 @@ uv run python scripts/check_gateway_capture_loop.py \
 | --- | --- | --- |
 | `ruled_out` | `0` | 在当前被检查路由上，合法的 `X-PowerContext-Turn: internal`（ASCII 大小写不敏感）、显式关闭捕获或 `--verified-direct` 排除了该捕获路径。 |
 | `potential_feedback_loop` | `1` | 后台生成路由与 Gateway 端点一致、捕获已启用且缺少 `X-PowerContext-Turn`。请核实目标 Scope；配置检查本身不能证明回环已经发生。 |
-| `invalid_configuration` | `2` | Core 配置加载器拒绝了环境文件或字段配置（与“信息不足”分开报告）。 |
+| `invalid_configuration` | `2` | Core 配置加载器拒绝了环境文件或字段配置，或已提供的生成端点非法（与“信息不足”分开报告）。 |
 | `invalid_input` | `2` | `--gateway-url` 非法、`--verified-direct` 与匹配端点冲突，或已知 Gateway 路由上的 `X-PowerContext-Turn` 非法（例如 `true`，Gateway 会返回 HTTP 400）。 |
 | `insufficient_information` | `3` | 端点、捕获状态或代理路由不足以得出结论。请按 `next_step` 核实缺失信息。 |
 

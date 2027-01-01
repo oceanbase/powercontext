@@ -9,6 +9,8 @@ Use `scripts/check_gateway_capture_loop.py` in standalone deployments to check o
 
 The tool is read-only and never starts a service, connects to a database, sends network requests, calls a model, or modifies configuration files. It loads Core settings through the existing `powercontext.server.configuration.server_settings_context` loader, so nested JSON settings, flat environment overrides, and file-authority precedence match Core.
 
+For OpenAI and Anthropic SDK routes, the check reads the effective `OPENAI_CUSTOM_HEADERS` or `ANTHROPIC_CUSTOM_HEADERS` environment setting before applying explicit Core generation headers, preserving the SDK request builder’s case-insensitive header behavior. A supplied but invalid SDK fallback URL is a configuration error, not a missing endpoint.
+
 ## Usage
 
 ```bash
@@ -37,7 +39,7 @@ Replace `--format text` with `--format json` for machine-readable output. Both f
 | --- | --- | --- |
 | `ruled_out` | `0` | On the checked route, a valid `X-PowerContext-Turn: internal` marker (ASCII case-insensitive), explicitly disabled capture, or `--verified-direct` rules out this specific capture path. |
 | `potential_feedback_loop` | `1` | The background generation route matches the Gateway endpoint, capture is enabled, and `X-PowerContext-Turn` is absent. Verify the target Scope; a configuration check cannot establish that a loop occurred. |
-| `invalid_configuration` | `2` | Core's configuration loader rejected the environment file or settings (reported separately from missing information). |
+| `invalid_configuration` | `2` | Core's configuration loader rejected the environment file or settings, or a supplied generation endpoint is invalid (reported separately from missing information). |
 | `invalid_input` | `2` | Invalid `--gateway-url`, contradictory `--verified-direct`, or an invalid `X-PowerContext-Turn` header on a known Gateway route (Gateway rejects invalid values such as `true` with HTTP 400). |
 | `insufficient_information` | `3` | Endpoint, capture setting, or proxy routing prevents a conclusion. Follow `next_step` to verify the missing facts. |
 

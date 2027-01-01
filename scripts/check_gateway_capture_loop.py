@@ -230,6 +230,35 @@ def _evaluate_turn_header(headers: Mapping[str, Any]) -> _TurnHeaderEvaluation:
     return _TurnHeaderEvaluation(status="invalid", problem_code="unexpected_value")
 
 
+def _effective_turn_headers(loaded: _LoadedConfig) -> Mapping[str, Any]:
+    """Resolve the marker as the configured SDK will, without constructing a client.
+
+    The OpenAI and Anthropic SDKs parse ambient custom headers, spread the
+    explicit Core defaults over that case-sensitive mapping, then fold names
+    case-insensitively while building the request. Preserve that order (including
+    repeated differently-cased ambient names); never return unrelated headers.
+    """
+    inference = loaded.settings.inference
+    provider = _provider_name(inference.generation_model)
+    if provider in _OPENAI_PROVIDERS:
+        variable = "OPENAI_CUSTOM_HEADERS"
+    elif provider == "anthropic":
+        variable = "ANTHROPIC_CUSTOM_HEADERS"
+    else:
+        return inference.generation_headers
+    merged: dict[str, Any] = {}
+    for line in loaded.effective_env.get(variable, "").split("\n"):
+        name, separator, value = line.partition(":")
+        if separator and name.strip().casefold() == _TURN_HEADER_KEY:
+            merged[name.strip()] = value.strip()
+    merged.update({
+        name: value for name, value in inference.generation_headers.items() if name.casefold() == _TURN_HEADER_KEY
+    })
+    # Like the SDK request builders, a later spelling of the same HTTP header
+    # replaces an earlier spelling; it is not a second on-wire header value.
+    return {name.casefold(): value for name, value in merged.items()}
+
+
 def _provider_name(generation_model: str | None) -> str | None:
     if not generation_model or ":" not in generation_model:
         return None
@@ -418,48 +447,56 @@ def _resolve_effective_endpoint(
     if inference.generation_model is None:
         return _EndpointResolution(source="none", endpoint=None)
     if inference.generation_base_url is not None:
-        parsed = _parse_endpoint(str(inference.generation_base_url))
-        if parsed is None:
-            report = _make_report(
-                finding="invalid_configuration",
-                reason="Core configuration field inference.generation_base_url is not a valid HTTP(S) URL.",
-                next_step="Correct inference.generation_base_url for the background generation route, then re-run this check.",
-                config_source=source,
-                precedence=precedence,
-                generation_model_configured=True,
-                generation_endpoint_source="generation_base_url",
-                effective_endpoint=None,
-                effective_endpoint_had_sensitive_parts=False,
-                gateway_endpoint=gateway_endpoint,
-                gateway_endpoint_had_sensitive_parts=False
-                if gateway_endpoint is None
-                else gateway_endpoint.had_sensitive_parts,
-                route_status="unknown",
-                gateway_capture=gateway_capture,
-                turn_header_status=turn_header_status,
-                gateway_http_status=None,
-                proxy_env_vars_present=(),
-                error_fields=("inference.generation_base_url",),
-                debug={"error_type": "InvalidEndpointUrl", "error_fields": ["inference.generation_base_url"]},
-            )
-            return _EndpointResolution(source="generation_base_url", endpoint=None, error_report=report)
-        return _EndpointResolution(source="generation_base_url", endpoint=parsed)
-    return _resolve_fallback_endpoint(loaded, gateway_endpoint=gateway_endpoint)
+        resolution = _EndpointResolution(
+            source="generation_base_url", endpoint=_parse_endpoint(str(inference.generation_base_url))
+        )
+    else:
+        resolution = _resolve_fallback_endpoint(loaded)
+    fields = {
+        "generation_base_url": "inference.generation_base_url",
+        "openai_base_url_env": "OPENAI_BASE_URL",
+        "anthropic_base_url_env": "ANTHROPIC_BASE_URL",
+    }
+    field = fields.get(resolution.source)
+    if resolution.endpoint is not None or field is None:
+        return resolution
+    # A supplied but invalid endpoint is a configuration error, not an unknown
+    # route. Report only the owning field name; SDK exception text can contain URLs.
+    report = _make_report(
+        finding="invalid_configuration",
+        reason=f"Core configuration field {field} is not a valid HTTP(S) URL.",
+        next_step=f"Correct {field} for the background generation route, then re-run this check.",
+        config_source=source,
+        precedence=precedence,
+        generation_model_configured=True,
+        generation_endpoint_source=resolution.source,
+        effective_endpoint=None,
+        effective_endpoint_had_sensitive_parts=False,
+        gateway_endpoint=gateway_endpoint,
+        gateway_endpoint_had_sensitive_parts=False
+        if gateway_endpoint is None
+        else gateway_endpoint.had_sensitive_parts,
+        route_status="unknown",
+        gateway_capture=gateway_capture,
+        turn_header_status=turn_header_status,
+        gateway_http_status=None,
+        proxy_env_vars_present=(),
+        error_fields=(field,),
+        debug={"error_type": "InvalidEndpointUrl", "error_fields": [field]},
+    )
+    return _EndpointResolution(source=resolution.source, endpoint=None, error_report=report)
 
 
-def _resolve_fallback_endpoint(
-    loaded: _LoadedConfig,
-    *,
-    gateway_endpoint: NormalizedEndpoint | None,
-) -> _EndpointResolution:
-    del gateway_endpoint
+def _resolve_fallback_endpoint(loaded: _LoadedConfig) -> _EndpointResolution:
     provider = _provider_name(loaded.settings.inference.generation_model)
-    if provider in _OPENAI_PROVIDERS and loaded.effective_env.get("OPENAI_BASE_URL", "").strip():
-        parsed = _parse_endpoint(loaded.effective_env["OPENAI_BASE_URL"])
-        return _EndpointResolution(source="openai_base_url_env", endpoint=parsed)
-    if provider in {"anthropic", "claude-cli"} and loaded.effective_env.get("ANTHROPIC_BASE_URL", "").strip():
-        parsed = _parse_endpoint(loaded.effective_env["ANTHROPIC_BASE_URL"])
-        return _EndpointResolution(source="anthropic_base_url_env", endpoint=parsed)
+    if provider in _OPENAI_PROVIDERS and "OPENAI_BASE_URL" in loaded.effective_env:
+        return _EndpointResolution(
+            source="openai_base_url_env", endpoint=_parse_endpoint(loaded.effective_env["OPENAI_BASE_URL"])
+        )
+    if provider in {"anthropic", "claude-cli"} and "ANTHROPIC_BASE_URL" in loaded.effective_env:
+        return _EndpointResolution(
+            source="anthropic_base_url_env", endpoint=_parse_endpoint(loaded.effective_env["ANTHROPIC_BASE_URL"])
+        )
     if provider in _CLI_PROVIDERS:
         return _EndpointResolution(source="cli_provider", endpoint=None)
     return _EndpointResolution(source="sdk_default", endpoint=None)
@@ -644,7 +681,7 @@ def evaluate_gateway_capture_loop(
             )
         return config_error
 
-    turn_header = _evaluate_turn_header(loaded.settings.inference.generation_headers)
+    turn_header = _evaluate_turn_header(_effective_turn_headers(loaded))
     endpoint_resolution = _resolve_effective_endpoint(
         loaded,
         source=source,
