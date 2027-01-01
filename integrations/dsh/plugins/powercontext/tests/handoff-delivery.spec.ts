@@ -142,11 +142,19 @@ describe('local DSH handoff deliveries', () => {
     expect(fetch).not.toHaveBeenCalled()
   })
 
+  it('applies claim defaults only for omitted fields and validates explicit bases', () => {
+    expect(wire('WorkClaim', { text: 'Checked' })).toEqual({ text: 'Checked', basis: 'declared', evidence: [] })
+    for (const basis of ['invalid', null]) {
+      expect(() => wire('WorkClaim', { text: 'Checked', basis })).toThrow()
+    }
+  })
+
   it('rejects input identity overrides, false evidence and over-budget work before dispatch', async () => {
     open()
     for (const workInput of [
       { ...work, scope_id: 'other' },
       { ...work, state: [{ text: 'Unsupported claim', basis: 'verified', evidence: [] }] },
+      { ...work, state: [{ text: 'Unsupported claim', basis: 'verified' }] },
       { ...work, omissions: Array.from({ length: 64 }, (_, i) => '😀'.repeat(200) + i) },
     ]) {
       await expect(service.prepare(caller(), input({ workInput }))).rejects.toMatchObject({ code: 'payload_invalid' })

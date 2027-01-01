@@ -23,9 +23,11 @@ from types import SimpleNamespace
 from typing import Any, Self, TypeVar
 
 import httpx
+import pytest
 from fastapi import Request
 from fastmcp import Client
 from fastmcp.client.transports import StreamableHttpTransport
+from fastmcp.exceptions import ToolError
 from jsonschema import Draft202012Validator
 
 from powercontext.builtin.runtime.atomic_memory import AtomicMemoryPage
@@ -461,3 +463,118 @@ def test_mcp_access_log_counts_the_logical_tool_call_without_the_bridge(caplog) 
     assert len(tool_calls) == 1
     assert tool_calls[0].transport == "mcp"
     assert not any(record.transport == "http" and record.operation == "list_memory_entries" for record in records)
+
+
+def test_task_outcome_discovery_and_invocation_reject_top_level_summary() -> None:
+    async def exercise() -> None:
+        async with Client(create_mcp_server(create_app())) as client:
+            tool = next(tool for tool in await client.list_tools() if tool.name == "record_task_outcome")
+            validator = Draft202012Validator(tool.inputSchema)
+            args = {
+                "scope_id": "test",
+                "source_id": "attempt",
+                "outcome": {
+                    "objective": "Check rows.",
+                    "status": "succeeded",
+                    "summary": "All rows passed.",
+                    "observations": [{"text": "Three rows."}],
+                },
+            }
+            validator.validate(args)
+            extra = {**args, "summary": "sensitive"}
+            assert not validator.is_valid(extra)
+            with pytest.raises(ToolError) as exc:
+                await client.call_tool(tool.name, extra)
+            assert "request (extra_forbidden)" in str(exc.value)
+            assert "summary" not in str(exc.value)
+            assert "sensitive" not in str(exc.value)
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize(
+    ("field", "path", "choices"),
+    [
+        (
+            {"checks": [{"name": "sensitive", "status": "succeeded"}]},
+            "outcome.checks[0].status",
+            ("passed", "failed", "skipped", "timed_out", "unavailable", "cancelled", "unknown"),
+        ),
+        (
+            {"stop_reason": {"kind": "permission", "condition": "sensitive"}},
+            "outcome.stop_reason.kind",
+            ("safety", "authorization", "capability", "missing_evidence", "scope"),
+        ),
+    ],
+)
+def test_task_outcome_enum_errors_offer_safe_choices(field, path, choices) -> None:
+    async def exercise() -> None:
+        async with Client(create_mcp_server(create_app())) as client:
+            outcome = {
+                "objective": "sensitive",
+                "status": "blocked",
+                "summary": "sensitive",
+                "observations": [{"text": "sensitive"}],
+                **field,
+            }
+            with pytest.raises(ToolError) as exc:
+                await client.call_tool(
+                    "record_task_outcome", {"scope_id": "test", "source_id": "attempt", "outcome": outcome}
+                )
+            message = str(exc.value)
+            assert path in message
+            assert all(choice in message for choice in choices)
+            assert all(value not in message for value in ("sensitive", "succeeded", "permission", "input_value"))
+
+    asyncio.run(exercise())
+
+
+def test_mcp_rejects_invalid_task_outcome_fields_before_http() -> None:
+    app = create_app()
+    requests = []
+
+    @app.middleware("http")
+    async def capture_request(request: Request, call_next):
+        requests.append(request.url.path)
+        return await call_next(request)
+
+    async def exercise() -> None:
+        async with Client(create_mcp_server(app)) as client:
+            fields = {"objective": "sensitive", "status": "blocked", "observations": [{"text": "sensitive"}]}
+            valid = {**fields, "summary": "sensitive"}
+            for missing in ("scope_id", "source_id"):
+                args = {"scope_id": "test", "source_id": "attempt", "outcome": valid}
+                del args[missing]
+                with pytest.raises(ToolError, match=missing):
+                    await client.call_tool("record_task_outcome", args)
+            cases = [
+                ({**valid, "status": "sensitive"}, "outcome.status"),
+                ({**valid, "objective": ""}, "outcome.objective"),
+                (fields, "outcome.summary"),
+                ({**valid, "summary": " "}, "outcome.summary"),
+                ({**valid, "observations": []}, "outcome.observations"),
+                ({**valid, "observations": ["sensitive"]}, "outcome.observations[0]"),
+                ({**valid, "observations": [{"text": "x", "basis": None}]}, "outcome.observations[0].basis"),
+                ({**valid, "observations": [{"text": "x", "sensitive": 1}]}, "outcome.observations[0]"),
+                ({**valid, "checks": [{"name": "sensitive"}]}, "outcome.checks[0].status"),
+                ({**valid, "checks": [{"name": "x", "status": "succeeded"}]}, "outcome.checks[0].status"),
+                ({**valid, "stop_reason": "sensitive"}, "outcome.stop_reason"),
+                ({**valid, "stop_reason": {"condition": "sensitive"}}, "outcome.stop_reason.kind"),
+                ({**valid, "trust": "sensitive"}, "outcome.trust"),
+                ({**valid, "schema": "sensitive"}, "outcome.schema"),
+                ({**valid, "produced_artifacts": ["/sensitive"]}, "outcome.produced_artifacts"),
+                (
+                    {**valid, "checks": [{"name": "x", "status": "failed", "evidence": ["sensitive"]}]},
+                    "outcome.checks[0].evidence",
+                ),
+                ({**valid, "sensitive": True}, "outcome"),
+            ]
+            for outcome, path in cases:
+                args = {"scope_id": "test", "source_id": "attempt", "outcome": outcome}
+                with pytest.raises(ToolError) as exc:
+                    await client.call_tool("record_task_outcome", args)
+                assert path in str(exc.value)
+                assert "sensitive" not in str(exc.value)
+            assert not requests
+
+    asyncio.run(exercise())

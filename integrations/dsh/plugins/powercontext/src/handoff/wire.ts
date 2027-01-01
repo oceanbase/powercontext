@@ -20,14 +20,16 @@ import { DeliveryError } from './contracts.ts'
 
 type Schemas = typeof HANDOFF_HTTP_SCHEMAS
 type SchemaName = keyof Schemas
+type DefaultKeys<P> = { [K in keyof P]: P[K] extends { default: unknown } ? K : never }[keyof P]
 type Shape<P, R> = { [K in keyof P as K extends R ? K : never]: Value<P[K]> }
   & { [K in keyof P as K extends R ? never : K]?: Value<P[K]> }
-type Value<S> = S extends { nullable: true } ? NonNull<S> | null : NonNull<S>
+type Value<S> = S extends { allOf: readonly [infer T] } ? Value<T>
+  : S extends { nullable: true } ? NonNull<S> | null : NonNull<S>
 type NonNull<S> =
   S extends { $ref: infer K extends SchemaName } ? Wire<K>
     : S extends { enum: readonly (infer E)[] } ? E
       : S extends { oneOf: readonly (infer O)[] } ? Value<O>
-        : S extends { type: 'object'; properties: infer P; required: readonly (infer R)[] } ? Shape<P, R>
+        : S extends { type: 'object'; properties: infer P; required: readonly (infer R)[] } ? Shape<P, R | DefaultKeys<P>>
           : S extends { type: 'array'; items: infer I } ? Value<I>[]
             : S extends { type: 'string' } ? string
               : S extends { type: 'integer' } ? number
@@ -41,6 +43,8 @@ type Schema = {
   nullable?: boolean
   enum?: readonly string[]
   oneOf?: readonly Schema[]
+  allOf?: readonly [Schema]
+  default?: unknown
   properties?: Record<string, Schema>
   required?: readonly string[]
   items?: Schema
@@ -69,6 +73,8 @@ export function trimmed(value: unknown, max: number): value is string {
 function project(schema: Schema, value: unknown, core = false, name?: SchemaName): unknown {
   if (value === null && schema.nullable) return null
   if (schema.$ref) return project(HANDOFF_HTTP_SCHEMAS[schema.$ref], value, core, schema.$ref)
+  // OpenAPI 3.0 wraps a reference in a single-member allOf to attach a default.
+  if (schema.allOf) return project(schema.allOf[0], value, core)
   if (schema.oneOf) {
     for (const option of schema.oneOf) {
       try {
@@ -86,8 +92,9 @@ function project(schema: Schema, value: unknown, core = false, name?: SchemaName
       || required.some(key => !Object.hasOwn(value, key))) invalid()
     const entries = []
     for (const [key, field] of Object.entries(properties)) {
-      if (!Object.hasOwn(value, key)) continue
-      const child = project(field, value[key], core)
+      const present = Object.hasOwn(value, key)
+      if (!present && !Object.hasOwn(field, 'default')) continue
+      const child = project(field, present ? value[key] : field.default, core)
       // Core omits null generation, Source locator and line heading (Pydantic exclude_if).
       if (core && child === null && !required.includes(key)) continue
       entries.push([core && name === 'SourceReference' && key === 'name' ? 'source_type' : key, child])

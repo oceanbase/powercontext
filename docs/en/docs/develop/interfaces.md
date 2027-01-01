@@ -85,6 +85,32 @@ and authorization still take precedence over all Work and Handoff records.
 For the complete Codex transfer and acknowledgement workflow, see
 [Hand off work in Codex](../workflows/handoff-with-codex.md).
 
+### Recording a task outcome
+
+HTTP, MCP and the Python SDK accept the same request. Pass the resolved `scope_id`, a `source_id` unique to this
+attempt and an `outcome` object. Reuse both IDs when retrying the same attempt. The following example shows the `outcome` object.
+
+```json
+{
+  "objective": "Check durations in the CSV",
+  "status": "succeeded",
+  "summary": "All three rows contain a numeric duration.",
+  "observations": [{"text": "Three rows were parsed."}],
+  "checks": [{"name": "Validate durations", "status": "passed"}]
+}
+```
+
+Supply `objective`, `status`, a nonblank `summary` and at least one observation object with `text`.
+Checks are optional. Each check needs a name and an explicit check status. For `blocked` or `cancelled`, you can add
+`"stop_reason": {"kind": "authorization", "condition": "Permission required."}`.
+
+Omitting `schema` and `trust` selects `powercontext.task-outcome.v1` and `untrusted_observation`.
+Omitted `checks`, `produced_artifacts` and `remaining_work` default to empty arrays.
+Observations, checks and stop reasons default to `basis: "declared"` with empty `evidence`.
+For `verified`, supply both the basis and exact evidence. Explicit full requests remain valid.
+
+### Handoff Report
+
 Handoff Report is a read-only projection over a Scope selection. `all` includes every Scope, `exact` includes only the
 listed Scope IDs, and `subtree` includes an organization root and all descendants. Each included Scope contributes its
 latest exact Handoff address or an explicit `no_handoff` result; Parent does not imply Context visibility. Codex fixes

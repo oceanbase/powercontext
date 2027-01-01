@@ -40,7 +40,7 @@ export const HANDOFF_HTTP_SCHEMAS = {
   SourceLocator: {"oneOf":[{"$ref":"SourceSequenceLocator"},{"$ref":"SourceLineRangeLocator"}]},
   SourceReference: {"type":"object","additionalProperties":false,"required":["name","source_id"],"properties":{"name":{"type":"string"},"source_id":{"type":"string"},"locator":{"$ref":"SourceLocator","nullable":true}}},
   SourceSequenceLocator: {"type":"object","additionalProperties":false,"required":["kind","sequence"],"properties":{"kind":{"type":"string","enum":["sequence"]},"sequence":{"type":"integer","minimum":0}}},
-  WorkClaim: {"type":"object","additionalProperties":false,"required":["text","basis","evidence"],"properties":{"text":{"type":"string","minLength":1,"maxLength":8192,"pattern":".*\\S.*"},"basis":{"$ref":"WorkClaimBasis"},"evidence":{"type":"array","maxItems":31,"items":{"$ref":"HandoffCitation"}}}},
+  WorkClaim: {"type":"object","additionalProperties":false,"required":["text"],"properties":{"text":{"type":"string","minLength":1,"maxLength":8192,"pattern":".*\\S.*"},"basis":{"allOf":[{"$ref":"WorkClaimBasis"}],"default":"declared"},"evidence":{"type":"array","default":[],"maxItems":31,"items":{"$ref":"HandoffCitation"}}}},
   WorkClaimBasis: {"type":"string","enum":["declared","verified"]},
   WorkSourceKind: {"type":"string","enum":["work-contract","handoff-boundary","handoff-receipt","task-outcome"]},
   WorkSourceReceipt: {"type":"object","additionalProperties":false,"required":["kind","source","position","content_digest"],"properties":{"kind":{"$ref":"WorkSourceKind"},"source":{"$ref":"SourceReference"},"position":{"type":"integer","minimum":1},"content_digest":{"type":"string","minLength":71,"maxLength":71,"pattern":"^sha256:[0-9a-f]{64}$"}}},
