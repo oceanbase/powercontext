@@ -82,9 +82,10 @@ def hook_module(plugin_imports: None) -> ModuleType:
 
 
 @pytest.fixture(autouse=True)
-def _isolated_plugin_environment(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Keep the plugin defaults under test rather than the host's environment."""
+def _isolated_plugin_environment(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Keep the plugin defaults under test rather than the host's environment and saved connection."""
 
     for name in tuple(os.environ):
         if name.startswith("POWERCONTEXT_"):
             monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("POWERCONTEXT_CLIENT_CONFIG_FILE", str(tmp_path / "clients.json"))

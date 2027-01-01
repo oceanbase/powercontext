@@ -20,12 +20,13 @@ Scope is resolved by the Server from an explicit override, durable session and
 workspace bindings, or the Server default, in that order. The plugin hashes a
 workspace path only as an external binding key; it never derives a Scope ID.
 
-The plugin defaults to `http://127.0.0.1:8000`. Its Hook and MCP transport share
-`POWERCONTEXT_WORKBUDDY_AUTHORIZATION` when optional bearer authentication is
-enabled. Prompt capture can be disabled with
-`POWERCONTEXT_WORKBUDDY_CAPTURE_PROMPTS=false`, and prompt-time recall with
-`POWERCONTEXT_WORKBUDDY_PROMPT_RECALL=false`. With both off, the Hook sends no
-request.
+The plugin defaults to `http://127.0.0.1:8000`. For a Server with bearer
+authentication, `powercontext setup workbuddy` saves the credential for the Hook
+and copies it into the MCP entry. After a manual installation, both take the
+header from `POWERCONTEXT_WORKBUDDY_AUTHORIZATION`. Prompt capture can be
+disabled with `POWERCONTEXT_WORKBUDDY_CAPTURE_PROMPTS=false`, and prompt-time
+recall with `POWERCONTEXT_WORKBUDDY_PROMPT_RECALL=false`. With both off, the Hook
+sends no request.
 
 The Hook fails open on transport, authentication, contract, and capture errors.
 MCP remains available for explicit Memory maintenance and the inspected Handoff

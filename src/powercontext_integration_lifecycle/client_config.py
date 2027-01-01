@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Endpoint-bound transport settings for an independently installed plugin.
+"""Endpoint-bound transport settings and credentials for an independently installed plugin.
 
 This standard-library helper is distributed with each Python host plugin.
 It must not import the PowerContext package, which need not be installed.
@@ -23,6 +23,8 @@ from __future__ import annotations
 import ipaddress
 import json
 import os
+import re
+import stat
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
@@ -83,6 +85,33 @@ def load_client_settings(host: str) -> dict[str, Any]:
             raise ValueError("PowerContext allow_insecure_http must be a JSON boolean")  # noqa: TRY003
         result["allow_insecure_http"] = entry["allow_insecure_http"]
     return result
+
+
+def load_stored_authorization(config_root: Path, *, server_url: str) -> str | None:
+    """Return the Authorization header that setup saved below this host's configuration directory, or None.
+
+    The record counts only when it is a regular file that no other user can access, has version 1, holds a Bearer
+    header, and names the same Server as ``server_url``, so the credential never reaches another endpoint. Any other
+    record is ignored, not reported.
+    """
+    path = config_root / "powercontext" / "credentials.json"
+    try:
+        if path.is_symlink() or not path.is_file() or (os.name != "nt" and stat.S_IMODE(path.stat().st_mode) & 0o077):
+            return None
+        record = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(record, dict) or record.get("version") != 1:
+            return None
+        saved_url, authorization = record.get("server_url"), record.get("authorization")
+        if not isinstance(saved_url, str) or not isinstance(authorization, str):
+            return None
+        if normalize_server_url(saved_url, allow_insecure_http=True) != normalize_server_url(
+            server_url, allow_insecure_http=True
+        ):
+            return None
+    except (OSError, ValueError):
+        return None
+    # Setup saves the scheme as ``Bearer`` and a credential of printable ASCII without spaces.
+    return authorization if re.fullmatch(r"Bearer [\x21-\x7e]+", authorization) else None
 
 
 def parse_boolean(value: object) -> bool:

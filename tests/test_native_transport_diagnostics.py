@@ -167,6 +167,15 @@ def test_workbuddy_native_mcp_template_matches_hook_endpoint(tmp_path, monkeypat
     assert _resolve("workbuddy") == ("http://another.example", False)
 
 
+def test_workbuddy_saved_url_precedes_common_url(tmp_path, monkeypatch):
+    hooks = "integrations/workbuddy/plugins/powercontext/hooks"
+    shutil.copytree(Path(__file__).parents[1] / hooks, tmp_path / "WORKBUDDY_HOME/hooks")
+    monkeypatch.setenv("POWERCONTEXT_CLIENT_SERVER_URL", "https://common.example")
+    assert _resolve("workbuddy") == ("https://common.example", False)
+    _save_shared(tmp_path, "workbuddy", "https://saved.example", False)
+    assert _resolve("workbuddy") == ("https://saved.example", False)
+
+
 def test_workbuddy_divergent_mcp_and_hook_urls_are_reported_unknown(tmp_path):
     _write(
         tmp_path / "WORKBUDDY_HOME/mcp.json",
