@@ -21,11 +21,12 @@ import importlib.metadata
 import sys
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from pc_knowledge_base.content import ContentError
 from pc_knowledge_base.embedding import DEFAULT_MODEL, PINNED_MODELS, Embedding, _fit_input, resolve_pinned_model
-from pc_knowledge_base.models import identity
+from pc_knowledge_base.models import KBCreate, identity
 from pc_knowledge_base.service import ApiError, KnowledgeBase
 from pc_knowledge_base.store import Store
 
@@ -72,6 +73,9 @@ class _FakeCtx:
         self.storage = storage
         self.caller = SimpleNamespace(principal_id="user:tester")
         self.heads: dict[tuple[str, str], object] = {}
+        self.scopes = SimpleNamespace(
+            create=AsyncMock(side_effect=lambda **kwargs: SimpleNamespace(scope_id=kwargs["idempotency_key"]))
+        )
 
     async def require(self, *_args, **_kwargs) -> None:
         return None
@@ -240,6 +244,79 @@ def test_profile_mismatch_same_dimension_and_dimension_mismatch_and_restore(tmp_
         kb_restored = KnowledgeBase(ctx, store_restored, SimpleNamespace(), emb_a)
         settings_restored = await kb_restored.settings(scope)
         assert settings_restored["value"]["embedding_profile"] == emb_a.profile
+
+    asyncio.run(scenario())
+
+
+def test_deployment_profile_guard_before_scope_creation_and_publication(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        storage = _FakeStorage(tmp_path / "deployment.db")
+        ctx = _FakeCtx(storage)
+        original = _FakeEmbedding("en", 384)
+        store = Store(storage, original.dimension)
+        await store.initialize()
+        kb = KnowledgeBase(ctx, store, None, original)
+        space = (await kb.default())["space_scope_id"]
+
+        def request(name):
+            return SimpleNamespace(body=KBCreate(title=name, idempotency_key=name, space_scope_id=space))
+
+        # Existing deployments only have per-KB settings. A mismatch must not claim the deployment.
+        await store.add_resource("legacy", "scope", "settings", {"embedding_profile": original.profile}, space)
+        for model in (_FakeEmbedding("zh", 512), _FakeEmbedding("other", 384)):
+            restarted = Store(storage, model.dimension)
+            other = KnowledgeBase(ctx, restarted, None, model)
+            with pytest.raises(ApiError, match="Embedding profile changed") as error:
+                await other.kb_create(request("blocked"))
+            assert error.value.status == 409
+            ctx.scopes.create.assert_not_awaited()
+            await restarted.engine.dispose()
+
+        # Restoring the original model permits registration and pins subsequent writes.
+        await kb.kb_create(request("restored"))
+        ctx.scopes.create.assert_awaited_once()
+        changed = _FakeEmbedding("zh", 512)
+        other = KnowledgeBase(ctx, store, None, changed)
+        with pytest.raises(ApiError, match="Embedding profile changed"):
+            await other.kb_create(request("blocked-again"))
+        ctx.scopes.create.assert_awaited_once()
+        # An old worker may already have registered an incompatible library. Its own
+        # settings match the changed worker, but publication must still fail before work.
+        await store.add_resource("mixed", "scope", "settings", {"embedding_profile": changed.profile}, space)
+        with pytest.raises(ApiError, match="Embedding profile changed"):
+            await other.accept("mixed", "k1", b"hello", "new.md", "", "upload")
+        with pytest.raises(ApiError, match="Embedding profile changed"):
+            await other.generate(SimpleNamespace(scope_id="mixed", sources=[]), None)
+        with pytest.raises(ApiError, match="Embedding profile changed"):
+            await other.update_artifact(SimpleNamespace(scope_id="mixed"), None)
+        assert changed.calls == 0
+        await store.engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_concurrent_first_registrations_share_one_embedding_profile(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        storage = _FakeStorage(tmp_path / "race.db")
+        ctx = _FakeCtx(storage)
+        stores = [Store(storage, dim) for dim in (384, 512)]
+        await stores[0].initialize()
+        libraries = [
+            KnowledgeBase(ctx, store, None, _FakeEmbedding(str(store.dimension), store.dimension)) for store in stores
+        ]
+        space = (await libraries[0].default())["space_scope_id"]
+        results = await asyncio.gather(
+            *(
+                kb.kb_create(SimpleNamespace(body=KBCreate(title=name, idempotency_key=name, space_scope_id=space)))
+                for kb, name in zip(libraries, ("en", "zh"), strict=True)
+            ),
+            return_exceptions=True,
+        )
+        ctx.scopes.create.assert_awaited_once()
+        assert sum(isinstance(result, ApiError) and result.status == 409 for result in results) == 1
+        assert sum(isinstance(result, dict) for result in results) == 1
+        for store in stores:
+            await store.engine.dispose()
 
     asyncio.run(scenario())
 
