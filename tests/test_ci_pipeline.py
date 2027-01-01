@@ -346,10 +346,11 @@ def test_automatic_host_workflows_share_one_scope_and_admission_gate():
 
 
 @pytest.mark.parametrize(
-    ("targets", "macos_scopes", "expected_hosted_runners", "linux_selected"),
+    ("repository", "targets", "macos_scopes", "expected_hosted_runners", "linux_selected"),
     [
-        (["linux-x86_64"], "", {}, True),
+        ("oceanbase/powercontext", ["linux-x86_64"], "", {}, True),
         (
+            "oceanbase/powercontext",
             ["windows-x86_64", "macos-arm64", "macos-x86_64"],
             "",
             {
@@ -360,18 +361,32 @@ def test_automatic_host_workflows_share_one_scope_and_admission_gate():
             False,
         ),
         (
+            "contributor/powercontext",
+            ["windows-x86_64", "macos-arm64", "macos-x86_64"],
+            "",
+            {
+                "windows-x86_64": "windows-2025",
+                "macos-arm64": "macos-15",
+                "macos-x86_64": "macos-15-intel",
+            },
+            False,
+        ),
+        (
+            "oceanbase/powercontext",
             ["windows-x86_64", "macos-arm64", "macos-x86_64"],
             '{"managed_resources":false}',
             {"windows-x86_64": "windows-2025"},
             False,
         ),
         (
+            "oceanbase/powercontext",
             None,
             '{"managed_resources":false}',
             {"windows-x86_64": "windows-2025"},
             True,
         ),
         (
+            "oceanbase/powercontext",
             None,
             "",
             {
@@ -384,12 +399,13 @@ def test_automatic_host_workflows_share_one_scope_and_admission_gate():
     ],
 )
 def test_managed_resource_target_selection_preserves_hosted_budget(
-    targets, macos_scopes, expected_hosted_runners, linux_selected
+    repository, targets, macos_scopes, expected_hosted_runners, linux_selected
 ):
     selected = subprocess.run(
         [sys.executable, str(ROOT / "scripts/ci_managed_resource_matrix.py")],
         env={
             **os.environ,
+            "GITHUB_REPOSITORY": repository,
             "TARGETS": json.dumps(targets) if targets is not None else "",
             "MACOS_SCOPES": macos_scopes,
         },
