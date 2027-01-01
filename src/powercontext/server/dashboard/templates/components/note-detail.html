@@ -19,6 +19,7 @@ limitations under the License.
 <article class="document-view note-detail-grid">
   <div class="document-meta mb-3"><span>{{ t.get(item.kind,item.kind) }}</span><span class="badge {{ 'bg-blue-lt' if item.is_current else 'bg-secondary-lt' }}">{{ t.revision }} {{ item.revision }} · {{ t.current_revision if item.is_current else t.historical_revision }}</span></div>
   <section aria-label="{{ t.note_body }}" class="result-lead"><h2 class="visually-hidden">{{ t.note_body }}</h2><p class="note-text note-body">{{ item.text }}</p></section>
+  {% if item.state == 'active' and not record_only %}{% include 'components/similar-memories.html' %}{% endif %}
   <section aria-label="{{ t.note_version_record }}" class="mb-4">
     <h2 class="visually-hidden">{{ t.note_version_record }}</h2>
     {% include 'components/memory-metadata.html' %}

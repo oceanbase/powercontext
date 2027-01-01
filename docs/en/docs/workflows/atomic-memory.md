@@ -141,6 +141,39 @@ both accept `kind`, `tags` and `tag_match: "all" | "any"`, with limits of 1–10
 [Artifact tag API](manage-artifact-tags.md) with `{type: "artifact", family: "atomic-memory", artifact_id: "M"}`
 for new targets.
 
+## Compare similar memories in the Dashboard
+
+Two active memories can say that a project requires Python 3.11 and Python 3.12. To check whether they describe the
+same environment, open one of them in the Dashboard and choose **Find similar memories**. Nothing is searched before
+that. The action appears for active memories when you can read the whole Scope.
+
+Each search or retry sends one `text` request to `POST /v1/atomic-memory/search` for the current Scope, using the text
+of the opened revision and `limit: 6`. No Embedding provider is needed. The query holds at most 8,192 characters, and
+the page says so when it had to shorten a longer text. The opened memory is left out at every revision, and at most
+five other active memories appear in the returned order. Each links to its exact revision. A failed search offers a
+retry and is not reported as an empty result.
+
+Choose **Compare** to read both texts side by side with their IDs, revisions and kinds:
+
+| Mark | Meaning |
+| --- | --- |
+| `−`, strikethrough | Text found only in the opened memory (left) |
+| `+`, double underline | Text found only in the similar memory (right) |
+| `↵` | A line break found on one side only |
+| Hatched cell | That side has no such line |
+
+A dedicated message states when both texts are identical. When two long texts differ too much for word marks, the
+whole differing part is marked instead.
+
+The comparison keeps the two selected revisions. If either memory has changed since, the page names its current
+revision and still shows the selected one. If a selected revision can no longer be read, the page says which one and
+shows no other revision in its place. Changing the Scope, opening another memory or losing access clears the results.
+Losing access counts wherever the page notices it, for example when you refresh **Artifact processing
+overview**. A temporary failure there leaves the results in place.
+
+Matches are suggestions based on wording. The page gives no duplicate probability and does not decide whether two
+memories conflict. Searching and comparing leave content, tags and lifecycle state unchanged.
+
 ## Merge and restore
 
 `POST /v1/atomic-memory/merges` requires at least two exact active input references and state versions, plus result content:

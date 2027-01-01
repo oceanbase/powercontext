@@ -1,0 +1,48 @@
+<!--
+Copyright (c) 2026 OceanBase.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+-->
+
+<section class="similar-memories mb-4" data-similar-memories aria-label="{{ t.similar_find }}"
+         data-url="/dashboard/notes/similar?{{ {'scope': scope, 'artifact': item.artifact_id, 'revision': item.revision, 'lang': language}|urlencode }}"
+         data-searching="{{ t.similar_searching }}" data-search-failed="{{ t.similar_search_failed }}"
+         data-comparing="{{ t.similar_comparing }}" data-compare-failed="{{ t.similar_compare_failed }}" data-denied="{{ t.similar_denied }}">
+  <style>
+    me .similar-text { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.7; }
+    me .similar-comparison { width: 100%; table-layout: fixed; border-collapse: collapse; }
+    me .similar-comparison :is(th, td) { padding: .375rem .5rem .375rem 1.5rem; vertical-align: top; text-align: start; border: 1px solid var(--tblr-border-color); }
+    me .similar-comparison th { padding-inline-start: .5rem; font-weight: 400; overflow-wrap: anywhere; }
+    me .similar-comparison td { position: relative; }
+    me .similar-absent { background: repeating-linear-gradient(135deg, transparent 0 6px, var(--tblr-border-color) 6px 7px); }
+    me .similar-sign { position: absolute; inset-inline-start: .5rem; font-weight: 700; user-select: none; }
+    me .similar-comparison :is(del, ins) { padding-inline: .125rem; border-radius: .125rem; color: inherit; font-weight: 600; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
+    me .similar-comparison del { border: 1px dashed var(--tblr-danger); background: var(--tblr-danger-lt); text-decoration: line-through; }
+    me .similar-comparison ins { border: 1px solid var(--tblr-success); background: var(--tblr-success-lt); text-decoration: underline double; }
+    me .similar-break { user-select: none; }
+    @media (max-width: 767.98px) {
+      me .similar-comparison, me .similar-comparison :is(thead, tbody, tr, th, td) { display: block; }
+      me .similar-comparison .similar-absent, me .similar-comparison .similar-same > td + td { display: none; }
+    }
+  </style>
+  <div class="btn-list">
+    <button type="button" class="btn btn-sm" data-similar-search>{{ t.similar_find }}</button>
+    <button type="button" class="btn btn-sm" data-similar-close hidden>{{ t.similar_close }}</button>
+  </div>
+  <div class="mt-3" data-similar-results></div>
+  <div class="mt-3" data-similar-feedback hidden>
+    <span class="text-secondary" role="status" data-similar-status></span>
+    <button type="button" class="btn btn-sm ms-2" data-similar-retry hidden>{{ t.retry }}</button>
+  </div>
+  <div class="mt-3" data-similar-comparison></div>
+</section>

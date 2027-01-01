@@ -68,6 +68,8 @@ limitations under the License.
         credentials: 'same-origin', cache: 'no-store', signal: controller.signal,
       });
       if ([401, 403, 404].includes(response.status)) {
+        if (!root.isConnected || state.controller !== controller || state.suspended) return;
+        document.dispatchEvent(new CustomEvent('dashboard:access-lost'));
         await closeDrawer(root);
         if (!root.isConnected || state.controller !== controller || state.suspended) return;
         result.replaceChildren();

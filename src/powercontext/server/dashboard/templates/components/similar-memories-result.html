@@ -1,0 +1,73 @@
+<!--
+Copyright (c) 2026 OceanBase.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+-->
+
+{% macro identity(item, label) %}
+<strong>{{ label }}</strong> · {{ t.get(item.kind, item.kind) }}<br>
+<a href="{{ exact_url(item.artifact_id, item.revision) }}"><code>{{ item.artifact_id }}</code> · {{ t.revision }} {{ item.revision }}</a>
+{% endmacro %}
+{% macro cell(segments, side) %}
+{% if segments is none %}<td class="similar-absent"></td>{% else %}
+{% set mark = 'ins' if side else 'del' %}{% set changed = segments|selectattr(0)|list %}
+<td>{% if changed %}<span class="similar-sign" role="img" aria-label="{{ t.similar_added if side else t.similar_removed }}">{{ '+' if side else '−' }}</span>{% endif %}<div class="similar-text" dir="auto" data-similar-side="{{ side }}">
+{%- for marked, text in segments %}{% if marked %}<{{ mark }}>{% endif %}{% for line in text.split('\n') %}{% set crlf = not loop.last and line.endswith('\r') %}{{ line[:-1] if crlf else line }}{% if not loop.last %}{% if marked %}<span class="similar-break" aria-hidden="true">↵</span>{% endif %}{{ '\r\n' if crlf else '\n' }}{% endif %}{% endfor %}{% if marked %}</{{ mark }}>{% endif %}{% endfor -%}
+</div></td>{% endif %}
+{% endmacro %}
+<div data-similar-fragment>
+{% if missing %}
+  <h3 class="h4" tabindex="-1">{{ t.similar_unavailable }}</h3>
+  <ul class="mb-2">{% for artifact, revision in missing %}<li><code>{{ artifact }}</code> · {{ t.revision }} {{ revision }}</li>{% endfor %}</ul>
+  <p class="text-secondary mb-0">{{ t.similar_unavailable_hint }}</p>
+{% elif inactive %}
+  <h3 class="h4" tabindex="-1">{{ t.similar_inactive }}</h3>
+  <p class="text-secondary mb-0">{{ t.current_memory_state }}: {{ t['memory_state_' ~ inactive.state] }}</p>
+{% elif comparison %}
+  <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">
+    <h3 class="h4 m-0" tabindex="-1">{{ t.similar_comparison }}</h3>
+    <button type="button" class="btn btn-sm" data-similar-close-comparison>{{ t.similar_close_comparison }}</button>
+  </div>
+  {% for side in sides %}
+    {% if side.state != 'active' %}<p class="mb-2"><code>{{ side.artifact_id }}</code> · {{ t.current_memory_state }}: {{ t['memory_state_' ~ side.state] }}</p>{% endif %}
+    {% if not side.is_current %}<p class="mb-2">{{ t.similar_not_current.format(artifact=side.artifact_id, revision=side.revision, current=side.current_artifact.revision) }}</p>{% endif %}
+  {% endfor %}
+  <p class="mb-2">{% if comparison.identical %}<strong>= {{ t.similar_identical }}</strong>{% else %}{{ t.similar_legend }}{% if not comparison.detailed %} {{ t.similar_coarse }}{% endif %}{% endif %}</p>
+  <table class="similar-comparison">
+    <thead><tr><th scope="col">{{ identity(sides[0], t.note_selected) }}</th><th scope="col">{{ identity(sides[1], t.similar_other) }}</th></tr></thead>
+    <tbody>
+    {% for left, right in comparison.rows %}
+      <tr{% if left == right %} class="similar-same"{% endif %}>{{ cell(left, 0) }}{{ cell(right, 1) }}</tr>
+    {% endfor %}
+    </tbody>
+  </table>
+{% else %}
+  {% if shortened %}<p class="mb-2" data-similar-shortened>{{ t.similar_shortened.format(used='{:,}'.format(shortened[0]), total='{:,}'.format(shortened[1])) }}</p>{% endif %}
+  {% if suggestions %}
+  <h3 class="h4" tabindex="-1">{{ t.similar_suggestions }}</h3>
+  <p class="small text-secondary mb-2">{{ t.similar_suggestions_hint }}</p>
+  <ul class="list-group">
+    {% for item in suggestions %}
+    <li class="list-group-item" data-similar-suggestion="{{ item.artifact_id }}">
+      <div class="small text-secondary">{{ t.get(item.kind, item.kind) }} · <a href="{{ exact_url(item.artifact_id, item.revision) }}"><code>{{ item.artifact_id }}</code> · {{ t.revision }} {{ item.revision }}</a>{% if item.text == source.text %} · <strong>= {{ t.similar_same_text }}</strong>{% endif %}</div>
+      <p class="similar-text my-2" dir="auto">{{ item.text|truncate(400, true, '…') }}</p>
+      <button type="button" class="btn btn-sm" data-similar-compare="{{ compare_url(source, item) }}" aria-label="{{ t.revision_compare }} {{ item.artifact_id }}">{{ t.revision_compare }}</button>
+    </li>
+    {% endfor %}
+  </ul>
+  {% else %}
+  <h3 class="h4" tabindex="-1">{{ t.similar_empty }}</h3>
+  <p class="text-secondary mb-0">{{ t.similar_empty_hint }}</p>
+  {% endif %}
+{% endif %}
+</div>
