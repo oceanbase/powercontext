@@ -228,10 +228,10 @@ export function useRetry(scope: string) {
     },
   });
 }
-export const useRetrieve = () =>
+export const useRetrieve = (limit = 10) =>
   useMutation({
     mutationFn: ({ space, scopes, query, mode }: { space: string; scopes: string[]; query: string; mode: string }) =>
-      service.retrieve(space, scopes, query, mode),
+      service.retrieve(space, scopes, query, mode, limit),
   });
 
 export type ProcessingTarget = { scope: string; document: string; request: string };
