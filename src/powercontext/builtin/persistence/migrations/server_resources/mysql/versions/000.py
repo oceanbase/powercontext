@@ -12,12 +12,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Install Dream and access indexes, lease recovery, and optional Gateway and vector backfill state."""
+"""Add shared dependency recovery state to processing leases."""
 
 from alembic import context
 
 revision = "000"
-down_revision = "v1_6_4"
+down_revision = "v1_6_5"
 
 
 def upgrade() -> None:

@@ -15,10 +15,10 @@ The design follows [RFC #1771](https://github.com/oceanbase/powercontext/pull/17
 `powercontext server db-migrate status/plan/apply/verify` default to `--bundle server` and use the configured persistent SQLite, embedded seekDB, or OceanBase MySQL database. Explicit environment files are authoritative; arbitrary bundle paths are not accepted.
 
 Both registered source versions reach the shared migration chain for the PowerContext
-1.6.4 release through their own checkpoints. Development revision `000` follows `v1_6_4` on both paths.
+1.6.5 release through their own checkpoints. Development revision `000` follows `v1_6_5` on both paths.
 
-- **1.3.0:** `s1300 → s1400 → s1401 → s1402 → v1_4_1_004 → v1_4_1_005 → v1_4_1_006 → v1_5_0_001 → v1_5_0_002 → v1_5_0_003 → v1_5_0_004 → v1_5_0_005 → v1_5_0_006 → v1_6_0 → v1_6_3 → v1_6_4 → 000`.
-- **1.4.0:** `r1400 → s1400 → s1401 → s1402 → v1_4_1_004 → v1_4_1_005 → v1_4_1_006 → v1_5_0_001 → v1_5_0_002 → v1_5_0_003 → v1_5_0_004 → v1_5_0_005 → v1_5_0_006 → v1_6_0 → v1_6_3 → v1_6_4 → 000` through a separate frozen source bridge.
+- **1.3.0:** `s1300 → s1400 → s1401 → s1402 → v1_4_1_004 → v1_4_1_005 → v1_4_1_006 → v1_5_0_001 → v1_5_0_002 → v1_5_0_003 → v1_5_0_004 → v1_5_0_005 → v1_5_0_006 → v1_6_0 → v1_6_3 → v1_6_4 → v1_6_5 → 000`.
+- **1.4.0:** `r1400 → s1400 → s1401 → s1402 → v1_4_1_004 → v1_4_1_005 → v1_4_1_006 → v1_5_0_001 → v1_5_0_002 → v1_5_0_003 → v1_5_0_004 → v1_5_0_005 → v1_5_0_006 → v1_6_0 → v1_6_3 → v1_6_4 → v1_6_5 → 000` through a separate frozen source bridge.
 
 Application release numbers and schema revisions are distinct. The 1.4.0 release is not the `s1400` checkpoint:
 its existing Candidate schema is current, but its Topic attempt storage still needs the registered bridge.
@@ -132,7 +132,7 @@ identity value and explicitly rotating a stopped clone's identity retain their e
 
 Vector maintenance requires the exact historical embedding profile: profile ID, model, dimension, distance and normalization. For existing Atomic data it preserves historical embeddings and Topic retrieval shape without calling an embedding provider; older Memory conversion regenerates Atomic embeddings as described above. The registered SQLite transition adds and backfills Atomic Memory's vec0 helper and transactional triggers; native backends retain the registered vector columns and HNSW parameters. `pc_server_storage_profile` stores the complete embedding configuration, not another revision or recovery journal. Generic storage readers validate this declaration, and Server startup uses the configured or injected model's actual profile. Missing managed helpers and profile changes are rejected before startup repair or writes.
 
-Empty persistent SQLite/seekDB Server storage with vectors initializes through the selected profile of the same chain. Existing unmanaged storage requires explicit maintenance, state-based normalization and verification of the registered checkpoint requirements. Changing configuration cannot bypass admission, enable vectors on no-vector managed storage, or implicitly add vector/Code objects. Enabling embedded Code on an already managed database without its tables requires a separately registered configuration transition; startup and the standalone Code CLI reject it. The catalog retains twelve combinations of the 1.3.0 source, three backends, vectors enabled or disabled, and Code enabled or disabled. Embedded seekDB requires exactly `pylibseekdb==1.4.0.post2`, which includes the recovered-transaction lock fix. Automatic CI and publication require all twelve configurations, including both embedded seekDB Code configurations; none are waived. Main workflow dispatch with `upgrade_selection=seekdb-code` runs a diagnostic subset and cannot authorize publication. The 1.4.0 bridge remains registered but is outside CI upgrade acceptance; passing this gate does not certify that path. Code cases build an index with each installed source release, preserve its cache files and embedded graph rows, and query the original fingerprint and symbols after the upgrade. Vector cases preserve nonempty historical Atomic and Topic embeddings, verify semantic reads and new writes through the installed target, reject profile drift, and compare fresh/upgraded storage. SQLite also tests missing-helper rejection and backup restoration. A successful no-vector case does not establish vector support; each configuration needs passing evidence for the actual target artifact before upgrade support can be claimed.
+Empty persistent SQLite/seekDB Server storage with vectors initializes through the selected profile of the same chain. Existing unmanaged storage requires explicit maintenance, state-based normalization and verification of the registered checkpoint requirements. To enable vectors for the first time on a managed database, run `db-migrate` offline with the target configuration to prepare storage. Then start a single Server for [online vector backfill](vector-backfill.md). This procedure cannot replace or disable an existing embedding profile. Enabling embedded Code on an already managed database without its tables requires a separately registered configuration transition; startup and the standalone Code CLI reject it. The catalog retains twelve combinations of the 1.3.0 source, three backends, vectors enabled or disabled, and Code enabled or disabled. Embedded seekDB requires exactly `pylibseekdb==1.4.0.post2`, which includes the recovered-transaction lock fix. Nightly CI and normal publication require all twelve configurations, including both embedded seekDB Code configurations; none are waived. Main workflow dispatch with `upgrade_selection=seekdb-code` runs a diagnostic subset and cannot authorize publication. The 1.4.0 bridge remains registered but is outside CI upgrade acceptance; passing this gate does not certify that path. Code cases build an index with each installed source release, preserve its cache files and embedded graph rows, and query the original fingerprint and symbols after the upgrade. Vector cases preserve nonempty historical Atomic and Topic embeddings, verify semantic reads and new writes through the installed target, reject profile drift, and compare fresh/upgraded storage. SQLite also tests missing-helper rejection and backup restoration. A successful no-vector case does not establish vector support; each configuration needs passing evidence for the actual target artifact before upgrade support can be claimed.
 
 `--bundle artifacts` retains the partial Artifact prototype chain starting at `p0001`; `--bundle topic-memory-recovery` covers only registered Topic recovery layouts. Both report `server_ready=false`. Neither establishes full Server readiness, and their revisions cannot be stamped as full Server revisions.
 
@@ -155,7 +155,7 @@ read-only no-op. See [Migrate to Atomic Memory](atomic-memory-migration.md).
 
 ## Migration names and software versions
 
-The target release is **PowerContext 1.6.4**. Schema changes for the next release accumulate
+The target release is **PowerContext 1.6.5**. Schema changes for the next release accumulate
 in the shared unpublished revision `000`. A release PR freezes that draft as `v<major>_<minor>_<patch>`;
 there is no PR number or step suffix. Execution follows `down_revision`, not name sorting.
 Without a schema change, a release keeps the previous database head and adds no revision.
@@ -183,7 +183,8 @@ literal mutable draft ID `000`. The registered revisions are:
 | `v1_6_0` | 1.6.0 | — | `v1_6_0` | Independent prepare diagnostics |
 | `v1_6_3` | 1.6.3 | — | `v1_6_3` | Indexed pending markers for Processing intents |
 | `v1_6_4` | 1.6.4 | — | `v1_6_4` | Processing claims, reports and database queue |
-| `000` | Unreleased | — | `000` | Dream history index, dependency recovery, vector backfill state and optional Gateway conversation storage |
+| `v1_6_5` | 1.6.5 | — | `v1_6_5` | Dream and access relationship indexes, optional vector backfill and Gateway state tables |
+| `000` | Unreleased | — | `000` | Shared dependency recovery state in the Processing lease table |
 
 Revision `v1_6_3` adds `is_requested` and `is_dirty` to `pc_artifact_processing_intents` and indexes each
 marker with `binding_name` and `pending_sequence`. The migration derives the markers from the existing
@@ -194,32 +195,42 @@ Revision `v1_6_4` adds `claim_token`, `claim_expires_at`, `last_report` and `rep
 The migration creates an empty `pc_artifact_processing_queue` table and the `ix_pc_processing_queue_put` index.
 The Leader queues pending work from the intent rows. No queue backfill is needed.
 
-Revision `000` also includes `pc_vector_backfill_state`. SQLite creates this table when vector storage is enabled.
-MySQL-compatible backends create it during migration. When Gateway conversation state is enabled, the migration
-also creates `pc_gateway_conversations` and its expiry index.
+Revision `v1_6_5` adds three indexes to all managed databases and preserves existing records.
+
+- `ix_pc_dream_operation_list` on `pc_dream_runs` supports paging through Dream runs by operation.
+- `ix_pc_access_relationships_subject_resource` and `ix_pc_access_relationships_scope_binding` on
+  `pc_access_relationships` support authorization checks and listing bindings by Scope.
+
+With vector storage enabled, the migration also creates `pc_vector_backfill_state` to track historical vector backfill.
+With Gateway session state enabled, it creates `pc_gateway_conversations` and its `ix_pc_gateway_expiry` index.
+MySQL-compatible backends also create `pc_gateway_epoch_admission` in this configuration.
+Disabling Gateway session state leaves existing tables in place.
 
 The cumulative revision `000` adds the nullable `recovery_state TEXT` column to
 `pc_artifact_processing_leases`. Existing scheduling rows retain their terms and get SQL `NULL` without a backfill.
 Each shared dependency uses a separate `dep:v1:` key. Processing mode changes and Atomic Memory and Topic Memory
 maintenance revoke only `global` and `artifact:<family>` scheduling terms, including retired groups.
-If a legacy row occupies the reserved `dep:` namespace, migration stops before writing. Keep all instances
-on the same schema. Mixing versions or downgrading in place is unsupported.
+If a legacy row occupies the reserved `dep:` namespace, migration stops before writing. In-place downgrades are unsupported.
 
 A dependency interruption can leave a deferred copy in `pc_artifact_processing_queue` even with the in-memory
-queue. Its `binding_name` begins with a space followed by `deferred:v1:`. Only these rows use
+queue. With a shared queue, a Worker interrupted during shutdown can also leave a copy. Its
+`binding_name` begins with a space followed by `deferred:v1:`. Only these rows use
 `report_generation` to encode a version covering both the request and the report. The intent row still determines
 whether the task can run. The scheduler retires obsolete copies in batches. Ordinary messages keep their format
 and need no backfill.
 
-Existing managed databases require the full Server migration even if you keep the default in-memory queue or use Redis.
-Stop all writers, [back up the database and its maintenance evidence](#backup-choices), then run
+Existing managed databases require the full offline Server migration regardless of the queue backend,
+even when both vectors and Gateway session state are disabled.
+Stop all older Servers, Workers and other writers before migration. Suspend automatic restarts.
+Do not mix node versions because older nodes can miss Scope-level revocations.
+[Back up the database and its maintenance evidence](#backup-choices), then run
 `powercontext server db-migrate` with `plan`, `apply` and `verify` in order. Restart only after verification succeeds.
 
-Both registered source paths reach `000` after `v1_6_4`. CI selects the 1.3.0 baseline for upgrade acceptance.
+Both registered source paths reach `000` after `v1_6_5`. CI selects the 1.3.0 baseline for upgrade acceptance.
 
 ```text
-1.3.0: v1_3_0_000 -> v1_4_1_001 -> v1_4_1_002 -> v1_4_1_003 -> v1_4_1_004 -> v1_4_1_005 -> v1_4_1_006 -> v1_5_0_001 -> v1_5_0_002 -> v1_5_0_003 -> v1_5_0_004 -> v1_5_0_005 -> v1_5_0_006 -> v1_6_0 -> v1_6_3 -> v1_6_4 -> 000
-1.4.0: v1_4_0_000 -> v1_4_1_001 -> v1_4_1_002 -> v1_4_1_003 -> v1_4_1_004 -> v1_4_1_005 -> v1_4_1_006 -> v1_5_0_001 -> v1_5_0_002 -> v1_5_0_003 -> v1_5_0_004 -> v1_5_0_005 -> v1_5_0_006 -> v1_6_0 -> v1_6_3 -> v1_6_4 -> 000
+1.3.0: v1_3_0_000 -> v1_4_1_001 -> v1_4_1_002 -> v1_4_1_003 -> v1_4_1_004 -> v1_4_1_005 -> v1_4_1_006 -> v1_5_0_001 -> v1_5_0_002 -> v1_5_0_003 -> v1_5_0_004 -> v1_5_0_005 -> v1_5_0_006 -> v1_6_0 -> v1_6_3 -> v1_6_4 -> v1_6_5 -> 000
+1.4.0: v1_4_0_000 -> v1_4_1_001 -> v1_4_1_002 -> v1_4_1_003 -> v1_4_1_004 -> v1_4_1_005 -> v1_4_1_006 -> v1_5_0_001 -> v1_5_0_002 -> v1_5_0_003 -> v1_5_0_004 -> v1_5_0_005 -> v1_5_0_006 -> v1_6_0 -> v1_6_3 -> v1_6_4 -> v1_6_5 -> 000
 ```
 
 `status` and `plan` show `source_migration`, `target_migration` and `pending_migrations`
@@ -335,9 +346,7 @@ then remain immutable; failures are fixed in the next cumulative migration.
 Published revision identities, resources and checksums remain unchanged. The released 1.5.2 database
 head is `v1_5_0_005`; Source collection follows it as `v1_5_0_006`. Development databases and recovery
 plans using the former PR-based Source collection identity must be rebuilt. There is no runtime alias.
-Releases 1.6.0 through 1.6.2 share `v1_6_0`. Release 1.6.3 advances the head to `v1_6_3` and 1.6.4 to `v1_6_4`.
-
-The shared unpublished revision `000` follows `v1_6_4` and adds the Dream history index `ix_pc_dream_operation_list` on `(scope_id, operation, accepted_at, run_id)`. It preserves retained Run payloads and supports bounded operation-filtered history reads; existing managed databases require explicit migration.
+Releases 1.6.0 through 1.6.2 share `v1_6_0`. Release 1.6.3 advances the head to `v1_6_3`, 1.6.4 to `v1_6_4` and 1.6.5 to `v1_6_5`.
 
 ## Initialization and maintenance ownership
 
