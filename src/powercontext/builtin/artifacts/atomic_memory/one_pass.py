@@ -110,7 +110,7 @@ You will work in steps.
 
 Step 1 (your first reply): list the memories this evidence calls for, one entry per memory you would write under the
 rules above: one subject and topic each, at the granularity those rules ask of a candidate. For each entry give a
-short label naming the memory (not its text), a details list with one short label for every fact from the evidence
+short label naming the memory (not its text), a details list with {detail_format} for every fact from the evidence
 that the memory must state, and a short recall query of a few words naming its subject and topic, used to look up
 existing memories on the same topic. Leave no fact worth remembering out of the details. List at most {max_entries}
 entries. {entry_selection}
@@ -178,6 +178,7 @@ def one_pass_instructions(
     coding_default = extraction_version == atomic_memory_extraction_instructions_version(MemoryExtractionProfile.CODING)
     instructions = _INSTRUCTIONS.format(
         entry_selection=_CODING_ENTRY_SELECTION if coding_default else _ENTRY_SELECTION,
+        detail_format=("one short verbatim excerpt" if coding_default else "one short label"),
         noop_rule=(
             """an existing memory already states the fact (target_ids is that label), or the entry is excluded
   by the selection rules (target_ids empty). Remove any ineligible details before writing. In particular, a

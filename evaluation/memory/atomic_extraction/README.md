@@ -160,8 +160,11 @@ strict case score. The standard nine-case regression remains the dataset for pin
 
 The evaluation runner checks extraction. To exercise both processing modes through Source capture, flush
 and reopening a temporary SQLite database, run the following in the proposed checkout. The default tests
-use a controlled model to check the instructions and publication. The optional tests use the configured
-provider to check selection for both checkouts.
+use a controlled model to check the instructions and publication. The optional live tests use the configured
+provider for both English checkouts and for Chinese evidence with a local installation and a production
+requirement in one Source or two. They check the exact version expression, including spaces, and the Source
+citation after reopening SQLite. They also reject local details in the catalog description and require one-pass
+runs to finish without fallback.
 
 ```bash
 uv run pytest -q tests/e2e/test_atomic_memory_coding_selection.py
