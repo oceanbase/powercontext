@@ -324,26 +324,69 @@ limitations under the License.
       void load(root, state);
     }
   });
+  function handleAccessLossEvent(event) {
+    const status = event.detail?.xhr?.status;
+    if (![401, 403, 404].includes(status)) return;
+    const historyError = event.type === 'htmx:historyCacheMissLoadError';
+    for (const [root, state] of instances) {
+      if (!historyError && !event.detail.target?.contains(root)) continue;
+      state.controller?.abort();
+      state.controller = null;
+      clearTimeout(state.timer);
+      state.navigation = null;
+      state.suspended = false;
+      void closeDrawer(root);
+      root.querySelector('[data-processing-result]')?.replaceChildren();
+      const feedback = root.querySelector('[data-processing-feedback]');
+      if (feedback) feedback.textContent = root.dataset.denied;
+      const refresh = root.querySelector('[data-processing-refresh]');
+      if (refresh) refresh.disabled = false;
+      root.removeAttribute('aria-busy');
+      clearAccessLost(root, state);
+    }
+    if (historyError) batchTracker = null;
+  }
+
   document.addEventListener('htmx:beforeCleanupElement', event => {
     for (const [root, state] of instances) {
       if (event.detail.elt !== root && !event.detail.elt.contains(root)) continue;
       state.suspended = true;
       state.controller?.abort();
+      state.controller = null;
       clearTimeout(state.timer);
       void closeDrawer(root);
       instances.delete(root);
     }
   });
   document.addEventListener('htmx:beforeHistorySave', () => {
-    // Cached pages must not restore an open drawer or a process-local execution claim.
+    // Cached pages must not restore an open drawer, tracked batch state, or a process-local execution claim.
     for (const [root, state] of instances) {
       state.suspended = true;
       state.controller?.abort();
+      state.controller = null;
       clearTimeout(state.timer);
       void closeDrawer(root);
       root.querySelector('[data-processing-result]')?.replaceChildren();
+      const panel = root.querySelector('[data-batch-tracker]');
+      if (panel) panel.hidden = true;
     }
   });
+  document.addEventListener('htmx:historyCacheMissLoadError', event => {
+    const status = event.detail?.xhr?.status;
+    if ([401, 403, 404].includes(status)) {
+      handleAccessLossEvent(event);
+      return;
+    }
+    // Non-access history restore failure left the current page mounted; resume reads and UI.
+    for (const [root, state] of instances) {
+      if (!root.isConnected || !state.suspended) continue;
+      state.navigation = null;
+      state.suspended = false;
+      renderTracker(root, state);
+      void load(root, state);
+    }
+  });
+  document.addEventListener('htmx:responseError', handleAccessLossEvent);
   document.addEventListener('htmx:load', mount);
   document.addEventListener('DOMContentLoaded', mount);
 })();

@@ -549,3 +549,135 @@ def test_independent_browser_tabs_and_bilingual_mobile_layout(dashboard: TestCli
             context.close()
         finally:
             browser.close()
+
+
+def test_history_restore_access_loss_clears_tracker_and_invalidates_pending_reads(dashboard: TestClient) -> None:
+    playwright = pytest.importorskip("playwright.async_api")
+    scope = create_scope(dashboard, "History restore access loss")["scope_id"]
+    for text in ("First saved memory", "Second saved memory"):
+        saved = dashboard.post("/v1/memory/remember", json={"scope_id": scope, "kind": "fact", "text": text})
+        assert saved.status_code == 200, saved.text
+
+    auth_header = dashboard.headers["Authorization"]
+    token = auth_header.removeprefix("Bearer ")
+
+    async def scenario() -> None:
+        hold_pending_status = asyncio.Event()
+        release_pending_status = asyncio.Event()
+        delay_next_status = False
+        history_restore_statuses: list[int] = []
+
+        async with playwright.async_playwright() as runtime:
+            browser = await _launch_playwright_browser_async(playwright, runtime)
+            try:
+                context = await browser.new_context(viewport={"width": 1440, "height": 1000})
+                await context.add_cookies([
+                    {"name": "powercontext_dashboard_token", "value": token, "url": "http://testserver"}
+                ])
+                page = await context.new_page()
+                errors: list[Any] = []
+                page.on("pageerror", lambda error: errors.append(error))
+
+                async def serve_with_browser_cookies(route: Any) -> None:
+                    nonlocal delay_next_status
+                    request = route.request
+                    is_status = "/dashboard/artifact-processing-status?" in request.url
+                    is_history_restore = request.headers.get("hx-history-restore-request") == "true"
+                    if is_status and delay_next_status:
+                        delay_next_status = False
+                        hold_pending_status.set()
+                        await asyncio.wait_for(release_pending_status.wait(), timeout=5)
+                    req_headers = {
+                        key: value
+                        for key, value in request.headers.items()
+                        if key.lower() not in {"host", "content-length", "cookie", "authorization"}
+                    }
+                    browser_cookies = await context.cookies(request.url)
+                    if browser_cookies:
+                        req_headers["cookie"] = "; ".join(f"{c['name']}={c['value']}" for c in browser_cookies)
+                    dashboard.cookies.clear()
+                    response = dashboard.request(
+                        request.method,
+                        request.url,
+                        content=request.post_data_buffer,
+                        headers=req_headers,
+                    )
+                    if is_history_restore:
+                        history_restore_statuses.append(response.status_code)
+                    headers = {
+                        key: value
+                        for key, value in response.headers.items()
+                        if key.lower() not in {"content-length", "content-encoding", "transfer-encoding"}
+                    }
+                    with contextlib.suppress(playwright.Error):
+                        await route.fulfill(status=response.status_code, headers=headers, body=response.content)
+
+                dashboard.headers.pop("Authorization", None)
+                try:
+                    await page.route("http://testserver/**", serve_with_browser_cookies)
+                    await page.goto(f"http://testserver/dashboard/notes?scope={scope}&lang=en")
+                    await _wait_settled_async(page)
+
+                    # Track head 2 (cursor 0, target 2, head 2).
+                    await page.locator("[data-batch-start]").click()
+                    tracker = page.locator("[data-batch-tracker]")
+                    await playwright.expect(tracker).to_be_visible()
+                    await playwright.expect(tracker.locator("[data-batch-cursor]")).to_have_text("0")
+                    await playwright.expect(tracker.locator("[data-batch-target]")).to_have_text("2")
+                    await playwright.expect(tracker.locator("[data-batch-head]")).to_have_text("2")
+
+                    # Append a 3rd Source and refresh -> cursor 0, target 2, head 3.
+                    third = dashboard.post(
+                        f"/v1/scopes/{scope}/sources",
+                        json={"content": "Newer source 3"},
+                        headers={"Authorization": auth_header},
+                    )
+                    assert third.status_code == 201, third.text
+                    await page.locator("[data-processing-refresh]").click()
+                    await _wait_settled_async(page)
+                    await playwright.expect(tracker.locator("[data-batch-cursor]")).to_have_text("0")
+                    await playwright.expect(tracker.locator("[data-batch-target]")).to_have_text("2")
+                    await playwright.expect(tracker.locator("[data-batch-head]")).to_have_text("3")
+
+                    # Select another note in this Scope -> pushes history entry and retains target 2.
+                    await page.locator(".note-selector").nth(1).click()
+                    await page.wait_for_url("**artifact=**")
+                    await _wait_settled_async(page)
+                    await playwright.expect(tracker).to_be_visible()
+                    await playwright.expect(tracker.locator("[data-batch-cursor]")).to_have_text("0")
+                    await playwright.expect(tracker.locator("[data-batch-target]")).to_have_text("2")
+                    await playwright.expect(tracker.locator("[data-batch-head]")).to_have_text("3")
+
+                    # Start a pending panel refresh, then clear session cookie and press Back.
+                    delay_next_status = True
+                    await page.locator("[data-processing-refresh]").click()
+                    await asyncio.wait_for(hold_pending_status.wait(), timeout=5)
+                    await context.clear_cookies()
+                    await page.go_back()
+
+                    # Wait for /dashboard/notes history restore request to return 401.
+                    await page.wait_for_function(
+                        "() => document.querySelector('[data-processing-feedback]')?.textContent.includes('cannot read')"
+                    )
+                    assert history_restore_statuses == [401]
+                    await playwright.expect(tracker).to_be_hidden()
+                    await playwright.expect(tracker.locator("[data-batch-cursor]")).to_have_text("")
+                    await playwright.expect(tracker.locator("[data-batch-target]")).to_have_text("")
+                    await playwright.expect(tracker.locator("[data-batch-head]")).to_have_text("")
+                    await playwright.expect(page.locator("[data-processing-snapshot]")).to_have_count(0)
+                    await playwright.expect(page.locator("[data-batch-start]")).to_be_disabled()
+
+                    # Releasing the pending pre-Back read must NOT repopulate cleared progress or tracker.
+                    release_pending_status.set()
+                    await page.wait_for_timeout(200)
+                    await playwright.expect(tracker).to_be_hidden()
+                    await playwright.expect(page.locator("[data-processing-snapshot]")).to_have_count(0)
+                    await playwright.expect(page.locator("[data-batch-start]")).to_be_disabled()
+                    assert errors == []
+                finally:
+                    dashboard.headers["Authorization"] = auth_header
+                    await context.close()
+            finally:
+                await browser.close()
+
+    asyncio.run(scenario())
