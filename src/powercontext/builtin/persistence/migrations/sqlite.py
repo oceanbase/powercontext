@@ -37,7 +37,7 @@ from sqlalchemy import Connection, create_engine
 from sqlalchemy.exc import DatabaseError, OperationalError
 
 from .backup import BackupContext, BackupProvider, BackupRef, SQLiteBackupProvider
-from .bundle import ALEMBIC_CONTEXT_LOCK, MigrationBundle, sqlite_inventory
+from .bundle import ALEMBIC_CONTEXT_LOCK, MigrationBundle, SQLiteBundleChecks, sqlite_inventory
 from .locking import local_migration_lock
 from .models import MigrationError, MigrationPlan, MigrationResult, digest, migration_storage_error
 from .server_baselines import recognize_sqlite_server_baseline
@@ -119,7 +119,7 @@ def verify_retained_objects(
     inventory: list[list[Any]],
     revision: str | None,
     *,
-    bundle: MigrationBundle,
+    bundle: MigrationBundle | SQLiteBundleChecks,
     evidence: Mapping[str, Any] | None,
 ) -> None:
     """Check historical retention without requiring unrelated domain readiness."""

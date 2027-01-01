@@ -20,8 +20,11 @@ import hashlib
 import json
 import re
 import threading
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import MappingProxyType
 from typing import Any
 
 from alembic.config import Config
@@ -37,7 +40,65 @@ from .vector_profile import ServerVectorProfile
 ALEMBIC_CONTEXT_LOCK = threading.RLock()
 
 
-class MigrationBundle:
+def _resource_checksums(resources: Mapping[str, bytes]) -> dict[str, str]:
+    return {name: hashlib.sha256(content).hexdigest() for name, content in resources.items()}
+
+
+class _RevisionChecks:
+    __slots__ = ()
+
+    revisions: tuple[str, ...]
+    fingerprints: Mapping[str, Sequence[str]]
+
+    def pending(self, revision: str | None) -> tuple[str, ...]:
+        if revision is None:
+            return self.revisions
+        if revision not in self.revisions:
+            raise MigrationError("incompatible_schema", "Database revision is unknown to this binary.")
+        return self.revisions[self.revisions.index(revision) + 1 :]
+
+    def verify(self, revision: str | None, fingerprint: str) -> None:
+        if revision is None:
+            allowed = [digest([])]
+        else:
+            self.pending(revision)
+            allowed = self.fingerprints[revision]
+        if fingerprint not in allowed:
+            raise MigrationError("incompatible_schema", "Actual schema does not match the recorded revision.")
+
+
+@dataclass(frozen=True, slots=True)
+class SQLiteBundleChecks(_RevisionChecks):
+    """Read-only inputs to SQLite admission. No executable scripts or temporary directory."""
+
+    revisions: tuple[str, ...]
+    head: str
+    source_revision: str | None
+    gateway_state: bool
+    fingerprints: Mapping[str, tuple[str, ...]]
+    retained_objects: tuple[str, ...]
+    retained_revisions: Mapping[str, str]
+    retained_fingerprints: Mapping[str, tuple[str, ...]]
+    checksums: Mapping[str, str]
+    installation: Mapping[Path, Mapping[str, str]]
+    vector_profile: None = None
+
+    def installation_unchanged(self, bridge: SQLiteBundleChecks | None) -> bool:
+        # The bridge includes the base directory. Read it once per admission,
+        # but compare against both snapshots in case they were built at different times.
+        observed: dict[Path, dict[str, str]] = {}
+        for bundle in (self, bridge):
+            if bundle is None:
+                continue
+            for path, expected in bundle.installation.items():
+                if path not in observed:
+                    observed[path] = _resource_checksums(MigrationBundle._read_resources(path.resolve()))
+                if observed[path] != expected:
+                    return False
+        return True
+
+
+class MigrationBundle(_RevisionChecks):
     """Load a trusted local bundle. No revision imports current application metadata.
 
     The manifest records exact SQLite schema fingerprints, including alternate
@@ -53,6 +114,7 @@ class MigrationBundle:
         gateway_state: bool = False,
         source_directory: Path | None = None,
     ) -> None:
+        self._install_paths = (directory, source_directory)
         self.directory = directory.resolve()
         self.source_directory = source_directory.resolve() if source_directory is not None else None
         self._original_resources = self._read_resources(self.directory)
@@ -144,7 +206,7 @@ class MigrationBundle:
             raise MigrationError("invalid_bundle", "Schema inventory does not cover the revision chain.")
         if any(fingerprint not in self.fingerprints[revision] for fingerprint, revision in self.baselines.items()):
             raise MigrationError("invalid_bundle", "A baseline does not match its declared revision.")
-        self.resources = {name: hashlib.sha256(content).hexdigest() for name, content in resources.items()}
+        self.resources = _resource_checksums(resources)
         self.domains = DomainRegistry(manifest, self.revisions, self.snapshot_directory, self.resources)
         self.checksums = {}
         for item in revisions:
@@ -189,28 +251,35 @@ class MigrationBundle:
         ):
             raise MigrationError("plan_changed", "Migration resources changed after the bundle was loaded.")
 
+    def sqlite_checks(self) -> SQLiteBundleChecks:
+        """Detach only the non-vector admission data from this installation snapshot."""
+        if self.vector_profile is not None:
+            raise ValueError("Vector verification requires a full bundle.")  # noqa: TRY003
+        # Validate the installed inputs separately, including resources removed by an overlay.
+        # Keep only hashes while idle, not the script bytes or Alembic objects.
+        directory, source = self._install_paths
+        installation = {directory: MappingProxyType(_resource_checksums(self._original_resources))}
+        if source is not None:
+            installation[source] = MappingProxyType(_resource_checksums(self._source_resources))
+        return SQLiteBundleChecks(
+            revisions=self.revisions,
+            head=self.head,
+            source_revision=self.source_revision,
+            gateway_state=self.gateway_state,
+            fingerprints=MappingProxyType({key: tuple(values) for key, values in self.fingerprints.items()}),
+            retained_objects=self.retained_objects,
+            retained_revisions=MappingProxyType(self.retained_revisions.copy()),
+            retained_fingerprints=MappingProxyType({k: tuple(v) for k, v in self.retained_fingerprints.items()}),
+            checksums=MappingProxyType(self.checksums.copy()),
+            installation=MappingProxyType(installation),
+        )
+
     def config(self, connection: Connection) -> Config:
         config = Config()
         config.set_main_option("script_location", str(self.snapshot_directory).replace("%", "%%"))
         config.attributes["connection"] = connection
         config.attributes["gateway_state"] = self.gateway_state
         return config
-
-    def pending(self, revision: str | None) -> tuple[str, ...]:
-        if revision is None:
-            return self.revisions
-        if revision not in self.revisions:
-            raise MigrationError("incompatible_schema", "Database revision is unknown to this binary.")
-        return self.revisions[self.revisions.index(revision) + 1 :]
-
-    def verify(self, revision: str | None, fingerprint: str) -> None:
-        if revision is None:
-            allowed = [digest([])]
-        else:
-            self.pending(revision)
-            allowed = self.fingerprints[revision]
-        if fingerprint not in allowed:
-            raise MigrationError("incompatible_schema", "Actual schema does not match the recorded revision.")
 
 
 def sqlite_inventory(connection: Connection, *, exclude: frozenset[str] = frozenset()) -> list[list[Any]]:

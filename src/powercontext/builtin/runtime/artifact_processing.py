@@ -52,6 +52,7 @@ else:
 
 from powercontext._blas import set_default_openblas_threads
 from powercontext._logging import error_category, is_inference_failure_code, log_context, log_safely
+from powercontext.builtin.artifacts.topic_memory import TOPIC_MEMORY_SOURCE_WINDOW_BINDING
 from powercontext.builtin.inference.observability import (
     ProviderObservationCollector,
     ProviderObservationReport,
@@ -772,7 +773,6 @@ def _worker_loop(
     *,
     max_jobs: int,
 ) -> None:
-    # Each job opens its own domain resources in a fresh context.
     wrapper = entrypoint if isinstance(entrypoint, ReusableWorkerWrapper) else None
     channel = sender._channel
 
@@ -786,6 +786,15 @@ def _worker_loop(
         return data
 
     try:
+        # Copy only the worker's layout inputs into each fresh assignment context.
+        worker_context = Context()
+        if (
+            assignment.artifact_family == "topic-memory"
+            and assignment.binding_name == TOPIC_MEMORY_SOURCE_WINDOW_BINDING
+        ):
+            from powercontext.builtin.persistence.migrations import server_readiness
+
+            worker_context.run(server_readiness.worker_sqlite_checks.set, server_readiness.WorkerSQLiteChecks())
         with wrapper.reuse_session() if wrapper is not None else nullcontext():
             for i in range(max_jobs):
                 if i:
@@ -794,7 +803,7 @@ def _worker_loop(
                     assignment, context = ForkingPickler.loads(read_exact(size))
                     if wrapper is not None:
                         wrapper.worker_context = context
-                Context().run(
+                worker_context.copy().run(
                     _run_spawned_worker,
                     entrypoint,
                     _WorkerResultSender(channel.dup()),

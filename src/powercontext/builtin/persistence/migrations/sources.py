@@ -15,15 +15,17 @@
 """Choose an immutable source history using the pinned inventory and main intent."""
 
 from collections.abc import Mapping
-from typing import Any
+from typing import Any, Generic, TypeVar
 
-from .bundle import MigrationBundle
+from .bundle import MigrationBundle, SQLiteBundleChecks
 from .models import MigrationError, digest
 from .mysql_schema import MySQLSchema
 
+_Bundle = TypeVar("_Bundle", bound=MigrationBundle | SQLiteBundleChecks)
 
-class MigrationSources:
-    def __init__(self, default: MigrationBundle, sources: tuple[MigrationBundle, ...]) -> None:
+
+class MigrationSources(Generic[_Bundle]):
+    def __init__(self, default: _Bundle, sources: tuple[_Bundle, ...]) -> None:
         self.default = default
         self.sources = sources
         revisions = [source.source_revision for source in sources]
@@ -33,7 +35,7 @@ class MigrationSources:
             dict.fromkeys(revision for bundle in (default, *sources) for revision in bundle.revisions)
         )
 
-    def from_evidence(self, evidence: Mapping[str, Any] | None) -> MigrationBundle:
+    def from_evidence(self, evidence: Mapping[str, Any] | None) -> _Bundle:
         if evidence is None:
             return self.default
         # source_revision identifies this maintenance window's recovery point.
@@ -53,7 +55,7 @@ class MigrationSources:
         return matches[0] if matches else self.default
 
     def select(
-        self,
+        self: "MigrationSources[MigrationBundle]",
         *,
         evidence: Mapping[str, Any] | None,
         revision: str | None,
