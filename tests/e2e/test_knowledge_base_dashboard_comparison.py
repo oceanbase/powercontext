@@ -396,6 +396,75 @@ def test_comparison_discards_late_responses_and_clears_after_access_loss(tmp_pat
     asyncio.run(scenario())
 
 
+def test_comparison_clears_when_another_request_finds_the_session_expired(tmp_path):
+    async def scenario():
+        async with dashboard(tmp_path) as (call, page, frame, origin, expect):
+            space = (await call("GET", "/me/default-space"))["space_scope_id"]
+            kb = await library(call, "Runbooks", space)
+            receipt = await upload(call, tmp_path, kb, "guide.md", "# Guide\n\nBody")
+            document = receipt["document_id"]
+            chunks = await call("GET", f"/scopes/{kb['scope_id']}/documents/{document}/revisions/1/chunks")
+            found = hit(kb["scope_id"], document, chunks["items"][0]["chunk_id"], text="Old passage")
+            grid = frame.locator(".comparison-grid")
+            back = frame.get_by_role("button", name="back", exact=True)
+            expired = {"status": 401, "json": {"error": {"message": "Session expired"}}}
+
+            async def expect_cleared():
+                await expect(frame.get_by_role("alert")).to_contain_text("请重新检索")
+                await expect(grid).to_have_count(0)
+                await expect(frame.get_by_text("Old passage")).to_have_count(0)
+
+            async with Retrieval(page) as retrieval:
+                retrieval.answer_all([found])
+                await open_retrieval(page, frame, origin, kb)
+
+                # The reader's own requests are refused.
+                await compare(frame, "expired while opening")
+                await expect(grid.get_by_text("Old passage")).to_have_count(3)
+                cookies = await page.context.cookies()
+                await page.context.clear_cookies()
+                await column(frame, "fts").get_by_role("button", name="guide.md").click()
+                await expect(frame.get_by_role("alert").filter(has_text="401").first).to_be_visible()
+                await back.click()
+                await expect_cleared()
+
+                # After signing in again, comparing works; then an edit from the reader is refused.
+                await page.context.add_cookies(cookies)
+                await compare_button(frame).click()
+                await expect(grid.get_by_text("Old passage")).to_have_count(3)
+                await column(frame, "fts").get_by_role("button", name="guide.md").click()
+                await frame.get_by_role("button", name="编辑分块", exact=True).click()
+                await frame.get_by_role("textbox", name="分块正文").fill("Correction")
+                await page.context.clear_cookies()
+                await frame.get_by_role("button", name="保存新版本").click()
+                drawer = frame.get_by_role("dialog")
+                await expect(drawer.get_by_role("alert").filter(has_text="401")).to_be_visible()
+                await drawer.get_by_role("button", name="取消", exact=True).click()
+                await back.click()
+                await expect_cleared()
+                await page.context.add_cookies(cookies)
+
+                # Background tracking of an import finds it while the columns are on screen.
+                status = "**/api/scopes/*/imports/*"
+                pending = {"request_id": receipt["request_id"], "document_id": document, "state": "pending"}
+                await page.route(status, lambda route: route.fulfill(json=pending))
+                await frame.get_by_role("tab", name="文档", exact=True).click()
+                await frame.get_by_role("button", name="导入文档", exact=True).click()
+                await frame.locator('input[type="file"]').set_input_files([
+                    {"name": "next.md", "mimeType": "text/markdown", "buffer": b"# Next"}
+                ])
+                await frame.get_by_role("button", name="开始导入", exact=True).click()
+                await frame.get_by_role("button", name="完成", exact=True).click()
+                await frame.get_by_role("tab", name="检索测试", exact=True).click()
+                await compare(frame, "expired in the background")
+                await expect(grid.get_by_text("Old passage")).to_have_count(3)
+                await page.unroute(status)
+                await page.route(status, lambda route: route.fulfill(**expired))
+                await expect_cleared()
+
+    asyncio.run(scenario())
+
+
 def test_comparison_opens_exact_revisions_and_reports_unavailable_ones(tmp_path):
     async def scenario():
         async with dashboard(tmp_path) as (call, page, frame, origin, expect):

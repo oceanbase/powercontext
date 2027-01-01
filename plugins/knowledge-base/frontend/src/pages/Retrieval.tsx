@@ -16,7 +16,7 @@ limitations under the License.
 import { useState } from "react";
 import { Alert, Button, Card, Empty, Flex, Input, Select, Typography } from "@oceanbase/design";
 import { SearchOutlined } from "@oceanbase/icons";
-import { useComparison, useDocumentChanges, useRetrieve } from "../hooks";
+import { useAuthenticationLosses, useComparison, useDocumentChanges, useRetrieve } from "../hooks";
 import type { KB, Location } from "../types";
 import { SearchHit } from "../components/SearchHit";
 import { Comparison } from "../components/Comparison";
@@ -41,9 +41,10 @@ export function Retrieval({
   const changes = useDocumentChanges(scopes);
   const signature = JSON.stringify({ space, scopes, query, mode, generation, changes });
   const hits = submitted === signature ? mutation.data?.hits : undefined;
+  const authenticationLosses = useAuthenticationLosses();
   const comparison = useComparison(
     { space, scopes, query },
-    JSON.stringify({ space, scopes, query, generation, changes }),
+    JSON.stringify({ space, scopes, query, generation, changes, authenticationLosses }),
   );
   const valid = !!query.trim() && scopes.length > 0 && scopes.length <= 20;
   const invalidate = () => {

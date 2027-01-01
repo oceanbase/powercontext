@@ -21,6 +21,7 @@ export const keys = {
   processing: ["processing-requests"],
   documentChanges: (scope: string) => ["document-changes", scope],
   refresh: ["manual-refresh"],
+  authenticationLosses: ["authentication-losses"],
   spaces: ["spaces"],
   defaults: ["default-space"],
   libraries: (space: string) => ["libraries", space],
@@ -38,6 +39,12 @@ export function useDocumentChanges(scopes: string[]) {
 }
 export function markDocumentChange(client: QueryClient, scope: string) {
   client.setQueryData<number>(keys.documentChanges(scope), (value) => (value ?? 0) + 1);
+}
+/** Counts requests refused for lack of a login. They end access to every Scope, whichever request noticed. */
+export const useAuthenticationLosses = () =>
+  useQuery({ queryKey: keys.authenticationLosses, initialData: 0, enabled: false, gcTime: Infinity }).data;
+export function markAuthenticationLoss(client: QueryClient) {
+  client.setQueryData<number>(keys.authenticationLosses, (value) => (value ?? 0) + 1);
 }
 export const useSpaces = () => useQuery({ queryKey: keys.spaces, queryFn: service.spaces });
 export const useDefault = () => useQuery({ queryKey: keys.defaults, queryFn: service.defaultSpace });
