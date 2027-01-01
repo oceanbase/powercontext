@@ -388,7 +388,7 @@ The detail view of an active current Atomic Memory shows whether the memory carr
 
 `POST /dashboard/notes/startup` accepts one same-origin confirmation with the ETag of the tags the reader saw. The server-side adapter checks the memory's current revision and state, compares the ETag, then sends one conditional `PUT` to the public tag API. It reports success only after a new read shows exactly the expected tags and the same current revision. If the write response is lost, the same read decides the outcome; the write is never sent again automatically. A conflict shows no form until the reader reloads the status with `GET /dashboard/notes/startup`. Both routes return only this control and use the Dashboard session; the page script never sees a credential.
 
-The control never changes host settings, item limits or byte budgets, so its text must not promise that a selected memory reaches a session. The wide and narrow layouts each render a copy; one response replaces both. Run the behavior tests with `uv run --locked --group website-tests pytest tests/test_dashboard_session_startup.py`; without a browser, the interaction scenarios are skipped.
+The control never changes host settings, item limits or byte budgets, so its text must not promise that a selected memory reaches a session. The wide and narrow layouts each render a copy; one response replaces both, and a lost response marks both as unknown until the reader reloads the status. Run the behavior tests with `uv run --locked --group website-tests pytest tests/test_dashboard_session_startup.py`; without a browser, the interaction scenarios are skipped.
 
 ### Source-consumption status
 

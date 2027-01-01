@@ -13,14 +13,15 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 -->
-{# Each viewport renders its own copy. A response replaces every copy of the same Scope and revision, and nothing else. #}
+{# Each viewport renders its own copy. A response replaces every copy of the same Scope and revision, and nothing else.
+   A lost response leaves all of those copies unknown, so none may keep showing the old status or offering a change. #}
 {% set startup = startup_selection %}
 {% set replaces = startup_replaces_page_control is defined %}
 <section class="mb-4" data-startup-selection="{{ startup.key }}" aria-label="{{ t.startup_heading }}"
          {% if replaces %}hx-swap-oob="outerHTML:[data-startup-selection='{{ startup.key }}']"{% endif %}
          hx-target="this" hx-swap="none" hx-select="unset" hx-push-url="false" hx-request='{"timeout": 60000}'
          hx-on::before-swap="if (event.detail.xhr.status === 401) location.reload()"
-         {% for failure in ['send-error', 'timeout', 'response-error'] %}hx-on::{{ failure }}="event.stopPropagation(); this.querySelector('[data-startup-body]').hidden = true; this.querySelector('[data-startup-lost]').hidden = false"
+         {% for failure in ['send-error', 'timeout', 'response-error'] %}hx-on::{{ failure }}="event.stopPropagation(); document.querySelectorAll(`[data-startup-selection='${this.dataset.startupSelection}']`).forEach(copy => { copy.querySelectorAll('[data-startup-state], [data-startup-body]').forEach(known => known.hidden = true); copy.querySelector('[data-startup-lost]').hidden = false })"
          {% endfor %}>
   <h2 class="h3 mb-2">{{ t.startup_heading }}
     {% if startup.status == 'ready' and startup.notice not in ['conflict', 'unconfirmed'] %}<span class="badge {{ 'bg-green-lt' if startup.selected else 'bg-secondary-lt' }} ms-2" data-startup-state="{{ 'selected' if startup.selected else 'unselected' }}">{{ t.startup_selected if startup.selected else t.startup_unselected }}</span>{% endif %}

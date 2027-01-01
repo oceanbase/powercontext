@@ -373,7 +373,7 @@ Dashboard 使用当前凭据调用已有 Generate 接口，并要求请求同源
 
 `POST /dashboard/notes/startup` 接受一次同源确认，并携带读者所见标签的 ETag。服务端适配层检查记忆的当前版本和状态，比较 ETag，然后向公开的标签 API 发送一次条件 `PUT`。只有重新读取的标签与预期完全一致且当前版本不变，才报告成功。写响应丢失时，由同一次重新读取判定结果，不会自动重发写请求。发生冲突后不再显示表单，直到读者通过 `GET /dashboard/notes/startup` 重新读取状态。两个路由都只返回这个控件，并使用 Dashboard 会话；页面脚本接触不到凭据。
 
-此控件不会更改宿主设置、条数上限或字节预算，因此文案不能承诺选入的记忆一定进入会话。宽屏和窄屏布局各渲染一份，一次响应会同时替换两份。使用 `uv run --locked --group website-tests pytest tests/test_dashboard_session_startup.py` 运行行为测试；没有浏览器时会跳过交互场景。
+此控件不会更改宿主设置、条数上限或字节预算，因此文案不能承诺选入的记忆一定进入会话。宽屏和窄屏布局各渲染一份，一次响应会同时替换两份；响应丢失时，两份都标为未知，直到读者重新读取状态。使用 `uv run --locked --group website-tests pytest tests/test_dashboard_session_startup.py` 运行行为测试；没有浏览器时会跳过交互场景。
 
 ### 来源消费状态
 

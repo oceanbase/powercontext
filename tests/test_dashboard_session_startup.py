@@ -589,22 +589,47 @@ def test_browser_late_result_does_not_reach_another_memory(
     assert other.tags() == {"other"}
 
 
-def test_browser_lost_response_requires_a_read_before_another_change(dashboard: TestClient, browser_page) -> None:
+@pytest.mark.parametrize("failure", ["connection", "error_response"])
+@pytest.mark.parametrize("action", ["add", "remove"])
+@pytest.mark.parametrize("submitted_from", ["wide", "narrow"])
+def test_browser_lost_response_requires_a_read_before_another_change(
+    dashboard: TestClient, browser_page, submitted_from: str, action: str, failure: str
+) -> None:
     page, expect = browser_page
-    memory = Memory(dashboard)
-    control = _open(page, memory)
+    before, after = ("unselected", "selected") if action == "add" else ("selected", "unselected")
+    memory = Memory(dashboard, tags=("testing",) if action == "add" else ("testing", "bootstrap-context"))
+    layouts = {
+        "wide": (page.locator("#note-reading [data-startup-selection]"), {"width": 1400, "height": 1000}),
+        "narrow": (page.locator("#memory-accordion [data-startup-selection]"), {"width": 600, "height": 900}),
+    }
+    control, viewport = layouts.pop(submitted_from)
+    [(other, other_viewport)] = layouts.values()
+    _open(page, memory)
+    page.set_viewport_size(viewport)
+    expect(control.locator(f"[data-startup-state={before}]")).to_be_visible()
     held = _hold_changes(page)
     control.locator("summary").click()
-    control.get_by_role("button", name=EN["startup_confirm_add"]).click()
+    control.get_by_role("button", name=EN[f"startup_confirm_{action}"]).click()
     expect(control.locator("[type=submit]")).to_be_disabled()
-    # The Server saves the change, but the connection drops before the browser hears about it.
-    assert memory.submit(memory.form()).status_code == 200
-    held[0].abort()
-    expect(control.get_by_text(EN["startup_lost"])).to_be_visible()
-    expect(control.locator("form")).to_be_hidden()
-    control.locator("[data-startup-lost]").get_by_text(EN["startup_reload"]).click()
-    expect(control.locator("[data-startup-state=selected]")).to_be_visible()
-    expect(control.locator("[data-startup-lost]")).to_be_hidden()
+    # The Server saves the change, but the browser never receives a usable result.
+    assert memory.submit(memory.form(action)).status_code == 200
+    if failure == "connection":
+        held[0].abort()
+    else:
+        held[0].fulfill(status=502, body="")
+    # The layouts share one memory, so neither may keep the old status or offer another change.
+    for copy, size in ((control, viewport), (other, other_viewport)):
+        page.set_viewport_size(size)
+        expect(copy.get_by_text(EN["startup_lost"])).to_be_visible()
+        expect(copy.locator("[data-startup-state]")).to_be_hidden()
+        expect(copy.locator("summary")).to_be_hidden()
+        expect(copy.locator("form")).to_be_hidden()
+    other.locator("[data-startup-lost]").get_by_text(EN["startup_reload"]).click()
+    for copy, size in ((other, other_viewport), (control, viewport)):
+        page.set_viewport_size(size)
+        expect(copy.locator(f"[data-startup-state={after}]")).to_be_visible()
+        expect(copy.locator("[data-startup-lost]")).to_be_hidden()
+        expect(copy.locator("summary")).to_be_visible()
     assert len(held) == 1
 
 
