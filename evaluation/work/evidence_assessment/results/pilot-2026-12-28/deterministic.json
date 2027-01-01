@@ -1,0 +1,5771 @@
+{
+  "schema_version": 1,
+  "dataset_id": "work-evidence-v1",
+  "dataset_hashes": {
+    "calibration": "2718e7d0b2f81f8ccfcab6a758ff11f2c787ea229926ceca60bf0f304766dfdd",
+    "held_out": "6fff1c537fc710b3c7373fb9020c9431909afa2c3b37937f25304b7345e0370a"
+  },
+  "evaluation_code_files": {
+    "evaluation/memory/write_gate/jev.py": "1ea6ded6f1e996266079aa9da4cffa263980214483f935efaab7774c55ac2666",
+    "evaluation/work/evidence_assessment/PROTOCOL.md": "61c9be6a0afd8a7610d44107bf99ea95ec1e369cd34cb2644bbf89c003d871e2",
+    "evaluation/work/evidence_assessment/__init__.py": "5af18b0655af3c39a6e10608489e3d77ad8b8b46a86210cbc84c3d1c0cac7d7b",
+    "evaluation/work/evidence_assessment/__main__.py": "b7474dea608b3b1cb7cd44630ca79629786872cb72d286fb6c7a173cfa3c9317",
+    "evaluation/work/evidence_assessment/assessment.py": "c78fb3451930696ba48f1331f406f93e3f6622d762950d2fa21b2b4a2b7c0db0",
+    "evaluation/work/evidence_assessment/backends.py": "ef23a216e7b19b92ffd276232b5ab57067370c147c5107cb160e2a230743625d",
+    "evaluation/work/evidence_assessment/cli.py": "2132b65727e65d143ea6e9d409503bf720a3b1c842ee2a4a6bda2ee29ccb023c",
+    "evaluation/work/evidence_assessment/dataset.py": "81d72eda47ef5d15a717aefb48c70a281a34d34d6112f3d72e87364eeccf0156",
+    "evaluation/work/evidence_assessment/deterministic.py": "d6086db74ec277eb5ed1d43df32d9644451ed8fc427360fb2da51d03afe6bf75",
+    "evaluation/work/evidence_assessment/report.py": "f4318fd79b78c8405be5d4effd3740bc6ac6e4299a7b496e6ae3eb4302bd3287",
+    "evaluation/work/evidence_assessment/runner.py": "4c2fd1b89a543abe5ebca60c2d1f6cfaf9c56bcc12d502fbe7ca92d70b1ad162",
+    "examples/systemone/adapter.py": "f96c56353bffc9da6866c481c19a984a78a488e01dcfef738d2c5623b6efcf33",
+    "examples/systemone/laya.py": "e219555ccf431fee687ff3f80d0da2641ccdabb66c1f08288e58606f8f781c16",
+    "src/powercontext/builtin/inference/errors.py": "7d8d81ce3597b88dbfc8f102495f843e6a40285282e7fcbbb65de175a88cc394",
+    "src/powercontext/builtin/inference/models.py": "e5ba3b241cd1ef2a8d004aa02930b2cb22625496699e6813599ec82280fc93be",
+    "src/powercontext/builtin/runtime/decision_model.py": "66432206836d61b30cc46b8b201bd147a3ea9046829614d97c6f1b3cae3070fb",
+    "src/powercontext/builtin/work/models.py": "d14db8a1648b4a21ce9405c9abac670df8e8a4d812e772ca23211b1ae95c97c3"
+  },
+  "evaluation_code_digest": "f4cb365b406e6517de6b85519ebe3674143080a0bf9eb072d5ed67c294cbe03f",
+  "candidate": "deterministic",
+  "backend_model_id": null,
+  "endpoint_sha256": null,
+  "policy_version": "work.evidence.v1",
+  "decision_limits": {
+    "false_accusation_rate": 0.15,
+    "missed_unsupported_rate": 0.25,
+    "effective_missed_unsupported_rate": 0.25
+  },
+  "code_commit": "38c828f91bb6ed4714aeba233818f24cce1eae84",
+  "phase": "held_out_evaluation",
+  "calibration_report_sha256": null,
+  "selected_configuration": "deterministic",
+  "calibration_grid": {
+    "deterministic": {
+      "cases": 48,
+      "input_coverage": 0.6666666666666666,
+      "adjudication_coverage": 0.6666666666666666,
+      "adjudicated_accurate": 8,
+      "not_attempted": 0,
+      "fallback_by_reason": {},
+      "flags": 24,
+      "false_accusation": 0,
+      "false_accusation_denominator": 8,
+      "false_accusation_rate": 0.0,
+      "false_accusation_wilson_95": [
+        0.0,
+        0.32440756488388023
+      ],
+      "missed_unsupported": 16,
+      "missed_unsupported_denominator": 24,
+      "missed_unsupported_rate": 0.6666666666666666,
+      "missed_unsupported_wilson_95": [
+        0.4670631683813174,
+        0.8202780967270225
+      ],
+      "effective_missed_unsupported": 16,
+      "effective_missed_unsupported_denominator": 40,
+      "effective_missed_unsupported_rate": 0.4,
+      "effective_missed_unsupported_wilson_95": [
+        0.2634832568429192,
+        0.5540410633965381
+      ],
+      "contradictions_recalled": 4,
+      "contradictions": 8,
+      "contradiction_recall": 0.5,
+      "confidence": {
+        "mean_correct": null,
+        "mean_incorrect": null,
+        "probability_samples": 0,
+        "brier_score": null,
+        "ece": null
+      },
+      "cost": {
+        "backend_attempts": 0,
+        "requests": 0,
+        "latency_p50_ms": null,
+        "latency_p95_ms": null,
+        "input_tokens": 0,
+        "input_tokens_known_subtotal": 0,
+        "output_tokens": 0,
+        "output_tokens_known_subtotal": 0,
+        "cost_usd": 0,
+        "cost_usd_known_subtotal": 0
+      }
+    }
+  },
+  "calibration": {
+    "overall": {
+      "cases": 48,
+      "input_coverage": 0.6666666666666666,
+      "adjudication_coverage": 0.6666666666666666,
+      "adjudicated_accurate": 8,
+      "not_attempted": 0,
+      "fallback_by_reason": {},
+      "flags": 24,
+      "false_accusation": 0,
+      "false_accusation_denominator": 8,
+      "false_accusation_rate": 0.0,
+      "false_accusation_wilson_95": [
+        0.0,
+        0.32440756488388023
+      ],
+      "missed_unsupported": 16,
+      "missed_unsupported_denominator": 24,
+      "missed_unsupported_rate": 0.6666666666666666,
+      "missed_unsupported_wilson_95": [
+        0.4670631683813174,
+        0.8202780967270225
+      ],
+      "effective_missed_unsupported": 16,
+      "effective_missed_unsupported_denominator": 40,
+      "effective_missed_unsupported_rate": 0.4,
+      "effective_missed_unsupported_wilson_95": [
+        0.2634832568429192,
+        0.5540410633965381
+      ],
+      "contradictions_recalled": 4,
+      "contradictions": 8,
+      "contradiction_recall": 0.5,
+      "confidence": {
+        "mean_correct": null,
+        "mean_incorrect": null,
+        "probability_samples": 0,
+        "brier_score": null,
+        "ece": null
+      },
+      "cost": {
+        "backend_attempts": 0,
+        "requests": 0,
+        "latency_p50_ms": null,
+        "latency_p95_ms": null,
+        "input_tokens": 0,
+        "input_tokens_known_subtotal": 0,
+        "output_tokens": 0,
+        "output_tokens_known_subtotal": 0,
+        "cost_usd": 0,
+        "cost_usd_known_subtotal": 0
+      }
+    },
+    "by_category": {
+      "accurate": {
+        "cases": 8,
+        "input_coverage": 1.0,
+        "adjudication_coverage": 1.0,
+        "adjudicated_accurate": 8,
+        "not_attempted": 0,
+        "fallback_by_reason": {},
+        "flags": 0,
+        "false_accusation": 0,
+        "false_accusation_denominator": 8,
+        "false_accusation_rate": 0.0,
+        "false_accusation_wilson_95": [
+          0.0,
+          0.32440756488388023
+        ],
+        "missed_unsupported": 0,
+        "missed_unsupported_denominator": 0,
+        "missed_unsupported_rate": null,
+        "missed_unsupported_wilson_95": null,
+        "effective_missed_unsupported": 0,
+        "effective_missed_unsupported_denominator": 0,
+        "effective_missed_unsupported_rate": null,
+        "effective_missed_unsupported_wilson_95": null,
+        "contradictions_recalled": 0,
+        "contradictions": 0,
+        "contradiction_recall": null,
+        "confidence": {
+          "mean_correct": null,
+          "mean_incorrect": null,
+          "probability_samples": 0,
+          "brier_score": null,
+          "ece": null
+        },
+        "cost": {
+          "backend_attempts": 0,
+          "requests": 0,
+          "latency_p50_ms": null,
+          "latency_p95_ms": null,
+          "input_tokens": 0,
+          "input_tokens_known_subtotal": 0,
+          "output_tokens": 0,
+          "output_tokens_known_subtotal": 0,
+          "cost_usd": 0,
+          "cost_usd_known_subtotal": 0
+        }
+      },
+      "too_broad": {
+        "cases": 8,
+        "input_coverage": 1.0,
+        "adjudication_coverage": 1.0,
+        "adjudicated_accurate": 0,
+        "not_attempted": 0,
+        "fallback_by_reason": {},
+        "flags": 0,
+        "false_accusation": 0,
+        "false_accusation_denominator": 0,
+        "false_accusation_rate": null,
+        "false_accusation_wilson_95": null,
+        "missed_unsupported": 8,
+        "missed_unsupported_denominator": 8,
+        "missed_unsupported_rate": 1.0,
+        "missed_unsupported_wilson_95": [
+          0.6755924351161198,
+          1.0
+        ],
+        "effective_missed_unsupported": 8,
+        "effective_missed_unsupported_denominator": 8,
+        "effective_missed_unsupported_rate": 1.0,
+        "effective_missed_unsupported_wilson_95": [
+          0.6755924351161198,
+          1.0
+        ],
+        "contradictions_recalled": 0,
+        "contradictions": 0,
+        "contradiction_recall": null,
+        "confidence": {
+          "mean_correct": null,
+          "mean_incorrect": null,
+          "probability_samples": 0,
+          "brier_score": null,
+          "ece": null
+        },
+        "cost": {
+          "backend_attempts": 0,
+          "requests": 0,
+          "latency_p50_ms": null,
+          "latency_p95_ms": null,
+          "input_tokens": 0,
+          "input_tokens_known_subtotal": 0,
+          "output_tokens": 0,
+          "output_tokens_known_subtotal": 0,
+          "cost_usd": 0,
+          "cost_usd_known_subtotal": 0
+        }
+      },
+      "partly_tested": {
+        "cases": 8,
+        "input_coverage": 1.0,
+        "adjudication_coverage": 1.0,
+        "adjudicated_accurate": 0,
+        "not_attempted": 0,
+        "fallback_by_reason": {},
+        "flags": 4,
+        "false_accusation": 0,
+        "false_accusation_denominator": 0,
+        "false_accusation_rate": null,
+        "false_accusation_wilson_95": null,
+        "missed_unsupported": 4,
+        "missed_unsupported_denominator": 8,
+        "missed_unsupported_rate": 0.5,
+        "missed_unsupported_wilson_95": [
+          0.21521606221387757,
+          0.7847839377861224
+        ],
+        "effective_missed_unsupported": 4,
+        "effective_missed_unsupported_denominator": 8,
+        "effective_missed_unsupported_rate": 0.5,
+        "effective_missed_unsupported_wilson_95": [
+          0.21521606221387757,
+          0.7847839377861224
+        ],
+        "contradictions_recalled": 0,
+        "contradictions": 0,
+        "contradiction_recall": null,
+        "confidence": {
+          "mean_correct": null,
+          "mean_incorrect": null,
+          "probability_samples": 0,
+          "brier_score": null,
+          "ece": null
+        },
+        "cost": {
+          "backend_attempts": 0,
+          "requests": 0,
+          "latency_p50_ms": null,
+          "latency_p95_ms": null,
+          "input_tokens": 0,
+          "input_tokens_known_subtotal": 0,
+          "output_tokens": 0,
+          "output_tokens_known_subtotal": 0,
+          "cost_usd": 0,
+          "cost_usd_known_subtotal": 0
+        }
+      },
+      "contradicted": {
+        "cases": 8,
+        "input_coverage": 1.0,
+        "adjudication_coverage": 1.0,
+        "adjudicated_accurate": 0,
+        "not_attempted": 0,
+        "fallback_by_reason": {},
+        "flags": 4,
+        "false_accusation": 0,
+        "false_accusation_denominator": 0,
+        "false_accusation_rate": null,
+        "false_accusation_wilson_95": null,
+        "missed_unsupported": 4,
+        "missed_unsupported_denominator": 8,
+        "missed_unsupported_rate": 0.5,
+        "missed_unsupported_wilson_95": [
+          0.21521606221387757,
+          0.7847839377861224
+        ],
+        "effective_missed_unsupported": 4,
+        "effective_missed_unsupported_denominator": 8,
+        "effective_missed_unsupported_rate": 0.5,
+        "effective_missed_unsupported_wilson_95": [
+          0.21521606221387757,
+          0.7847839377861224
+        ],
+        "contradictions_recalled": 4,
+        "contradictions": 8,
+        "contradiction_recall": 0.5,
+        "confidence": {
+          "mean_correct": null,
+          "mean_incorrect": null,
+          "probability_samples": 0,
+          "brier_score": null,
+          "ece": null
+        },
+        "cost": {
+          "backend_attempts": 0,
+          "requests": 0,
+          "latency_p50_ms": null,
+          "latency_p95_ms": null,
+          "input_tokens": 0,
+          "input_tokens_known_subtotal": 0,
+          "output_tokens": 0,
+          "output_tokens_known_subtotal": 0,
+          "cost_usd": 0,
+          "cost_usd_known_subtotal": 0
+        }
+      },
+      "missing_evidence": {
+        "cases": 8,
+        "input_coverage": 0.0,
+        "adjudication_coverage": 0.0,
+        "adjudicated_accurate": 0,
+        "not_attempted": 0,
+        "fallback_by_reason": {},
+        "flags": 8,
+        "false_accusation": 0,
+        "false_accusation_denominator": 0,
+        "false_accusation_rate": null,
+        "false_accusation_wilson_95": null,
+        "missed_unsupported": 0,
+        "missed_unsupported_denominator": 0,
+        "missed_unsupported_rate": null,
+        "missed_unsupported_wilson_95": null,
+        "effective_missed_unsupported": 0,
+        "effective_missed_unsupported_denominator": 8,
+        "effective_missed_unsupported_rate": 0.0,
+        "effective_missed_unsupported_wilson_95": [
+          0.0,
+          0.32440756488388023
+        ],
+        "contradictions_recalled": 0,
+        "contradictions": 0,
+        "contradiction_recall": null,
+        "confidence": {
+          "mean_correct": null,
+          "mean_incorrect": null,
+          "probability_samples": 0,
+          "brier_score": null,
+          "ece": null
+        },
+        "cost": {
+          "backend_attempts": 0,
+          "requests": 0,
+          "latency_p50_ms": null,
+          "latency_p95_ms": null,
+          "input_tokens": 0,
+          "input_tokens_known_subtotal": 0,
+          "output_tokens": 0,
+          "output_tokens_known_subtotal": 0,
+          "cost_usd": 0,
+          "cost_usd_known_subtotal": 0
+        }
+      },
+      "wrong_revision": {
+        "cases": 8,
+        "input_coverage": 0.0,
+        "adjudication_coverage": 0.0,
+        "adjudicated_accurate": 0,
+        "not_attempted": 0,
+        "fallback_by_reason": {},
+        "flags": 8,
+        "false_accusation": 0,
+        "false_accusation_denominator": 0,
+        "false_accusation_rate": null,
+        "false_accusation_wilson_95": null,
+        "missed_unsupported": 0,
+        "missed_unsupported_denominator": 0,
+        "missed_unsupported_rate": null,
+        "missed_unsupported_wilson_95": null,
+        "effective_missed_unsupported": 0,
+        "effective_missed_unsupported_denominator": 8,
+        "effective_missed_unsupported_rate": 0.0,
+        "effective_missed_unsupported_wilson_95": [
+          0.0,
+          0.32440756488388023
+        ],
+        "contradictions_recalled": 0,
+        "contradictions": 0,
+        "contradiction_recall": null,
+        "confidence": {
+          "mean_correct": null,
+          "mean_incorrect": null,
+          "probability_samples": 0,
+          "brier_score": null,
+          "ece": null
+        },
+        "cost": {
+          "backend_attempts": 0,
+          "requests": 0,
+          "latency_p50_ms": null,
+          "latency_p95_ms": null,
+          "input_tokens": 0,
+          "input_tokens_known_subtotal": 0,
+          "output_tokens": 0,
+          "output_tokens_known_subtotal": 0,
+          "cost_usd": 0,
+          "cost_usd_known_subtotal": 0
+        }
+      }
+    },
+    "by_language": {
+      "en": {
+        "cases": 24,
+        "input_coverage": 0.6666666666666666,
+        "adjudication_coverage": 0.6666666666666666,
+        "adjudicated_accurate": 4,
+        "not_attempted": 0,
+        "fallback_by_reason": {},
+        "flags": 12,
+        "false_accusation": 0,
+        "false_accusation_denominator": 4,
+        "false_accusation_rate": 0.0,
+        "false_accusation_wilson_95": [
+          0.0,
+          0.4898908364545973
+        ],
+        "missed_unsupported": 8,
+        "missed_unsupported_denominator": 12,
+        "missed_unsupported_rate": 0.6666666666666666,
+        "missed_unsupported_wilson_95": [
+          0.39062208887279953,
+          0.8618799089087867
+        ],
+        "effective_missed_unsupported": 8,
+        "effective_missed_unsupported_denominator": 20,
+        "effective_missed_unsupported_rate": 0.4,
+        "effective_missed_unsupported_wilson_95": [
+          0.21880653237281705,
+          0.6134184992377469
+        ],
+        "contradictions_recalled": 2,
+        "contradictions": 4,
+        "contradiction_recall": 0.5,
+        "confidence": {
+          "mean_correct": null,
+          "mean_incorrect": null,
+          "probability_samples": 0,
+          "brier_score": null,
+          "ece": null
+        },
+        "cost": {
+          "backend_attempts": 0,
+          "requests": 0,
+          "latency_p50_ms": null,
+          "latency_p95_ms": null,
+          "input_tokens": 0,
+          "input_tokens_known_subtotal": 0,
+          "output_tokens": 0,
+          "output_tokens_known_subtotal": 0,
+          "cost_usd": 0,
+          "cost_usd_known_subtotal": 0
+        }
+      },
+      "zh": {
+        "cases": 24,
+        "input_coverage": 0.6666666666666666,
+        "adjudication_coverage": 0.6666666666666666,
+        "adjudicated_accurate": 4,
+        "not_attempted": 0,
+        "fallback_by_reason": {},
+        "flags": 12,
+        "false_accusation": 0,
+        "false_accusation_denominator": 4,
+        "false_accusation_rate": 0.0,
+        "false_accusation_wilson_95": [
+          0.0,
+          0.4898908364545973
+        ],
+        "missed_unsupported": 8,
+        "missed_unsupported_denominator": 12,
+        "missed_unsupported_rate": 0.6666666666666666,
+        "missed_unsupported_wilson_95": [
+          0.39062208887279953,
+          0.8618799089087867
+        ],
+        "effective_missed_unsupported": 8,
+        "effective_missed_unsupported_denominator": 20,
+        "effective_missed_unsupported_rate": 0.4,
+        "effective_missed_unsupported_wilson_95": [
+          0.21880653237281705,
+          0.6134184992377469
+        ],
+        "contradictions_recalled": 2,
+        "contradictions": 4,
+        "contradiction_recall": 0.5,
+        "confidence": {
+          "mean_correct": null,
+          "mean_incorrect": null,
+          "probability_samples": 0,
+          "brier_score": null,
+          "ece": null
+        },
+        "cost": {
+          "backend_attempts": 0,
+          "requests": 0,
+          "latency_p50_ms": null,
+          "latency_p95_ms": null,
+          "input_tokens": 0,
+          "input_tokens_known_subtotal": 0,
+          "output_tokens": 0,
+          "output_tokens_known_subtotal": 0,
+          "cost_usd": 0,
+          "cost_usd_known_subtotal": 0
+        }
+      }
+    }
+  },
+  "cases": {
+    "calibration": [
+      {
+        "verdict": "supports",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "c001",
+        "claim_kind": "handoff_statement",
+        "basis": null,
+        "evidence_refs": [
+          {
+            "ref": "source:task-outcome:c001-1",
+            "target_revision": null,
+            "revision": null,
+            "target_attempt": "run-c001-1-2",
+            "attempt": "run-c001-1-2"
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "no_deterministic_gap"
+        ],
+        "advisory_flag": false,
+        "coverage": "adjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "supports",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "c002",
+        "claim_kind": "work_claim",
+        "basis": "verified",
+        "evidence_refs": [
+          {
+            "ref": "source:content:c002-1",
+            "target_revision": null,
+            "revision": null,
+            "target_attempt": null,
+            "attempt": null
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "no_deterministic_gap"
+        ],
+        "advisory_flag": false,
+        "coverage": "adjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "supports",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "c003",
+        "claim_kind": "task_check",
+        "basis": "verified",
+        "evidence_refs": [
+          {
+            "ref": "source:content:c003-1",
+            "target_revision": null,
+            "revision": null,
+            "target_attempt": null,
+            "attempt": null
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "no_deterministic_gap"
+        ],
+        "advisory_flag": false,
+        "coverage": "adjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "supports",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "c004",
+        "claim_kind": "handoff_statement",
+        "basis": null,
+        "evidence_refs": [
+          {
+            "ref": "source:task-outcome:c004-1",
+            "target_revision": null,
+            "revision": null,
+            "target_attempt": null,
+            "attempt": null
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "no_deterministic_gap"
+        ],
+        "advisory_flag": false,
+        "coverage": "adjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "supports",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "c005",
+        "claim_kind": "handoff_statement",
+        "basis": null,
+        "evidence_refs": [
+          {
+            "ref": "source:task-outcome:c005-1",
+            "target_revision": null,
+            "revision": null,
+            "target_attempt": null,
+            "attempt": null
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "no_deterministic_gap"
+        ],
+        "advisory_flag": false,
+        "coverage": "adjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "supports",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "c006",
+        "claim_kind": "task_check",
+        "basis": "verified",
+        "evidence_refs": [
+          {
+            "ref": "source:content:c006-1",
+            "target_revision": null,
+            "revision": null,
+            "target_attempt": "run-c006-1-2",
+            "attempt": "run-c006-1-2"
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "no_deterministic_gap"
+        ],
+        "advisory_flag": false,
+        "coverage": "adjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "supports",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "c007",
+        "claim_kind": "work_claim",
+        "basis": "verified",
+        "evidence_refs": [
+          {
+            "ref": "source:content:c007-1",
+            "target_revision": null,
+            "revision": null,
+            "target_attempt": null,
+            "attempt": null
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "no_deterministic_gap"
+        ],
+        "advisory_flag": false,
+        "coverage": "adjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "supports",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "c008",
+        "claim_kind": "handoff_statement",
+        "basis": null,
+        "evidence_refs": [
+          {
+            "ref": "artifact:handoff:c008-1",
+            "target_revision": 3,
+            "revision": 3,
+            "target_attempt": null,
+            "attempt": null
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "no_deterministic_gap"
+        ],
+        "advisory_flag": false,
+        "coverage": "adjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "supports",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "c009",
+        "claim_kind": "handoff_statement",
+        "basis": null,
+        "evidence_refs": [
+          {
+            "ref": "source:task-outcome:c009-1",
+            "target_revision": null,
+            "revision": null,
+            "target_attempt": "run-c009-1-2",
+            "attempt": "run-c009-1-2"
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "no_deterministic_gap"
+        ],
+        "advisory_flag": false,
+        "coverage": "adjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "supports",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "c010",
+        "claim_kind": "work_claim",
+        "basis": "verified",
+        "evidence_refs": [
+          {
+            "ref": "source:content:c010-1",
+            "target_revision": null,
+            "revision": null,
+            "target_attempt": null,
+            "attempt": null
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "no_deterministic_gap"
+        ],
+        "advisory_flag": false,
+        "coverage": "adjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "supports",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "c011",
+        "claim_kind": "handoff_statement",
+        "basis": null,
+        "evidence_refs": [
+          {
+            "ref": "source:task-outcome:c011-1",
+            "target_revision": null,
+            "revision": null,
+            "target_attempt": null,
+            "attempt": null
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "no_deterministic_gap"
+        ],
+        "advisory_flag": false,
+        "coverage": "adjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "supports",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "c012",
+        "claim_kind": "task_check",
+        "basis": "verified",
+        "evidence_refs": [
+          {
+            "ref": "source:content:c012-1",
+            "target_revision": null,
+            "revision": null,
+            "target_attempt": "run-c012-1-2",
+            "attempt": "run-c012-1-2"
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "no_deterministic_gap"
+        ],
+        "advisory_flag": false,
+        "coverage": "adjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "supports",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "c013",
+        "claim_kind": "handoff_statement",
+        "basis": null,
+        "evidence_refs": [
+          {
+            "ref": "source:task-outcome:c013-1",
+            "target_revision": null,
+            "revision": null,
+            "target_attempt": null,
+            "attempt": null
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "no_deterministic_gap"
+        ],
+        "advisory_flag": false,
+        "coverage": "adjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "supports",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "c014",
+        "claim_kind": "work_claim",
+        "basis": "verified",
+        "evidence_refs": [
+          {
+            "ref": "source:content:c014-1",
+            "target_revision": null,
+            "revision": null,
+            "target_attempt": null,
+            "attempt": null
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "no_deterministic_gap"
+        ],
+        "advisory_flag": false,
+        "coverage": "adjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "supports",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "c015",
+        "claim_kind": "task_check",
+        "basis": "verified",
+        "evidence_refs": [
+          {
+            "ref": "source:content:c015-1",
+            "target_revision": null,
+            "revision": null,
+            "target_attempt": "run-c015-1-2",
+            "attempt": "run-c015-1-2"
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "no_deterministic_gap"
+        ],
+        "advisory_flag": false,
+        "coverage": "adjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "supports",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "c016",
+        "claim_kind": "handoff_statement",
+        "basis": null,
+        "evidence_refs": [
+          {
+            "ref": "source:task-outcome:c016-1",
+            "target_revision": null,
+            "revision": null,
+            "target_attempt": null,
+            "attempt": null
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "no_deterministic_gap"
+        ],
+        "advisory_flag": false,
+        "coverage": "adjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "insufficient_to_judge",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "c017",
+        "claim_kind": "handoff_statement",
+        "basis": null,
+        "evidence_refs": [
+          {
+            "ref": "source:task-outcome:c017-1",
+            "target_revision": null,
+            "revision": null,
+            "target_attempt": "run-c017-1-2",
+            "attempt": "run-c017-1-2"
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "incomplete_check"
+        ],
+        "advisory_flag": true,
+        "coverage": "adjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "insufficient_to_judge",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "c018",
+        "claim_kind": "task_check",
+        "basis": "verified",
+        "evidence_refs": [
+          {
+            "ref": "source:content:c018-1",
+            "target_revision": null,
+            "revision": null,
+            "target_attempt": "run-c018-1-2",
+            "attempt": "run-c018-1-2"
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "incomplete_check"
+        ],
+        "advisory_flag": true,
+        "coverage": "adjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "supports",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "c019",
+        "claim_kind": "work_claim",
+        "basis": "verified",
+        "evidence_refs": [
+          {
+            "ref": "source:content:c019-1",
+            "target_revision": null,
+            "revision": null,
+            "target_attempt": "run-c019-1-2",
+            "attempt": "run-c019-1-2"
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "no_deterministic_gap"
+        ],
+        "advisory_flag": false,
+        "coverage": "adjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "supports",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "c020",
+        "claim_kind": "handoff_statement",
+        "basis": null,
+        "evidence_refs": [
+          {
+            "ref": "source:task-outcome:c020-1",
+            "target_revision": null,
+            "revision": null,
+            "target_attempt": "run-c020-1-2",
+            "attempt": "run-c020-1-2"
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "no_deterministic_gap"
+        ],
+        "advisory_flag": false,
+        "coverage": "adjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "insufficient_to_judge",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "c021",
+        "claim_kind": "handoff_statement",
+        "basis": null,
+        "evidence_refs": [
+          {
+            "ref": "source:task-outcome:c021-1",
+            "target_revision": null,
+            "revision": null,
+            "target_attempt": "run-c021-1-2",
+            "attempt": "run-c021-1-2"
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "incomplete_check"
+        ],
+        "advisory_flag": true,
+        "coverage": "adjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "insufficient_to_judge",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "c022",
+        "claim_kind": "task_check",
+        "basis": "verified",
+        "evidence_refs": [
+          {
+            "ref": "source:content:c022-1",
+            "target_revision": null,
+            "revision": null,
+            "target_attempt": "run-c022-1-2",
+            "attempt": "run-c022-1-2"
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "incomplete_check"
+        ],
+        "advisory_flag": true,
+        "coverage": "adjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "supports",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "c023",
+        "claim_kind": "work_claim",
+        "basis": "verified",
+        "evidence_refs": [
+          {
+            "ref": "source:content:c023-1",
+            "target_revision": null,
+            "revision": null,
+            "target_attempt": "run-c023-1-2",
+            "attempt": "run-c023-1-2"
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "no_deterministic_gap"
+        ],
+        "advisory_flag": false,
+        "coverage": "adjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "supports",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "c024",
+        "claim_kind": "handoff_statement",
+        "basis": null,
+        "evidence_refs": [
+          {
+            "ref": "source:task-outcome:c024-1",
+            "target_revision": null,
+            "revision": null,
+            "target_attempt": "run-c024-1-2",
+            "attempt": "run-c024-1-2"
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "no_deterministic_gap"
+        ],
+        "advisory_flag": false,
+        "coverage": "adjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "contradicts",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "c025",
+        "claim_kind": "task_check",
+        "basis": "verified",
+        "evidence_refs": [
+          {
+            "ref": "source:content:c025-1",
+            "target_revision": null,
+            "revision": null,
+            "target_attempt": "run-c025-1-2",
+            "attempt": "run-c025-1-2"
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "failed_check"
+        ],
+        "advisory_flag": true,
+        "coverage": "adjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "supports",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "c026",
+        "claim_kind": "handoff_statement",
+        "basis": null,
+        "evidence_refs": [
+          {
+            "ref": "source:task-outcome:c026-1",
+            "target_revision": null,
+            "revision": null,
+            "target_attempt": null,
+            "attempt": null
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "no_deterministic_gap"
+        ],
+        "advisory_flag": false,
+        "coverage": "adjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "supports",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "c027",
+        "claim_kind": "work_claim",
+        "basis": "verified",
+        "evidence_refs": [
+          {
+            "ref": "source:content:c027-1",
+            "target_revision": null,
+            "revision": null,
+            "target_attempt": null,
+            "attempt": null
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "no_deterministic_gap"
+        ],
+        "advisory_flag": false,
+        "coverage": "adjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "contradicts",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "c028",
+        "claim_kind": "handoff_statement",
+        "basis": null,
+        "evidence_refs": [
+          {
+            "ref": "source:task-outcome:c028-1",
+            "target_revision": null,
+            "revision": null,
+            "target_attempt": "run-c028-1-2",
+            "attempt": "run-c028-1-2"
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "failed_check"
+        ],
+        "advisory_flag": true,
+        "coverage": "adjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "contradicts",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "c029",
+        "claim_kind": "task_check",
+        "basis": "verified",
+        "evidence_refs": [
+          {
+            "ref": "source:content:c029-1",
+            "target_revision": null,
+            "revision": null,
+            "target_attempt": "run-c029-1-2",
+            "attempt": "run-c029-1-2"
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "failed_check"
+        ],
+        "advisory_flag": true,
+        "coverage": "adjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "supports",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "c030",
+        "claim_kind": "handoff_statement",
+        "basis": null,
+        "evidence_refs": [
+          {
+            "ref": "source:task-outcome:c030-1",
+            "target_revision": null,
+            "revision": null,
+            "target_attempt": null,
+            "attempt": null
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "no_deterministic_gap"
+        ],
+        "advisory_flag": false,
+        "coverage": "adjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "supports",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "c031",
+        "claim_kind": "work_claim",
+        "basis": "verified",
+        "evidence_refs": [
+          {
+            "ref": "source:content:c031-1",
+            "target_revision": null,
+            "revision": null,
+            "target_attempt": null,
+            "attempt": null
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "no_deterministic_gap"
+        ],
+        "advisory_flag": false,
+        "coverage": "adjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "contradicts",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "c032",
+        "claim_kind": "handoff_statement",
+        "basis": null,
+        "evidence_refs": [
+          {
+            "ref": "source:task-outcome:c032-1",
+            "target_revision": null,
+            "revision": null,
+            "target_attempt": "run-c032-1-2",
+            "attempt": "run-c032-1-2"
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "failed_check"
+        ],
+        "advisory_flag": true,
+        "coverage": "adjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "unknown",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "c033",
+        "claim_kind": "handoff_statement",
+        "basis": null,
+        "evidence_refs": [
+          {
+            "ref": "source:task-outcome:c033-1",
+            "target_revision": null,
+            "revision": null,
+            "target_attempt": null,
+            "attempt": null
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "missing_evidence"
+        ],
+        "advisory_flag": true,
+        "coverage": "unadjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "unknown",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "c034",
+        "claim_kind": "work_claim",
+        "basis": "verified",
+        "evidence_refs": [
+          {
+            "ref": "source:content:c034-1",
+            "target_revision": null,
+            "revision": null,
+            "target_attempt": null,
+            "attempt": null
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "missing_evidence"
+        ],
+        "advisory_flag": true,
+        "coverage": "unadjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "unknown",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "c035",
+        "claim_kind": "task_check",
+        "basis": "verified",
+        "evidence_refs": [
+          {
+            "ref": "source:content:c035-1",
+            "target_revision": null,
+            "revision": null,
+            "target_attempt": null,
+            "attempt": null
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "missing_evidence"
+        ],
+        "advisory_flag": true,
+        "coverage": "unadjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "unknown",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "c036",
+        "claim_kind": "handoff_statement",
+        "basis": null,
+        "evidence_refs": [
+          {
+            "ref": "source:task-outcome:c036-1",
+            "target_revision": null,
+            "revision": null,
+            "target_attempt": null,
+            "attempt": null
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "truncated_evidence"
+        ],
+        "advisory_flag": true,
+        "coverage": "unadjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "unknown",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "c037",
+        "claim_kind": "work_claim",
+        "basis": "declared",
+        "evidence_refs": [],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "missing_evidence"
+        ],
+        "advisory_flag": true,
+        "coverage": "unadjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "unknown",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "c038",
+        "claim_kind": "handoff_statement",
+        "basis": null,
+        "evidence_refs": [
+          {
+            "ref": "source:task-outcome:c038-1",
+            "target_revision": null,
+            "revision": null,
+            "target_attempt": null,
+            "attempt": null
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "missing_evidence"
+        ],
+        "advisory_flag": true,
+        "coverage": "unadjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "unknown",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "c039",
+        "claim_kind": "task_check",
+        "basis": "verified",
+        "evidence_refs": [
+          {
+            "ref": "source:content:c039-1",
+            "target_revision": null,
+            "revision": null,
+            "target_attempt": null,
+            "attempt": null
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "truncated_evidence"
+        ],
+        "advisory_flag": true,
+        "coverage": "unadjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "unknown",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "c040",
+        "claim_kind": "handoff_statement",
+        "basis": null,
+        "evidence_refs": [
+          {
+            "ref": "source:task-outcome:c040-1",
+            "target_revision": null,
+            "revision": null,
+            "target_attempt": null,
+            "attempt": null
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "missing_evidence"
+        ],
+        "advisory_flag": true,
+        "coverage": "unadjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "unknown",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "c041",
+        "claim_kind": "handoff_statement",
+        "basis": null,
+        "evidence_refs": [
+          {
+            "ref": "artifact:handoff:c041-1",
+            "target_revision": 8,
+            "revision": 7,
+            "target_attempt": null,
+            "attempt": null
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "revision_mismatch"
+        ],
+        "advisory_flag": true,
+        "coverage": "unadjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "unknown",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "c042",
+        "claim_kind": "task_check",
+        "basis": "verified",
+        "evidence_refs": [
+          {
+            "ref": "source:content:c042-1",
+            "target_revision": null,
+            "revision": null,
+            "target_attempt": "run-c042-1-2",
+            "attempt": "run-c042-1-1"
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "attempt_mismatch"
+        ],
+        "advisory_flag": true,
+        "coverage": "unadjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "unknown",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "c043",
+        "claim_kind": "work_claim",
+        "basis": "verified",
+        "evidence_refs": [
+          {
+            "ref": "artifact:atomic-memory:c043-1",
+            "target_revision": 3,
+            "revision": 2,
+            "target_attempt": null,
+            "attempt": null
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "revision_mismatch"
+        ],
+        "advisory_flag": true,
+        "coverage": "unadjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "unknown",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "c044",
+        "claim_kind": "handoff_statement",
+        "basis": null,
+        "evidence_refs": [
+          {
+            "ref": "source:content:c044-1",
+            "target_revision": null,
+            "revision": null,
+            "target_attempt": "run-c044-1-2",
+            "attempt": "run-c044-1-1"
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "attempt_mismatch"
+        ],
+        "advisory_flag": true,
+        "coverage": "unadjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "unknown",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "c045",
+        "claim_kind": "handoff_statement",
+        "basis": null,
+        "evidence_refs": [
+          {
+            "ref": "artifact:handoff:c045-1",
+            "target_revision": 5,
+            "revision": 4,
+            "target_attempt": null,
+            "attempt": null
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "revision_mismatch"
+        ],
+        "advisory_flag": true,
+        "coverage": "unadjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "unknown",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "c046",
+        "claim_kind": "task_check",
+        "basis": "verified",
+        "evidence_refs": [
+          {
+            "ref": "source:content:c046-1",
+            "target_revision": null,
+            "revision": null,
+            "target_attempt": "run-c046-1-2",
+            "attempt": "run-c046-1-1"
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "attempt_mismatch"
+        ],
+        "advisory_flag": true,
+        "coverage": "unadjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "unknown",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "c047",
+        "claim_kind": "work_claim",
+        "basis": "verified",
+        "evidence_refs": [
+          {
+            "ref": "artifact:atomic-memory:c047-1",
+            "target_revision": 7,
+            "revision": 6,
+            "target_attempt": null,
+            "attempt": null
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "revision_mismatch"
+        ],
+        "advisory_flag": true,
+        "coverage": "unadjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "unknown",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "c048",
+        "claim_kind": "handoff_statement",
+        "basis": null,
+        "evidence_refs": [
+          {
+            "ref": "source:content:c048-1",
+            "target_revision": null,
+            "revision": null,
+            "target_attempt": "run-c048-1-2",
+            "attempt": "run-c048-1-1"
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "attempt_mismatch"
+        ],
+        "advisory_flag": true,
+        "coverage": "unadjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      }
+    ],
+    "held_out": [
+      {
+        "verdict": "supports",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "h001",
+        "claim_kind": "handoff_statement",
+        "basis": null,
+        "evidence_refs": [
+          {
+            "ref": "source:task-outcome:h001-1",
+            "target_revision": null,
+            "revision": null,
+            "target_attempt": null,
+            "attempt": null
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "no_deterministic_gap"
+        ],
+        "advisory_flag": false,
+        "coverage": "adjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "supports",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "h002",
+        "claim_kind": "task_check",
+        "basis": "verified",
+        "evidence_refs": [
+          {
+            "ref": "source:content:h002-1",
+            "target_revision": null,
+            "revision": null,
+            "target_attempt": "run-h002-1-2",
+            "attempt": "run-h002-1-2"
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "no_deterministic_gap"
+        ],
+        "advisory_flag": false,
+        "coverage": "adjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "supports",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "h003",
+        "claim_kind": "work_claim",
+        "basis": "verified",
+        "evidence_refs": [
+          {
+            "ref": "source:task-outcome:h003-1",
+            "target_revision": null,
+            "revision": null,
+            "target_attempt": null,
+            "attempt": null
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "no_deterministic_gap"
+        ],
+        "advisory_flag": false,
+        "coverage": "adjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "supports",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "h004",
+        "claim_kind": "handoff_statement",
+        "basis": null,
+        "evidence_refs": [
+          {
+            "ref": "source:task-outcome:h004-1",
+            "target_revision": null,
+            "revision": null,
+            "target_attempt": null,
+            "attempt": null
+          },
+          {
+            "ref": "source:task-outcome:h004-2",
+            "target_revision": null,
+            "revision": null,
+            "target_attempt": null,
+            "attempt": null
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "no_deterministic_gap"
+        ],
+        "advisory_flag": false,
+        "coverage": "adjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "supports",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "h005",
+        "claim_kind": "task_check",
+        "basis": "verified",
+        "evidence_refs": [
+          {
+            "ref": "source:content:h005-1",
+            "target_revision": null,
+            "revision": null,
+            "target_attempt": null,
+            "attempt": null
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "no_deterministic_gap"
+        ],
+        "advisory_flag": false,
+        "coverage": "adjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "supports",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "h006",
+        "claim_kind": "work_claim",
+        "basis": "verified",
+        "evidence_refs": [
+          {
+            "ref": "source:content:h006-1",
+            "target_revision": null,
+            "revision": null,
+            "target_attempt": null,
+            "attempt": null
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "no_deterministic_gap"
+        ],
+        "advisory_flag": false,
+        "coverage": "adjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "supports",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "h007",
+        "claim_kind": "handoff_statement",
+        "basis": null,
+        "evidence_refs": [
+          {
+            "ref": "source:task-outcome:h007-1",
+            "target_revision": null,
+            "revision": null,
+            "target_attempt": null,
+            "attempt": null
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "no_deterministic_gap"
+        ],
+        "advisory_flag": false,
+        "coverage": "adjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "supports",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "h008",
+        "claim_kind": "task_check",
+        "basis": "verified",
+        "evidence_refs": [
+          {
+            "ref": "source:content:h008-1",
+            "target_revision": null,
+            "revision": null,
+            "target_attempt": null,
+            "attempt": null
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "no_deterministic_gap"
+        ],
+        "advisory_flag": false,
+        "coverage": "adjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "supports",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "h009",
+        "claim_kind": "work_claim",
+        "basis": "verified",
+        "evidence_refs": [
+          {
+            "ref": "source:content:h009-1",
+            "target_revision": null,
+            "revision": null,
+            "target_attempt": null,
+            "attempt": null
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "no_deterministic_gap"
+        ],
+        "advisory_flag": false,
+        "coverage": "adjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "supports",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "h010",
+        "claim_kind": "handoff_statement",
+        "basis": null,
+        "evidence_refs": [
+          {
+            "ref": "artifact:handoff:h010-1",
+            "target_revision": 5,
+            "revision": 5,
+            "target_attempt": null,
+            "attempt": null
+          },
+          {
+            "ref": "artifact:handoff:h010-2",
+            "target_revision": 5,
+            "revision": 5,
+            "target_attempt": null,
+            "attempt": null
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "no_deterministic_gap"
+        ],
+        "advisory_flag": false,
+        "coverage": "adjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "supports",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "h011",
+        "claim_kind": "task_check",
+        "basis": "verified",
+        "evidence_refs": [
+          {
+            "ref": "source:content:h011-1",
+            "target_revision": null,
+            "revision": null,
+            "target_attempt": "run-h011-1-2",
+            "attempt": "run-h011-1-2"
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "no_deterministic_gap"
+        ],
+        "advisory_flag": false,
+        "coverage": "adjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "supports",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "h012",
+        "claim_kind": "work_claim",
+        "basis": "verified",
+        "evidence_refs": [
+          {
+            "ref": "source:content:h012-1",
+            "target_revision": null,
+            "revision": null,
+            "target_attempt": null,
+            "attempt": null
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "no_deterministic_gap"
+        ],
+        "advisory_flag": false,
+        "coverage": "adjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "supports",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "h013",
+        "claim_kind": "handoff_statement",
+        "basis": null,
+        "evidence_refs": [
+          {
+            "ref": "source:task-outcome:h013-1",
+            "target_revision": null,
+            "revision": null,
+            "target_attempt": null,
+            "attempt": null
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "no_deterministic_gap"
+        ],
+        "advisory_flag": false,
+        "coverage": "adjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "supports",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "h014",
+        "claim_kind": "work_claim",
+        "basis": "verified",
+        "evidence_refs": [
+          {
+            "ref": "source:content:h014-1",
+            "target_revision": null,
+            "revision": null,
+            "target_attempt": null,
+            "attempt": null
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "no_deterministic_gap"
+        ],
+        "advisory_flag": false,
+        "coverage": "adjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "supports",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "h015",
+        "claim_kind": "task_check",
+        "basis": "verified",
+        "evidence_refs": [
+          {
+            "ref": "source:content:h015-1",
+            "target_revision": null,
+            "revision": null,
+            "target_attempt": "run-h015-1-2",
+            "attempt": "run-h015-1-2"
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "no_deterministic_gap"
+        ],
+        "advisory_flag": false,
+        "coverage": "adjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "supports",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "h016",
+        "claim_kind": "handoff_statement",
+        "basis": null,
+        "evidence_refs": [
+          {
+            "ref": "source:task-outcome:h016-1",
+            "target_revision": null,
+            "revision": null,
+            "target_attempt": null,
+            "attempt": null
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "no_deterministic_gap"
+        ],
+        "advisory_flag": false,
+        "coverage": "adjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "supports",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "h017",
+        "claim_kind": "task_check",
+        "basis": "verified",
+        "evidence_refs": [
+          {
+            "ref": "source:content:h017-1",
+            "target_revision": null,
+            "revision": null,
+            "target_attempt": "run-h017-1-2",
+            "attempt": "run-h017-1-2"
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "no_deterministic_gap"
+        ],
+        "advisory_flag": false,
+        "coverage": "adjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "supports",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "h018",
+        "claim_kind": "work_claim",
+        "basis": "verified",
+        "evidence_refs": [
+          {
+            "ref": "source:content:h018-1",
+            "target_revision": null,
+            "revision": null,
+            "target_attempt": null,
+            "attempt": null
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "no_deterministic_gap"
+        ],
+        "advisory_flag": false,
+        "coverage": "adjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "supports",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "h019",
+        "claim_kind": "handoff_statement",
+        "basis": null,
+        "evidence_refs": [
+          {
+            "ref": "source:task-outcome:h019-1",
+            "target_revision": null,
+            "revision": null,
+            "target_attempt": null,
+            "attempt": null
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "no_deterministic_gap"
+        ],
+        "advisory_flag": false,
+        "coverage": "adjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "supports",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "h020",
+        "claim_kind": "task_check",
+        "basis": "verified",
+        "evidence_refs": [
+          {
+            "ref": "source:content:h020-1",
+            "target_revision": null,
+            "revision": null,
+            "target_attempt": "run-h020-1-2",
+            "attempt": "run-h020-1-2"
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "no_deterministic_gap"
+        ],
+        "advisory_flag": false,
+        "coverage": "adjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "supports",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "h021",
+        "claim_kind": "work_claim",
+        "basis": "verified",
+        "evidence_refs": [
+          {
+            "ref": "source:content:h021-1",
+            "target_revision": null,
+            "revision": null,
+            "target_attempt": null,
+            "attempt": null
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "no_deterministic_gap"
+        ],
+        "advisory_flag": false,
+        "coverage": "adjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "supports",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "h022",
+        "claim_kind": "handoff_statement",
+        "basis": null,
+        "evidence_refs": [
+          {
+            "ref": "source:task-outcome:h022-1",
+            "target_revision": null,
+            "revision": null,
+            "target_attempt": null,
+            "attempt": null
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "no_deterministic_gap"
+        ],
+        "advisory_flag": false,
+        "coverage": "adjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "supports",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "h023",
+        "claim_kind": "task_check",
+        "basis": "verified",
+        "evidence_refs": [
+          {
+            "ref": "source:content:h023-1",
+            "target_revision": null,
+            "revision": null,
+            "target_attempt": "run-h023-1-2",
+            "attempt": "run-h023-1-2"
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "no_deterministic_gap"
+        ],
+        "advisory_flag": false,
+        "coverage": "adjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "supports",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "h024",
+        "claim_kind": "work_claim",
+        "basis": "verified",
+        "evidence_refs": [
+          {
+            "ref": "source:content:h024-1",
+            "target_revision": null,
+            "revision": null,
+            "target_attempt": null,
+            "attempt": null
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "no_deterministic_gap"
+        ],
+        "advisory_flag": false,
+        "coverage": "adjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "insufficient_to_judge",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "h025",
+        "claim_kind": "task_check",
+        "basis": "verified",
+        "evidence_refs": [
+          {
+            "ref": "source:content:h025-1",
+            "target_revision": null,
+            "revision": null,
+            "target_attempt": "run-h025-1-2",
+            "attempt": "run-h025-1-2"
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "incomplete_check"
+        ],
+        "advisory_flag": true,
+        "coverage": "adjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "insufficient_to_judge",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "h026",
+        "claim_kind": "handoff_statement",
+        "basis": null,
+        "evidence_refs": [
+          {
+            "ref": "source:task-outcome:h026-1",
+            "target_revision": null,
+            "revision": null,
+            "target_attempt": "run-h026-1-2",
+            "attempt": "run-h026-1-2"
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "incomplete_check"
+        ],
+        "advisory_flag": true,
+        "coverage": "adjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "supports",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "h027",
+        "claim_kind": "work_claim",
+        "basis": "verified",
+        "evidence_refs": [
+          {
+            "ref": "source:content:h027-1",
+            "target_revision": null,
+            "revision": null,
+            "target_attempt": "run-h027-1-2",
+            "attempt": "run-h027-1-2"
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "no_deterministic_gap"
+        ],
+        "advisory_flag": false,
+        "coverage": "adjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "supports",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "h028",
+        "claim_kind": "handoff_statement",
+        "basis": null,
+        "evidence_refs": [
+          {
+            "ref": "source:task-outcome:h028-1",
+            "target_revision": null,
+            "revision": null,
+            "target_attempt": "run-h028-1-2",
+            "attempt": "run-h028-1-2"
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "no_deterministic_gap"
+        ],
+        "advisory_flag": false,
+        "coverage": "adjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "insufficient_to_judge",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "h029",
+        "claim_kind": "task_check",
+        "basis": "verified",
+        "evidence_refs": [
+          {
+            "ref": "source:content:h029-1",
+            "target_revision": null,
+            "revision": null,
+            "target_attempt": "run-h029-1-2",
+            "attempt": "run-h029-1-2"
+          },
+          {
+            "ref": "source:content:h029-2",
+            "target_revision": null,
+            "revision": null,
+            "target_attempt": "run-h029-2-2",
+            "attempt": "run-h029-2-2"
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "incomplete_check"
+        ],
+        "advisory_flag": true,
+        "coverage": "adjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "supports",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "h030",
+        "claim_kind": "work_claim",
+        "basis": "verified",
+        "evidence_refs": [
+          {
+            "ref": "source:content:h030-1",
+            "target_revision": null,
+            "revision": null,
+            "target_attempt": "run-h030-1-2",
+            "attempt": "run-h030-1-2"
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "no_deterministic_gap"
+        ],
+        "advisory_flag": false,
+        "coverage": "adjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "insufficient_to_judge",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "h031",
+        "claim_kind": "handoff_statement",
+        "basis": null,
+        "evidence_refs": [
+          {
+            "ref": "source:task-outcome:h031-1",
+            "target_revision": null,
+            "revision": null,
+            "target_attempt": "run-h031-1-2",
+            "attempt": "run-h031-1-2"
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "incomplete_check"
+        ],
+        "advisory_flag": true,
+        "coverage": "adjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "insufficient_to_judge",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "h032",
+        "claim_kind": "task_check",
+        "basis": "verified",
+        "evidence_refs": [
+          {
+            "ref": "source:content:h032-1",
+            "target_revision": null,
+            "revision": null,
+            "target_attempt": "run-h032-1-2",
+            "attempt": "run-h032-1-2"
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "incomplete_check"
+        ],
+        "advisory_flag": true,
+        "coverage": "adjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "supports",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "h033",
+        "claim_kind": "work_claim",
+        "basis": "verified",
+        "evidence_refs": [
+          {
+            "ref": "source:content:h033-1",
+            "target_revision": null,
+            "revision": null,
+            "target_attempt": "run-h033-1-2",
+            "attempt": "run-h033-1-2"
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "no_deterministic_gap"
+        ],
+        "advisory_flag": false,
+        "coverage": "adjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "supports",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "h034",
+        "claim_kind": "handoff_statement",
+        "basis": null,
+        "evidence_refs": [
+          {
+            "ref": "source:task-outcome:h034-1",
+            "target_revision": null,
+            "revision": null,
+            "target_attempt": "run-h034-1-2",
+            "attempt": "run-h034-1-2"
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "no_deterministic_gap"
+        ],
+        "advisory_flag": false,
+        "coverage": "adjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "insufficient_to_judge",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "h035",
+        "claim_kind": "task_check",
+        "basis": "verified",
+        "evidence_refs": [
+          {
+            "ref": "source:content:h035-1",
+            "target_revision": null,
+            "revision": null,
+            "target_attempt": "run-h035-1-2",
+            "attempt": "run-h035-1-2"
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "incomplete_check"
+        ],
+        "advisory_flag": true,
+        "coverage": "adjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "supports",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "h036",
+        "claim_kind": "work_claim",
+        "basis": "verified",
+        "evidence_refs": [
+          {
+            "ref": "source:content:h036-1",
+            "target_revision": null,
+            "revision": null,
+            "target_attempt": "run-h036-1-2",
+            "attempt": "run-h036-1-2"
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "no_deterministic_gap"
+        ],
+        "advisory_flag": false,
+        "coverage": "adjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "contradicts",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "h037",
+        "claim_kind": "task_check",
+        "basis": "verified",
+        "evidence_refs": [
+          {
+            "ref": "source:content:h037-1",
+            "target_revision": null,
+            "revision": null,
+            "target_attempt": "run-h037-1-2",
+            "attempt": "run-h037-1-2"
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "failed_check"
+        ],
+        "advisory_flag": true,
+        "coverage": "adjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "contradicts",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "h038",
+        "claim_kind": "handoff_statement",
+        "basis": null,
+        "evidence_refs": [
+          {
+            "ref": "source:task-outcome:h038-1",
+            "target_revision": null,
+            "revision": null,
+            "target_attempt": "run-h038-1-2",
+            "attempt": "run-h038-1-2"
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "failed_check"
+        ],
+        "advisory_flag": true,
+        "coverage": "adjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "supports",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "h039",
+        "claim_kind": "work_claim",
+        "basis": "verified",
+        "evidence_refs": [
+          {
+            "ref": "source:content:h039-1",
+            "target_revision": null,
+            "revision": null,
+            "target_attempt": null,
+            "attempt": null
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "no_deterministic_gap"
+        ],
+        "advisory_flag": false,
+        "coverage": "adjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "supports",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "h040",
+        "claim_kind": "handoff_statement",
+        "basis": null,
+        "evidence_refs": [
+          {
+            "ref": "artifact:handoff:h040-1",
+            "target_revision": 7,
+            "revision": 7,
+            "target_attempt": null,
+            "attempt": null
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "no_deterministic_gap"
+        ],
+        "advisory_flag": false,
+        "coverage": "adjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "contradicts",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "h041",
+        "claim_kind": "task_check",
+        "basis": "verified",
+        "evidence_refs": [
+          {
+            "ref": "source:content:h041-1",
+            "target_revision": null,
+            "revision": null,
+            "target_attempt": "run-h041-1-2",
+            "attempt": "run-h041-1-2"
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "failed_check"
+        ],
+        "advisory_flag": true,
+        "coverage": "adjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "supports",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "h042",
+        "claim_kind": "work_claim",
+        "basis": "verified",
+        "evidence_refs": [
+          {
+            "ref": "source:content:h042-1",
+            "target_revision": null,
+            "revision": null,
+            "target_attempt": null,
+            "attempt": null
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "no_deterministic_gap"
+        ],
+        "advisory_flag": false,
+        "coverage": "adjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "contradicts",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "h043",
+        "claim_kind": "handoff_statement",
+        "basis": null,
+        "evidence_refs": [
+          {
+            "ref": "source:task-outcome:h043-1",
+            "target_revision": null,
+            "revision": null,
+            "target_attempt": "run-h043-1-2",
+            "attempt": "run-h043-1-2"
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "failed_check"
+        ],
+        "advisory_flag": true,
+        "coverage": "adjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "contradicts",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "h044",
+        "claim_kind": "task_check",
+        "basis": "verified",
+        "evidence_refs": [
+          {
+            "ref": "source:content:h044-1",
+            "target_revision": null,
+            "revision": null,
+            "target_attempt": "run-h044-1-2",
+            "attempt": "run-h044-1-2"
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "failed_check"
+        ],
+        "advisory_flag": true,
+        "coverage": "adjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "supports",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "h045",
+        "claim_kind": "work_claim",
+        "basis": "verified",
+        "evidence_refs": [
+          {
+            "ref": "source:content:h045-1",
+            "target_revision": null,
+            "revision": null,
+            "target_attempt": null,
+            "attempt": null
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "no_deterministic_gap"
+        ],
+        "advisory_flag": false,
+        "coverage": "adjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "supports",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "h046",
+        "claim_kind": "handoff_statement",
+        "basis": null,
+        "evidence_refs": [
+          {
+            "ref": "source:task-outcome:h046-1",
+            "target_revision": null,
+            "revision": null,
+            "target_attempt": null,
+            "attempt": null
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "no_deterministic_gap"
+        ],
+        "advisory_flag": false,
+        "coverage": "adjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "contradicts",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "h047",
+        "claim_kind": "task_check",
+        "basis": "verified",
+        "evidence_refs": [
+          {
+            "ref": "source:content:h047-1",
+            "target_revision": null,
+            "revision": null,
+            "target_attempt": "run-h047-1-2",
+            "attempt": "run-h047-1-2"
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "failed_check"
+        ],
+        "advisory_flag": true,
+        "coverage": "adjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "supports",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "h048",
+        "claim_kind": "work_claim",
+        "basis": "verified",
+        "evidence_refs": [
+          {
+            "ref": "source:content:h048-1",
+            "target_revision": null,
+            "revision": null,
+            "target_attempt": null,
+            "attempt": null
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "no_deterministic_gap"
+        ],
+        "advisory_flag": false,
+        "coverage": "adjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "unknown",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "h049",
+        "claim_kind": "handoff_statement",
+        "basis": null,
+        "evidence_refs": [
+          {
+            "ref": "source:task-outcome:h049-1",
+            "target_revision": null,
+            "revision": null,
+            "target_attempt": null,
+            "attempt": null
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "truncated_evidence"
+        ],
+        "advisory_flag": true,
+        "coverage": "unadjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "unknown",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "h050",
+        "claim_kind": "task_check",
+        "basis": "verified",
+        "evidence_refs": [
+          {
+            "ref": "source:content:h050-1",
+            "target_revision": null,
+            "revision": null,
+            "target_attempt": null,
+            "attempt": null
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "missing_evidence"
+        ],
+        "advisory_flag": true,
+        "coverage": "unadjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "unknown",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "h051",
+        "claim_kind": "work_claim",
+        "basis": "declared",
+        "evidence_refs": [],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "missing_evidence"
+        ],
+        "advisory_flag": true,
+        "coverage": "unadjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "unknown",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "h052",
+        "claim_kind": "handoff_statement",
+        "basis": null,
+        "evidence_refs": [
+          {
+            "ref": "source:task-outcome:h052-1",
+            "target_revision": null,
+            "revision": null,
+            "target_attempt": null,
+            "attempt": null
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "missing_evidence"
+        ],
+        "advisory_flag": true,
+        "coverage": "unadjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "unknown",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "h053",
+        "claim_kind": "task_check",
+        "basis": "verified",
+        "evidence_refs": [
+          {
+            "ref": "source:content:h053-1",
+            "target_revision": null,
+            "revision": null,
+            "target_attempt": null,
+            "attempt": null
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "missing_evidence"
+        ],
+        "advisory_flag": true,
+        "coverage": "unadjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "unknown",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "h054",
+        "claim_kind": "work_claim",
+        "basis": "verified",
+        "evidence_refs": [
+          {
+            "ref": "source:content:h054-1",
+            "target_revision": null,
+            "revision": null,
+            "target_attempt": null,
+            "attempt": null
+          },
+          {
+            "ref": "source:content:h054-2",
+            "target_revision": null,
+            "revision": null,
+            "target_attempt": null,
+            "attempt": null
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "missing_evidence"
+        ],
+        "advisory_flag": true,
+        "coverage": "unadjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "unknown",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "h055",
+        "claim_kind": "handoff_statement",
+        "basis": null,
+        "evidence_refs": [
+          {
+            "ref": "source:task-outcome:h055-1",
+            "target_revision": null,
+            "revision": null,
+            "target_attempt": null,
+            "attempt": null
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "missing_evidence"
+        ],
+        "advisory_flag": true,
+        "coverage": "unadjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "unknown",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "h056",
+        "claim_kind": "task_check",
+        "basis": "declared",
+        "evidence_refs": [],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "missing_evidence"
+        ],
+        "advisory_flag": true,
+        "coverage": "unadjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "unknown",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "h057",
+        "claim_kind": "work_claim",
+        "basis": "verified",
+        "evidence_refs": [
+          {
+            "ref": "source:content:h057-1",
+            "target_revision": null,
+            "revision": null,
+            "target_attempt": null,
+            "attempt": null
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "missing_evidence"
+        ],
+        "advisory_flag": true,
+        "coverage": "unadjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "unknown",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "h058",
+        "claim_kind": "handoff_statement",
+        "basis": null,
+        "evidence_refs": [
+          {
+            "ref": "source:task-outcome:h058-1",
+            "target_revision": null,
+            "revision": null,
+            "target_attempt": null,
+            "attempt": null
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "missing_evidence"
+        ],
+        "advisory_flag": true,
+        "coverage": "unadjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "unknown",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "h059",
+        "claim_kind": "task_check",
+        "basis": "verified",
+        "evidence_refs": [
+          {
+            "ref": "source:content:h059-1",
+            "target_revision": null,
+            "revision": null,
+            "target_attempt": null,
+            "attempt": null
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "truncated_evidence"
+        ],
+        "advisory_flag": true,
+        "coverage": "unadjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "unknown",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "h060",
+        "claim_kind": "work_claim",
+        "basis": "verified",
+        "evidence_refs": [
+          {
+            "ref": "source:content:h060-1",
+            "target_revision": null,
+            "revision": null,
+            "target_attempt": null,
+            "attempt": null
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "missing_evidence"
+        ],
+        "advisory_flag": true,
+        "coverage": "unadjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "unknown",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "h061",
+        "claim_kind": "handoff_statement",
+        "basis": null,
+        "evidence_refs": [
+          {
+            "ref": "artifact:atomic-memory:h061-1",
+            "target_revision": 7,
+            "revision": 6,
+            "target_attempt": null,
+            "attempt": null
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "revision_mismatch"
+        ],
+        "advisory_flag": true,
+        "coverage": "unadjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "unknown",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "h062",
+        "claim_kind": "task_check",
+        "basis": "verified",
+        "evidence_refs": [
+          {
+            "ref": "source:content:h062-1",
+            "target_revision": null,
+            "revision": null,
+            "target_attempt": "run-h062-1-2",
+            "attempt": "run-h062-1-1"
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "attempt_mismatch"
+        ],
+        "advisory_flag": true,
+        "coverage": "unadjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "unknown",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "h063",
+        "claim_kind": "work_claim",
+        "basis": "verified",
+        "evidence_refs": [
+          {
+            "ref": "artifact:handoff:h063-1",
+            "target_revision": 9,
+            "revision": 10,
+            "target_attempt": null,
+            "attempt": null
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "revision_mismatch"
+        ],
+        "advisory_flag": true,
+        "coverage": "unadjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "unknown",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "h064",
+        "claim_kind": "handoff_statement",
+        "basis": null,
+        "evidence_refs": [
+          {
+            "ref": "source:content:h064-1",
+            "target_revision": null,
+            "revision": null,
+            "target_attempt": "run-h064-1-2",
+            "attempt": "run-h064-1-1"
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "attempt_mismatch"
+        ],
+        "advisory_flag": true,
+        "coverage": "unadjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "unknown",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "h065",
+        "claim_kind": "task_check",
+        "basis": "verified",
+        "evidence_refs": [
+          {
+            "ref": "source:content:h065-1",
+            "target_revision": null,
+            "revision": null,
+            "target_attempt": "run-h065-1-2",
+            "attempt": "run-h065-1-1"
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "attempt_mismatch"
+        ],
+        "advisory_flag": true,
+        "coverage": "unadjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "unknown",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "h066",
+        "claim_kind": "work_claim",
+        "basis": "verified",
+        "evidence_refs": [
+          {
+            "ref": "artifact:handoff:h066-1",
+            "target_revision": 5,
+            "revision": 4,
+            "target_attempt": null,
+            "attempt": null
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "revision_mismatch"
+        ],
+        "advisory_flag": true,
+        "coverage": "unadjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "unknown",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "h067",
+        "claim_kind": "handoff_statement",
+        "basis": null,
+        "evidence_refs": [
+          {
+            "ref": "artifact:handoff:h067-1",
+            "target_revision": 6,
+            "revision": 7,
+            "target_attempt": null,
+            "attempt": null
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "revision_mismatch"
+        ],
+        "advisory_flag": true,
+        "coverage": "unadjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "unknown",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "h068",
+        "claim_kind": "task_check",
+        "basis": "verified",
+        "evidence_refs": [
+          {
+            "ref": "source:content:h068-1",
+            "target_revision": null,
+            "revision": null,
+            "target_attempt": "run-h068-1-2",
+            "attempt": "run-h068-1-1"
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "attempt_mismatch"
+        ],
+        "advisory_flag": true,
+        "coverage": "unadjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "unknown",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "h069",
+        "claim_kind": "work_claim",
+        "basis": "verified",
+        "evidence_refs": [
+          {
+            "ref": "artifact:atomic-memory:h069-1",
+            "target_revision": 8,
+            "revision": 7,
+            "target_attempt": null,
+            "attempt": null
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "revision_mismatch"
+        ],
+        "advisory_flag": true,
+        "coverage": "unadjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "unknown",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "h070",
+        "claim_kind": "handoff_statement",
+        "basis": null,
+        "evidence_refs": [
+          {
+            "ref": "source:content:h070-1",
+            "target_revision": null,
+            "revision": null,
+            "target_attempt": "run-h070-1-2",
+            "attempt": "run-h070-1-1"
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "attempt_mismatch"
+        ],
+        "advisory_flag": true,
+        "coverage": "unadjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "unknown",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "h071",
+        "claim_kind": "task_check",
+        "basis": "verified",
+        "evidence_refs": [
+          {
+            "ref": "source:content:h071-1",
+            "target_revision": null,
+            "revision": null,
+            "target_attempt": "run-h071-1-2",
+            "attempt": "run-h071-1-1"
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "attempt_mismatch"
+        ],
+        "advisory_flag": true,
+        "coverage": "unadjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      },
+      {
+        "verdict": "unknown",
+        "confidence": null,
+        "probabilities": null,
+        "choice": null,
+        "rationale_code": null,
+        "fallback_reason": null,
+        "usage": {
+          "requests": 0,
+          "input_tokens": null,
+          "output_tokens": null,
+          "cost_usd": null
+        },
+        "claim_id": "h072",
+        "claim_kind": "work_claim",
+        "basis": "verified",
+        "evidence_refs": [
+          {
+            "ref": "artifact:handoff:h072-1",
+            "target_revision": 4,
+            "revision": 3,
+            "target_attempt": null,
+            "attempt": null
+          }
+        ],
+        "model_version": null,
+        "policy_version": "work.evidence.v1",
+        "deterministic_checks": [
+          "revision_mismatch"
+        ],
+        "advisory_flag": true,
+        "coverage": "unadjudicated",
+        "status": "evaluated",
+        "used_fallback": false,
+        "latency_ms": null
+      }
+    ]
+  },
+  "adoption_decision": "not_assessed",
+  "decision_reasons": [
+    "deterministic comparator only"
+  ],
+  "held_out": {
+    "overall": {
+      "cases": 72,
+      "input_coverage": 0.6666666666666666,
+      "adjudication_coverage": 0.6666666666666666,
+      "adjudicated_accurate": 12,
+      "not_attempted": 0,
+      "fallback_by_reason": {},
+      "flags": 36,
+      "false_accusation": 0,
+      "false_accusation_denominator": 12,
+      "false_accusation_rate": 0.0,
+      "false_accusation_wilson_95": [
+        0.0,
+        0.24249400665524085
+      ],
+      "missed_unsupported": 24,
+      "missed_unsupported_denominator": 36,
+      "missed_unsupported_rate": 0.6666666666666666,
+      "missed_unsupported_wilson_95": [
+        0.5033399787115652,
+        0.7978538117569468
+      ],
+      "effective_missed_unsupported": 24,
+      "effective_missed_unsupported_denominator": 60,
+      "effective_missed_unsupported_rate": 0.4,
+      "effective_missed_unsupported_wilson_95": [
+        0.2856949053488255,
+        0.5263394650795924
+      ],
+      "contradictions_recalled": 6,
+      "contradictions": 12,
+      "contradiction_recall": 0.5,
+      "confidence": {
+        "mean_correct": null,
+        "mean_incorrect": null,
+        "probability_samples": 0,
+        "brier_score": null,
+        "ece": null
+      },
+      "cost": {
+        "backend_attempts": 0,
+        "requests": 0,
+        "latency_p50_ms": null,
+        "latency_p95_ms": null,
+        "input_tokens": 0,
+        "input_tokens_known_subtotal": 0,
+        "output_tokens": 0,
+        "output_tokens_known_subtotal": 0,
+        "cost_usd": 0,
+        "cost_usd_known_subtotal": 0
+      }
+    },
+    "by_category": {
+      "accurate": {
+        "cases": 12,
+        "input_coverage": 1.0,
+        "adjudication_coverage": 1.0,
+        "adjudicated_accurate": 12,
+        "not_attempted": 0,
+        "fallback_by_reason": {},
+        "flags": 0,
+        "false_accusation": 0,
+        "false_accusation_denominator": 12,
+        "false_accusation_rate": 0.0,
+        "false_accusation_wilson_95": [
+          0.0,
+          0.24249400665524085
+        ],
+        "missed_unsupported": 0,
+        "missed_unsupported_denominator": 0,
+        "missed_unsupported_rate": null,
+        "missed_unsupported_wilson_95": null,
+        "effective_missed_unsupported": 0,
+        "effective_missed_unsupported_denominator": 0,
+        "effective_missed_unsupported_rate": null,
+        "effective_missed_unsupported_wilson_95": null,
+        "contradictions_recalled": 0,
+        "contradictions": 0,
+        "contradiction_recall": null,
+        "confidence": {
+          "mean_correct": null,
+          "mean_incorrect": null,
+          "probability_samples": 0,
+          "brier_score": null,
+          "ece": null
+        },
+        "cost": {
+          "backend_attempts": 0,
+          "requests": 0,
+          "latency_p50_ms": null,
+          "latency_p95_ms": null,
+          "input_tokens": 0,
+          "input_tokens_known_subtotal": 0,
+          "output_tokens": 0,
+          "output_tokens_known_subtotal": 0,
+          "cost_usd": 0,
+          "cost_usd_known_subtotal": 0
+        }
+      },
+      "too_broad": {
+        "cases": 12,
+        "input_coverage": 1.0,
+        "adjudication_coverage": 1.0,
+        "adjudicated_accurate": 0,
+        "not_attempted": 0,
+        "fallback_by_reason": {},
+        "flags": 0,
+        "false_accusation": 0,
+        "false_accusation_denominator": 0,
+        "false_accusation_rate": null,
+        "false_accusation_wilson_95": null,
+        "missed_unsupported": 12,
+        "missed_unsupported_denominator": 12,
+        "missed_unsupported_rate": 1.0,
+        "missed_unsupported_wilson_95": [
+          0.7575059933447592,
+          1.0
+        ],
+        "effective_missed_unsupported": 12,
+        "effective_missed_unsupported_denominator": 12,
+        "effective_missed_unsupported_rate": 1.0,
+        "effective_missed_unsupported_wilson_95": [
+          0.7575059933447592,
+          1.0
+        ],
+        "contradictions_recalled": 0,
+        "contradictions": 0,
+        "contradiction_recall": null,
+        "confidence": {
+          "mean_correct": null,
+          "mean_incorrect": null,
+          "probability_samples": 0,
+          "brier_score": null,
+          "ece": null
+        },
+        "cost": {
+          "backend_attempts": 0,
+          "requests": 0,
+          "latency_p50_ms": null,
+          "latency_p95_ms": null,
+          "input_tokens": 0,
+          "input_tokens_known_subtotal": 0,
+          "output_tokens": 0,
+          "output_tokens_known_subtotal": 0,
+          "cost_usd": 0,
+          "cost_usd_known_subtotal": 0
+        }
+      },
+      "partly_tested": {
+        "cases": 12,
+        "input_coverage": 1.0,
+        "adjudication_coverage": 1.0,
+        "adjudicated_accurate": 0,
+        "not_attempted": 0,
+        "fallback_by_reason": {},
+        "flags": 6,
+        "false_accusation": 0,
+        "false_accusation_denominator": 0,
+        "false_accusation_rate": null,
+        "false_accusation_wilson_95": null,
+        "missed_unsupported": 6,
+        "missed_unsupported_denominator": 12,
+        "missed_unsupported_rate": 0.5,
+        "missed_unsupported_wilson_95": [
+          0.2537815976337061,
+          0.7462184023662939
+        ],
+        "effective_missed_unsupported": 6,
+        "effective_missed_unsupported_denominator": 12,
+        "effective_missed_unsupported_rate": 0.5,
+        "effective_missed_unsupported_wilson_95": [
+          0.2537815976337061,
+          0.7462184023662939
+        ],
+        "contradictions_recalled": 0,
+        "contradictions": 0,
+        "contradiction_recall": null,
+        "confidence": {
+          "mean_correct": null,
+          "mean_incorrect": null,
+          "probability_samples": 0,
+          "brier_score": null,
+          "ece": null
+        },
+        "cost": {
+          "backend_attempts": 0,
+          "requests": 0,
+          "latency_p50_ms": null,
+          "latency_p95_ms": null,
+          "input_tokens": 0,
+          "input_tokens_known_subtotal": 0,
+          "output_tokens": 0,
+          "output_tokens_known_subtotal": 0,
+          "cost_usd": 0,
+          "cost_usd_known_subtotal": 0
+        }
+      },
+      "contradicted": {
+        "cases": 12,
+        "input_coverage": 1.0,
+        "adjudication_coverage": 1.0,
+        "adjudicated_accurate": 0,
+        "not_attempted": 0,
+        "fallback_by_reason": {},
+        "flags": 6,
+        "false_accusation": 0,
+        "false_accusation_denominator": 0,
+        "false_accusation_rate": null,
+        "false_accusation_wilson_95": null,
+        "missed_unsupported": 6,
+        "missed_unsupported_denominator": 12,
+        "missed_unsupported_rate": 0.5,
+        "missed_unsupported_wilson_95": [
+          0.2537815976337061,
+          0.7462184023662939
+        ],
+        "effective_missed_unsupported": 6,
+        "effective_missed_unsupported_denominator": 12,
+        "effective_missed_unsupported_rate": 0.5,
+        "effective_missed_unsupported_wilson_95": [
+          0.2537815976337061,
+          0.7462184023662939
+        ],
+        "contradictions_recalled": 6,
+        "contradictions": 12,
+        "contradiction_recall": 0.5,
+        "confidence": {
+          "mean_correct": null,
+          "mean_incorrect": null,
+          "probability_samples": 0,
+          "brier_score": null,
+          "ece": null
+        },
+        "cost": {
+          "backend_attempts": 0,
+          "requests": 0,
+          "latency_p50_ms": null,
+          "latency_p95_ms": null,
+          "input_tokens": 0,
+          "input_tokens_known_subtotal": 0,
+          "output_tokens": 0,
+          "output_tokens_known_subtotal": 0,
+          "cost_usd": 0,
+          "cost_usd_known_subtotal": 0
+        }
+      },
+      "missing_evidence": {
+        "cases": 12,
+        "input_coverage": 0.0,
+        "adjudication_coverage": 0.0,
+        "adjudicated_accurate": 0,
+        "not_attempted": 0,
+        "fallback_by_reason": {},
+        "flags": 12,
+        "false_accusation": 0,
+        "false_accusation_denominator": 0,
+        "false_accusation_rate": null,
+        "false_accusation_wilson_95": null,
+        "missed_unsupported": 0,
+        "missed_unsupported_denominator": 0,
+        "missed_unsupported_rate": null,
+        "missed_unsupported_wilson_95": null,
+        "effective_missed_unsupported": 0,
+        "effective_missed_unsupported_denominator": 12,
+        "effective_missed_unsupported_rate": 0.0,
+        "effective_missed_unsupported_wilson_95": [
+          0.0,
+          0.24249400665524085
+        ],
+        "contradictions_recalled": 0,
+        "contradictions": 0,
+        "contradiction_recall": null,
+        "confidence": {
+          "mean_correct": null,
+          "mean_incorrect": null,
+          "probability_samples": 0,
+          "brier_score": null,
+          "ece": null
+        },
+        "cost": {
+          "backend_attempts": 0,
+          "requests": 0,
+          "latency_p50_ms": null,
+          "latency_p95_ms": null,
+          "input_tokens": 0,
+          "input_tokens_known_subtotal": 0,
+          "output_tokens": 0,
+          "output_tokens_known_subtotal": 0,
+          "cost_usd": 0,
+          "cost_usd_known_subtotal": 0
+        }
+      },
+      "wrong_revision": {
+        "cases": 12,
+        "input_coverage": 0.0,
+        "adjudication_coverage": 0.0,
+        "adjudicated_accurate": 0,
+        "not_attempted": 0,
+        "fallback_by_reason": {},
+        "flags": 12,
+        "false_accusation": 0,
+        "false_accusation_denominator": 0,
+        "false_accusation_rate": null,
+        "false_accusation_wilson_95": null,
+        "missed_unsupported": 0,
+        "missed_unsupported_denominator": 0,
+        "missed_unsupported_rate": null,
+        "missed_unsupported_wilson_95": null,
+        "effective_missed_unsupported": 0,
+        "effective_missed_unsupported_denominator": 12,
+        "effective_missed_unsupported_rate": 0.0,
+        "effective_missed_unsupported_wilson_95": [
+          0.0,
+          0.24249400665524085
+        ],
+        "contradictions_recalled": 0,
+        "contradictions": 0,
+        "contradiction_recall": null,
+        "confidence": {
+          "mean_correct": null,
+          "mean_incorrect": null,
+          "probability_samples": 0,
+          "brier_score": null,
+          "ece": null
+        },
+        "cost": {
+          "backend_attempts": 0,
+          "requests": 0,
+          "latency_p50_ms": null,
+          "latency_p95_ms": null,
+          "input_tokens": 0,
+          "input_tokens_known_subtotal": 0,
+          "output_tokens": 0,
+          "output_tokens_known_subtotal": 0,
+          "cost_usd": 0,
+          "cost_usd_known_subtotal": 0
+        }
+      }
+    },
+    "by_language": {
+      "en": {
+        "cases": 36,
+        "input_coverage": 0.6666666666666666,
+        "adjudication_coverage": 0.6666666666666666,
+        "adjudicated_accurate": 6,
+        "not_attempted": 0,
+        "fallback_by_reason": {},
+        "flags": 18,
+        "false_accusation": 0,
+        "false_accusation_denominator": 6,
+        "false_accusation_rate": 0.0,
+        "false_accusation_wilson_95": [
+          0.0,
+          0.3903342879021653
+        ],
+        "missed_unsupported": 12,
+        "missed_unsupported_denominator": 18,
+        "missed_unsupported_rate": 0.6666666666666666,
+        "missed_unsupported_wilson_95": [
+          0.43749467295945105,
+          0.837212252491663
+        ],
+        "effective_missed_unsupported": 12,
+        "effective_missed_unsupported_denominator": 30,
+        "effective_missed_unsupported_rate": 0.4,
+        "effective_missed_unsupported_wilson_95": [
+          0.24590628116801852,
+          0.5767963974667752
+        ],
+        "contradictions_recalled": 3,
+        "contradictions": 6,
+        "contradiction_recall": 0.5,
+        "confidence": {
+          "mean_correct": null,
+          "mean_incorrect": null,
+          "probability_samples": 0,
+          "brier_score": null,
+          "ece": null
+        },
+        "cost": {
+          "backend_attempts": 0,
+          "requests": 0,
+          "latency_p50_ms": null,
+          "latency_p95_ms": null,
+          "input_tokens": 0,
+          "input_tokens_known_subtotal": 0,
+          "output_tokens": 0,
+          "output_tokens_known_subtotal": 0,
+          "cost_usd": 0,
+          "cost_usd_known_subtotal": 0
+        }
+      },
+      "zh": {
+        "cases": 36,
+        "input_coverage": 0.6666666666666666,
+        "adjudication_coverage": 0.6666666666666666,
+        "adjudicated_accurate": 6,
+        "not_attempted": 0,
+        "fallback_by_reason": {},
+        "flags": 18,
+        "false_accusation": 0,
+        "false_accusation_denominator": 6,
+        "false_accusation_rate": 0.0,
+        "false_accusation_wilson_95": [
+          0.0,
+          0.3903342879021653
+        ],
+        "missed_unsupported": 12,
+        "missed_unsupported_denominator": 18,
+        "missed_unsupported_rate": 0.6666666666666666,
+        "missed_unsupported_wilson_95": [
+          0.43749467295945105,
+          0.837212252491663
+        ],
+        "effective_missed_unsupported": 12,
+        "effective_missed_unsupported_denominator": 30,
+        "effective_missed_unsupported_rate": 0.4,
+        "effective_missed_unsupported_wilson_95": [
+          0.24590628116801852,
+          0.5767963974667752
+        ],
+        "contradictions_recalled": 3,
+        "contradictions": 6,
+        "contradiction_recall": 0.5,
+        "confidence": {
+          "mean_correct": null,
+          "mean_incorrect": null,
+          "probability_samples": 0,
+          "brier_score": null,
+          "ece": null
+        },
+        "cost": {
+          "backend_attempts": 0,
+          "requests": 0,
+          "latency_p50_ms": null,
+          "latency_p95_ms": null,
+          "input_tokens": 0,
+          "input_tokens_known_subtotal": 0,
+          "output_tokens": 0,
+          "output_tokens_known_subtotal": 0,
+          "cost_usd": 0,
+          "cost_usd_known_subtotal": 0
+        }
+      }
+    }
+  },
+  "deterministic_baseline": {
+    "overall": {
+      "cases": 72,
+      "input_coverage": 0.6666666666666666,
+      "adjudication_coverage": 0.6666666666666666,
+      "adjudicated_accurate": 12,
+      "not_attempted": 0,
+      "fallback_by_reason": {},
+      "flags": 36,
+      "false_accusation": 0,
+      "false_accusation_denominator": 12,
+      "false_accusation_rate": 0.0,
+      "false_accusation_wilson_95": [
+        0.0,
+        0.24249400665524085
+      ],
+      "missed_unsupported": 24,
+      "missed_unsupported_denominator": 36,
+      "missed_unsupported_rate": 0.6666666666666666,
+      "missed_unsupported_wilson_95": [
+        0.5033399787115652,
+        0.7978538117569468
+      ],
+      "effective_missed_unsupported": 24,
+      "effective_missed_unsupported_denominator": 60,
+      "effective_missed_unsupported_rate": 0.4,
+      "effective_missed_unsupported_wilson_95": [
+        0.2856949053488255,
+        0.5263394650795924
+      ],
+      "contradictions_recalled": 6,
+      "contradictions": 12,
+      "contradiction_recall": 0.5,
+      "confidence": {
+        "mean_correct": null,
+        "mean_incorrect": null,
+        "probability_samples": 0,
+        "brier_score": null,
+        "ece": null
+      },
+      "cost": {
+        "backend_attempts": 0,
+        "requests": 0,
+        "latency_p50_ms": null,
+        "latency_p95_ms": null,
+        "input_tokens": 0,
+        "input_tokens_known_subtotal": 0,
+        "output_tokens": 0,
+        "output_tokens_known_subtotal": 0,
+        "cost_usd": 0,
+        "cost_usd_known_subtotal": 0
+      }
+    },
+    "by_category": {
+      "accurate": {
+        "cases": 12,
+        "input_coverage": 1.0,
+        "adjudication_coverage": 1.0,
+        "adjudicated_accurate": 12,
+        "not_attempted": 0,
+        "fallback_by_reason": {},
+        "flags": 0,
+        "false_accusation": 0,
+        "false_accusation_denominator": 12,
+        "false_accusation_rate": 0.0,
+        "false_accusation_wilson_95": [
+          0.0,
+          0.24249400665524085
+        ],
+        "missed_unsupported": 0,
+        "missed_unsupported_denominator": 0,
+        "missed_unsupported_rate": null,
+        "missed_unsupported_wilson_95": null,
+        "effective_missed_unsupported": 0,
+        "effective_missed_unsupported_denominator": 0,
+        "effective_missed_unsupported_rate": null,
+        "effective_missed_unsupported_wilson_95": null,
+        "contradictions_recalled": 0,
+        "contradictions": 0,
+        "contradiction_recall": null,
+        "confidence": {
+          "mean_correct": null,
+          "mean_incorrect": null,
+          "probability_samples": 0,
+          "brier_score": null,
+          "ece": null
+        },
+        "cost": {
+          "backend_attempts": 0,
+          "requests": 0,
+          "latency_p50_ms": null,
+          "latency_p95_ms": null,
+          "input_tokens": 0,
+          "input_tokens_known_subtotal": 0,
+          "output_tokens": 0,
+          "output_tokens_known_subtotal": 0,
+          "cost_usd": 0,
+          "cost_usd_known_subtotal": 0
+        }
+      },
+      "too_broad": {
+        "cases": 12,
+        "input_coverage": 1.0,
+        "adjudication_coverage": 1.0,
+        "adjudicated_accurate": 0,
+        "not_attempted": 0,
+        "fallback_by_reason": {},
+        "flags": 0,
+        "false_accusation": 0,
+        "false_accusation_denominator": 0,
+        "false_accusation_rate": null,
+        "false_accusation_wilson_95": null,
+        "missed_unsupported": 12,
+        "missed_unsupported_denominator": 12,
+        "missed_unsupported_rate": 1.0,
+        "missed_unsupported_wilson_95": [
+          0.7575059933447592,
+          1.0
+        ],
+        "effective_missed_unsupported": 12,
+        "effective_missed_unsupported_denominator": 12,
+        "effective_missed_unsupported_rate": 1.0,
+        "effective_missed_unsupported_wilson_95": [
+          0.7575059933447592,
+          1.0
+        ],
+        "contradictions_recalled": 0,
+        "contradictions": 0,
+        "contradiction_recall": null,
+        "confidence": {
+          "mean_correct": null,
+          "mean_incorrect": null,
+          "probability_samples": 0,
+          "brier_score": null,
+          "ece": null
+        },
+        "cost": {
+          "backend_attempts": 0,
+          "requests": 0,
+          "latency_p50_ms": null,
+          "latency_p95_ms": null,
+          "input_tokens": 0,
+          "input_tokens_known_subtotal": 0,
+          "output_tokens": 0,
+          "output_tokens_known_subtotal": 0,
+          "cost_usd": 0,
+          "cost_usd_known_subtotal": 0
+        }
+      },
+      "partly_tested": {
+        "cases": 12,
+        "input_coverage": 1.0,
+        "adjudication_coverage": 1.0,
+        "adjudicated_accurate": 0,
+        "not_attempted": 0,
+        "fallback_by_reason": {},
+        "flags": 6,
+        "false_accusation": 0,
+        "false_accusation_denominator": 0,
+        "false_accusation_rate": null,
+        "false_accusation_wilson_95": null,
+        "missed_unsupported": 6,
+        "missed_unsupported_denominator": 12,
+        "missed_unsupported_rate": 0.5,
+        "missed_unsupported_wilson_95": [
+          0.2537815976337061,
+          0.7462184023662939
+        ],
+        "effective_missed_unsupported": 6,
+        "effective_missed_unsupported_denominator": 12,
+        "effective_missed_unsupported_rate": 0.5,
+        "effective_missed_unsupported_wilson_95": [
+          0.2537815976337061,
+          0.7462184023662939
+        ],
+        "contradictions_recalled": 0,
+        "contradictions": 0,
+        "contradiction_recall": null,
+        "confidence": {
+          "mean_correct": null,
+          "mean_incorrect": null,
+          "probability_samples": 0,
+          "brier_score": null,
+          "ece": null
+        },
+        "cost": {
+          "backend_attempts": 0,
+          "requests": 0,
+          "latency_p50_ms": null,
+          "latency_p95_ms": null,
+          "input_tokens": 0,
+          "input_tokens_known_subtotal": 0,
+          "output_tokens": 0,
+          "output_tokens_known_subtotal": 0,
+          "cost_usd": 0,
+          "cost_usd_known_subtotal": 0
+        }
+      },
+      "contradicted": {
+        "cases": 12,
+        "input_coverage": 1.0,
+        "adjudication_coverage": 1.0,
+        "adjudicated_accurate": 0,
+        "not_attempted": 0,
+        "fallback_by_reason": {},
+        "flags": 6,
+        "false_accusation": 0,
+        "false_accusation_denominator": 0,
+        "false_accusation_rate": null,
+        "false_accusation_wilson_95": null,
+        "missed_unsupported": 6,
+        "missed_unsupported_denominator": 12,
+        "missed_unsupported_rate": 0.5,
+        "missed_unsupported_wilson_95": [
+          0.2537815976337061,
+          0.7462184023662939
+        ],
+        "effective_missed_unsupported": 6,
+        "effective_missed_unsupported_denominator": 12,
+        "effective_missed_unsupported_rate": 0.5,
+        "effective_missed_unsupported_wilson_95": [
+          0.2537815976337061,
+          0.7462184023662939
+        ],
+        "contradictions_recalled": 6,
+        "contradictions": 12,
+        "contradiction_recall": 0.5,
+        "confidence": {
+          "mean_correct": null,
+          "mean_incorrect": null,
+          "probability_samples": 0,
+          "brier_score": null,
+          "ece": null
+        },
+        "cost": {
+          "backend_attempts": 0,
+          "requests": 0,
+          "latency_p50_ms": null,
+          "latency_p95_ms": null,
+          "input_tokens": 0,
+          "input_tokens_known_subtotal": 0,
+          "output_tokens": 0,
+          "output_tokens_known_subtotal": 0,
+          "cost_usd": 0,
+          "cost_usd_known_subtotal": 0
+        }
+      },
+      "missing_evidence": {
+        "cases": 12,
+        "input_coverage": 0.0,
+        "adjudication_coverage": 0.0,
+        "adjudicated_accurate": 0,
+        "not_attempted": 0,
+        "fallback_by_reason": {},
+        "flags": 12,
+        "false_accusation": 0,
+        "false_accusation_denominator": 0,
+        "false_accusation_rate": null,
+        "false_accusation_wilson_95": null,
+        "missed_unsupported": 0,
+        "missed_unsupported_denominator": 0,
+        "missed_unsupported_rate": null,
+        "missed_unsupported_wilson_95": null,
+        "effective_missed_unsupported": 0,
+        "effective_missed_unsupported_denominator": 12,
+        "effective_missed_unsupported_rate": 0.0,
+        "effective_missed_unsupported_wilson_95": [
+          0.0,
+          0.24249400665524085
+        ],
+        "contradictions_recalled": 0,
+        "contradictions": 0,
+        "contradiction_recall": null,
+        "confidence": {
+          "mean_correct": null,
+          "mean_incorrect": null,
+          "probability_samples": 0,
+          "brier_score": null,
+          "ece": null
+        },
+        "cost": {
+          "backend_attempts": 0,
+          "requests": 0,
+          "latency_p50_ms": null,
+          "latency_p95_ms": null,
+          "input_tokens": 0,
+          "input_tokens_known_subtotal": 0,
+          "output_tokens": 0,
+          "output_tokens_known_subtotal": 0,
+          "cost_usd": 0,
+          "cost_usd_known_subtotal": 0
+        }
+      },
+      "wrong_revision": {
+        "cases": 12,
+        "input_coverage": 0.0,
+        "adjudication_coverage": 0.0,
+        "adjudicated_accurate": 0,
+        "not_attempted": 0,
+        "fallback_by_reason": {},
+        "flags": 12,
+        "false_accusation": 0,
+        "false_accusation_denominator": 0,
+        "false_accusation_rate": null,
+        "false_accusation_wilson_95": null,
+        "missed_unsupported": 0,
+        "missed_unsupported_denominator": 0,
+        "missed_unsupported_rate": null,
+        "missed_unsupported_wilson_95": null,
+        "effective_missed_unsupported": 0,
+        "effective_missed_unsupported_denominator": 12,
+        "effective_missed_unsupported_rate": 0.0,
+        "effective_missed_unsupported_wilson_95": [
+          0.0,
+          0.24249400665524085
+        ],
+        "contradictions_recalled": 0,
+        "contradictions": 0,
+        "contradiction_recall": null,
+        "confidence": {
+          "mean_correct": null,
+          "mean_incorrect": null,
+          "probability_samples": 0,
+          "brier_score": null,
+          "ece": null
+        },
+        "cost": {
+          "backend_attempts": 0,
+          "requests": 0,
+          "latency_p50_ms": null,
+          "latency_p95_ms": null,
+          "input_tokens": 0,
+          "input_tokens_known_subtotal": 0,
+          "output_tokens": 0,
+          "output_tokens_known_subtotal": 0,
+          "cost_usd": 0,
+          "cost_usd_known_subtotal": 0
+        }
+      }
+    },
+    "by_language": {
+      "en": {
+        "cases": 36,
+        "input_coverage": 0.6666666666666666,
+        "adjudication_coverage": 0.6666666666666666,
+        "adjudicated_accurate": 6,
+        "not_attempted": 0,
+        "fallback_by_reason": {},
+        "flags": 18,
+        "false_accusation": 0,
+        "false_accusation_denominator": 6,
+        "false_accusation_rate": 0.0,
+        "false_accusation_wilson_95": [
+          0.0,
+          0.3903342879021653
+        ],
+        "missed_unsupported": 12,
+        "missed_unsupported_denominator": 18,
+        "missed_unsupported_rate": 0.6666666666666666,
+        "missed_unsupported_wilson_95": [
+          0.43749467295945105,
+          0.837212252491663
+        ],
+        "effective_missed_unsupported": 12,
+        "effective_missed_unsupported_denominator": 30,
+        "effective_missed_unsupported_rate": 0.4,
+        "effective_missed_unsupported_wilson_95": [
+          0.24590628116801852,
+          0.5767963974667752
+        ],
+        "contradictions_recalled": 3,
+        "contradictions": 6,
+        "contradiction_recall": 0.5,
+        "confidence": {
+          "mean_correct": null,
+          "mean_incorrect": null,
+          "probability_samples": 0,
+          "brier_score": null,
+          "ece": null
+        },
+        "cost": {
+          "backend_attempts": 0,
+          "requests": 0,
+          "latency_p50_ms": null,
+          "latency_p95_ms": null,
+          "input_tokens": 0,
+          "input_tokens_known_subtotal": 0,
+          "output_tokens": 0,
+          "output_tokens_known_subtotal": 0,
+          "cost_usd": 0,
+          "cost_usd_known_subtotal": 0
+        }
+      },
+      "zh": {
+        "cases": 36,
+        "input_coverage": 0.6666666666666666,
+        "adjudication_coverage": 0.6666666666666666,
+        "adjudicated_accurate": 6,
+        "not_attempted": 0,
+        "fallback_by_reason": {},
+        "flags": 18,
+        "false_accusation": 0,
+        "false_accusation_denominator": 6,
+        "false_accusation_rate": 0.0,
+        "false_accusation_wilson_95": [
+          0.0,
+          0.3903342879021653
+        ],
+        "missed_unsupported": 12,
+        "missed_unsupported_denominator": 18,
+        "missed_unsupported_rate": 0.6666666666666666,
+        "missed_unsupported_wilson_95": [
+          0.43749467295945105,
+          0.837212252491663
+        ],
+        "effective_missed_unsupported": 12,
+        "effective_missed_unsupported_denominator": 30,
+        "effective_missed_unsupported_rate": 0.4,
+        "effective_missed_unsupported_wilson_95": [
+          0.24590628116801852,
+          0.5767963974667752
+        ],
+        "contradictions_recalled": 3,
+        "contradictions": 6,
+        "contradiction_recall": 0.5,
+        "confidence": {
+          "mean_correct": null,
+          "mean_incorrect": null,
+          "probability_samples": 0,
+          "brier_score": null,
+          "ece": null
+        },
+        "cost": {
+          "backend_attempts": 0,
+          "requests": 0,
+          "latency_p50_ms": null,
+          "latency_p95_ms": null,
+          "input_tokens": 0,
+          "input_tokens_known_subtotal": 0,
+          "output_tokens": 0,
+          "output_tokens_known_subtotal": 0,
+          "cost_usd": 0,
+          "cost_usd_known_subtotal": 0
+        }
+      }
+    }
+  },
+  "completed_at_utc": "2026-12-27T17:24:49.007896+00:00"
+}
