@@ -64,6 +64,8 @@ APIs. If assembly cannot provide complete evidence or exceeds 8192 serialized UT
 response still delivers the original context without `receipt` and records a content-free diagnostic.
 Omitting `include_receipt`, setting it to `false`, or sending `null` keeps the four-field response
 that official host validators expect; automatic host recall never requests the receipt.
+To summarize repeated Atomic Memory selections, revision shares, and two-window changes offline from saved
+receipts, see [Analyze receipt selection frequency and byte share](../operate/receipt-selection-report.md).
 
 ## Interpret citations during concurrent writes
 
