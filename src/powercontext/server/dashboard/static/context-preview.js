@@ -53,7 +53,16 @@ limitations under the License.
     root.querySelector('[data-preview-copy]').hidden = true;
   }
 
+  function cancelPending(root, state) {
+    state.seq += 1;
+    state.controller?.abort();
+    state.controller = null;
+    root.querySelector('[data-preview-submit]').disabled = false;
+    root.removeAttribute('aria-busy');
+  }
+
   function markStale(root, state) {
+    if (state.controller) cancelPending(root, state);
     if (!state.hasResult) return;
     root.querySelector('[data-preview-stale]').hidden = false;
   }
@@ -175,6 +184,7 @@ limitations under the License.
       renderError(root, state, root.dataset.errFailed);
     } finally {
       if (root.isConnected && state.seq === seq) {
+        state.controller = null;
         submitBtn.disabled = false;
         root.removeAttribute('aria-busy');
       }
@@ -182,8 +192,7 @@ limitations under the License.
   }
 
   function resetAll(root, state) {
-    state.seq += 1;
-    state.controller?.abort();
+    cancelPending(root, state);
     root.querySelector('[data-preview-query]').value = '';
     root.querySelector('[data-preview-budget]').value = root.dataset.defaultBudget || '4096';
     for (const family of FAMILY_ORDER) {

@@ -32,7 +32,7 @@ limitations under the License.
          data-no="{{ t.preview_no }}">
   <div class="card-body">
     <p class="alert alert-info small mb-3" role="note">{{ t.preview_disclosure }}</p>
-    <form data-preview-form novalidate>
+    <form data-preview-form hx-boost="false" novalidate>
       <div class="mb-3">
         <label class="form-label" for="preview-query">{{ t.preview_question }}</label>
         <textarea id="preview-query" class="form-control" rows="3" maxlength="8192" data-preview-query placeholder="{{ t.preview_question_placeholder }}"></textarea>

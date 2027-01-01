@@ -77,6 +77,7 @@ def test_context_preview_end_to_end_budgets_permissions_and_receipt_fallback(tmp
                 page_en = await browser.get("/dashboard/context-preview", params={"scope": scope_id, "lang": "en"})
                 assert page_en.status_code == 200
                 assert "data-context-preview" in page_en.text
+                assert 'data-preview-form hx-boost="false"' in page_en.text
                 assert "may run retrieval" in page_en.text
                 assert prepare_calls == []
 
@@ -474,6 +475,27 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
   // Input change marks result stale
   query.dispatchEvent({type: 'input'});
   assert.equal(staleBox.hidden, false);
+
+  // Edits invalidate a pending request even if the transport ignores abort.
+  let finishOld;
+  let oldSignal;
+  fetchQueue.push((url, opts) => new Promise(resolve => {
+    oldSignal = opts.signal;
+    finishOld = resolve;
+  }));
+  form.dispatchEvent({type: 'submit', preventDefault() {}});
+  assert.equal(submitBtn.disabled, true);
+  query.value = 'Edited question';
+  query.dispatchEvent({type: 'input'});
+  assert.equal(oldSignal.aborted, true);
+  assert.equal(submitBtn.disabled, false);
+  finishOld({ok: true, status: 200, json: async () => ({
+    outcome: 'ready', content: 'OLD ANSWER', content_bytes: 10, requested_max_bytes: 4096
+  })});
+  await flush(); await flush();
+  assert.equal(query.value, 'Edited question');
+  assert.equal(staleBox.hidden, false);
+  assert.equal(contentNode.textContent, exact);
 
   // Late response ignored after Scope change clears inputs and results
   let resolveLate;
