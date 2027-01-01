@@ -38,9 +38,16 @@ This is the technical portion of the RFC. Explain the design in sufficient detai
 
 Return to examples from the guide-level section and explain how the detailed design supports them.
 
+Distinguish existing guarantees, proposed guarantees and implementation choices. Could a different implementation
+meet the same user need? Check that examples, tables and acceptance criteria leave that option open unless the
+proposal explicitly justifies ruling it out. Put undecided choices under Unresolved questions.
+
 # Drawbacks
 
 Why should we not do this?
+
+For a safeguard, what threat or failure does it prevent, and what remains possible? How does it affect usability
+and reliability under the default configuration and when users opt in? Could a simpler design offer the same protection?
 
 # Rationale and alternatives
 

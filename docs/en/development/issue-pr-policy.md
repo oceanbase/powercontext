@@ -195,6 +195,11 @@ features require affected owners to discuss the proposal before implementation a
 applicable. Silence is not agreement. The lead owner arranges qualified delegates or escalation if participants are
 unavailable. Prototypes may explore unresolved options but do not establish accepted contracts.
 
+When discussing a design, distinguish the guarantees users need from the current implementation. For safeguards,
+explain which risks they reduce and how they affect usability and reliability in default and opt-in configurations.
+For key design decisions, the agent must explain the alternatives and tradeoffs to the contributor directing the
+work and get their explicit confirmation before proceeding, even when the same design exists on `master`.
+
 Record decisions from meetings or chat in the issue, PR or RFC with rationale and next steps. Publish only shareable
 information and public references. When closing an issue, link the result and acceptance evidence. Keep uncompleted work
 open or link explicit follow-up issues. For information requested from an author, remind after 14 days and allow another
