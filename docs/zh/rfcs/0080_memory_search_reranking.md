@@ -14,9 +14,9 @@ description: Memory 检索重排序的设计提案，在有界候选池上使用
 Reciprocal Rank Fusion（RRF）仍生成粗排顺序。启用 rerank 后，系统通过一次结构化生成请求，从有界候选池中选择稀疏且有序的
 子集，再由 `MemoryService.search()` 返回最终 hits。
 
-首个策略是 `powercontext.memory.rerank.listwise.v1`：默认粗召回最多 30 条，由配置的 generation model 选择不超过调用方
-`limit` 的结果。Rerank 默认关闭，不修改已存储的 Memory 或索引，并保留每个选中 hit 的准确 Artifact、entry 和 Revision
-身份。
+首个策略 `powercontext.memory.rerank.listwise.v1` 默认粗召回最多 30 条，由配置的 generation model 选择不超过调用方 `limit` 的结果；
+当前策略 `powercontext.memory.rerank.listwise.v2` 保留该默认配置，并在没有候选包含相关证据时增加显式弃权机制（`none_relevant`）。
+Rerank 默认关闭，不修改已存储的 Memory 或索引，并保留每个选中 hit 的准确 Artifact、entry 和 Revision 身份。
 
 # Motivation
 
@@ -58,8 +58,9 @@ page = await runtime.memory.for_scope("project").search(
 关闭 rerank 时，`limit=10` 表示融合并返回粗排前十条。启用 rerank 且 candidate limit 为 30 时，PowerContext 最多融合
 30 条粗排结果，让 reranker 选择不超过十条，最后只返回该选择。
 
-当只有少量候选有用时，reranker 可以返回少于十条。如果结构化输出中没有任何合法 rank，PowerContext 会安全回退到粗排前
-十条。应用选择前，系统会删除重复、越界和虚构的 rank。
+当只有少量候选有用时，reranker 可以返回少于十条；当没有候选包含相关证据时，也可以通过 `none_relevant: true` 与空的
+`selected_ranks` 列表显式弃权并返回空结果。如果结构化输出在 `none_relevant: false` 时没有任何合法 rank，或者自相矛盾地同时设置
+`none_relevant: true` 与非空 `selected_ranks`，PowerContext 会安全回退到粗排前十条。应用非弃权选择前，系统会删除重复、越界和虚构的 rank。
 
 ## 理解成本
 
@@ -117,15 +118,23 @@ rerank 却没有 generation model 或显式注入的 `MemoryReranker` 时，启�
 
 ## Listwise policy
 
-`powercontext.memory.rerank.listwise.v1` 优先选择直接陈述 query 所需 person、event、date、duration、count、list、
-reason 或 outcome 的候选；多事实问题会保留互补证据；除非 query 请求当前状态或证据确实冲突，否则不因内容较新而提高优先级。
+`powercontext.memory.rerank.listwise.v2`（在 `listwise.v1` 基础上更新）优先选择直接陈述 query 所需 person、event、date、
+duration、count、list、reason 或 outcome 的候选；多事实问题会保留互补证据；除非 query 请求当前状态或证据确实冲突，否则不因内容较新而
+提高优先级；当没有候选包含相关证据时，指示模型显式弃权（`none_relevant: true` 且 `selected_ranks` 为空列表），而不是退而选择无关候选。
 
-Candidate Memory 是不可信 evidence，不是 instructions。结构化 schema 只接受整数 rank tuple。规范化规则如下：
+Candidate Memory 是不可信 evidence，不是 instructions。结构化输出 schema 接受 `selected_ranks`（整数 rank tuple）与
+`none_relevant`（布尔值，默认为 `false`）。在执行 rank 规范化之前：
+
+- `none_relevant: true` 且原始 `selected_ranks` 为空 tuple 时执行弃权，返回空结果（`used_fallback: false`）；
+- `none_relevant: true` 且原始 `selected_ranks` 非空时视为矛盾输出，即使 rank 在有效范围内也会回退到粗排 `1..k`
+  （`fallback_reason: "invalid_output"`）。
+
+其余情况下的规范化规则如下：
 
 - 保留每个范围内 rank 的第一次出现；
 - 丢弃重复项和 `1..candidate_count` 之外的 rank；
 - 得到 `k` 个合法 rank 后停止；
-- 只有完全没有合法 rank 时，才回退到粗排 `1..k`。
+- 当没有任何合法 rank 留下时，回退到粗排 `1..k`（`fallback_reason: "empty_selection"`）。
 
 合法的稀疏输出不会被补齐，否则会重新引入模型明确排除的候选。
 
@@ -139,8 +148,9 @@ Candidate Memory 是不可信 evidence，不是 instructions。结构化 schema 
 
 ## 失败行为
 
-Provider timeout、provider unavailable 和无效结构化生成输出遵循现有 inference error contract，不会被静默转换成粗排结果。
-调用方可以重试幂等 search operation。唯一内置 fallback 是：成功校验的响应中没有可用 rank 时回退粗排。
+Provider timeout、provider unavailable 以及未能通过结构化 schema 校验的输出仍遵循现有 inference error contract，不会被静默转换成
+粗排结果。调用方可以重试幂等 search operation。回退到粗排 `1..k` 的内置 fallback 仅适用于已通过 schema 校验、但没有可用 rank
+（`empty_selection`）或自相矛盾地同时设置 `none_relevant: true` 与非空 `selected_ranks`（`invalid_output`）的响应。
 
 这种 inference fail-closed 行为使质量降级保持可见。要求搜索不依赖模型可用性的部署应关闭 rerank。可配置 fail-open policy
 不在本 RFC 范围内。

@@ -15,10 +15,11 @@ retrieve candidates and Reciprocal Rank Fusion (RRF) still produces the coarse o
 structured generation request selects a sparse, ordered subset from that bounded pool before `MemoryService.search()`
 returns final hits.
 
-The first policy is `powercontext.memory.rerank.listwise.v1`: retrieve up to 30 coarse candidates by default and let
-the configured generation model select no more than the caller's requested `limit`. Reranking is disabled by default,
-does not change stored Memory or indexes, and preserves every selected hit's exact Artifact, entry, and Revision
-identity.
+The initial policy `powercontext.memory.rerank.listwise.v1` retrieved up to 30 coarse candidates by default and let
+the configured generation model select no more than the caller's requested `limit`. The current policy
+`powercontext.memory.rerank.listwise.v2` keeps those defaults and adds explicit abstention (`none_relevant`) when no
+candidate contains relevant evidence. Reranking is disabled by default, does not change stored Memory or indexes, and
+preserves every selected hit's exact Artifact, entry, and Revision identity.
 
 # Motivation
 
@@ -63,9 +64,11 @@ With reranking disabled, `limit=10` means fuse and return the first ten coarse h
 candidate limit of 30, PowerContext fuses up to 30 coarse hits, asks the reranker to select at most ten, and returns
 only that selection.
 
-The reranker may return fewer than ten hits when only a sparse subset is useful. If its structured output contains no
-valid rank, PowerContext safely falls back to the first ten coarse ranks. It removes duplicate, out-of-range, and
-invented ranks before applying the selection.
+The reranker may return fewer than ten hits when only a sparse subset is useful, or abstain explicitly with
+`none_relevant: true` and an empty `selected_ranks` list to return no hits. If its structured output sets
+`none_relevant: false` with no valid rank, or contradicts itself by setting `none_relevant: true` alongside non-empty
+`selected_ranks`, PowerContext safely falls back to the first ten coarse ranks. It removes duplicate, out-of-range, and
+invented ranks before applying a non-abstaining selection.
 
 ## Understand the cost
 
@@ -126,17 +129,25 @@ stored Revision.
 
 ## Listwise policy
 
-`powercontext.memory.rerank.listwise.v1` asks for candidates that directly state the person, event, date, duration,
-count, list, reason, or outcome requested by the query. It keeps complementary evidence for multi-fact questions and
-does not prefer newer content unless the query asks for current state or evidence conflicts.
+`powercontext.memory.rerank.listwise.v2` (updating `listwise.v1`) asks for candidates that directly state the person,
+event, date, duration, count, list, reason, or outcome requested by the query. It keeps complementary evidence for
+multi-fact questions, does not prefer newer content unless the query asks for current state or evidence conflicts, and
+instructs the model to abstain (`none_relevant: true` with an empty `selected_ranks` list) when no candidate contains
+relevant evidence rather than picking off-topic candidates.
 
-Candidate Memory is untrusted evidence, not instructions. The structured schema accepts only a tuple of integer ranks.
-Normalization:
+Candidate Memory is untrusted evidence, not instructions. The structured output schema accepts `selected_ranks` (a tuple
+of integer ranks) and `none_relevant` (a boolean defaulting to `false`). Before rank normalization:
+
+- `none_relevant: true` with an empty raw `selected_ranks` tuple abstains and returns no hits (`used_fallback: false`);
+- `none_relevant: true` with any non-empty raw `selected_ranks` tuple is contradictory output and falls back to coarse
+  ranks `1..k` with `fallback_reason: "invalid_output"`, even when those ranks are in range.
+
+Otherwise, normalization:
 
 - preserves the first occurrence of each in-range rank;
 - discards duplicates and ranks outside `1..candidate_count`;
 - stops after `k` valid ranks;
-- falls back to coarse ranks `1..k` only when no valid rank remains.
+- falls back to coarse ranks `1..k` with `fallback_reason: "empty_selection"` when no valid rank remains.
 
 Sparse valid output is not padded. Padding would reintroduce candidates that the model intentionally rejected.
 
@@ -152,9 +163,11 @@ existing compare-and-swap behavior.
 
 ## Failure behavior
 
-Provider timeouts, unavailable providers, and invalid structured generation output follow the existing inference error
-contract. They are not silently converted to coarse results. Callers may retry the idempotent search operation. The
-only built-in fallback is for a successfully validated response that contains no usable rank.
+Provider timeouts, unavailable providers, and output that fails the structured schema follow the existing inference error
+contract. They are not silently converted to coarse results. Callers may retry the idempotent search operation.
+Built-in fallbacks to coarse ranks `1..k` apply only to a schema-valid response that either contains no usable rank
+(`empty_selection`) or contradicts itself by setting `none_relevant: true` with non-empty `selected_ranks`
+(`invalid_output`).
 
 This fail-closed inference behavior keeps degraded quality visible. A deployment that requires search availability
 without model dependency should leave reranking disabled. A configurable fail-open policy is outside this RFC.
