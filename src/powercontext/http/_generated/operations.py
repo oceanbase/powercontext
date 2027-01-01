@@ -292,7 +292,7 @@ class AccessRequirement(BaseModel):
     resolver: str
 
 
-GET_RECALL_MANIFEST = Operation[RecallManifestRequest, RecallManifestResponse](
+GET_RECALL_MANIFEST: Operation[RecallManifestRequest, RecallManifestResponse] = Operation(
     method="POST",
     path="/v1/recall/manifest",
     operation_id="get_recall_manifest",
@@ -318,7 +318,7 @@ GET_RECALL_MANIFEST = Operation[RecallManifestRequest, RecallManifestResponse](
     access=AccessRequirement(action="scope.read", resource="scope", scope_id_field="scope_id", resolver="request"),
 )
 
-LIST_ATOMIC_MEMORIES = Operation[ListAtomicMemoryRequest, ListAtomicMemoryResponse](
+LIST_ATOMIC_MEMORIES: Operation[ListAtomicMemoryRequest, ListAtomicMemoryResponse] = Operation(
     method="POST",
     path="/v1/atomic-memory/list",
     operation_id="list_atomic_memories",
@@ -343,7 +343,7 @@ LIST_ATOMIC_MEMORIES = Operation[ListAtomicMemoryRequest, ListAtomicMemoryRespon
     access=AccessRequirement(action="scope.read", resource="scope", scope_id_field="scope_id", resolver="request"),
 )
 
-SEARCH_ATOMIC_MEMORY = Operation[SearchAtomicMemoryRequest, SearchAtomicMemoryResponse](
+SEARCH_ATOMIC_MEMORY: Operation[SearchAtomicMemoryRequest, SearchAtomicMemoryResponse] = Operation(
     method="POST",
     path="/v1/atomic-memory/search",
     operation_id="search_atomic_memory",
@@ -368,7 +368,7 @@ SEARCH_ATOMIC_MEMORY = Operation[SearchAtomicMemoryRequest, SearchAtomicMemoryRe
     access=AccessRequirement(action="scope.read", resource="scope", scope_id_field="scope_id", resolver="request"),
 )
 
-MERGE_ATOMIC_MEMORIES = Operation[MergeAtomicMemoryRequest, AtomicMemoryMutationResponse](
+MERGE_ATOMIC_MEMORIES: Operation[MergeAtomicMemoryRequest, AtomicMemoryMutationResponse] = Operation(
     method="POST",
     path="/v1/atomic-memory/merges",
     operation_id="merge_atomic_memories",
@@ -393,7 +393,7 @@ MERGE_ATOMIC_MEMORIES = Operation[MergeAtomicMemoryRequest, AtomicMemoryMutation
     access=AccessRequirement(action=None, resource=None, scope_id_field=None, resolver="atomic_memory_domain_access"),
 )
 
-CHANGE_ATOMIC_MEMORY_LIFECYCLE = Operation[AtomicMemoryLifecycleRequest, AtomicMemoryMutationResponse](
+CHANGE_ATOMIC_MEMORY_LIFECYCLE: Operation[AtomicMemoryLifecycleRequest, AtomicMemoryMutationResponse] = Operation(
     method="POST",
     path="/v1/atomic-memory/lifecycle",
     operation_id="change_atomic_memory_lifecycle",
@@ -418,32 +418,36 @@ CHANGE_ATOMIC_MEMORY_LIFECYCLE = Operation[AtomicMemoryLifecycleRequest, AtomicM
     access=AccessRequirement(action=None, resource=None, scope_id_field=None, resolver="atomic_memory_domain_access"),
 )
 
-PREVIEW_ATOMIC_MEMORY_RESTORATION = Operation[AtomicMemoryRestorationPreviewRequest, AtomicMemoryRestorationPreview](
-    method="POST",
-    path="/v1/atomic-memory/restoration-previews",
-    operation_id="preview_atomic_memory_restoration",
-    request_type=AtomicMemoryRestorationPreviewRequest,
-    request_location="body",
-    path_parameters=(),
-    response_type=AtomicMemoryRestorationPreview,
-    success_status=200,
-    summary="Preview a complete Atomic Memory restoration",
-    tags=("atomic-memory",),
-    scope_mode="current",
-    responses={
-        200: {"description": "Operation completed."},
-        401: {"$ref": "#/components/responses/Unauthorized"},
-        403: {"$ref": "#/components/responses/Forbidden"},
-        404: {"$ref": "#/components/responses/NotFound"},
-        409: {"$ref": "#/components/responses/Conflict"},
-        422: {"$ref": "#/components/responses/InvalidRequest"},
-        500: {"$ref": "#/components/responses/InternalError"},
-        503: {"$ref": "#/components/responses/Unavailable"},
-    },
-    access=AccessRequirement(action=None, resource=None, scope_id_field=None, resolver="atomic_memory_domain_access"),
+PREVIEW_ATOMIC_MEMORY_RESTORATION: Operation[AtomicMemoryRestorationPreviewRequest, AtomicMemoryRestorationPreview] = (
+    Operation(
+        method="POST",
+        path="/v1/atomic-memory/restoration-previews",
+        operation_id="preview_atomic_memory_restoration",
+        request_type=AtomicMemoryRestorationPreviewRequest,
+        request_location="body",
+        path_parameters=(),
+        response_type=AtomicMemoryRestorationPreview,
+        success_status=200,
+        summary="Preview a complete Atomic Memory restoration",
+        tags=("atomic-memory",),
+        scope_mode="current",
+        responses={
+            200: {"description": "Operation completed."},
+            401: {"$ref": "#/components/responses/Unauthorized"},
+            403: {"$ref": "#/components/responses/Forbidden"},
+            404: {"$ref": "#/components/responses/NotFound"},
+            409: {"$ref": "#/components/responses/Conflict"},
+            422: {"$ref": "#/components/responses/InvalidRequest"},
+            500: {"$ref": "#/components/responses/InternalError"},
+            503: {"$ref": "#/components/responses/Unavailable"},
+        },
+        access=AccessRequirement(
+            action=None, resource=None, scope_id_field=None, resolver="atomic_memory_domain_access"
+        ),
+    )
 )
 
-RESTORE_ATOMIC_MEMORY = Operation[AtomicMemoryRestorationRequest, AtomicMemoryRestorationResponse](
+RESTORE_ATOMIC_MEMORY: Operation[AtomicMemoryRestorationRequest, AtomicMemoryRestorationResponse] = Operation(
     method="POST",
     path="/v1/atomic-memory/restorations",
     operation_id="restore_atomic_memory",
@@ -468,7 +472,7 @@ RESTORE_ATOMIC_MEMORY = Operation[AtomicMemoryRestorationRequest, AtomicMemoryRe
     access=AccessRequirement(action=None, resource=None, scope_id_field=None, resolver="atomic_memory_domain_access"),
 )
 
-GET_ATOMIC_MEMORY_STATE = Operation[None, AtomicMemoryStateResponse](
+GET_ATOMIC_MEMORY_STATE: Operation[None, AtomicMemoryStateResponse] = Operation(
     method="GET",
     path="/v1/scopes/{scope_id}/artifacts/atomic-memory/{artifact_id}/state",
     operation_id="get_atomic_memory_state",
@@ -505,7 +509,7 @@ GET_ATOMIC_MEMORY_STATE = Operation[None, AtomicMemoryStateResponse](
     access=AccessRequirement(action=None, resource=None, scope_id_field=None, resolver="atomic_memory_state_access"),
 )
 
-CREATE_SUBJECT_SOURCE = Operation[CreateSubjectSourceRequest, CreateSubjectSourceResponse](
+CREATE_SUBJECT_SOURCE: Operation[CreateSubjectSourceRequest, CreateSubjectSourceResponse] = Operation(
     method="POST",
     path="/v1/scopes/{scope_id}/subject-sources",
     operation_id="create_subject_source",
@@ -535,7 +539,7 @@ CREATE_SUBJECT_SOURCE = Operation[CreateSubjectSourceRequest, CreateSubjectSourc
     ),
 )
 
-GET_PROFILE_POLICY = Operation[None, ProfilePolicyResponse](
+GET_PROFILE_POLICY: Operation[None, ProfilePolicyResponse] = Operation(
     method="GET",
     path="/v1/scopes/{scope_id}/profile-policy",
     operation_id="get_profile_policy",
@@ -563,7 +567,7 @@ GET_PROFILE_POLICY = Operation[None, ProfilePolicyResponse](
     access=AccessRequirement(action="scope.read", resource="scope", scope_id_field="scope_id", resolver="request"),
 )
 
-PUT_PROFILE_POLICY = Operation[PutProfilePolicyRequest, ProfilePolicyResponse](
+PUT_PROFILE_POLICY: Operation[PutProfilePolicyRequest, ProfilePolicyResponse] = Operation(
     method="PUT",
     path="/v1/scopes/{scope_id}/profile-policy",
     operation_id="put_profile_policy",
@@ -591,7 +595,7 @@ PUT_PROFILE_POLICY = Operation[PutProfilePolicyRequest, ProfilePolicyResponse](
     access=AccessRequirement(action="scope.admin", resource="scope", scope_id_field="scope_id", resolver="request"),
 )
 
-FLUSH_PROFILE = Operation[FlushProfileRequest, FlushProfileResponse](
+FLUSH_PROFILE: Operation[FlushProfileRequest, FlushProfileResponse] = Operation(
     method="POST",
     path="/v1/profile/flush",
     operation_id="flush_profile",
@@ -621,7 +625,7 @@ FLUSH_PROFILE = Operation[FlushProfileRequest, FlushProfileResponse](
     ),
 )
 
-GET_LIVENESS = Operation[None, HealthResponse](
+GET_LIVENESS: Operation[None, HealthResponse] = Operation(
     method="GET",
     path="/health/live",
     operation_id="get_liveness",
@@ -642,7 +646,7 @@ GET_LIVENESS = Operation[None, HealthResponse](
     access=None,
 )
 
-GET_READINESS = Operation[None, ReadinessResponse](
+GET_READINESS: Operation[None, ReadinessResponse] = Operation(
     method="GET",
     path="/health/ready",
     operation_id="get_readiness",
@@ -674,7 +678,7 @@ GET_READINESS = Operation[None, ReadinessResponse](
     access=None,
 )
 
-GET_SERVER_INFO = Operation[None, ServerInfo](
+GET_SERVER_INFO: Operation[None, ServerInfo] = Operation(
     method="GET",
     path="/v1/server-info",
     operation_id="get_server_info",
@@ -698,7 +702,7 @@ GET_SERVER_INFO = Operation[None, ServerInfo](
     access=AccessRequirement(action="server.observe", resource="server", scope_id_field=None, resolver="static"),
 )
 
-GET_CAPABILITIES = Operation[GetCapabilitiesRequest, Capabilities](
+GET_CAPABILITIES: Operation[GetCapabilitiesRequest, Capabilities] = Operation(
     method="GET",
     path="/v1/capabilities",
     operation_id="get_capabilities",
@@ -723,7 +727,7 @@ GET_CAPABILITIES = Operation[GetCapabilitiesRequest, Capabilities](
     access=AccessRequirement(action="server.observe", resource="server", scope_id_field=None, resolver="static"),
 )
 
-GET_SOURCE_LIMITS = Operation[None, SourceLimits](
+GET_SOURCE_LIMITS: Operation[None, SourceLimits] = Operation(
     method="GET",
     path="/v1/source-limits",
     operation_id="get_source_limits",
@@ -747,7 +751,7 @@ GET_SOURCE_LIMITS = Operation[None, SourceLimits](
     access=AccessRequirement(action="server.observe", resource="server", scope_id_field=None, resolver="static"),
 )
 
-LIST_SCOPES = Operation[ListScopesRequest, ScopePage](
+LIST_SCOPES: Operation[ListScopesRequest, ScopePage] = Operation(
     method="GET",
     path="/v1/scopes",
     operation_id="list_scopes",
@@ -772,7 +776,7 @@ LIST_SCOPES = Operation[ListScopesRequest, ScopePage](
     access=AccessRequirement(action="server.observe", resource="server", scope_id_field=None, resolver="static"),
 )
 
-CREATE_SCOPE = Operation[CreateScopeRequest, ScopeDescriptor](
+CREATE_SCOPE: Operation[CreateScopeRequest, ScopeDescriptor] = Operation(
     method="POST",
     path="/v1/scopes",
     operation_id="create_scope",
@@ -796,7 +800,7 @@ CREATE_SCOPE = Operation[CreateScopeRequest, ScopeDescriptor](
     access=AccessRequirement(action="server.admin", resource="server", scope_id_field=None, resolver="static"),
 )
 
-PUBLISH_ARTIFACT = Operation[PublishArtifactRequest, ArtifactPublication](
+PUBLISH_ARTIFACT: Operation[PublishArtifactRequest, ArtifactPublication] = Operation(
     method="POST",
     path="/v1/artifact-publications",
     operation_id="publish_artifact",
@@ -820,7 +824,7 @@ PUBLISH_ARTIFACT = Operation[PublishArtifactRequest, ArtifactPublication](
     access=AccessRequirement(action=None, resource=None, scope_id_field=None, resolver="publish_artifact_access"),
 )
 
-GET_SCOPE = Operation[None, ScopeDescriptor](
+GET_SCOPE: Operation[None, ScopeDescriptor] = Operation(
     method="GET",
     path="/v1/scopes/{scope_id}",
     operation_id="get_scope",
@@ -842,7 +846,7 @@ GET_SCOPE = Operation[None, ScopeDescriptor](
     access=AccessRequirement(action=None, resource=None, scope_id_field=None, resolver="path_scope_read_access"),
 )
 
-UPDATE_SCOPE = Operation[UpdateScopeRequest, ScopeDescriptor](
+UPDATE_SCOPE: Operation[UpdateScopeRequest, ScopeDescriptor] = Operation(
     method="PUT",
     path="/v1/scopes/{scope_id}",
     operation_id="update_scope",
@@ -866,7 +870,7 @@ UPDATE_SCOPE = Operation[UpdateScopeRequest, ScopeDescriptor](
     access=AccessRequirement(action=None, resource=None, scope_id_field=None, resolver="path_scope_admin_access"),
 )
 
-GET_DEFAULT_SCOPE = Operation[None, ScopeDescriptor](
+GET_DEFAULT_SCOPE: Operation[None, ScopeDescriptor] = Operation(
     method="GET",
     path="/v1/scopes/default",
     operation_id="get_default_scope",
@@ -889,7 +893,7 @@ GET_DEFAULT_SCOPE = Operation[None, ScopeDescriptor](
     access=AccessRequirement(action="server.observe", resource="server", scope_id_field=None, resolver="static"),
 )
 
-SET_DEFAULT_SCOPE = Operation[SetDefaultScopeRequest, ScopeDescriptor](
+SET_DEFAULT_SCOPE: Operation[SetDefaultScopeRequest, ScopeDescriptor] = Operation(
     method="PUT",
     path="/v1/scopes/default",
     operation_id="set_default_scope",
@@ -911,7 +915,7 @@ SET_DEFAULT_SCOPE = Operation[SetDefaultScopeRequest, ScopeDescriptor](
     access=AccessRequirement(action="server.admin", resource="server", scope_id_field=None, resolver="static"),
 )
 
-RESOLVE_SCOPE_SELECTION = Operation[ResolveScopeSelectionRequest, ScopePage](
+RESOLVE_SCOPE_SELECTION: Operation[ResolveScopeSelectionRequest, ScopePage] = Operation(
     method="POST",
     path="/v1/scopes/selection/resolve",
     operation_id="resolve_scope_selection",
@@ -934,7 +938,7 @@ RESOLVE_SCOPE_SELECTION = Operation[ResolveScopeSelectionRequest, ScopePage](
     access=AccessRequirement(action=None, resource=None, scope_id_field=None, resolver="scope_selection_read_access"),
 )
 
-RESOLVE_SCOPE_BINDING = Operation[ResolveScopeBindingRequest, ScopeDescriptor](
+RESOLVE_SCOPE_BINDING: Operation[ResolveScopeBindingRequest, ScopeDescriptor] = Operation(
     method="POST",
     path="/v1/scope-bindings/resolve",
     operation_id="resolve_scope_binding",
@@ -958,7 +962,7 @@ RESOLVE_SCOPE_BINDING = Operation[ResolveScopeBindingRequest, ScopeDescriptor](
     access=AccessRequirement(action="server.observe", resource="server", scope_id_field=None, resolver="static"),
 )
 
-SET_SCOPE_BINDING = Operation[SetScopeBindingRequest, ScopeBinding](
+SET_SCOPE_BINDING: Operation[SetScopeBindingRequest, ScopeBinding] = Operation(
     method="PUT",
     path="/v1/scope-bindings",
     operation_id="set_scope_binding",
@@ -981,7 +985,7 @@ SET_SCOPE_BINDING = Operation[SetScopeBindingRequest, ScopeBinding](
     access=AccessRequirement(action="server.admin", resource="server", scope_id_field=None, resolver="static"),
 )
 
-CLEAR_SCOPE_BINDING = Operation[ClearScopeBindingRequest, ClearScopeBindingResponse](
+CLEAR_SCOPE_BINDING: Operation[ClearScopeBindingRequest, ClearScopeBindingResponse] = Operation(
     method="POST",
     path="/v1/scope-bindings/clear",
     operation_id="clear_scope_binding",
@@ -1003,7 +1007,7 @@ CLEAR_SCOPE_BINDING = Operation[ClearScopeBindingRequest, ClearScopeBindingRespo
     access=AccessRequirement(action="server.admin", resource="server", scope_id_field=None, resolver="static"),
 )
 
-CAPTURE_CONTENT_SOURCE = Operation[CaptureContentSourceRequest, CaptureContentSourceResponse](
+CAPTURE_CONTENT_SOURCE: Operation[CaptureContentSourceRequest, CaptureContentSourceResponse] = Operation(
     method="POST",
     path="/v1/sources/content",
     operation_id="capture_content_source",
@@ -1032,7 +1036,7 @@ CAPTURE_CONTENT_SOURCE = Operation[CaptureContentSourceRequest, CaptureContentSo
     ),
 )
 
-CAPTURE_CONTENT_SOURCES = Operation[CaptureContentSourcesRequest, CaptureContentSourcesResponse](
+CAPTURE_CONTENT_SOURCES: Operation[CaptureContentSourcesRequest, CaptureContentSourcesResponse] = Operation(
     method="POST",
     path="/v1/sources/content/batch",
     operation_id="capture_content_sources",
@@ -1061,7 +1065,7 @@ CAPTURE_CONTENT_SOURCES = Operation[CaptureContentSourcesRequest, CaptureContent
     ),
 )
 
-CAPTURE_WORKING_NOTE = Operation[CaptureWorkingNoteRequest, CaptureContentSourceResponse](
+CAPTURE_WORKING_NOTE: Operation[CaptureWorkingNoteRequest, CaptureContentSourceResponse] = Operation(
     method="POST",
     path="/v1/sources/working-notes",
     operation_id="capture_working_note",
@@ -1090,7 +1094,7 @@ CAPTURE_WORKING_NOTE = Operation[CaptureWorkingNoteRequest, CaptureContentSource
     ),
 )
 
-REGISTER_SOURCE_DEFINITION = Operation[RegisterSourceDefinitionRequest, SourceDefinitionManifest](
+REGISTER_SOURCE_DEFINITION: Operation[RegisterSourceDefinitionRequest, SourceDefinitionManifest] = Operation(
     method="POST",
     path="/v1/source-definitions/register",
     operation_id="register_source_definition",
@@ -1113,7 +1117,7 @@ REGISTER_SOURCE_DEFINITION = Operation[RegisterSourceDefinitionRequest, SourceDe
     access=AccessRequirement(action="server.admin", resource="server", scope_id_field=None, resolver="static"),
 )
 
-GET_CONNECTOR_CHECKPOINT = Operation[GetConnectorCheckpointRequest, ConnectorCheckpointState](
+GET_CONNECTOR_CHECKPOINT: Operation[GetConnectorCheckpointRequest, ConnectorCheckpointState] = Operation(
     method="POST",
     path="/v1/connector-checkpoints/get",
     operation_id="get_connector_checkpoint",
@@ -1138,7 +1142,7 @@ GET_CONNECTOR_CHECKPOINT = Operation[GetConnectorCheckpointRequest, ConnectorChe
     ),
 )
 
-SUBMIT_SOURCE_OBSERVATION = Operation[SubmitSourceObservationRequest, SourceObservationReceipt](
+SUBMIT_SOURCE_OBSERVATION: Operation[SubmitSourceObservationRequest, SourceObservationReceipt] = Operation(
     method="POST",
     path="/v1/source-observations",
     operation_id="submit_source_observation",
@@ -1164,7 +1168,7 @@ SUBMIT_SOURCE_OBSERVATION = Operation[SubmitSourceObservationRequest, SourceObse
     ),
 )
 
-COMMIT_CONNECTOR_CHECKPOINT = Operation[CommitConnectorCheckpointRequest, ConnectorCheckpointState](
+COMMIT_CONNECTOR_CHECKPOINT: Operation[CommitConnectorCheckpointRequest, ConnectorCheckpointState] = Operation(
     method="POST",
     path="/v1/connector-checkpoints/commit",
     operation_id="commit_connector_checkpoint",
@@ -1189,7 +1193,7 @@ COMMIT_CONNECTOR_CHECKPOINT = Operation[CommitConnectorCheckpointRequest, Connec
     ),
 )
 
-QUERY_CODE = Operation[CodeQueryRequest, CodeQueryResponse](
+QUERY_CODE: Operation[CodeQueryRequest, CodeQueryResponse] = Operation(
     method="POST",
     path="/v1/scopes/{scope_id}/code/query",
     operation_id="query_code",
@@ -1218,7 +1222,7 @@ QUERY_CODE = Operation[CodeQueryRequest, CodeQueryResponse](
     access=AccessRequirement(action="scope.read", resource="scope", scope_id_field="scope_id", resolver="request"),
 )
 
-PREPARE_CONTEXT = Operation[PrepareContextRequest, PrepareContextResult](
+PREPARE_CONTEXT: Operation[PrepareContextRequest, PrepareContextResult] = Operation(
     method="POST",
     path="/v1/context/prepare",
     operation_id="prepare_context",
@@ -1244,7 +1248,7 @@ PREPARE_CONTEXT = Operation[PrepareContextRequest, PrepareContextResult](
     access=AccessRequirement(action="scope.read", resource="scope", scope_id_field="scope_id", resolver="request"),
 )
 
-CHECK_CONTEXT = Operation[CheckContextRequest, ContextCheckResult](
+CHECK_CONTEXT: Operation[CheckContextRequest, ContextCheckResult] = Operation(
     method="POST",
     path="/v1/context/check",
     operation_id="check_context",
@@ -1271,7 +1275,7 @@ CHECK_CONTEXT = Operation[CheckContextRequest, ContextCheckResult](
     access=AccessRequirement(action="scope.read", resource="scope", scope_id_field="scope_id", resolver="request"),
 )
 
-PREPARE_BOOTSTRAP_CONTEXT = Operation[BootstrapContextRequest, BootstrapContext](
+PREPARE_BOOTSTRAP_CONTEXT: Operation[BootstrapContextRequest, BootstrapContext] = Operation(
     method="POST",
     path="/v1/context/bootstrap",
     operation_id="prepare_bootstrap_context",
@@ -1298,7 +1302,7 @@ PREPARE_BOOTSTRAP_CONTEXT = Operation[BootstrapContextRequest, BootstrapContext]
     access=AccessRequirement(action="scope.read", resource="scope", scope_id_field="scope_id", resolver="request"),
 )
 
-RECORD_BOOTSTRAP_DELIVERY = Operation[RecordBootstrapDeliveryRequest, BootstrapDeliveryReceipt](
+RECORD_BOOTSTRAP_DELIVERY: Operation[RecordBootstrapDeliveryRequest, BootstrapDeliveryReceipt] = Operation(
     method="POST",
     path="/v1/context/bootstrap/receipts",
     operation_id="record_bootstrap_delivery",
@@ -1321,7 +1325,7 @@ RECORD_BOOTSTRAP_DELIVERY = Operation[RecordBootstrapDeliveryRequest, BootstrapD
     access=AccessRequirement(action="scope.read", resource="scope", scope_id_field="scope_id", resolver="request"),
 )
 
-CREATE_WORK_CONTRACT = Operation[CreateWorkContractRequest, WorkSourceReceipt](
+CREATE_WORK_CONTRACT: Operation[CreateWorkContractRequest, WorkSourceReceipt] = Operation(
     method="POST",
     path="/v1/work/contracts/create",
     operation_id="create_work_contract",
@@ -1351,7 +1355,7 @@ CREATE_WORK_CONTRACT = Operation[CreateWorkContractRequest, WorkSourceReceipt](
     ),
 )
 
-HANDOFF_CURRENT_WORK = Operation[HandoffCurrentWorkRequest, PreparedWorkHandoff](
+HANDOFF_CURRENT_WORK: Operation[HandoffCurrentWorkRequest, PreparedWorkHandoff] = Operation(
     method="POST",
     path="/v1/work/handoffs/prepare-current",
     operation_id="handoff_current_work",
@@ -1381,7 +1385,7 @@ HANDOFF_CURRENT_WORK = Operation[HandoffCurrentWorkRequest, PreparedWorkHandoff]
     ),
 )
 
-ACKNOWLEDGE_HANDOFF = Operation[AcknowledgeHandoffRequest, HandoffAcknowledgement](
+ACKNOWLEDGE_HANDOFF: Operation[AcknowledgeHandoffRequest, HandoffAcknowledgement] = Operation(
     method="POST",
     path="/v1/work/handoffs/acknowledge",
     operation_id="acknowledge_handoff",
@@ -1409,7 +1413,7 @@ ACKNOWLEDGE_HANDOFF = Operation[AcknowledgeHandoffRequest, HandoffAcknowledgemen
     access=AccessRequirement(action=None, resource=None, scope_id_field=None, resolver="acknowledge_handoff_access"),
 )
 
-RECORD_TASK_OUTCOME = Operation[RecordTaskOutcomeRequest, WorkSourceReceipt](
+RECORD_TASK_OUTCOME: Operation[RecordTaskOutcomeRequest, WorkSourceReceipt] = Operation(
     method="POST",
     path="/v1/work/outcomes/record",
     operation_id="record_task_outcome",
@@ -1440,7 +1444,7 @@ RECORD_TASK_OUTCOME = Operation[RecordTaskOutcomeRequest, WorkSourceReceipt](
     ),
 )
 
-ACTIVATE_HANDOFF = Operation[ActivateHandoffRequest, HandoffActivation](
+ACTIVATE_HANDOFF: Operation[ActivateHandoffRequest, HandoffActivation] = Operation(
     method="POST",
     path="/v1/handoff/activate",
     operation_id="activate_handoff",
@@ -1469,7 +1473,7 @@ ACTIVATE_HANDOFF = Operation[ActivateHandoffRequest, HandoffActivation](
     ),
 )
 
-PREPARE_HANDOFF = Operation[PrepareHandoffRequest, HandoffDraft](
+PREPARE_HANDOFF: Operation[PrepareHandoffRequest, HandoffDraft] = Operation(
     method="POST",
     path="/v1/handoff/prepare",
     operation_id="prepare_handoff",
@@ -1498,7 +1502,7 @@ PREPARE_HANDOFF = Operation[PrepareHandoffRequest, HandoffDraft](
     ),
 )
 
-FINALIZE_HANDOFF = Operation[FinalizeHandoffRequest, PreparedHandoff](
+FINALIZE_HANDOFF: Operation[FinalizeHandoffRequest, PreparedHandoff] = Operation(
     method="POST",
     path="/v1/handoff/finalize",
     operation_id="finalize_handoff",
@@ -1527,7 +1531,7 @@ FINALIZE_HANDOFF = Operation[FinalizeHandoffRequest, PreparedHandoff](
     ),
 )
 
-COMMIT_HANDOFF = Operation[CommitHandoffRequest, CommittedHandoff](
+COMMIT_HANDOFF: Operation[CommitHandoffRequest, CommittedHandoff] = Operation(
     method="POST",
     path="/v1/handoff/commit",
     operation_id="commit_handoff",
@@ -1555,7 +1559,7 @@ COMMIT_HANDOFF = Operation[CommitHandoffRequest, CommittedHandoff](
     access=AccessRequirement(action=None, resource=None, scope_id_field=None, resolver="commit_handoff_access"),
 )
 
-CONTINUE_HANDOFF = Operation[ContinueHandoffRequest, HandoffResolution](
+CONTINUE_HANDOFF: Operation[ContinueHandoffRequest, HandoffResolution] = Operation(
     method="POST",
     path="/v1/handoff/continue",
     operation_id="continue_handoff",
@@ -1582,7 +1586,7 @@ CONTINUE_HANDOFF = Operation[ContinueHandoffRequest, HandoffResolution](
     access=AccessRequirement(action=None, resource=None, scope_id_field=None, resolver="continue_handoff_access"),
 )
 
-PREPARE_HANDOFF_HINT = Operation[PrepareHandoffHintRequest, PreparedContext](
+PREPARE_HANDOFF_HINT: Operation[PrepareHandoffHintRequest, PreparedContext] = Operation(
     method="POST",
     path="/v1/handoff/hint",
     operation_id="prepare_handoff_hint",
@@ -1609,7 +1613,7 @@ PREPARE_HANDOFF_HINT = Operation[PrepareHandoffHintRequest, PreparedContext](
     access=AccessRequirement(action=None, resource=None, scope_id_field=None, resolver="continue_handoff_access"),
 )
 
-FLUSH_TOPIC_MEMORY = Operation[FlushTopicMemoryRequest, FlushTopicMemoryResponse](
+FLUSH_TOPIC_MEMORY: Operation[FlushTopicMemoryRequest, FlushTopicMemoryResponse] = Operation(
     method="POST",
     path="/v1/topic-memory/flush",
     operation_id="flush_topic_memory",
@@ -1637,7 +1641,7 @@ FLUSH_TOPIC_MEMORY = Operation[FlushTopicMemoryRequest, FlushTopicMemoryResponse
     ),
 )
 
-LIST_PLUGINS = Operation[None, PluginPage](
+LIST_PLUGINS: Operation[None, PluginPage] = Operation(
     method="GET",
     path="/v1/plugins",
     operation_id="list_plugins",
@@ -1658,7 +1662,7 @@ LIST_PLUGINS = Operation[None, PluginPage](
     access=AccessRequirement(action="server.admin", resource="server", scope_id_field=None, resolver="static"),
 )
 
-GET_PLUGIN = Operation[None, PluginState](
+GET_PLUGIN: Operation[None, PluginState] = Operation(
     method="GET",
     path="/v1/plugins/{name}",
     operation_id="get_plugin",
@@ -1680,7 +1684,7 @@ GET_PLUGIN = Operation[None, PluginState](
     access=AccessRequirement(action="server.admin", resource="server", scope_id_field=None, resolver="static"),
 )
 
-GET_PLUGIN_OPENAPI = Operation[None, PluginOpenApiDocument](
+GET_PLUGIN_OPENAPI: Operation[None, PluginOpenApiDocument] = Operation(
     method="GET",
     path="/v1/plugins/{name}/openapi.json",
     operation_id="get_plugin_openapi",
@@ -1702,7 +1706,7 @@ GET_PLUGIN_OPENAPI = Operation[None, PluginOpenApiDocument](
     access=AccessRequirement(action="access.self", resource="server", scope_id_field=None, resolver="static"),
 )
 
-PC_SOURCE_RUNNERS = Operation[None, SourceRunnerPage](
+PC_SOURCE_RUNNERS: Operation[None, SourceRunnerPage] = Operation(
     method="GET",
     path="/v1/source-runners",
     operation_id="pc_source_runners",
@@ -1723,7 +1727,7 @@ PC_SOURCE_RUNNERS = Operation[None, SourceRunnerPage](
     access=AccessRequirement(action="access.self", resource="server", scope_id_field=None, resolver="static"),
 )
 
-REGISTER_SOURCE_RUNNER = Operation[SourceRunnerRegisterRequest, SourceRunnerRegistration](
+REGISTER_SOURCE_RUNNER: Operation[SourceRunnerRegisterRequest, SourceRunnerRegistration] = Operation(
     method="POST",
     path="/v1/source-runners",
     operation_id="register_source_runner",
@@ -1747,7 +1751,7 @@ REGISTER_SOURCE_RUNNER = Operation[SourceRunnerRegisterRequest, SourceRunnerRegi
     access=AccessRequirement(action="access.self", resource="server", scope_id_field=None, resolver="static"),
 )
 
-SYNC_SOURCE_RUNNER = Operation[SourceRunnerSyncRequest, SourceRunnerSyncResult](
+SYNC_SOURCE_RUNNER: Operation[SourceRunnerSyncRequest, SourceRunnerSyncResult] = Operation(
     method="POST",
     path="/v1/source-runners/{runner}/sync",
     operation_id="sync_source_runner",
@@ -1771,7 +1775,7 @@ SYNC_SOURCE_RUNNER = Operation[SourceRunnerSyncRequest, SourceRunnerSyncResult](
     access=AccessRequirement(action="access.self", resource="server", scope_id_field=None, resolver="static"),
 )
 
-DELETE_SOURCE_RUNNER = Operation[None, None](
+DELETE_SOURCE_RUNNER: Operation[None, None] = Operation(
     method="DELETE",
     path="/v1/source-runners/{runner}",
     operation_id="delete_source_runner",
@@ -1794,7 +1798,7 @@ DELETE_SOURCE_RUNNER = Operation[None, None](
     access=AccessRequirement(action="access.self", resource="server", scope_id_field=None, resolver="static"),
 )
 
-UPDATE_SOURCE_RUNNER = Operation[SourceRunnerUpdateRequest, SourceRunnerRegistration](
+UPDATE_SOURCE_RUNNER: Operation[SourceRunnerUpdateRequest, SourceRunnerRegistration] = Operation(
     method="PATCH",
     path="/v1/source-runners/{runner}",
     operation_id="update_source_runner",
@@ -1817,7 +1821,7 @@ UPDATE_SOURCE_RUNNER = Operation[SourceRunnerUpdateRequest, SourceRunnerRegistra
     access=AccessRequirement(action="server.admin", resource="server", scope_id_field=None, resolver="static"),
 )
 
-PC_SOURCE_STATUS = Operation[None, SourceTargetPage](
+PC_SOURCE_STATUS: Operation[None, SourceTargetPage] = Operation(
     method="GET",
     path="/v1/scopes/{scope_id}/source-targets",
     operation_id="pc_source_status",
@@ -1838,7 +1842,7 @@ PC_SOURCE_STATUS = Operation[None, SourceTargetPage](
     access=AccessRequirement(action="scope.read", resource="scope", scope_id_field="scope_id", resolver="request"),
 )
 
-PC_SOURCE_ADD = Operation[SourceTargetCreateRequest, SourceTarget](
+PC_SOURCE_ADD: Operation[SourceTargetCreateRequest, SourceTarget] = Operation(
     method="POST",
     path="/v1/scopes/{scope_id}/source-targets",
     operation_id="pc_source_add",
@@ -1864,7 +1868,7 @@ PC_SOURCE_ADD = Operation[SourceTargetCreateRequest, SourceTarget](
     ),
 )
 
-PC_SOURCE_TARGET_DELETE = Operation[None, None](
+PC_SOURCE_TARGET_DELETE: Operation[None, None] = Operation(
     method="DELETE",
     path="/v1/scopes/{scope_id}/source-targets/{target_id}",
     operation_id="pc_source_target_delete",
@@ -1888,7 +1892,7 @@ PC_SOURCE_TARGET_DELETE = Operation[None, None](
     ),
 )
 
-PC_SOURCE_TARGET_SET_ENABLED = Operation[SourceTargetUpdateRequest, SourceTarget](
+PC_SOURCE_TARGET_SET_ENABLED: Operation[SourceTargetUpdateRequest, SourceTarget] = Operation(
     method="PATCH",
     path="/v1/scopes/{scope_id}/source-targets/{target_id}",
     operation_id="pc_source_target_set_enabled",
@@ -1913,7 +1917,7 @@ PC_SOURCE_TARGET_SET_ENABLED = Operation[SourceTargetUpdateRequest, SourceTarget
     ),
 )
 
-PC_SOURCE_TARGET_TRANSFER = Operation[SourceTargetTransferRequest, SourceTarget](
+PC_SOURCE_TARGET_TRANSFER: Operation[SourceTargetTransferRequest, SourceTarget] = Operation(
     method="POST",
     path="/v1/scopes/{scope_id}/source-targets/{target_id}/transfer",
     operation_id="pc_source_target_transfer",
@@ -1939,7 +1943,7 @@ PC_SOURCE_TARGET_TRANSFER = Operation[SourceTargetTransferRequest, SourceTarget]
     ),
 )
 
-LIST_PLUGIN_SCOPES = Operation[ListPluginScopesRequest, PluginScopePage](
+LIST_PLUGIN_SCOPES: Operation[ListPluginScopesRequest, PluginScopePage] = Operation(
     method="GET",
     path="/v1/plugins/{name}/scopes",
     operation_id="list_plugin_scopes",
@@ -1961,7 +1965,7 @@ LIST_PLUGIN_SCOPES = Operation[ListPluginScopesRequest, PluginScopePage](
     access=AccessRequirement(action="server.admin", resource="server", scope_id_field=None, resolver="static"),
 )
 
-MERGE_ARTIFACTS = Operation[MergeArtifactsRequest, ArtifactGovernanceResponse](
+MERGE_ARTIFACTS: Operation[MergeArtifactsRequest, ArtifactGovernanceResponse] = Operation(
     method="POST",
     path="/v1/scopes/{scope_id}/artifacts/{family}/merges",
     operation_id="merge_artifacts",
@@ -1985,7 +1989,7 @@ MERGE_ARTIFACTS = Operation[MergeArtifactsRequest, ArtifactGovernanceResponse](
     access=AccessRequirement(action=None, resource=None, scope_id_field=None, resolver="artifact_merge_domain_access"),
 )
 
-GET_ARTIFACT_GOVERNANCE = Operation[None, ArtifactGovernanceRecord](
+GET_ARTIFACT_GOVERNANCE: Operation[None, ArtifactGovernanceRecord] = Operation(
     method="GET",
     path="/v1/scopes/{scope_id}/artifacts/{family}/{artifact_id}/governance",
     operation_id="get_artifact_governance",
@@ -2008,7 +2012,7 @@ GET_ARTIFACT_GOVERNANCE = Operation[None, ArtifactGovernanceRecord](
     access=AccessRequirement(action=None, resource=None, scope_id_field=None, resolver="artifact_merge_domain_access"),
 )
 
-FORGET_ARTIFACT = Operation[ForgetArtifactRequest, ArtifactGovernanceResponse](
+FORGET_ARTIFACT: Operation[ForgetArtifactRequest, ArtifactGovernanceResponse] = Operation(
     method="POST",
     path="/v1/scopes/{scope_id}/artifacts/{family}/{artifact_id}/forget",
     operation_id="forget_artifact",
@@ -2032,7 +2036,7 @@ FORGET_ARTIFACT = Operation[ForgetArtifactRequest, ArtifactGovernanceResponse](
     access=AccessRequirement(action=None, resource=None, scope_id_field=None, resolver="artifact_merge_domain_access"),
 )
 
-RESTORE_ARTIFACT = Operation[RestoreArtifactRequest, ArtifactRestorationResult](
+RESTORE_ARTIFACT: Operation[RestoreArtifactRequest, ArtifactRestorationResult] = Operation(
     method="POST",
     path="/v1/scopes/{scope_id}/artifacts/{family}/{artifact_id}/restorations",
     operation_id="restore_artifact",
@@ -2056,7 +2060,7 @@ RESTORE_ARTIFACT = Operation[RestoreArtifactRequest, ArtifactRestorationResult](
     access=AccessRequirement(action=None, resource=None, scope_id_field=None, resolver="artifact_merge_domain_access"),
 )
 
-SEARCH_ARTIFACTS = Operation[SearchArtifactsRequest, SearchArtifactsResponse](
+SEARCH_ARTIFACTS: Operation[SearchArtifactsRequest, SearchArtifactsResponse] = Operation(
     method="POST",
     path="/v1/scopes/{scope_id}/artifacts/{family}/search",
     operation_id="search_artifacts",
@@ -2080,88 +2084,94 @@ SEARCH_ARTIFACTS = Operation[SearchArtifactsRequest, SearchArtifactsResponse](
     access=AccessRequirement(action="scope.read", resource="scope", scope_id_field="scope_id", resolver="request"),
 )
 
-GET_TOPIC_MEMORY_PROCESSING_STATUS = Operation[TopicMemoryProcessingStatusRequest, TopicMemoryProcessingStatus](
-    method="POST",
-    path="/v1/topic-memory/processing/status",
-    operation_id="get_topic_memory_processing_status",
-    request_type=TopicMemoryProcessingStatusRequest,
-    request_location="body",
-    path_parameters=(),
-    response_type=TopicMemoryProcessingStatus,
-    success_status=200,
-    summary="Inspect Topic Memory processing and its current terminal block",
-    tags=("topic-memory",),
-    scope_mode="current",
-    responses={
-        200: {
-            "description": "Current durable processing state.",
-            "headers": {"X-PowerContext-Request-ID": {"$ref": "#/components/headers/RequestId"}},
+GET_TOPIC_MEMORY_PROCESSING_STATUS: Operation[TopicMemoryProcessingStatusRequest, TopicMemoryProcessingStatus] = (
+    Operation(
+        method="POST",
+        path="/v1/topic-memory/processing/status",
+        operation_id="get_topic_memory_processing_status",
+        request_type=TopicMemoryProcessingStatusRequest,
+        request_location="body",
+        path_parameters=(),
+        response_type=TopicMemoryProcessingStatus,
+        success_status=200,
+        summary="Inspect Topic Memory processing and its current terminal block",
+        tags=("topic-memory",),
+        scope_mode="current",
+        responses={
+            200: {
+                "description": "Current durable processing state.",
+                "headers": {"X-PowerContext-Request-ID": {"$ref": "#/components/headers/RequestId"}},
+            },
+            401: {"$ref": "#/components/responses/Unauthorized"},
+            403: {"$ref": "#/components/responses/Forbidden"},
+            422: {"$ref": "#/components/responses/InvalidRequest"},
+            503: {"$ref": "#/components/responses/Unavailable"},
+            500: {"$ref": "#/components/responses/InternalError"},
         },
-        401: {"$ref": "#/components/responses/Unauthorized"},
-        403: {"$ref": "#/components/responses/Forbidden"},
-        422: {"$ref": "#/components/responses/InvalidRequest"},
-        503: {"$ref": "#/components/responses/Unavailable"},
-        500: {"$ref": "#/components/responses/InternalError"},
-    },
-    access=AccessRequirement(action="scope.read", resource="scope", scope_id_field="scope_id", resolver="request"),
+        access=AccessRequirement(action="scope.read", resource="scope", scope_id_field="scope_id", resolver="request"),
+    )
 )
 
-GET_TOPIC_MEMORY_PROCESSING_BLOCK = Operation[GetTopicMemoryProcessingBlockRequest, TopicMemoryProcessingBlock](
-    method="POST",
-    path="/v1/topic-memory/processing/blocks/get",
-    operation_id="get_topic_memory_processing_block",
-    request_type=GetTopicMemoryProcessingBlockRequest,
-    request_location="body",
-    path_parameters=(),
-    response_type=TopicMemoryProcessingBlock,
-    success_status=200,
-    summary="Get a retained Topic Memory processing block",
-    tags=("topic-memory",),
-    scope_mode="current",
-    responses={
-        200: {
-            "description": "The exact retained block.",
-            "headers": {"X-PowerContext-Request-ID": {"$ref": "#/components/headers/RequestId"}},
+GET_TOPIC_MEMORY_PROCESSING_BLOCK: Operation[GetTopicMemoryProcessingBlockRequest, TopicMemoryProcessingBlock] = (
+    Operation(
+        method="POST",
+        path="/v1/topic-memory/processing/blocks/get",
+        operation_id="get_topic_memory_processing_block",
+        request_type=GetTopicMemoryProcessingBlockRequest,
+        request_location="body",
+        path_parameters=(),
+        response_type=TopicMemoryProcessingBlock,
+        success_status=200,
+        summary="Get a retained Topic Memory processing block",
+        tags=("topic-memory",),
+        scope_mode="current",
+        responses={
+            200: {
+                "description": "The exact retained block.",
+                "headers": {"X-PowerContext-Request-ID": {"$ref": "#/components/headers/RequestId"}},
+            },
+            401: {"$ref": "#/components/responses/Unauthorized"},
+            403: {"$ref": "#/components/responses/Forbidden"},
+            404: {"$ref": "#/components/responses/NotFound"},
+            422: {"$ref": "#/components/responses/InvalidRequest"},
+            503: {"$ref": "#/components/responses/Unavailable"},
+            500: {"$ref": "#/components/responses/InternalError"},
         },
-        401: {"$ref": "#/components/responses/Unauthorized"},
-        403: {"$ref": "#/components/responses/Forbidden"},
-        404: {"$ref": "#/components/responses/NotFound"},
-        422: {"$ref": "#/components/responses/InvalidRequest"},
-        503: {"$ref": "#/components/responses/Unavailable"},
-        500: {"$ref": "#/components/responses/InternalError"},
-    },
-    access=AccessRequirement(action="scope.read", resource="scope", scope_id_field="scope_id", resolver="request"),
+        access=AccessRequirement(action="scope.read", resource="scope", scope_id_field="scope_id", resolver="request"),
+    )
 )
 
-RETRY_TOPIC_MEMORY_PROCESSING = Operation[RetryTopicMemoryProcessingRequest, RetryTopicMemoryProcessingResponse](
-    method="POST",
-    path="/v1/topic-memory/processing/retry",
-    operation_id="retry_topic_memory_processing",
-    request_type=RetryTopicMemoryProcessingRequest,
-    request_location="body",
-    path_parameters=(),
-    response_type=RetryTopicMemoryProcessingResponse,
-    success_status=200,
-    summary="Explicitly retry one observed Topic Memory block",
-    tags=("topic-memory",),
-    scope_mode="current",
-    responses={
-        200: {
-            "description": "One retry was durably accepted, including duplicate acceptance.",
-            "headers": {"X-PowerContext-Request-ID": {"$ref": "#/components/headers/RequestId"}},
+RETRY_TOPIC_MEMORY_PROCESSING: Operation[RetryTopicMemoryProcessingRequest, RetryTopicMemoryProcessingResponse] = (
+    Operation(
+        method="POST",
+        path="/v1/topic-memory/processing/retry",
+        operation_id="retry_topic_memory_processing",
+        request_type=RetryTopicMemoryProcessingRequest,
+        request_location="body",
+        path_parameters=(),
+        response_type=RetryTopicMemoryProcessingResponse,
+        success_status=200,
+        summary="Explicitly retry one observed Topic Memory block",
+        tags=("topic-memory",),
+        scope_mode="current",
+        responses={
+            200: {
+                "description": "One retry was durably accepted, including duplicate acceptance.",
+                "headers": {"X-PowerContext-Request-ID": {"$ref": "#/components/headers/RequestId"}},
+            },
+            401: {"$ref": "#/components/responses/Unauthorized"},
+            403: {"$ref": "#/components/responses/Forbidden"},
+            404: {"$ref": "#/components/responses/NotFound"},
+            409: {"$ref": "#/components/responses/Conflict"},
+            422: {"$ref": "#/components/responses/InvalidRequest"},
+            503: {"$ref": "#/components/responses/Unavailable"},
+            500: {"$ref": "#/components/responses/InternalError"},
         },
-        401: {"$ref": "#/components/responses/Unauthorized"},
-        403: {"$ref": "#/components/responses/Forbidden"},
-        404: {"$ref": "#/components/responses/NotFound"},
-        409: {"$ref": "#/components/responses/Conflict"},
-        422: {"$ref": "#/components/responses/InvalidRequest"},
-        503: {"$ref": "#/components/responses/Unavailable"},
-        500: {"$ref": "#/components/responses/InternalError"},
-    },
-    access=AccessRequirement(action="scope.admin", resource="scope", scope_id_field="scope_id", resolver="request"),
+        access=AccessRequirement(action="scope.admin", resource="scope", scope_id_field="scope_id", resolver="request"),
+    )
 )
 
-SEARCH_TOPIC_MEMORY = Operation[SearchTopicMemoryRequest, SearchTopicMemoryResponse](
+SEARCH_TOPIC_MEMORY: Operation[SearchTopicMemoryRequest, SearchTopicMemoryResponse] = Operation(
     method="POST",
     path="/v1/topic-memory/search",
     operation_id="search_topic_memory",
@@ -2187,7 +2197,7 @@ SEARCH_TOPIC_MEMORY = Operation[SearchTopicMemoryRequest, SearchTopicMemoryRespo
     access=AccessRequirement(action="scope.read", resource="scope", scope_id_field="scope_id", resolver="request"),
 )
 
-GET_TOPIC_MEMORY = Operation[GetTopicMemoryRequest, TopicMemoryArtifact](
+GET_TOPIC_MEMORY: Operation[GetTopicMemoryRequest, TopicMemoryArtifact] = Operation(
     method="POST",
     path="/v1/topic-memory/get",
     operation_id="get_topic_memory",
@@ -2214,7 +2224,7 @@ GET_TOPIC_MEMORY = Operation[GetTopicMemoryRequest, TopicMemoryArtifact](
     access=AccessRequirement(action="scope.read", resource="scope", scope_id_field="scope_id", resolver="request"),
 )
 
-FLUSH_MEMORY = Operation[FlushMemoryRequest, FlushMemoryResponse](
+FLUSH_MEMORY: Operation[FlushMemoryRequest, FlushMemoryResponse] = Operation(
     method="POST",
     path="/v1/memory/flush",
     operation_id="flush_memory",
@@ -2242,7 +2252,7 @@ FLUSH_MEMORY = Operation[FlushMemoryRequest, FlushMemoryResponse](
     ),
 )
 
-REMEMBER_MEMORY = Operation[RememberMemoryRequest, MemoryMutationResponse](
+REMEMBER_MEMORY: Operation[RememberMemoryRequest, MemoryMutationResponse] = Operation(
     method="POST",
     path="/v1/memory/remember",
     operation_id="remember_memory",
@@ -2271,7 +2281,7 @@ REMEMBER_MEMORY = Operation[RememberMemoryRequest, MemoryMutationResponse](
     ),
 )
 
-SEARCH_MEMORY = Operation[SearchMemoryRequest, SearchMemoryResponse](
+SEARCH_MEMORY: Operation[SearchMemoryRequest, SearchMemoryResponse] = Operation(
     method="POST",
     path="/v1/memory/search",
     operation_id="search_memory",
@@ -2298,7 +2308,7 @@ SEARCH_MEMORY = Operation[SearchMemoryRequest, SearchMemoryResponse](
     access=AccessRequirement(action="scope.read", resource="scope", scope_id_field="scope_id", resolver="request"),
 )
 
-GET_MEMORY_CAPACITY = Operation[GetMemoryCapacityRequest, MemoryCapacity](
+GET_MEMORY_CAPACITY: Operation[GetMemoryCapacityRequest, MemoryCapacity] = Operation(
     method="POST",
     path="/v1/memory/capacity",
     operation_id="get_memory_capacity",
@@ -2325,7 +2335,7 @@ GET_MEMORY_CAPACITY = Operation[GetMemoryCapacityRequest, MemoryCapacity](
     access=AccessRequirement(action=None, resource=None, scope_id_field=None, resolver="atomic_memory_domain_access"),
 )
 
-LIST_MEMORY_ENTRIES = Operation[ListMemoryEntriesRequest, ListMemoryEntriesResponse](
+LIST_MEMORY_ENTRIES: Operation[ListMemoryEntriesRequest, ListMemoryEntriesResponse] = Operation(
     method="POST",
     path="/v1/memory/entries/list",
     operation_id="list_memory_entries",
@@ -2352,7 +2362,7 @@ LIST_MEMORY_ENTRIES = Operation[ListMemoryEntriesRequest, ListMemoryEntriesRespo
     access=AccessRequirement(action="scope.read", resource="scope", scope_id_field="scope_id", resolver="request"),
 )
 
-GET_MEMORY_ENTRY = Operation[GetMemoryEntryRequest, GetMemoryEntryResponse](
+GET_MEMORY_ENTRY: Operation[GetMemoryEntryRequest, GetMemoryEntryResponse] = Operation(
     method="POST",
     path="/v1/memory/entries/get",
     operation_id="get_memory_entry",
@@ -2379,7 +2389,7 @@ GET_MEMORY_ENTRY = Operation[GetMemoryEntryRequest, GetMemoryEntryResponse](
     access=AccessRequirement(action=None, resource=None, scope_id_field=None, resolver="exact_memory_access"),
 )
 
-REVISE_MEMORY_ENTRY = Operation[ReviseMemoryEntryRequest, MemoryMutationResponse](
+REVISE_MEMORY_ENTRY: Operation[ReviseMemoryEntryRequest, MemoryMutationResponse] = Operation(
     method="POST",
     path="/v1/memory/entries/revise",
     operation_id="revise_memory_entry",
@@ -2407,7 +2417,7 @@ REVISE_MEMORY_ENTRY = Operation[ReviseMemoryEntryRequest, MemoryMutationResponse
     access=AccessRequirement(action=None, resource=None, scope_id_field=None, resolver="exact_memory_write_access"),
 )
 
-RETIRE_MEMORY_ENTRY = Operation[RetireMemoryEntryRequest, MemoryMutationResponse](
+RETIRE_MEMORY_ENTRY: Operation[RetireMemoryEntryRequest, MemoryMutationResponse] = Operation(
     method="POST",
     path="/v1/memory/entries/retire",
     operation_id="retire_memory_entry",
@@ -2435,7 +2445,7 @@ RETIRE_MEMORY_ENTRY = Operation[RetireMemoryEntryRequest, MemoryMutationResponse
     access=AccessRequirement(action=None, resource=None, scope_id_field=None, resolver="exact_memory_write_access"),
 )
 
-LIST_MEMORY_CHANGES = Operation[ListMemoryChangesRequest, ListMemoryChangesResponse](
+LIST_MEMORY_CHANGES: Operation[ListMemoryChangesRequest, ListMemoryChangesResponse] = Operation(
     method="POST",
     path="/v1/memory/changes",
     operation_id="list_memory_changes",
@@ -2462,38 +2472,40 @@ LIST_MEMORY_CHANGES = Operation[ListMemoryChangesRequest, ListMemoryChangesRespo
     access=AccessRequirement(action="scope.read", resource="scope", scope_id_field="scope_id", resolver="request"),
 )
 
-GET_ARTIFACT_PROCESSING_STATUS = Operation[GetArtifactProcessingStatusRequest, ArtifactProcessingStatusResponse](
-    method="GET",
-    path="/v1/scopes/{scope_id}/processing-status",
-    operation_id="get_artifact_processing_status",
-    request_type=GetArtifactProcessingStatusRequest,
-    request_location="query",
-    path_parameters=("scope_id",),
-    response_type=ArtifactProcessingStatusResponse,
-    success_status=200,
-    summary="Inspect existing artifact processing evidence",
-    tags=("processing",),
-    scope_mode="current",
-    responses={
-        200: {
-            "description": "Existing processing evidence; unsupported families are explicitly unavailable.",
-            "headers": {
-                "X-PowerContext-Request-ID": {"$ref": "#/components/headers/RequestId"},
-                "Cache-Control": {"description": "Always no-store.", "schema": {"type": "string"}},
+GET_ARTIFACT_PROCESSING_STATUS: Operation[GetArtifactProcessingStatusRequest, ArtifactProcessingStatusResponse] = (
+    Operation(
+        method="GET",
+        path="/v1/scopes/{scope_id}/processing-status",
+        operation_id="get_artifact_processing_status",
+        request_type=GetArtifactProcessingStatusRequest,
+        request_location="query",
+        path_parameters=("scope_id",),
+        response_type=ArtifactProcessingStatusResponse,
+        success_status=200,
+        summary="Inspect existing artifact processing evidence",
+        tags=("processing",),
+        scope_mode="current",
+        responses={
+            200: {
+                "description": "Existing processing evidence; unsupported families are explicitly unavailable.",
+                "headers": {
+                    "X-PowerContext-Request-ID": {"$ref": "#/components/headers/RequestId"},
+                    "Cache-Control": {"description": "Always no-store.", "schema": {"type": "string"}},
+                },
             },
+            400: {"$ref": "#/components/responses/BadRequest"},
+            401: {"$ref": "#/components/responses/Unauthorized"},
+            403: {"$ref": "#/components/responses/Forbidden"},
+            404: {"$ref": "#/components/responses/NotFound"},
+            422: {"$ref": "#/components/responses/InvalidRequest"},
+            503: {"$ref": "#/components/responses/Unavailable"},
+            500: {"$ref": "#/components/responses/InternalError"},
         },
-        400: {"$ref": "#/components/responses/BadRequest"},
-        401: {"$ref": "#/components/responses/Unauthorized"},
-        403: {"$ref": "#/components/responses/Forbidden"},
-        404: {"$ref": "#/components/responses/NotFound"},
-        422: {"$ref": "#/components/responses/InvalidRequest"},
-        503: {"$ref": "#/components/responses/Unavailable"},
-        500: {"$ref": "#/components/responses/InternalError"},
-    },
-    access=AccessRequirement(action=None, resource=None, scope_id_field=None, resolver="path_scope_read_access"),
+        access=AccessRequirement(action=None, resource=None, scope_id_field=None, resolver="path_scope_read_access"),
+    )
 )
 
-LIST_DREAM_RUNS = Operation[ListDreamRunsRequest, DreamRunPage](
+LIST_DREAM_RUNS: Operation[ListDreamRunsRequest, DreamRunPage] = Operation(
     method="GET",
     path="/v1/scopes/{scope_id}/dream",
     operation_id="list_dream_runs",
@@ -2523,7 +2535,7 @@ LIST_DREAM_RUNS = Operation[ListDreamRunsRequest, DreamRunPage](
     access=AccessRequirement(action=None, resource=None, scope_id_field=None, resolver="path_scope_read_access"),
 )
 
-CREATE_DREAM_RUN = Operation[CreateDreamRunRequest, DreamRun](
+CREATE_DREAM_RUN: Operation[CreateDreamRunRequest, DreamRun] = Operation(
     method="POST",
     path="/v1/scopes/{scope_id}/dream",
     operation_id="create_dream_run",
@@ -2560,7 +2572,7 @@ CREATE_DREAM_RUN = Operation[CreateDreamRunRequest, DreamRun](
     access=AccessRequirement(action=None, resource=None, scope_id_field=None, resolver="path_scope_read_access"),
 )
 
-GET_DREAM_RUN = Operation[None, DreamRun](
+GET_DREAM_RUN: Operation[None, DreamRun] = Operation(
     method="GET",
     path="/v1/scopes/{scope_id}/dream/{run_id}",
     operation_id="get_dream_run",
@@ -2589,7 +2601,7 @@ GET_DREAM_RUN = Operation[None, DreamRun](
     access=AccessRequirement(action=None, resource=None, scope_id_field=None, resolver="path_scope_read_access"),
 )
 
-PROPOSE_EXPERIENCE = Operation[ProposeExperienceRequest, Candidate](
+PROPOSE_EXPERIENCE: Operation[ProposeExperienceRequest, Candidate] = Operation(
     method="POST",
     path="/v1/experience/propose",
     operation_id="propose_experience",
@@ -2618,7 +2630,7 @@ PROPOSE_EXPERIENCE = Operation[ProposeExperienceRequest, Candidate](
     ),
 )
 
-GENERATE_EXPERIENCE = Operation[GenerateExperienceRequest, GeneratedCandidateResponse](
+GENERATE_EXPERIENCE: Operation[GenerateExperienceRequest, GeneratedCandidateResponse] = Operation(
     method="POST",
     path="/v1/experience/generate",
     operation_id="generate_experience",
@@ -2647,7 +2659,7 @@ GENERATE_EXPERIENCE = Operation[GenerateExperienceRequest, GeneratedCandidateRes
     ),
 )
 
-GET_EXPERIENCE = Operation[GetExperienceRequest, ExperienceArtifact](
+GET_EXPERIENCE: Operation[GetExperienceRequest, ExperienceArtifact] = Operation(
     method="POST",
     path="/v1/experience/get",
     operation_id="get_experience",
@@ -2674,7 +2686,7 @@ GET_EXPERIENCE = Operation[GetExperienceRequest, ExperienceArtifact](
     access=AccessRequirement(action=None, resource=None, scope_id_field=None, resolver="exact_experience_access"),
 )
 
-PROPOSE_SKILL = Operation[ProposeSkillRequest, Candidate](
+PROPOSE_SKILL: Operation[ProposeSkillRequest, Candidate] = Operation(
     method="POST",
     path="/v1/skill/propose",
     operation_id="propose_skill",
@@ -2701,7 +2713,7 @@ PROPOSE_SKILL = Operation[ProposeSkillRequest, Candidate](
     access=AccessRequirement(action=None, resource=None, scope_id_field=None, resolver="skill_candidate_write_access"),
 )
 
-GENERATE_SKILL = Operation[GenerateSkillRequest, GeneratedCandidateResponse](
+GENERATE_SKILL: Operation[GenerateSkillRequest, GeneratedCandidateResponse] = Operation(
     method="POST",
     path="/v1/skill/generate",
     operation_id="generate_skill",
@@ -2728,7 +2740,7 @@ GENERATE_SKILL = Operation[GenerateSkillRequest, GeneratedCandidateResponse](
     access=AccessRequirement(action=None, resource=None, scope_id_field=None, resolver="skill_candidate_write_access"),
 )
 
-GET_SKILL = Operation[GetSkillRequest, SkillArtifact](
+GET_SKILL: Operation[GetSkillRequest, SkillArtifact] = Operation(
     method="POST",
     path="/v1/skill/get",
     operation_id="get_skill",
@@ -2755,7 +2767,7 @@ GET_SKILL = Operation[GetSkillRequest, SkillArtifact](
     access=AccessRequirement(action=None, resource=None, scope_id_field=None, resolver="exact_skill_access"),
 )
 
-LIST_MANAGED_SKILLS = Operation[ListManagedSkillsRequest, ListManagedSkillsResponse](
+LIST_MANAGED_SKILLS: Operation[ListManagedSkillsRequest, ListManagedSkillsResponse] = Operation(
     method="POST",
     path="/v1/skill/library",
     operation_id="list_managed_skills",
@@ -2781,7 +2793,7 @@ LIST_MANAGED_SKILLS = Operation[ListManagedSkillsRequest, ListManagedSkillsRespo
     access=AccessRequirement(action="scope.read", resource="scope", scope_id_field="scope_id", resolver="request"),
 )
 
-UPDATE_SKILL_LIFECYCLE = Operation[UpdateSkillLifecycleRequest, SkillGovernance](
+UPDATE_SKILL_LIFECYCLE: Operation[UpdateSkillLifecycleRequest, SkillGovernance] = Operation(
     method="POST",
     path="/v1/skill/lifecycle",
     operation_id="update_skill_lifecycle",
@@ -2809,7 +2821,7 @@ UPDATE_SKILL_LIFECYCLE = Operation[UpdateSkillLifecycleRequest, SkillGovernance]
     access=AccessRequirement(action=None, resource=None, scope_id_field=None, resolver="skill_identity_write_access"),
 )
 
-GET_SKILL_PACKAGE_MANIFEST = Operation[GetSkillPackageRequest, SkillPackageManifest](
+GET_SKILL_PACKAGE_MANIFEST: Operation[GetSkillPackageRequest, SkillPackageManifest] = Operation(
     method="POST",
     path="/v1/skill/package/manifest",
     operation_id="get_skill_package_manifest",
@@ -2833,7 +2845,7 @@ GET_SKILL_PACKAGE_MANIFEST = Operation[GetSkillPackageRequest, SkillPackageManif
     access=AccessRequirement(action=None, resource=None, scope_id_field=None, resolver="exact_skill_access"),
 )
 
-DOWNLOAD_SKILL_PACKAGE = Operation[GetSkillPackageRequest, SkillPackageDownload](
+DOWNLOAD_SKILL_PACKAGE: Operation[GetSkillPackageRequest, SkillPackageDownload] = Operation(
     method="POST",
     path="/v1/skill/package/download",
     operation_id="download_skill_package",
@@ -2857,7 +2869,7 @@ DOWNLOAD_SKILL_PACKAGE = Operation[GetSkillPackageRequest, SkillPackageDownload]
     access=AccessRequirement(action=None, resource=None, scope_id_field=None, resolver="exact_skill_access"),
 )
 
-PROPOSE_SKILL_PACKAGE = Operation[ProposeSkillPackageRequest, Candidate](
+PROPOSE_SKILL_PACKAGE: Operation[ProposeSkillPackageRequest, Candidate] = Operation(
     method="POST",
     path="/v1/skill/package/propose",
     operation_id="propose_skill_package",
@@ -2881,7 +2893,7 @@ PROPOSE_SKILL_PACKAGE = Operation[ProposeSkillPackageRequest, Candidate](
     access=AccessRequirement(action=None, resource=None, scope_id_field=None, resolver="skill_candidate_write_access"),
 )
 
-RECORD_SKILL_USAGE = Operation[RecordSkillUsageRequest, CaptureContentSourceResponse](
+RECORD_SKILL_USAGE: Operation[RecordSkillUsageRequest, CaptureContentSourceResponse] = Operation(
     method="POST",
     path="/v1/skill/usage",
     operation_id="record_skill_usage",
@@ -2906,7 +2918,7 @@ RECORD_SKILL_USAGE = Operation[RecordSkillUsageRequest, CaptureContentSourceResp
     access=AccessRequirement(action=None, resource=None, scope_id_field=None, resolver="skill_usage_access"),
 )
 
-LIST_REMOTE_SKILL_TARGETS = Operation[ListRemoteSkillTargetsRequest, ListRemoteSkillTargetsResponse](
+LIST_REMOTE_SKILL_TARGETS: Operation[ListRemoteSkillTargetsRequest, ListRemoteSkillTargetsResponse] = Operation(
     method="POST",
     path="/v1/skill/remote/targets",
     operation_id="list_remote_skill_targets",
@@ -2929,7 +2941,7 @@ LIST_REMOTE_SKILL_TARGETS = Operation[ListRemoteSkillTargetsRequest, ListRemoteS
     access=AccessRequirement(action="scope.admin", resource="scope", scope_id_field="scope_id", resolver="request"),
 )
 
-CREATE_REMOTE_SKILL_TARGET = Operation[CreateRemoteSkillTargetRequest, RemoteSkillTargetEnrollment](
+CREATE_REMOTE_SKILL_TARGET: Operation[CreateRemoteSkillTargetRequest, RemoteSkillTargetEnrollment] = Operation(
     method="POST",
     path="/v1/skill/remote/target/create",
     operation_id="create_remote_skill_target",
@@ -2953,7 +2965,7 @@ CREATE_REMOTE_SKILL_TARGET = Operation[CreateRemoteSkillTargetRequest, RemoteSki
     access=AccessRequirement(action="scope.admin", resource="scope", scope_id_field="scope_id", resolver="request"),
 )
 
-ENROLL_REMOTE_SKILL_TARGET = Operation[EnrollRemoteSkillTargetRequest, RemoteSkillTargetCredential](
+ENROLL_REMOTE_SKILL_TARGET: Operation[EnrollRemoteSkillTargetRequest, RemoteSkillTargetCredential] = Operation(
     method="POST",
     path="/v1/skill/remote/target/enroll",
     operation_id="enroll_remote_skill_target",
@@ -2974,7 +2986,7 @@ ENROLL_REMOTE_SKILL_TARGET = Operation[EnrollRemoteSkillTargetRequest, RemoteSki
     access=None,
 )
 
-RENAME_REMOTE_SKILL_TARGET = Operation[RenameRemoteSkillTargetRequest, RemoteSkillTarget](
+RENAME_REMOTE_SKILL_TARGET: Operation[RenameRemoteSkillTargetRequest, RemoteSkillTarget] = Operation(
     method="POST",
     path="/v1/skill/remote/target/rename",
     operation_id="rename_remote_skill_target",
@@ -2999,7 +3011,7 @@ RENAME_REMOTE_SKILL_TARGET = Operation[RenameRemoteSkillTargetRequest, RemoteSki
     access=AccessRequirement(action="scope.admin", resource="scope", scope_id_field="scope_id", resolver="request"),
 )
 
-REVOKE_REMOTE_SKILL_TARGET = Operation[RevokeRemoteSkillTargetRequest, RemoteSkillTarget](
+REVOKE_REMOTE_SKILL_TARGET: Operation[RevokeRemoteSkillTargetRequest, RemoteSkillTarget] = Operation(
     method="POST",
     path="/v1/skill/remote/target/revoke",
     operation_id="revoke_remote_skill_target",
@@ -3024,7 +3036,7 @@ REVOKE_REMOTE_SKILL_TARGET = Operation[RevokeRemoteSkillTargetRequest, RemoteSki
     access=AccessRequirement(action="scope.admin", resource="scope", scope_id_field="scope_id", resolver="request"),
 )
 
-PUBLISH_REMOTE_SKILL = Operation[PublishRemoteSkillRequest, RemoteSkillPublication](
+PUBLISH_REMOTE_SKILL: Operation[PublishRemoteSkillRequest, RemoteSkillPublication] = Operation(
     method="POST",
     path="/v1/skill/remote/publication/publish",
     operation_id="publish_remote_skill",
@@ -3049,7 +3061,7 @@ PUBLISH_REMOTE_SKILL = Operation[PublishRemoteSkillRequest, RemoteSkillPublicati
     access=AccessRequirement(action=None, resource=None, scope_id_field=None, resolver="publish_remote_skill_access"),
 )
 
-UNPUBLISH_REMOTE_SKILL = Operation[UnpublishRemoteSkillRequest, RemoteSkillPublication](
+UNPUBLISH_REMOTE_SKILL: Operation[UnpublishRemoteSkillRequest, RemoteSkillPublication] = Operation(
     method="POST",
     path="/v1/skill/remote/publication/unpublish",
     operation_id="unpublish_remote_skill",
@@ -3074,7 +3086,7 @@ UNPUBLISH_REMOTE_SKILL = Operation[UnpublishRemoteSkillRequest, RemoteSkillPubli
     access=AccessRequirement(action="scope.admin", resource="scope", scope_id_field="scope_id", resolver="request"),
 )
 
-RECONCILE_REMOTE_SKILLS = Operation[ReconcileRemoteSkillsRequest, ReconcileRemoteSkillsResponse](
+RECONCILE_REMOTE_SKILLS: Operation[ReconcileRemoteSkillsRequest, ReconcileRemoteSkillsResponse] = Operation(
     method="POST",
     path="/v1/skill/remote/reconcile",
     operation_id="reconcile_remote_skills",
@@ -3096,7 +3108,7 @@ RECONCILE_REMOTE_SKILLS = Operation[ReconcileRemoteSkillsRequest, ReconcileRemot
     access=None,
 )
 
-DOWNLOAD_REMOTE_SKILL_PACKAGE = Operation[DownloadRemoteSkillPackageRequest, SkillPackageDownload](
+DOWNLOAD_REMOTE_SKILL_PACKAGE: Operation[DownloadRemoteSkillPackageRequest, SkillPackageDownload] = Operation(
     method="POST",
     path="/v1/skill/remote/package/download",
     operation_id="download_remote_skill_package",
@@ -3119,7 +3131,7 @@ DOWNLOAD_REMOTE_SKILL_PACKAGE = Operation[DownloadRemoteSkillPackageRequest, Ski
     access=None,
 )
 
-RECORD_REMOTE_SKILL_RECEIPT = Operation[RecordRemoteSkillReceiptRequest, RemoteSkillReceiptResponse](
+RECORD_REMOTE_SKILL_RECEIPT: Operation[RecordRemoteSkillReceiptRequest, RemoteSkillReceiptResponse] = Operation(
     method="POST",
     path="/v1/skill/remote/receipt",
     operation_id="record_remote_skill_receipt",
@@ -3142,7 +3154,7 @@ RECORD_REMOTE_SKILL_RECEIPT = Operation[RecordRemoteSkillReceiptRequest, RemoteS
     access=None,
 )
 
-SCAN_EXTERNAL_SKILLS = Operation[ScanExternalSkillsRequest, ScanExternalSkillsResponse](
+SCAN_EXTERNAL_SKILLS: Operation[ScanExternalSkillsRequest, ScanExternalSkillsResponse] = Operation(
     method="POST",
     path="/v1/external-skills/scan",
     operation_id="scan_external_skills",
@@ -3168,7 +3180,7 @@ SCAN_EXTERNAL_SKILLS = Operation[ScanExternalSkillsRequest, ScanExternalSkillsRe
     access=AccessRequirement(action="server.admin", resource="server", scope_id_field=None, resolver="static"),
 )
 
-LIST_EXTERNAL_SKILLS = Operation[ListExternalSkillsRequest, ListExternalSkillsResponse](
+LIST_EXTERNAL_SKILLS: Operation[ListExternalSkillsRequest, ListExternalSkillsResponse] = Operation(
     method="POST",
     path="/v1/external-skills/list",
     operation_id="list_external_skills",
@@ -3194,7 +3206,7 @@ LIST_EXTERNAL_SKILLS = Operation[ListExternalSkillsRequest, ListExternalSkillsRe
     access=AccessRequirement(action="server.observe", resource="server", scope_id_field=None, resolver="static"),
 )
 
-RESOLVE_EXTERNAL_SKILL = Operation[ResolveExternalSkillRequest, ExternalSkillResolution](
+RESOLVE_EXTERNAL_SKILL: Operation[ResolveExternalSkillRequest, ExternalSkillResolution] = Operation(
     method="POST",
     path="/v1/external-skills/resolve",
     operation_id="resolve_external_skill",
@@ -3221,7 +3233,7 @@ RESOLVE_EXTERNAL_SKILL = Operation[ResolveExternalSkillRequest, ExternalSkillRes
     access=AccessRequirement(action="server.observe", resource="server", scope_id_field=None, resolver="static"),
 )
 
-IMPORT_EXTERNAL_SKILL = Operation[ImportExternalSkillRequest, GeneratedCandidateResponse](
+IMPORT_EXTERNAL_SKILL: Operation[ImportExternalSkillRequest, GeneratedCandidateResponse] = Operation(
     method="POST",
     path="/v1/external-skills/import",
     operation_id="import_external_skill",
@@ -3251,7 +3263,7 @@ IMPORT_EXTERNAL_SKILL = Operation[ImportExternalSkillRequest, GeneratedCandidate
     ),
 )
 
-LIST_CANDIDATES = Operation[ListCandidatesRequest, CandidatePage](
+LIST_CANDIDATES: Operation[ListCandidatesRequest, CandidatePage] = Operation(
     method="POST",
     path="/v1/candidates/list",
     operation_id="list_candidates",
@@ -3278,7 +3290,7 @@ LIST_CANDIDATES = Operation[ListCandidatesRequest, CandidatePage](
     access=AccessRequirement(action="scope.read", resource="scope", scope_id_field="scope_id", resolver="request"),
 )
 
-GET_CANDIDATE = Operation[GetCandidateRequest, Candidate](
+GET_CANDIDATE: Operation[GetCandidateRequest, Candidate] = Operation(
     method="POST",
     path="/v1/candidates/get",
     operation_id="get_candidate",
@@ -3306,7 +3318,7 @@ GET_CANDIDATE = Operation[GetCandidateRequest, Candidate](
     access=AccessRequirement(action="scope.read", resource="scope", scope_id_field="scope_id", resolver="request"),
 )
 
-APPROVE_CANDIDATE = Operation[ApproveCandidateRequest, Candidate](
+APPROVE_CANDIDATE: Operation[ApproveCandidateRequest, Candidate] = Operation(
     method="POST",
     path="/v1/candidates/approve",
     operation_id="approve_candidate",
@@ -3335,7 +3347,7 @@ APPROVE_CANDIDATE = Operation[ApproveCandidateRequest, Candidate](
     access=AccessRequirement(action="scope.review", resource="scope", scope_id_field="scope_id", resolver="request"),
 )
 
-REJECT_CANDIDATE = Operation[RejectCandidateRequest, Candidate](
+REJECT_CANDIDATE: Operation[RejectCandidateRequest, Candidate] = Operation(
     method="POST",
     path="/v1/candidates/reject",
     operation_id="reject_candidate",
@@ -3364,7 +3376,7 @@ REJECT_CANDIDATE = Operation[RejectCandidateRequest, Candidate](
     access=AccessRequirement(action="scope.review", resource="scope", scope_id_field="scope_id", resolver="request"),
 )
 
-REVISE_CANDIDATE = Operation[ReviseCandidateRequest, Candidate](
+REVISE_CANDIDATE: Operation[ReviseCandidateRequest, Candidate] = Operation(
     method="POST",
     path="/v1/candidates/revise",
     operation_id="revise_candidate",
@@ -3393,7 +3405,7 @@ REVISE_CANDIDATE = Operation[ReviseCandidateRequest, Candidate](
     access=AccessRequirement(action="scope.review", resource="scope", scope_id_field="scope_id", resolver="request"),
 )
 
-GET_CANDIDATE_HISTORY = Operation[GetCandidateRequest, CandidateHistory](
+GET_CANDIDATE_HISTORY: Operation[GetCandidateRequest, CandidateHistory] = Operation(
     method="POST",
     path="/v1/candidates/history",
     operation_id="get_candidate_history",
@@ -3419,7 +3431,7 @@ GET_CANDIDATE_HISTORY = Operation[GetCandidateRequest, CandidateHistory](
     access=AccessRequirement(action="scope.read", resource="scope", scope_id_field="scope_id", resolver="request"),
 )
 
-GET_STATS = Operation[GetStatsRequest, ScopedStats](
+GET_STATS: Operation[GetStatsRequest, ScopedStats] = Operation(
     method="POST",
     path="/v1/stats",
     operation_id="get_stats",
@@ -3451,7 +3463,7 @@ GET_STATS = Operation[GetStatsRequest, ScopedStats](
     access=AccessRequirement(action=None, resource=None, scope_id_field=None, resolver="scope_selection_read_access"),
 )
 
-GET_HANDOFF_REPORT = Operation[GetHandoffReportRequest, HandoffReportResponse](
+GET_HANDOFF_REPORT: Operation[GetHandoffReportRequest, HandoffReportResponse] = Operation(
     method="POST",
     path="/v1/handoff-reports/get",
     operation_id="get_handoff_report",
@@ -3497,7 +3509,7 @@ GET_HANDOFF_REPORT = Operation[GetHandoffReportRequest, HandoffReportResponse](
     access=AccessRequirement(action=None, resource=None, scope_id_field=None, resolver="scope_selection_read_access"),
 )
 
-LIST_SOURCES = Operation[ListSourcesRequest, SourcePage](
+LIST_SOURCES: Operation[ListSourcesRequest, SourcePage] = Operation(
     method="GET",
     path="/v1/scopes/{scope_id}/sources",
     operation_id="list_sources",
@@ -3526,7 +3538,7 @@ LIST_SOURCES = Operation[ListSourcesRequest, SourcePage](
     access=AccessRequirement(action=None, resource=None, scope_id_field=None, resolver="path_scope_read_access"),
 )
 
-CREATE_SOURCE = Operation[CreateSourceRequest, SourceRecord](
+CREATE_SOURCE: Operation[CreateSourceRequest, SourceRecord] = Operation(
     method="POST",
     path="/v1/scopes/{scope_id}/sources",
     operation_id="create_source",
@@ -3558,7 +3570,7 @@ CREATE_SOURCE = Operation[CreateSourceRequest, SourceRecord](
     ),
 )
 
-GET_SOURCE = Operation[None, SourceRecord](
+GET_SOURCE: Operation[None, SourceRecord] = Operation(
     method="GET",
     path="/v1/scopes/{scope_id}/sources/{source_type}/{source_id}",
     operation_id="get_source",
@@ -3585,7 +3597,7 @@ GET_SOURCE = Operation[None, SourceRecord](
     access=AccessRequirement(action=None, resource=None, scope_id_field=None, resolver="path_scope_read_access"),
 )
 
-CREATE_ARTIFACT = Operation[CreateArtifactRequest, ArtifactCreated](
+CREATE_ARTIFACT: Operation[CreateArtifactRequest, ArtifactCreated] = Operation(
     method="POST",
     path="/v1/scopes/{scope_id}/artifacts",
     operation_id="create_artifact",
@@ -3616,7 +3628,7 @@ CREATE_ARTIFACT = Operation[CreateArtifactRequest, ArtifactCreated](
     access=AccessRequirement(action=None, resource=None, scope_id_field=None, resolver="create_artifact_access"),
 )
 
-LIST_ARTIFACTS = Operation[ListArtifactsRequest, ArtifactPage](
+LIST_ARTIFACTS: Operation[ListArtifactsRequest, ArtifactPage] = Operation(
     method="GET",
     path="/v1/scopes/{scope_id}/artifacts/{family}",
     operation_id="list_artifacts",
@@ -3644,7 +3656,7 @@ LIST_ARTIFACTS = Operation[ListArtifactsRequest, ArtifactPage](
     access=AccessRequirement(action="scope.read", resource="scope", scope_id_field="scope_id", resolver="request"),
 )
 
-RESOLVE_ARTIFACT_HANDLE = Operation[None, ArtifactHandleBinding](
+RESOLVE_ARTIFACT_HANDLE: Operation[None, ArtifactHandleBinding] = Operation(
     method="GET",
     path="/v1/scopes/{scope_id}/artifact-handles/{family}/{key}",
     operation_id="resolve_artifact_handle",
@@ -3668,7 +3680,7 @@ RESOLVE_ARTIFACT_HANDLE = Operation[None, ArtifactHandleBinding](
     access=AccessRequirement(action="scope.read", resource="scope", scope_id_field="scope_id", resolver="request"),
 )
 
-BIND_ARTIFACT_HANDLE = Operation[BindArtifactHandleRequest, ArtifactHandleBinding](
+BIND_ARTIFACT_HANDLE: Operation[BindArtifactHandleRequest, ArtifactHandleBinding] = Operation(
     method="PUT",
     path="/v1/scopes/{scope_id}/artifact-handles/{family}/{key}",
     operation_id="bind_artifact_handle",
@@ -3693,7 +3705,7 @@ BIND_ARTIFACT_HANDLE = Operation[BindArtifactHandleRequest, ArtifactHandleBindin
     access=AccessRequirement(action="scope.admin", resource="scope", scope_id_field="scope_id", resolver="request"),
 )
 
-GET_ARTIFACT = Operation[None, ArtifactRevision](
+GET_ARTIFACT: Operation[None, ArtifactRevision] = Operation(
     method="GET",
     path="/v1/scopes/{scope_id}/artifacts/{family}/{artifact_id}",
     operation_id="get_artifact",
@@ -3730,7 +3742,7 @@ GET_ARTIFACT = Operation[None, ArtifactRevision](
     access=AccessRequirement(action=None, resource=None, scope_id_field=None, resolver="path_artifact_read_access"),
 )
 
-REPLACE_ARTIFACT = Operation[ReplaceArtifactRequest, ArtifactRevision](
+REPLACE_ARTIFACT: Operation[ReplaceArtifactRequest, ArtifactRevision] = Operation(
     method="PUT",
     path="/v1/scopes/{scope_id}/artifacts/{family}/{artifact_id}",
     operation_id="replace_artifact",
@@ -3763,7 +3775,7 @@ REPLACE_ARTIFACT = Operation[ReplaceArtifactRequest, ArtifactRevision](
     access=AccessRequirement(action=None, resource=None, scope_id_field=None, resolver="path_artifact_write_access"),
 )
 
-GET_ARTIFACT_TAGS = Operation[None, ArtifactTagSet](
+GET_ARTIFACT_TAGS: Operation[None, ArtifactTagSet] = Operation(
     method="GET",
     path="/v1/scopes/{scope_id}/artifacts/{family}/{artifact_id}/tags",
     operation_id="get_artifact_tags",
@@ -3797,7 +3809,7 @@ GET_ARTIFACT_TAGS = Operation[None, ArtifactTagSet](
     access=AccessRequirement(action=None, resource=None, scope_id_field=None, resolver="path_artifact_read_access"),
 )
 
-REPLACE_ARTIFACT_TAGS = Operation[ReplaceArtifactTagsRequest, ArtifactTagSet](
+REPLACE_ARTIFACT_TAGS: Operation[ReplaceArtifactTagsRequest, ArtifactTagSet] = Operation(
     method="PUT",
     path="/v1/scopes/{scope_id}/artifacts/{family}/{artifact_id}/tags",
     operation_id="replace_artifact_tags",
@@ -3831,7 +3843,7 @@ REPLACE_ARTIFACT_TAGS = Operation[ReplaceArtifactTagsRequest, ArtifactTagSet](
     ),
 )
 
-GET_MEMORY_ENTRY_TAGS = Operation[None, ArtifactTagSet](
+GET_MEMORY_ENTRY_TAGS: Operation[None, ArtifactTagSet] = Operation(
     method="GET",
     path="/v1/scopes/{scope_id}/artifacts/memory/{artifact_id}/entries/{entry_id}/tags",
     operation_id="get_memory_entry_tags",
@@ -3865,7 +3877,7 @@ GET_MEMORY_ENTRY_TAGS = Operation[None, ArtifactTagSet](
     access=AccessRequirement(action=None, resource=None, scope_id_field=None, resolver="path_memory_entry_read_access"),
 )
 
-REPLACE_MEMORY_ENTRY_TAGS = Operation[ReplaceArtifactTagsRequest, ArtifactTagSet](
+REPLACE_MEMORY_ENTRY_TAGS: Operation[ReplaceArtifactTagsRequest, ArtifactTagSet] = Operation(
     method="PUT",
     path="/v1/scopes/{scope_id}/artifacts/memory/{artifact_id}/entries/{entry_id}/tags",
     operation_id="replace_memory_entry_tags",
@@ -3899,7 +3911,7 @@ REPLACE_MEMORY_ENTRY_TAGS = Operation[ReplaceArtifactTagsRequest, ArtifactTagSet
     ),
 )
 
-QUERY_ARTIFACT_TAGS = Operation[QueryArtifactTagsRequest, ArtifactTagPage](
+QUERY_ARTIFACT_TAGS: Operation[QueryArtifactTagsRequest, ArtifactTagPage] = Operation(
     method="POST",
     path="/v1/scopes/{scope_id}/artifact-tags/query",
     operation_id="query_artifact_tags",
@@ -3924,7 +3936,7 @@ QUERY_ARTIFACT_TAGS = Operation[QueryArtifactTagsRequest, ArtifactTagPage](
     access=AccessRequirement(action=None, resource=None, scope_id_field=None, resolver="path_scope_read_access"),
 )
 
-GET_ARTIFACT_REVISION = Operation[None, ArtifactRevision](
+GET_ARTIFACT_REVISION: Operation[None, ArtifactRevision] = Operation(
     method="GET",
     path="/v1/scopes/{scope_id}/artifacts/{family}/{artifact_id}/revisions/{revision}",
     operation_id="get_artifact_revision",
@@ -3951,7 +3963,7 @@ GET_ARTIFACT_REVISION = Operation[None, ArtifactRevision](
     access=AccessRequirement(action=None, resource=None, scope_id_field=None, resolver="path_artifact_read_access"),
 )
 
-GET_ARTIFACT_RENDERING = Operation[GetArtifactRenderingRequest, ArtifactRendering](
+GET_ARTIFACT_RENDERING: Operation[GetArtifactRenderingRequest, ArtifactRendering] = Operation(
     method="GET",
     path="/v1/scopes/{scope_id}/artifacts/{family}/{artifact_id}/rendering",
     operation_id="get_artifact_rendering",
@@ -3976,7 +3988,7 @@ GET_ARTIFACT_RENDERING = Operation[GetArtifactRenderingRequest, ArtifactRenderin
     access=AccessRequirement(action=None, resource=None, scope_id_field=None, resolver="path_artifact_read_access"),
 )
 
-LIST_ARTIFACT_REVISIONS = Operation[ListArtifactRevisionsRequest, ArtifactRevisionPage](
+LIST_ARTIFACT_REVISIONS: Operation[ListArtifactRevisionsRequest, ArtifactRevisionPage] = Operation(
     method="GET",
     path="/v1/scopes/{scope_id}/artifacts/{family}/{artifact_id}/revisions",
     operation_id="list_artifact_revisions",
@@ -4002,7 +4014,7 @@ LIST_ARTIFACT_REVISIONS = Operation[ListArtifactRevisionsRequest, ArtifactRevisi
     access=AccessRequirement(action=None, resource=None, scope_id_field=None, resolver="path_artifact_read_access"),
 )
 
-GET_DEPLOYMENT_PROMPT_ASSIGNMENT = Operation[None, DeploymentPromptAssignment](
+GET_DEPLOYMENT_PROMPT_ASSIGNMENT: Operation[None, DeploymentPromptAssignment] = Operation(
     method="GET",
     path="/v1/scopes/{scope_id}/prompt-assignment",
     operation_id="get_deployment_prompt_assignment",
@@ -4027,7 +4039,7 @@ GET_DEPLOYMENT_PROMPT_ASSIGNMENT = Operation[None, DeploymentPromptAssignment](
     access=AccessRequirement(action="server.admin", resource="server", scope_id_field=None, resolver="static"),
 )
 
-SET_DEPLOYMENT_PROMPT_ASSIGNMENT = Operation[SetDeploymentPromptAssignment, DeploymentPromptAssignment](
+SET_DEPLOYMENT_PROMPT_ASSIGNMENT: Operation[SetDeploymentPromptAssignment, DeploymentPromptAssignment] = Operation(
     method="PUT",
     path="/v1/scopes/{scope_id}/prompt-assignment",
     operation_id="set_deployment_prompt_assignment",
@@ -4052,7 +4064,7 @@ SET_DEPLOYMENT_PROMPT_ASSIGNMENT = Operation[SetDeploymentPromptAssignment, Depl
     access=AccessRequirement(action="server.admin", resource="server", scope_id_field=None, resolver="static"),
 )
 
-GET_PROMPT_CONFIGURATION = Operation[None, PromptConfiguration](
+GET_PROMPT_CONFIGURATION: Operation[None, PromptConfiguration] = Operation(
     method="GET",
     path="/v1/scopes/{scope_id}/prompts/{prompt_key}",
     operation_id="get_prompt_configuration",
@@ -4082,7 +4094,7 @@ GET_PROMPT_CONFIGURATION = Operation[None, PromptConfiguration](
     access=AccessRequirement(action="scope.read", resource="scope", scope_id_field="scope_id", resolver="request"),
 )
 
-GENERATE_PROMPT_DEMONSTRATIONS = Operation[GeneratePromptDemonstrationsRequest, PromptDemonstrationResult](
+GENERATE_PROMPT_DEMONSTRATIONS: Operation[GeneratePromptDemonstrationsRequest, PromptDemonstrationResult] = Operation(
     method="POST",
     path="/v1/scopes/{scope_id}/prompts/{prompt_key}/demonstrations",
     operation_id="generate_prompt_demonstrations",
@@ -4106,7 +4118,7 @@ GENERATE_PROMPT_DEMONSTRATIONS = Operation[GeneratePromptDemonstrationsRequest, 
     access=AccessRequirement(action="scope.admin", resource="scope", scope_id_field="scope_id", resolver="request"),
 )
 
-GET_CONNECTION_IDENTITY = Operation[None, ConnectionIdentity](
+GET_CONNECTION_IDENTITY: Operation[None, ConnectionIdentity] = Operation(
     method="GET",
     path="/v1/connection/identity",
     operation_id="get_connection_identity",
@@ -4127,7 +4139,7 @@ GET_CONNECTION_IDENTITY = Operation[None, ConnectionIdentity](
     access=AccessRequirement(action="access.self", resource="server", scope_id_field=None, resolver="static"),
 )
 
-GET_ACCESS_PRINCIPAL = Operation[None, AccessMeResponse](
+GET_ACCESS_PRINCIPAL: Operation[None, AccessMeResponse] = Operation(
     method="GET",
     path="/v1/access/me",
     operation_id="get_access_principal",
@@ -4148,7 +4160,7 @@ GET_ACCESS_PRINCIPAL = Operation[None, AccessMeResponse](
     access=AccessRequirement(action="access.self", resource="server", scope_id_field=None, resolver="static"),
 )
 
-CHECK_ACCESS = Operation[AccessCheckRequest, AccessCheckResponse](
+CHECK_ACCESS: Operation[AccessCheckRequest, AccessCheckResponse] = Operation(
     method="POST",
     path="/v1/access/check",
     operation_id="check_access",
@@ -4170,7 +4182,7 @@ CHECK_ACCESS = Operation[AccessCheckRequest, AccessCheckResponse](
     access=AccessRequirement(action="access.self", resource="server", scope_id_field=None, resolver="static"),
 )
 
-LIST_ACCESS_RESOURCES = Operation[ListAccessResourcesRequest, AccessResourcePage](
+LIST_ACCESS_RESOURCES: Operation[ListAccessResourcesRequest, AccessResourcePage] = Operation(
     method="POST",
     path="/v1/access/resources/list",
     operation_id="list_access_resources",
@@ -4192,7 +4204,7 @@ LIST_ACCESS_RESOURCES = Operation[ListAccessResourcesRequest, AccessResourcePage
     access=AccessRequirement(action="access.self", resource="server", scope_id_field=None, resolver="static"),
 )
 
-LIST_ACCESS_ROLES = Operation[ListAccessRolesRequest, AccessRolePage](
+LIST_ACCESS_ROLES: Operation[ListAccessRolesRequest, AccessRolePage] = Operation(
     method="POST",
     path="/v1/access/roles/list",
     operation_id="list_access_roles",
@@ -4214,7 +4226,7 @@ LIST_ACCESS_ROLES = Operation[ListAccessRolesRequest, AccessRolePage](
     access=AccessRequirement(action="access.self", resource="server", scope_id_field=None, resolver="static"),
 )
 
-LIST_ACCESS_BINDINGS = Operation[ListAccessBindingsRequest, AccessBindingPage](
+LIST_ACCESS_BINDINGS: Operation[ListAccessBindingsRequest, AccessBindingPage] = Operation(
     method="POST",
     path="/v1/access/bindings/list",
     operation_id="list_access_bindings",
@@ -4236,7 +4248,7 @@ LIST_ACCESS_BINDINGS = Operation[ListAccessBindingsRequest, AccessBindingPage](
     access=AccessRequirement(action="access.self", resource="server", scope_id_field=None, resolver="static"),
 )
 
-CREATE_ACCESS_BINDING = Operation[CreateAccessBindingRequest, AccessBinding](
+CREATE_ACCESS_BINDING: Operation[CreateAccessBindingRequest, AccessBinding] = Operation(
     method="POST",
     path="/v1/access/bindings/create",
     operation_id="create_access_binding",
@@ -4259,7 +4271,7 @@ CREATE_ACCESS_BINDING = Operation[CreateAccessBindingRequest, AccessBinding](
     access=AccessRequirement(action="access.self", resource="server", scope_id_field=None, resolver="static"),
 )
 
-REVOKE_ACCESS_BINDING = Operation[RevokeAccessBindingRequest, AccessBinding](
+REVOKE_ACCESS_BINDING: Operation[RevokeAccessBindingRequest, AccessBinding] = Operation(
     method="POST",
     path="/v1/access/bindings/revoke",
     operation_id="revoke_access_binding",
@@ -4282,7 +4294,7 @@ REVOKE_ACCESS_BINDING = Operation[RevokeAccessBindingRequest, AccessBinding](
     access=AccessRequirement(action="access.self", resource="server", scope_id_field=None, resolver="static"),
 )
 
-REPLACE_ACCESS_BINDING = Operation[ReplaceAccessBindingRequest, AccessBindingReplacement](
+REPLACE_ACCESS_BINDING: Operation[ReplaceAccessBindingRequest, AccessBindingReplacement] = Operation(
     method="POST",
     path="/v1/access/bindings/replace",
     operation_id="replace_access_binding",
@@ -4305,7 +4317,7 @@ REPLACE_ACCESS_BINDING = Operation[ReplaceAccessBindingRequest, AccessBindingRep
     access=AccessRequirement(action="access.self", resource="server", scope_id_field=None, resolver="static"),
 )
 
-LIST_ACCESS_AUDIT = Operation[ListAccessAuditRequest, AccessAuditPage](
+LIST_ACCESS_AUDIT: Operation[ListAccessAuditRequest, AccessAuditPage] = Operation(
     method="POST",
     path="/v1/access/audit/list",
     operation_id="list_access_audit",
@@ -4327,7 +4339,7 @@ LIST_ACCESS_AUDIT = Operation[ListAccessAuditRequest, AccessAuditPage](
     access=AccessRequirement(action="access.self", resource="server", scope_id_field=None, resolver="static"),
 )
 
-PLAN_ACCESS_OWNERSHIP = Operation[PlanAccessOwnershipRequest, AccessOwnershipPlan](
+PLAN_ACCESS_OWNERSHIP: Operation[PlanAccessOwnershipRequest, AccessOwnershipPlan] = Operation(
     method="POST",
     path="/v1/access/ownership/plan",
     operation_id="plan_access_ownership",
@@ -4349,7 +4361,7 @@ PLAN_ACCESS_OWNERSHIP = Operation[PlanAccessOwnershipRequest, AccessOwnershipPla
     access=AccessRequirement(action="access.self", resource="server", scope_id_field=None, resolver="static"),
 )
 
-APPLY_ACCESS_OWNERSHIP = Operation[ApplyAccessOwnershipRequest, AccessOwnershipApplyResult](
+APPLY_ACCESS_OWNERSHIP: Operation[ApplyAccessOwnershipRequest, AccessOwnershipApplyResult] = Operation(
     method="POST",
     path="/v1/access/ownership/apply",
     operation_id="apply_access_ownership",
