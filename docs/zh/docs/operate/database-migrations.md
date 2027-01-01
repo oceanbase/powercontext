@@ -28,6 +28,10 @@ powercontext server db-migrate verify --bundle gateway-state --env-file .env
 
 该组件校验 `pc_gateway_conversations`、`pc_gateway_replay_blocks` 以及 Epoch 过期索引和重放排序索引。MySQL 还通过 `pc_gateway_epoch_admission` 中的单行记录串行执行容量检查，即使尚无 Epoch 也生效。后续运行默认迁移会保留这些表及其数据。配置存储不会启用模型路由或开发用 IPC 接口。
 
+目前没有生产组件写入 `pc_gateway_replay_blocks`。此版本以未加密方式存储召回文本，且不限制累计存储量。
+
+在 seekDB 和 OceanBase 上，Server 修订号可能在 Gateway 存储准备完成前就已更新。若维护在添加 `snapshot_revision` 列之前或之后中断，请保持写入停止，沿用原配置、bundle、证据目录和备份策略。确认上次操作已经停止，按需完成维护确认流程，然后重新执行 `plan`、`apply` 和 `verify`。恢复时会核对实际表结构，从第一项未完成的操作继续。请勿手动修改修订表或删除维护日志。
+
 应用发布版本与 schema revision 分别编号。1.4.0 发行包的 Candidate 结构已是当前格式，但其 Topic 尝试状态仍需通过 `r1400` 桥接。两条路径均保留既有引用和历史，最终到达相同的受管目标结构。
 
 只有结构、领域数据、搜索视图与任务校验全部通过，迁移才会返回 `state=ready`、`readiness_scope=server` 与 `server_ready=true`。具体平台与后端组合的发布支持状态见[安装与运行](../get-started/install-and-run.md)。

@@ -30,6 +30,10 @@ powercontext server db-migrate verify --bundle gateway-state --env-file .env
 
 The component verifies `pc_gateway_conversations` and `pc_gateway_replay_blocks`, including the Epoch expiry and replay ordering indexes. MySQL also uses a singleton row in `pc_gateway_epoch_admission` to serialize capacity checks even when no Epoch exists. Running the default bundle later leaves these tables and their contents in place. Provisioning storage does not enable a model route or the development IPC interface.
 
+No production component writes to `pc_gateway_replay_blocks` yet. This version stores recalled text without encryption and imposes no cumulative storage limit.
+
+On seekDB and OceanBase, the Server revision can advance before Gateway provisioning finishes. If maintenance stops before or after adding `snapshot_revision`, keep writers stopped. Use the original configuration, bundle, evidence directory and backup policy. Confirm the previous operation has stopped, follow the maintenance acknowledgement procedure when required, then run `plan`, `apply` and `verify` again. Recovery checks the actual layout and resumes at the first missing operation. Do not edit the revision table or discard the maintenance journal.
+
 Application release numbers and schema revisions are distinct. The 1.4.0 release is not the `s1400` checkpoint:
 its existing Candidate schema is current, but its Topic attempt storage still needs the registered bridge.
 Both source paths preserve existing references and history and reach the same managed target. Their original
