@@ -101,6 +101,115 @@ def isolated_codex_plugin_cache(tmp_path, monkeypatch):
     )
 
 
+def _codex_record(
+    *,
+    marketplace: str = "powercontext",
+    enabled: bool = True,
+    version: str = "0.1.0",
+) -> dict[str, Any]:
+    return {
+        "name": "powercontext",
+        "pluginId": f"powercontext@{marketplace}",
+        "installed": True,
+        "enabled": enabled,
+        "marketplaceName": marketplace,
+        "version": version,
+    }
+
+
+def _fake_codex_installed(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    tools: dict[str, Any] | None = None,
+    mcp_helper: bool = False,
+    capture_probe: bool = False,
+    mcp_list: list[dict[str, Any]] | None = None,
+) -> Mock | None:
+    monkeypatch.setattr(system_cli, "which", lambda _name: "/usr/bin/codex")
+    monkeypatch.setattr(system_cli, "_codex_path_executable", lambda: "/usr/bin/codex")
+    monkeypatch.setattr(system_cli, "_run_codex_json", lambda *_args: {"installed": [_codex_record()]})
+    if mcp_list is not None:
+        monkeypatch.setattr(system_cli, "_run_codex_mcp_list", lambda: mcp_list)
+    elif mcp_helper:
+        monkeypatch.setattr(
+            system_cli,
+            "_run_codex_mcp_list",
+            lambda: [
+                {
+                    "name": "powercontext",
+                    "enabled": True,
+                    "auth_status": "unsupported",
+                    "transport": {
+                        "type": "streamable_http",
+                        "url": "http://127.0.0.1:8000/mcp",
+                        "env_http_headers": {"Authorization": "POWERCONTEXT_CODEX_AUTHORIZATION"},
+                        "http_headers_helper": "<redacted>",
+                    },
+                }
+            ],
+        )
+    if capture_probe:
+        probe_tools = {"remember_memory": {}, "search_memory": {}} if tools is None else tools
+        probe = Mock(return_value={"name": "powercontext", "tools": probe_tools})
+        monkeypatch.setattr(system_cli, "_probe_codex_mcp_status", probe)
+        return probe
+    if tools is not None:
+        monkeypatch.setattr(
+            system_cli, "_probe_codex_mcp_status", lambda **_kwargs: {"name": "powercontext", "tools": tools}
+        )
+    return None
+
+
+def _fake_codex_setup(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    marketplace: str = "powercontext",
+    already_disabled: bool = False,
+) -> tuple[list[tuple[str, ...]], dict[str, Any]]:
+    monkeypatch.setattr(system_cli, "which", lambda _name: "/usr/bin/codex")
+    monkeypatch.setattr(system_cli, "_codex_path_executable", lambda: "/usr/bin/codex")
+    record = _codex_record(marketplace=marketplace, enabled=not already_disabled)
+    installed = [record] if already_disabled else []
+    commands: list[tuple[str, ...]] = []
+
+    def native(*arguments: str) -> dict[str, Any]:
+        commands.append(arguments)
+        if arguments[:2] == ("plugin", "marketplace"):
+            return {"marketplaceName": marketplace}
+        if arguments[:2] == ("plugin", "add"):
+            record["enabled"] = True
+            installed[:] = [record]
+            return record
+        return {"installed": installed}
+
+    monkeypatch.setattr(system_cli, "_run_codex_json", native)
+    return commands, record
+
+
+def _fake_claude_cli(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    marketplaces: list[dict[str, Any]] | None = None,
+    installed: list[dict[str, Any]] | None = None,
+    on_command: Any = None,
+    set_config_dir: bool = True,
+) -> tuple[Path, Mock, Mock]:
+    config_dir = tmp_path / "claude"
+    if set_config_dir:
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config_dir))
+    monkeypatch.setattr(system_cli, "which", lambda name: "/usr/bin/claude" if name == "claude" else None)
+    marketplace_list = [] if marketplaces is None else list(marketplaces)
+    installed_list = [] if installed is None else installed
+    run_claude_json = Mock(
+        side_effect=lambda *args: marketplace_list if args[:3] == ("plugin", "marketplace", "list") else installed_list
+    )
+    run_claude = Mock(side_effect=on_command) if on_command is not None else Mock()
+    monkeypatch.setattr(system_cli, "_run_claude_json", run_claude_json)
+    monkeypatch.setattr(system_cli, "_run_claude", run_claude)
+    return config_dir, run_claude, run_claude_json
+
+
 def test_server_defaults_to_persistent_user_storage(
     tmp_path: Path,
     monkeypatch,
@@ -121,29 +230,7 @@ def test_setup_codex_installs_or_preserves_native_disablement(
 ) -> None:
     data_dir = tmp_path / "data"
     monkeypatch.setenv("POWERCONTEXT_HOME", str(data_dir))
-    monkeypatch.setattr(system_cli, "which", lambda _name: "/usr/bin/codex")
-    monkeypatch.setattr(system_cli, "_codex_path_executable", lambda: "/usr/bin/codex")
-    record = {
-        "name": "powercontext",
-        "installed": True,
-        "enabled": not already_disabled,
-        "marketplaceName": "powercontext",
-        "version": "0.1.0",
-    }
-    installed = [record] if already_disabled else []
-    commands = []
-
-    def native(*arguments):
-        commands.append(arguments)
-        if arguments[:2] == ("plugin", "marketplace"):
-            return {"marketplaceName": "powercontext"}
-        if arguments[:2] == ("plugin", "add"):
-            record["enabled"] = True
-            installed[:] = [record]
-            return record
-        return {"installed": installed}
-
-    monkeypatch.setattr(system_cli, "_run_codex_json", native)
+    commands, record = _fake_codex_setup(monkeypatch, already_disabled=already_disabled)
     result = CliRunner().invoke(
         create_cli([setup_app]),
         [
@@ -170,24 +257,7 @@ def test_setup_codex_installs_or_preserves_native_disablement(
 
 
 def test_codex_diagnostics_verify_native_mcp_tools_without_process_authorization(monkeypatch) -> None:
-    monkeypatch.setattr(system_cli, "which", lambda _name: "/usr/bin/codex")
-    monkeypatch.setattr(system_cli, "_codex_path_executable", lambda: "/usr/bin/codex")
-    monkeypatch.setattr(
-        system_cli,
-        "_run_codex_json",
-        lambda *_args: {
-            "installed": [
-                {
-                    "name": "powercontext",
-                    "pluginId": "powercontext@powercontext",
-                    "installed": True,
-                    "enabled": True,
-                    "marketplaceName": "powercontext",
-                    "version": "0.1.0",
-                }
-            ]
-        },
-    )
+    _fake_codex_installed(monkeypatch)
     monkeypatch.delenv("POWERCONTEXT_CODEX_AUTHORIZATION", raising=False)
 
     diagnostics = system_cli.CodexInstaller().verify()
@@ -214,24 +284,7 @@ def test_codex_diagnostics_recognize_full_tools_from_the_server(monkeypatch) -> 
             return {tool.name: {} for tool in await client.list_tools()}
 
     tools = asyncio.run(catalog())
-    monkeypatch.setattr(system_cli, "which", lambda _name: "/usr/bin/codex")
-    monkeypatch.setattr(system_cli, "_codex_path_executable", lambda: "/usr/bin/codex")
-    monkeypatch.setattr(
-        system_cli,
-        "_run_codex_json",
-        lambda *_args: {
-            "installed": [
-                {
-                    "name": "powercontext",
-                    "installed": True,
-                    "enabled": True,
-                    "marketplaceName": "powercontext",
-                    "version": "0.1.0",
-                }
-            ]
-        },
-    )
-    monkeypatch.setattr(system_cli, "_probe_codex_mcp_status", lambda **_kwargs: {"tools": tools})
+    _fake_codex_installed(monkeypatch, tools=tools)
     diagnostics = system_cli.CodexInstaller().verify()
     assert diagnostics["mcp_full_profile"].status is DiagnosticStatus.OK
     tools.pop("resolve_external_skill")
@@ -259,24 +312,7 @@ def test_doctor_codex_requires_every_declared_capability_tool(monkeypatch, missi
     tools = {name: {} for name in _declared_codex_mcp_tools()}
     if missing is not None:
         tools.pop(missing)
-    monkeypatch.setattr(system_cli, "which", lambda _name: "/usr/bin/codex")
-    monkeypatch.setattr(system_cli, "_codex_path_executable", lambda: "/usr/bin/codex")
-    monkeypatch.setattr(
-        system_cli,
-        "_run_codex_json",
-        lambda *_args: {
-            "installed": [
-                {
-                    "name": "powercontext",
-                    "installed": True,
-                    "enabled": True,
-                    "marketplaceName": "powercontext",
-                    "version": "0.1.0",
-                }
-            ]
-        },
-    )
-    monkeypatch.setattr(system_cli, "_probe_codex_mcp_status", lambda **_kwargs: {"tools": tools})
+    _fake_codex_installed(monkeypatch, tools=tools)
 
     result = CliRunner().invoke(create_cli([doctor_app]), ["doctor", "codex", "--json"])
     full = json.loads(result.output)["hosts"]["codex"]["checks"]["mcp_full_profile"]
@@ -291,10 +327,7 @@ def test_desktop_fixture_holds_every_codex_doctor_check(monkeypatch) -> None:
 
     Doctor adds the shared Server checks for every host; the fixture carries them, but this covers Codex's own checks.
     """
-    monkeypatch.setattr(system_cli, "which", lambda _name: "/usr/bin/codex")
-    monkeypatch.setattr(system_cli, "_codex_path_executable", lambda: "/usr/bin/codex")
-    record = {"name": "powercontext", "installed": True, "enabled": True, "marketplaceName": "powercontext"}
-    monkeypatch.setattr(system_cli, "_run_codex_json", lambda *_args: {"installed": [{**record, "version": "0.1.0"}]})
+    _fake_codex_installed(monkeypatch)
 
     emitted = system_cli.CodexInstaller().verify()
 
@@ -307,25 +340,7 @@ def test_desktop_fixture_holds_every_codex_doctor_check(monkeypatch) -> None:
 
 
 def test_codex_diagnostics_fail_when_required_native_tools_are_missing(monkeypatch) -> None:
-    monkeypatch.setattr(system_cli, "which", lambda _name: "/usr/bin/codex")
-    monkeypatch.setattr(system_cli, "_codex_path_executable", lambda: "/usr/bin/codex")
-    monkeypatch.setattr(
-        system_cli,
-        "_run_codex_json",
-        lambda *_args: {
-            "installed": [
-                {
-                    "name": "powercontext",
-                    "pluginId": "powercontext@powercontext",
-                    "installed": True,
-                    "enabled": True,
-                    "marketplaceName": "powercontext",
-                    "version": "0.1.0",
-                }
-            ]
-        },
-    )
-    monkeypatch.setattr(system_cli, "_probe_codex_mcp_status", lambda **_kwargs: {"name": "powercontext", "tools": {}})
+    _fake_codex_installed(monkeypatch, tools={})
 
     diagnostics = system_cli.CodexInstaller().verify()
 
@@ -335,37 +350,18 @@ def test_codex_diagnostics_fail_when_required_native_tools_are_missing(monkeypat
 
 
 def test_codex_diagnostics_reject_native_mcp_without_authorization_environment(monkeypatch) -> None:
-    monkeypatch.setattr(system_cli, "which", lambda _name: "/usr/bin/codex")
-    monkeypatch.setattr(system_cli, "_codex_path_executable", lambda: "/usr/bin/codex")
-    monkeypatch.setattr(
-        system_cli,
-        "_run_codex_json",
-        lambda *_args: {
-            "installed": [
-                {
-                    "name": "powercontext",
-                    "pluginId": "powercontext@powercontext",
-                    "installed": True,
-                    "enabled": True,
-                    "marketplaceName": "powercontext",
-                    "version": "0.1.0",
-                }
-            ]
-        },
-    )
-    monkeypatch.setattr(
-        system_cli,
-        "_run_codex_mcp_list",
-        lambda: [
+    probe = _fake_codex_installed(
+        monkeypatch,
+        mcp_list=[
             {
                 "name": "powercontext",
                 "enabled": True,
                 "transport": {"type": "streamable_http", "url": "http://127.0.0.1:8000/mcp"},
             }
         ],
+        capture_probe=True,
     )
-    probe = Mock()
-    monkeypatch.setattr(system_cli, "_probe_codex_mcp_status", probe)
+    assert probe is not None
 
     diagnostics = system_cli.CodexInstaller().verify()
 
@@ -381,24 +377,6 @@ def test_codex_diagnostics_probe_without_url_mismatched_stored_authorization(
     tmp_path: Path, monkeypatch, credential_helper: bool, server_accepts_unauthenticated: bool
 ) -> None:
     """A previous endpoint's token stays private while the new Server verifies access."""
-    monkeypatch.setattr(system_cli, "which", lambda _name: "/usr/bin/codex")
-    monkeypatch.setattr(system_cli, "_codex_path_executable", lambda: "/usr/bin/codex")
-    monkeypatch.setattr(
-        system_cli,
-        "_run_codex_json",
-        lambda *_args: {
-            "installed": [
-                {
-                    "name": "powercontext",
-                    "pluginId": "powercontext@powercontext",
-                    "installed": True,
-                    "enabled": True,
-                    "marketplaceName": "powercontext",
-                    "version": "0.1.0",
-                }
-            ]
-        },
-    )
     credential = tmp_path / "codex" / "powercontext" / "credentials.json"
     authorization_cli.write_stored_authorization(
         credential,
@@ -406,17 +384,13 @@ def test_codex_diagnostics_probe_without_url_mismatched_stored_authorization(
         value="Bearer saved-token",
     )
     original_credential = credential.read_bytes()
-    if credential_helper:
-        servers = system_cli._run_codex_mcp_list()
-        servers[0]["transport"]["http_headers_helper"] = "<redacted>"
-        monkeypatch.setattr(system_cli, "_run_codex_mcp_list", lambda: servers)
-    probe = Mock(
-        return_value={
-            "name": "powercontext",
-            "tools": {"remember_memory": {}, "search_memory": {}} if server_accepts_unauthenticated else {},
-        }
+    probe = _fake_codex_installed(
+        monkeypatch,
+        tools={"remember_memory": {}, "search_memory": {}} if server_accepts_unauthenticated else {},
+        mcp_helper=credential_helper,
+        capture_probe=True,
     )
-    monkeypatch.setattr(system_cli, "_probe_codex_mcp_status", probe)
+    assert probe is not None
 
     diagnostics = system_cli.CodexInstaller().verify()
 
@@ -434,7 +408,17 @@ def test_codex_diagnostics_probe_without_url_mismatched_stored_authorization(
     )
 
 
-def test_codex_app_server_probe_clears_process_authorization(monkeypatch) -> None:
+@pytest.mark.parametrize(
+    ("process_env", "authorization", "expected_env"),
+    [
+        ("Bearer process-token", None, None),
+        (None, "Bearer resolved-token", "Bearer resolved-token"),
+    ],
+    ids=["clears-process-env", "injects-resolved"],
+)
+def test_codex_app_server_probe_controls_process_authorization(
+    monkeypatch, process_env: str | None, authorization: str | None, expected_env: str | None
+) -> None:
     responses = "\n".join((
         json.dumps({"id": 1, "result": {"userAgent": "test"}}),
         json.dumps({
@@ -468,57 +452,20 @@ def test_codex_app_server_probe_clears_process_authorization(monkeypatch) -> Non
     from contextlib import nullcontext
 
     popen = Mock(return_value=nullcontext(Process()))
-    monkeypatch.setenv("POWERCONTEXT_CODEX_AUTHORIZATION", "Bearer process-token")
+    if process_env is not None:
+        monkeypatch.setenv("POWERCONTEXT_CODEX_AUTHORIZATION", process_env)
     monkeypatch.setattr(system_cli, "which", lambda _name: "/usr/bin/codex")
     monkeypatch.setattr(system_cli, "_codex_path_executable", lambda: "/usr/bin/codex")
     monkeypatch.setattr(system_cli, "probe_process", popen)
 
-    status = _probe_codex_mcp_status(mcp_url="http://127.0.0.1:8000/mcp")
+    status = (
+        _probe_codex_mcp_status(mcp_url="http://127.0.0.1:8000/mcp")
+        if authorization is None
+        else _probe_codex_mcp_status(mcp_url="http://127.0.0.1:8000/mcp", authorization=authorization)
+    )
 
     assert set(status["tools"]) == {"remember_memory", "search_memory"}
-    assert "POWERCONTEXT_CODEX_AUTHORIZATION" not in popen.call_args.kwargs["env"]
-
-
-def test_codex_app_server_probe_uses_resolved_authorization(monkeypatch) -> None:
-    responses = "\n".join((
-        json.dumps({"id": 1, "result": {"userAgent": "test"}}),
-        json.dumps({
-            "id": 2,
-            "result": {
-                "data": [
-                    {
-                        "name": "powercontext",
-                        "tools": {"remember_memory": {}, "search_memory": {}},
-                    }
-                ]
-            },
-        }),
-    ))
-
-    class Process:
-        def __init__(self) -> None:
-            self.stdin = StringIO()
-            self.stdout = StringIO(responses)
-
-        def terminate(self) -> None:
-            return None
-
-        def kill(self) -> None:
-            return None
-
-        def wait(self, timeout: float) -> int:
-            return 0
-
-    from contextlib import nullcontext
-
-    popen = Mock(return_value=nullcontext(Process()))
-    monkeypatch.setattr(system_cli, "which", lambda _name: "/usr/bin/codex")
-    monkeypatch.setattr(system_cli, "_codex_path_executable", lambda: "/usr/bin/codex")
-    monkeypatch.setattr(system_cli, "probe_process", popen)
-
-    _probe_codex_mcp_status(mcp_url="http://127.0.0.1:8000/mcp", authorization="Bearer resolved-token")
-
-    assert popen.call_args.kwargs["env"]["POWERCONTEXT_CODEX_AUTHORIZATION"] == "Bearer resolved-token"
+    assert popen.call_args.kwargs["env"].get("POWERCONTEXT_CODEX_AUTHORIZATION") == expected_env
 
 
 def test_setup_codex_persists_setup_only_token_in_codex_owned_storage(
@@ -527,33 +474,9 @@ def test_setup_codex_persists_setup_only_token_in_codex_owned_storage(
     monkeypatch.setenv("POWERCONTEXT_HOME", str(tmp_path / "data"))
     monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex"))
     monkeypatch.setenv("POWERCONTEXT_CLIENT_API_TOKEN", "setup-token")
-    monkeypatch.setattr(system_cli, "which", lambda _name: "/usr/bin/codex")
-    monkeypatch.setattr(system_cli, "_codex_path_executable", lambda: "/usr/bin/codex")
     configure_desktop = Mock(return_value=True)
     monkeypatch.setattr(authorization_cli, "configure_codex_desktop_authorization", configure_desktop)
-    monkeypatch.setattr(
-        system_cli,
-        "_run_codex_json",
-        Mock(
-            side_effect=lambda *args: (
-                {"marketplaceName": "powercontext"}
-                if args[:2] == ("plugin", "marketplace")
-                else {"name": "powercontext", "version": "0.1.0"}
-                if args[:2] == ("plugin", "add")
-                else {
-                    "installed": [
-                        {
-                            "name": "powercontext",
-                            "installed": True,
-                            "enabled": True,
-                            "marketplaceName": "powercontext",
-                            "version": "0.1.0",
-                        }
-                    ]
-                }
-            )
-        ),
-    )
+    _fake_codex_setup(monkeypatch)
 
     result = install_plugin("codex", source="oceanbase/powercontext", ref="master")
 
@@ -602,6 +525,7 @@ def real_codex_plugin(tmp_path: Path, monkeypatch) -> dict[str, Any]:
         return {"installed": installed}
 
     monkeypatch.setattr(system_cli, "_run_codex_json", native)
+    record["install_outside_setup"] = lambda: native("plugin", "add", "powercontext@powercontext")
     return record
 
 
@@ -629,7 +553,7 @@ def test_setup_codex_prepares_the_plugin_runtime_before_codex_starts_it(
 def test_doctor_codex_reports_a_plugin_environment_that_setup_did_not_build(real_codex_plugin) -> None:
     """A plugin installed or updated outside setup is found before its first session builds the environment."""
 
-    system_cli._run_codex_json("plugin", "add", "powercontext@powercontext")
+    real_codex_plugin["install_outside_setup"]()
 
     runtime = system_cli.CodexInstaller().verify()["plugin_runtime"]
 
@@ -655,119 +579,119 @@ def test_setup_codex_requires_uv_before_changing_codex(monkeypatch) -> None:
     assert [command for command in commands if command[:2] != ("plugin", "list")] == []
 
 
-def test_codex_diagnostics_use_matching_windows_user_authorization(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setattr(system_cli, "which", lambda _name: "/usr/bin/codex")
-    monkeypatch.setattr(system_cli, "_codex_path_executable", lambda: "/usr/bin/codex")
-    monkeypatch.setattr(
-        system_cli,
-        "_run_codex_json",
-        lambda *_args: {
-            "installed": [
-                {
-                    "name": "powercontext",
-                    "pluginId": "powercontext@powercontext",
-                    "installed": True,
-                    "enabled": True,
-                    "marketplaceName": "powercontext",
-                    "version": "0.1.0",
-                }
-            ]
-        },
-    )
-    credential = tmp_path / "codex" / "powercontext" / "credentials.json"
-    authorization_cli.write_stored_authorization(
-        credential,
-        server_url="http://127.0.0.1:8000",
-        value="Bearer saved-token",
-    )
-    monkeypatch.setattr(authorization_cli, "read_codex_desktop_authorization", lambda: "Bearer saved-token")
-    probe = Mock(return_value={"name": "powercontext", "tools": {"remember_memory": {}, "search_memory": {}}})
-    monkeypatch.setattr(system_cli, "_probe_codex_mcp_status", probe)
-
-    diagnostics = system_cli.CodexInstaller().verify()
-
-    assert diagnostics["authorization"].status is DiagnosticStatus.OK
-    assert "Windows user authorization" in diagnostics["authorization"].detail
-    assert diagnostics["authorization"].checks == {
-        "current_process": "not_configured",
-        "setup_managed": "matches_desktop_restart",
-        "desktop_restart": "configured",
-    }
-    probe.assert_called_once_with(
-        mcp_url="http://127.0.0.1:8000/mcp", credential_file=ANY, plugin_version=ANY, authorization="Bearer saved-token"
-    )
-
-
-def test_codex_diagnostics_prefer_process_authorization_over_stale_stored_credential(
-    tmp_path: Path, monkeypatch
+@pytest.mark.parametrize(
+    ("stored", "process_env", "desktop_env", "expected_checks", "detail_substring", "expected_probed"),
+    [
+        pytest.param(
+            "Bearer saved-token",
+            None,
+            "Bearer saved-token",
+            {
+                "current_process": "not_configured",
+                "setup_managed": "matches_desktop_restart",
+                "desktop_restart": "configured",
+            },
+            "Windows user authorization",
+            "Bearer saved-token",
+            id="matching-windows-user",
+        ),
+        pytest.param(
+            "Bearer old-token",
+            "Bearer replacement-token",
+            None,
+            {
+                "current_process": "configured",
+                "setup_managed": "stale",
+                "desktop_restart": "not_configured" if sys.platform == "win32" else "not_applicable",
+            },
+            "setup-managed credential is stale",
+            "Bearer replacement-token",
+            id="process-over-stale-stored",
+        ),
+        pytest.param(
+            "Bearer replacement-token",
+            "bearer replacement-token",
+            "Bearer replacement-token",
+            {
+                "current_process": "configured",
+                "setup_managed": "matches_current_process",
+                "desktop_restart": "matches_current_process",
+            },
+            None,
+            "bearer replacement-token",
+            id="lowercase-bearer-preserved",
+        ),
+        pytest.param(
+            "Bearer old-token",
+            "Bearer replacement-token",
+            "Bearer old-token",
+            {
+                "current_process": "configured",
+                "setup_managed": "stale",
+                "desktop_restart": "differs_from_current_process",
+            },
+            "Windows user authorization differs",
+            "Bearer replacement-token",
+            id="process-not-replaced-by-desktop",
+        ),
+        pytest.param(
+            "Bearer old-token",
+            "Bearer replacement-token",
+            "Bearer replacement-token",
+            {
+                "current_process": "configured",
+                "setup_managed": "stale",
+                "desktop_restart": "matches_current_process",
+            },
+            None,
+            "Bearer replacement-token",
+            id="matching-desktop-separate-from-stale-storage",
+        ),
+    ],
+)
+def test_codex_diagnostics_authorization_precedence(
+    tmp_path: Path,
+    monkeypatch,
+    stored: str,
+    process_env: str | None,
+    desktop_env: str | None,
+    expected_checks: dict[str, str],
+    detail_substring: str | None,
+    expected_probed: str,
 ) -> None:
-    monkeypatch.setattr(system_cli, "which", lambda _name: "/usr/bin/codex")
-    monkeypatch.setattr(system_cli, "_codex_path_executable", lambda: "/usr/bin/codex")
-    monkeypatch.setattr(
-        system_cli,
-        "_run_codex_json",
-        lambda *_args: {
-            "installed": [
-                {
-                    "name": "powercontext",
-                    "pluginId": "powercontext@powercontext",
-                    "installed": True,
-                    "enabled": True,
-                    "marketplaceName": "powercontext",
-                    "version": "0.1.0",
-                }
-            ]
-        },
-    )
+    probe = _fake_codex_installed(monkeypatch, capture_probe=True)
+    assert probe is not None
     authorization_cli.write_stored_authorization(
         tmp_path / "codex" / "powercontext" / "credentials.json",
         server_url="http://127.0.0.1:8000",
-        value="Bearer old-token",
+        value=stored,
     )
-    monkeypatch.setenv("POWERCONTEXT_CODEX_AUTHORIZATION", "Bearer replacement-token")
-    probe = Mock(return_value={"name": "powercontext", "tools": {"remember_memory": {}, "search_memory": {}}})
-    monkeypatch.setattr(system_cli, "_probe_codex_mcp_status", probe)
+    if process_env is not None:
+        monkeypatch.setenv("POWERCONTEXT_CODEX_AUTHORIZATION", process_env)
+    if desktop_env is not None:
+        monkeypatch.setattr(authorization_cli, "read_codex_desktop_authorization", lambda: desktop_env)
 
     diagnostics = system_cli.CodexInstaller().verify()
 
     assert diagnostics["authorization"].status is DiagnosticStatus.OK
-    assert diagnostics["authorization"].checks == {
-        "current_process": "configured",
-        "setup_managed": "stale",
-        "desktop_restart": "not_configured" if sys.platform == "win32" else "not_applicable",
-    }
-    assert "setup-managed credential is stale" in diagnostics["authorization"].detail
+    assert diagnostics["authorization"].checks == expected_checks
+    if detail_substring is not None:
+        assert detail_substring in diagnostics["authorization"].detail
     assert diagnostics["mcp_tools"].status is DiagnosticStatus.OK
     probe.assert_called_once_with(
         mcp_url="http://127.0.0.1:8000/mcp",
         credential_file=ANY,
         plugin_version=ANY,
-        authorization="Bearer replacement-token",
+        authorization=expected_probed,
     )
     report = json.dumps(diagnostics["authorization"].as_json())
-    assert "old-token" not in report
-    assert "replacement-token" not in report
+    for secret in ("saved-token", "old-token", "replacement-token"):
+        assert secret not in report
 
 
 def test_codex_diagnostics_reject_bare_process_token_without_repairing_it(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setattr(system_cli, "which", lambda _name: "/usr/bin/codex")
-    monkeypatch.setattr(system_cli, "_codex_path_executable", lambda: "/usr/bin/codex")
-    monkeypatch.setattr(
-        system_cli,
-        "_run_codex_json",
-        lambda *_args: {
-            "installed": [
-                {
-                    "name": "powercontext",
-                    "pluginId": "powercontext@powercontext",
-                    "installed": True,
-                    "enabled": True,
-                    "marketplaceName": "powercontext",
-                    "version": "0.1.0",
-                }
-            ]
-        },
-    )
+    probe = _fake_codex_installed(monkeypatch, capture_probe=True)
+    assert probe is not None
     authorization_cli.write_stored_authorization(
         tmp_path / "codex" / "powercontext" / "credentials.json",
         server_url="http://127.0.0.1:8000",
@@ -779,8 +703,6 @@ def test_codex_diagnostics_reject_bare_process_token_without_repairing_it(tmp_pa
         "read_codex_desktop_authorization",
         lambda: "Bearer replacement-token",
     )
-    probe = Mock()
-    monkeypatch.setattr(system_cli, "_probe_codex_mcp_status", probe)
 
     diagnostics = system_cli.CodexInstaller().verify()
 
@@ -796,176 +718,12 @@ def test_codex_diagnostics_reject_bare_process_token_without_repairing_it(tmp_pa
     assert "replacement-token" not in json.dumps(diagnostics["authorization"].as_json())
 
 
-def test_codex_diagnostics_probe_lowercase_bearer_header_without_rewriting_it(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setattr(system_cli, "which", lambda _name: "/usr/bin/codex")
-    monkeypatch.setattr(system_cli, "_codex_path_executable", lambda: "/usr/bin/codex")
-    monkeypatch.setattr(
-        system_cli,
-        "_run_codex_json",
-        lambda *_args: {
-            "installed": [
-                {
-                    "name": "powercontext",
-                    "pluginId": "powercontext@powercontext",
-                    "installed": True,
-                    "enabled": True,
-                    "marketplaceName": "powercontext",
-                    "version": "0.1.0",
-                }
-            ]
-        },
-    )
-    authorization_cli.write_stored_authorization(
-        tmp_path / "codex" / "powercontext" / "credentials.json",
-        server_url="http://127.0.0.1:8000",
-        value="Bearer replacement-token",
-    )
-    monkeypatch.setenv("POWERCONTEXT_CODEX_AUTHORIZATION", "bearer replacement-token")
-    monkeypatch.setattr(
-        authorization_cli,
-        "read_codex_desktop_authorization",
-        lambda: "Bearer replacement-token",
-    )
-    probe = Mock(return_value={"name": "powercontext", "tools": {"remember_memory": {}, "search_memory": {}}})
-    monkeypatch.setattr(system_cli, "_probe_codex_mcp_status", probe)
-
-    diagnostics = system_cli.CodexInstaller().verify()
-
-    assert diagnostics["authorization"].status is DiagnosticStatus.OK
-    assert diagnostics["authorization"].checks == {
-        "current_process": "configured",
-        "setup_managed": "matches_current_process",
-        "desktop_restart": "matches_current_process",
-    }
-    assert diagnostics["mcp_tools"].status is DiagnosticStatus.OK
-    probe.assert_called_once_with(
-        mcp_url="http://127.0.0.1:8000/mcp",
-        credential_file=ANY,
-        plugin_version=ANY,
-        authorization="bearer replacement-token",
-    )
-
-
-def test_codex_diagnostics_do_not_replace_process_authorization_with_windows_user_value(
-    tmp_path: Path, monkeypatch
-) -> None:
-    monkeypatch.setattr(system_cli, "which", lambda _name: "/usr/bin/codex")
-    monkeypatch.setattr(system_cli, "_codex_path_executable", lambda: "/usr/bin/codex")
-    monkeypatch.setattr(
-        system_cli,
-        "_run_codex_json",
-        lambda *_args: {
-            "installed": [
-                {
-                    "name": "powercontext",
-                    "pluginId": "powercontext@powercontext",
-                    "installed": True,
-                    "enabled": True,
-                    "marketplaceName": "powercontext",
-                    "version": "0.1.0",
-                }
-            ]
-        },
-    )
-    authorization_cli.write_stored_authorization(
-        tmp_path / "codex" / "powercontext" / "credentials.json",
-        server_url="http://127.0.0.1:8000",
-        value="Bearer old-token",
-    )
-    monkeypatch.setenv("POWERCONTEXT_CODEX_AUTHORIZATION", "Bearer replacement-token")
-    monkeypatch.setattr(authorization_cli, "read_codex_desktop_authorization", lambda: "Bearer old-token")
-    probe = Mock(return_value={"name": "powercontext", "tools": {"remember_memory": {}, "search_memory": {}}})
-    monkeypatch.setattr(system_cli, "_probe_codex_mcp_status", probe)
-
-    diagnostics = system_cli.CodexInstaller().verify()
-
-    assert diagnostics["authorization"].status is DiagnosticStatus.OK
-    assert diagnostics["authorization"].checks == {
-        "current_process": "configured",
-        "setup_managed": "stale",
-        "desktop_restart": "differs_from_current_process",
-    }
-    assert "Windows user authorization differs" in diagnostics["authorization"].detail
-    probe.assert_called_once_with(
-        mcp_url="http://127.0.0.1:8000/mcp",
-        credential_file=ANY,
-        plugin_version=ANY,
-        authorization="Bearer replacement-token",
-    )
-
-
-def test_codex_diagnostics_report_matching_desktop_override_separately_from_stale_storage(
-    tmp_path: Path, monkeypatch
-) -> None:
-    monkeypatch.setattr(system_cli, "which", lambda _name: "/usr/bin/codex")
-    monkeypatch.setattr(system_cli, "_codex_path_executable", lambda: "/usr/bin/codex")
-    monkeypatch.setattr(
-        system_cli,
-        "_run_codex_json",
-        lambda *_args: {
-            "installed": [
-                {
-                    "name": "powercontext",
-                    "pluginId": "powercontext@powercontext",
-                    "installed": True,
-                    "enabled": True,
-                    "marketplaceName": "powercontext",
-                    "version": "0.1.0",
-                }
-            ]
-        },
-    )
-    authorization_cli.write_stored_authorization(
-        tmp_path / "codex" / "powercontext" / "credentials.json",
-        server_url="http://127.0.0.1:8000",
-        value="Bearer old-token",
-    )
-    monkeypatch.setenv("POWERCONTEXT_CODEX_AUTHORIZATION", "Bearer replacement-token")
-    monkeypatch.setattr(authorization_cli, "read_codex_desktop_authorization", lambda: "Bearer replacement-token")
-    probe = Mock(return_value={"name": "powercontext", "tools": {"remember_memory": {}, "search_memory": {}}})
-    monkeypatch.setattr(system_cli, "_probe_codex_mcp_status", probe)
-
-    diagnostics = system_cli.CodexInstaller().verify()
-
-    assert diagnostics["authorization"].status is DiagnosticStatus.OK
-    assert diagnostics["authorization"].checks == {
-        "current_process": "configured",
-        "setup_managed": "stale",
-        "desktop_restart": "matches_current_process",
-    }
-    probe.assert_called_once_with(
-        mcp_url="http://127.0.0.1:8000/mcp",
-        credential_file=ANY,
-        plugin_version=ANY,
-        authorization="Bearer replacement-token",
-    )
-
-
 @pytest.mark.parametrize("process_override", [False, True])
 def test_codex_diagnostics_probe_the_native_credential_helper_without_injecting_storage(
     tmp_path: Path, monkeypatch, process_override: bool
 ) -> None:
-    monkeypatch.setattr(system_cli, "which", lambda _name: "/usr/bin/codex")
-    monkeypatch.setattr(system_cli, "_codex_path_executable", lambda: "/usr/bin/codex")
-    monkeypatch.setattr(
-        system_cli,
-        "_run_codex_json",
-        lambda *_args: {
-            "installed": [
-                {
-                    "name": "powercontext",
-                    "pluginId": "powercontext@powercontext",
-                    "installed": True,
-                    "enabled": True,
-                    "marketplaceName": "powercontext",
-                    "version": "0.1.0",
-                }
-            ]
-        },
-    )
-    servers = system_cli._run_codex_mcp_list()
-    servers[0]["transport"]["http_headers_helper"] = "<redacted>"
-    monkeypatch.setattr(system_cli, "_run_codex_mcp_list", lambda: servers)
+    probe = _fake_codex_installed(monkeypatch, mcp_helper=True, capture_probe=True)
+    assert probe is not None
     authorization_cli.write_stored_authorization(
         tmp_path / "codex/powercontext/credentials.json",
         server_url="http://127.0.0.1:8000",
@@ -973,8 +731,6 @@ def test_codex_diagnostics_probe_the_native_credential_helper_without_injecting_
     )
     if process_override:
         monkeypatch.setenv("POWERCONTEXT_CODEX_AUTHORIZATION", "Bearer override-test-token")
-    probe = Mock(return_value={"name": "powercontext", "tools": {"remember_memory": {}, "search_memory": {}}})
-    monkeypatch.setattr(system_cli, "_probe_codex_mcp_status", probe)
 
     diagnostics = system_cli.CodexInstaller().verify()
 
@@ -997,32 +753,14 @@ def test_codex_diagnostics_probe_the_native_credential_helper_without_injecting_
 
 
 def test_codex_diagnostics_fail_when_setup_credential_is_unavailable_to_host(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setattr(system_cli, "which", lambda _name: "/usr/bin/codex")
-    monkeypatch.setattr(system_cli, "_codex_path_executable", lambda: "/usr/bin/codex")
-    monkeypatch.setattr(
-        system_cli,
-        "_run_codex_json",
-        lambda *_args: {
-            "installed": [
-                {
-                    "name": "powercontext",
-                    "pluginId": "powercontext@powercontext",
-                    "installed": True,
-                    "enabled": True,
-                    "marketplaceName": "powercontext",
-                    "version": "0.1.0",
-                }
-            ]
-        },
-    )
+    probe = _fake_codex_installed(monkeypatch, capture_probe=True)
+    assert probe is not None
     credential = tmp_path / "codex" / "powercontext" / "credentials.json"
     authorization_cli.write_stored_authorization(
         credential,
         server_url="http://127.0.0.1:8000",
         value="Bearer saved-token",
     )
-    probe = Mock()
-    monkeypatch.setattr(system_cli, "_probe_codex_mcp_status", probe)
 
     diagnostics = system_cli.CodexInstaller().verify()
 
@@ -1465,28 +1203,7 @@ def test_setup_codex_uses_an_absolute_local_marketplace_without_a_ref(
     marketplace = tmp_path / "marketplace"
     marketplace.mkdir()
     monkeypatch.setenv("POWERCONTEXT_HOME", str(tmp_path / "data"))
-    monkeypatch.setattr(system_cli, "which", lambda _name: "/usr/bin/codex")
-    monkeypatch.setattr(system_cli, "_codex_path_executable", lambda: "/usr/bin/codex")
-    run_codex = Mock(
-        side_effect=lambda *args: (
-            {"marketplaceName": "powercontext-local"}
-            if args[:2] == ("plugin", "marketplace")
-            else {"name": "powercontext", "version": "0.1.0"}
-            if args[:2] == ("plugin", "add")
-            else {
-                "installed": [
-                    {
-                        "name": "powercontext",
-                        "installed": True,
-                        "enabled": True,
-                        "marketplaceName": "powercontext-local",
-                        "version": "0.1.0",
-                    }
-                ]
-            }
-        )
-    )
-    monkeypatch.setattr(system_cli, "_run_codex_json", run_codex)
+    commands, _record = _fake_codex_setup(monkeypatch, marketplace="powercontext-local")
 
     result = CliRunner().invoke(
         create_cli([setup_app]),
@@ -1495,30 +1212,19 @@ def test_setup_codex_uses_an_absolute_local_marketplace_without_a_ref(
 
     assert result.exit_code == 0
     assert "authorization_state: not_configured" in result.output
-    assert (
-        "plugin",
-        "marketplace",
-        "add",
-        str(marketplace),
-    ) in [call.args for call in run_codex.call_args_list]
+    assert ("plugin", "marketplace", "add", str(marketplace)) in commands
 
 
 def test_setup_claude_code_installs_and_reports_connection_settings(
     tmp_path: Path, monkeypatch, installed_agent_checks
 ) -> None:
-    config_dir = tmp_path / "claude"
-    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config_dir))
-    monkeypatch.setattr(system_cli, "which", lambda name: "/usr/bin/claude" if name == "claude" else None)
-    installed = []
-    run_claude_json = Mock(side_effect=lambda *args: [] if args[:3] == ("plugin", "marketplace", "list") else installed)
+    installed: list[dict[str, Any]] = []
 
     def native_command(*arguments):
         if arguments[:2] == ("plugin", "install"):
             installed.append({"id": "powercontext@powercontext", "scope": "user", "version": "0.1.0", "enabled": True})
 
-    run_claude = Mock(side_effect=native_command)
-    monkeypatch.setattr(system_cli, "_run_claude_json", run_claude_json)
-    monkeypatch.setattr(system_cli, "_run_claude", run_claude)
+    config_dir, run_claude, _ = _fake_claude_cli(tmp_path, monkeypatch, installed=installed, on_command=native_command)
 
     result = CliRunner().invoke(
         create_cli([setup_app]),
@@ -1581,27 +1287,11 @@ def test_setup_claude_code_installs_and_reports_connection_settings(
 def test_setup_claude_code_upgrades_and_preserves_disablement_and_capture_preference(
     tmp_path: Path, monkeypatch, installed_agent_checks
 ) -> None:
-    config_dir = tmp_path / "claude"
-    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config_dir))
-    monkeypatch.setattr(system_cli, "which", lambda name: "/usr/bin/claude" if name == "claude" else None)
-    config_dir.mkdir()
+    installed = [{"id": "powercontext@powercontext", "scope": "user", "version": "0.1.1", "enabled": False}]
     settings: dict[str, Any] = {
         "enabledPlugins": {"powercontext@powercontext": False},
         "pluginConfigs": {"powercontext@powercontext": {"options": {"capture_prompts": False, "prompt_recall": False}}},
     }
-    (config_dir / "settings.json").write_text(json.dumps(settings))
-    installed = [{"id": "powercontext@powercontext", "scope": "user", "version": "0.1.1", "enabled": False}]
-    monkeypatch.setattr(
-        system_cli,
-        "_run_claude_json",
-        Mock(
-            side_effect=lambda *args: (
-                [{"name": "powercontext", "source": "github", "repo": "oceanbase/powercontext", "ref": "master"}]
-                if args[:3] == ("plugin", "marketplace", "list")
-                else installed
-            )
-        ),
-    )
     refreshed = False
 
     def native_command(*arguments):
@@ -1614,8 +1304,15 @@ def test_setup_claude_code_upgrades_and_preserves_disablement_and_capture_prefer
             settings["enabledPlugins"]["powercontext@powercontext"] = True
             (config_dir / "settings.json").write_text(json.dumps(settings))
 
-    run_claude = Mock(side_effect=native_command)
-    monkeypatch.setattr(system_cli, "_run_claude", run_claude)
+    config_dir, _, _ = _fake_claude_cli(
+        tmp_path,
+        monkeypatch,
+        marketplaces=[{"name": "powercontext", "source": "github", "repo": "oceanbase/powercontext", "ref": "master"}],
+        installed=installed,
+        on_command=native_command,
+    )
+    config_dir.mkdir()
+    (config_dir / "settings.json").write_text(json.dumps(settings))
 
     result = install_plugin(
         "claude-code",
@@ -1637,30 +1334,21 @@ def test_setup_claude_code_upgrades_and_preserves_disablement_and_capture_prefer
 def test_setup_claude_code_ignores_a_project_scoped_plugin_when_updating_user_scope(
     tmp_path: Path, monkeypatch, installed_agent_checks
 ) -> None:
-    config_dir = tmp_path / "claude"
-    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config_dir))
-    monkeypatch.setattr(system_cli, "which", lambda _name: "/usr/bin/claude")
     project_plugin = {"id": "powercontext@powercontext", "scope": "project", "version": "0.1.1", "enabled": True}
     user_plugin = {"id": "powercontext@powercontext", "scope": "user", "version": "0.1.2", "enabled": True}
     installed = [project_plugin]
-    monkeypatch.setattr(
-        system_cli,
-        "_run_claude_json",
-        Mock(
-            side_effect=lambda *args: (
-                [{"name": "powercontext", "source": "github", "repo": "oceanbase/powercontext", "ref": "master"}]
-                if args[:3] == ("plugin", "marketplace", "list")
-                else installed
-            )
-        ),
-    )
 
     def native_command(*arguments):
         if arguments == ("plugin", "install", "powercontext@powercontext", "--scope", "user"):
             installed.append(user_plugin)
 
-    run_claude = Mock(side_effect=native_command)
-    monkeypatch.setattr(system_cli, "_run_claude", run_claude)
+    _fake_claude_cli(
+        tmp_path,
+        monkeypatch,
+        marketplaces=[{"name": "powercontext", "source": "github", "repo": "oceanbase/powercontext", "ref": "master"}],
+        installed=installed,
+        on_command=native_command,
+    )
 
     result = install_plugin(
         "claude-code",
@@ -1677,7 +1365,12 @@ def test_setup_claude_code_ignores_a_project_scoped_plugin_when_updating_user_sc
 def test_setup_claude_code_preserves_preexisting_objects_on_failure(
     tmp_path: Path, monkeypatch, installed_agent_checks
 ) -> None:
-    config_dir = tmp_path / "claude"
+    config_dir, _, _ = _fake_claude_cli(
+        tmp_path,
+        monkeypatch,
+        marketplaces=[{"name": "powercontext", "source": "github", "repo": "oceanbase/powercontext", "ref": "master"}],
+        installed=[],
+    )
     config_dir.mkdir()
     settings_file = config_dir / "settings.json"
     previous_settings = {
@@ -1687,21 +1380,6 @@ def test_setup_claude_code_preserves_preexisting_objects_on_failure(
         },
     }
     settings_file.write_text(json.dumps(previous_settings), encoding="utf-8")
-    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config_dir))
-    monkeypatch.setattr(system_cli, "which", lambda _name: "/usr/bin/claude")
-    monkeypatch.setattr(
-        system_cli,
-        "_run_claude_json",
-        Mock(
-            side_effect=lambda *args: (
-                [{"name": "powercontext", "source": "github", "repo": "oceanbase/powercontext", "ref": "master"}]
-                if args[:3] == ("plugin", "marketplace", "list")
-                else []
-            )
-        ),
-    )
-    run_claude = Mock()
-    monkeypatch.setattr(system_cli, "_run_claude", run_claude)
 
     with pytest.raises(system_cli.SetupError):
         install_plugin(
@@ -1724,13 +1402,11 @@ def test_setup_claude_code_preserves_preexisting_objects_on_failure(
     ids=["different-repository", "different-ref"],
 )
 def test_setup_claude_code_rejects_a_conflicting_existing_marketplace_before_mutation(
-    existing_marketplace: dict[str, object], monkeypatch, installed_agent_checks
+    tmp_path: Path, existing_marketplace: dict[str, object], monkeypatch, installed_agent_checks
 ) -> None:
-    monkeypatch.setattr(system_cli, "which", lambda _name: "/usr/bin/claude")
-    run_claude_json = Mock(return_value=[existing_marketplace])
-    run_claude = Mock()
-    monkeypatch.setattr(system_cli, "_run_claude_json", run_claude_json)
-    monkeypatch.setattr(system_cli, "_run_claude", run_claude)
+    _, run_claude, _ = _fake_claude_cli(
+        tmp_path, monkeypatch, marketplaces=[existing_marketplace], set_config_dir=False
+    )
 
     with pytest.raises(system_cli.SetupError, match="marketplace remove powercontext"):
         install_plugin(
@@ -1747,22 +1423,12 @@ def test_setup_claude_code_rejects_a_conflicting_existing_marketplace_before_mut
 def test_setup_claude_code_normalizes_an_mcp_url_before_installing(
     tmp_path: Path, monkeypatch, installed_agent_checks
 ) -> None:
-    config_dir = tmp_path / "claude"
-    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config_dir))
-    monkeypatch.setattr(system_cli, "which", lambda _name: "/usr/bin/claude")
-    monkeypatch.setattr(
-        system_cli,
-        "_run_claude_json",
-        Mock(
-            side_effect=lambda *args: (
-                [{"name": "powercontext", "source": "github", "repo": "oceanbase/powercontext", "ref": "master"}]
-                if args[:3] == ("plugin", "marketplace", "list")
-                else [{"id": "powercontext@powercontext", "scope": "user", "version": "0.1.0", "enabled": True}]
-            )
-        ),
+    config_dir, _, _ = _fake_claude_cli(
+        tmp_path,
+        monkeypatch,
+        marketplaces=[{"name": "powercontext", "source": "github", "repo": "oceanbase/powercontext", "ref": "master"}],
+        installed=[{"id": "powercontext@powercontext", "scope": "user", "version": "0.1.0", "enabled": True}],
     )
-    run_claude = Mock()
-    monkeypatch.setattr(system_cli, "_run_claude", run_claude)
 
     install_plugin(
         "claude-code",
@@ -1778,56 +1444,23 @@ def test_setup_claude_code_normalizes_an_mcp_url_before_installing(
     assert options["server_url"] == "https://memory.example/api"
 
 
-def test_setup_claude_code_preserves_an_unrelated_statusline(
-    tmp_path: Path, monkeypatch, installed_agent_checks
+@pytest.mark.parametrize(
+    "command",
+    ["custom-status", "echo powercontext statusline.py"],
+    ids=["unrelated", "mentions-powercontext"],
+)
+def test_setup_claude_code_preserves_custom_statusline(
+    tmp_path: Path, monkeypatch, installed_agent_checks, command: str
 ) -> None:
-    config_dir = tmp_path / "claude"
+    config_dir, _, _ = _fake_claude_cli(
+        tmp_path,
+        monkeypatch,
+        installed=[{"id": "powercontext@powercontext", "scope": "user", "version": "0.1.0", "enabled": True}],
+    )
     config_dir.mkdir()
     settings_file = config_dir / "settings.json"
-    custom_statusline = {"type": "command", "command": "custom-status", "refreshInterval": 5}
+    custom_statusline = {"type": "command", "command": command, "refreshInterval": 5}
     settings_file.write_text(json.dumps({"statusLine": custom_statusline}), encoding="utf-8")
-    installed = [{"id": "powercontext@powercontext", "scope": "user", "version": "0.1.0", "enabled": True}]
-    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config_dir))
-    monkeypatch.setattr(system_cli, "which", lambda _name: "/usr/bin/claude")
-    monkeypatch.setattr(
-        system_cli,
-        "_run_claude_json",
-        Mock(side_effect=lambda *args: [] if args[:3] == ("plugin", "marketplace", "list") else installed),
-    )
-    monkeypatch.setattr(system_cli, "_run_claude", Mock())
-
-    install_plugin(
-        "claude-code",
-        source="oceanbase/powercontext",
-        ref="master",
-        server_url="http://127.0.0.1:8000",
-        capture_prompts=True,
-    )
-
-    assert json.loads(settings_file.read_text(encoding="utf-8"))["statusLine"] == custom_statusline
-
-
-def test_setup_claude_code_preserves_a_command_that_merely_mentions_powercontext(
-    tmp_path: Path, monkeypatch, installed_agent_checks
-) -> None:
-    config_dir = tmp_path / "claude"
-    config_dir.mkdir()
-    settings_file = config_dir / "settings.json"
-    custom_statusline = {
-        "type": "command",
-        "command": "echo powercontext statusline.py",
-        "refreshInterval": 5,
-    }
-    settings_file.write_text(json.dumps({"statusLine": custom_statusline}), encoding="utf-8")
-    installed = [{"id": "powercontext@powercontext", "scope": "user", "version": "0.1.0", "enabled": True}]
-    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config_dir))
-    monkeypatch.setattr(system_cli, "which", lambda _name: "/usr/bin/claude")
-    monkeypatch.setattr(
-        system_cli,
-        "_run_claude_json",
-        Mock(side_effect=lambda *args: [] if args[:3] == ("plugin", "marketplace", "list") else installed),
-    )
-    monkeypatch.setattr(system_cli, "_run_claude", Mock())
 
     install_plugin(
         "claude-code",
@@ -1843,7 +1476,11 @@ def test_setup_claude_code_preserves_a_command_that_merely_mentions_powercontext
 def test_setup_claude_code_refreshes_an_existing_powercontext_statusline(
     tmp_path: Path, monkeypatch, installed_agent_checks
 ) -> None:
-    config_dir = tmp_path / "claude"
+    config_dir, _, _ = _fake_claude_cli(
+        tmp_path,
+        monkeypatch,
+        installed=[{"id": "powercontext@powercontext", "scope": "user", "version": "0.1.0", "enabled": True}],
+    )
     config_dir.mkdir()
     settings_file = config_dir / "settings.json"
     previous_command = (
@@ -1854,15 +1491,6 @@ def test_setup_claude_code_refreshes_an_existing_powercontext_statusline(
         json.dumps({"statusLine": {"type": "command", "command": previous_command, "refreshInterval": 30}}),
         encoding="utf-8",
     )
-    installed = [{"id": "powercontext@powercontext", "scope": "user", "version": "0.1.0", "enabled": True}]
-    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config_dir))
-    monkeypatch.setattr(system_cli, "which", lambda _name: "/usr/bin/claude")
-    monkeypatch.setattr(
-        system_cli,
-        "_run_claude_json",
-        Mock(side_effect=lambda *args: [] if args[:3] == ("plugin", "marketplace", "list") else installed),
-    )
-    monkeypatch.setattr(system_cli, "_run_claude", Mock())
 
     install_plugin(
         "claude-code",
@@ -1882,7 +1510,11 @@ def test_setup_claude_code_refreshes_an_existing_powercontext_statusline(
 def test_setup_claude_code_preserves_unrelated_settings_when_updating_options(
     tmp_path: Path, monkeypatch, installed_agent_checks
 ) -> None:
-    config_dir = tmp_path / "claude"
+    config_dir, _, _ = _fake_claude_cli(
+        tmp_path,
+        monkeypatch,
+        installed=[{"id": "powercontext@powercontext", "scope": "user", "version": "0.1.0", "enabled": True}],
+    )
     config_dir.mkdir()
     settings_file = config_dir / "settings.json"
     settings_file.write_text(
@@ -1897,15 +1529,6 @@ def test_setup_claude_code_preserves_unrelated_settings_when_updating_options(
         }),
         encoding="utf-8",
     )
-    installed = [{"id": "powercontext@powercontext", "scope": "user", "version": "0.1.0", "enabled": True}]
-    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config_dir))
-    monkeypatch.setattr(system_cli, "which", lambda _name: "/usr/bin/claude")
-    monkeypatch.setattr(
-        system_cli,
-        "_run_claude_json",
-        Mock(side_effect=lambda *args: [] if args[:3] == ("plugin", "marketplace", "list") else installed),
-    )
-    monkeypatch.setattr(system_cli, "_run_claude", Mock())
 
     install_plugin(
         "claude-code",
@@ -1939,13 +1562,9 @@ def test_setup_claude_code_preserves_unrelated_settings_when_updating_options(
     ],
 )
 def test_setup_claude_code_rejects_unsafe_server_urls_before_cli_writes(
-    monkeypatch, server_url: str, installed_agent_checks
+    tmp_path: Path, monkeypatch, server_url: str, installed_agent_checks
 ) -> None:
-    monkeypatch.setattr(system_cli, "which", lambda _name: "/usr/bin/claude")
-    run_claude = Mock()
-    run_claude_json = Mock()
-    monkeypatch.setattr(system_cli, "_run_claude", run_claude)
-    monkeypatch.setattr(system_cli, "_run_claude_json", run_claude_json)
+    _, run_claude, run_claude_json = _fake_claude_cli(tmp_path, monkeypatch, set_config_dir=False)
 
     with pytest.raises(system_cli.SetupError):
         install_plugin(
@@ -1958,41 +1577,6 @@ def test_setup_claude_code_rejects_unsafe_server_urls_before_cli_writes(
 
     run_claude.assert_not_called()
     run_claude_json.assert_not_called()
-
-
-def test_doctor_reports_each_check_and_exits_nonzero_on_failure(monkeypatch) -> None:
-    monkeypatch.setattr(
-        system_cli,
-        "run_diagnostics",
-        lambda **_kwargs: {
-            "package": Diagnostic(status=DiagnosticStatus.OK, detail="powercontext 0.0.1"),
-            "server_liveness": Diagnostic(status=DiagnosticStatus.FAILED, detail="cannot connect"),
-            "server_readiness": Diagnostic(
-                status=DiagnosticStatus.SKIPPED,
-                detail="not checked because Server liveness failed",
-            ),
-        },
-    )
-
-    result = CliRunner().invoke(
-        create_cli([doctor_app]),
-        ["doctor", "--json"],
-    )
-
-    assert result.exit_code == 1
-    assert json.loads(result.output) == {
-        "ok": False,
-        "status": "failed",
-        "checks": {
-            "package": {"ok": True, "status": "ok", "detail": "powercontext 0.0.1"},
-            "server_liveness": {"ok": False, "status": "failed", "detail": "cannot connect"},
-            "server_readiness": {
-                "ok": False,
-                "status": "skipped",
-                "detail": "not checked because Server liveness failed",
-            },
-        },
-    }
 
 
 def _service_status(
@@ -2024,8 +1608,18 @@ def test_doctor_mismatched_local_endpoint_skips_service_query_and_probe(monkeypa
             )
 
     monkeypatch.setattr("powercontext.service.controller.ServiceController", Controller)
+    monkeypatch.setattr(
+        "powercontext.cli.memory_protocol.server_memory_protocol",
+        lambda *_args, **_kwargs: Diagnostic(DiagnosticStatus.OK, "ok"),
+    )
 
-    assert system_cli._local_service_diagnostics("http://127.0.0.1:9000") == {}
+    diagnostics = system_cli.server_diagnostics(
+        server_url="http://127.0.0.1:9000",
+        allow_insecure_http=False,
+        readiness=Diagnostic(DiagnosticStatus.OK, "ready"),
+    )
+    assert "service_registration" not in diagnostics
+    assert "service_manager" not in diagnostics
 
 
 @pytest.mark.parametrize(
@@ -2047,8 +1641,16 @@ def test_doctor_matching_loopback_endpoint_includes_service_diagnostics(
             )
 
     monkeypatch.setattr("powercontext.service.controller.ServiceController", Controller)
+    monkeypatch.setattr(
+        "powercontext.cli.memory_protocol.server_memory_protocol",
+        lambda *_args, **_kwargs: Diagnostic(DiagnosticStatus.OK, "ok"),
+    )
 
-    diagnostics = system_cli._local_service_diagnostics(target)
+    diagnostics = system_cli.server_diagnostics(
+        server_url=target,
+        allow_insecure_http=False,
+        readiness=Diagnostic(DiagnosticStatus.OK, "ready"),
+    )
 
     assert diagnostics["service_registration"].status is DiagnosticStatus.OK
     assert diagnostics["service_manager"].status is DiagnosticStatus.OK
@@ -2060,17 +1662,27 @@ def test_doctor_remote_endpoint_skips_local_registration(monkeypatch: pytest.Mon
         "powercontext.service.controller.ServiceController",
         Mock(side_effect=AssertionError("remote endpoint must not inspect the local service")),
     )
+    monkeypatch.setattr(
+        "powercontext.cli.memory_protocol.server_memory_protocol",
+        lambda *_args, **_kwargs: Diagnostic(DiagnosticStatus.OK, "ok"),
+    )
 
-    assert system_cli._local_service_diagnostics(target) == {}
+    diagnostics = system_cli.server_diagnostics(
+        server_url=target,
+        allow_insecure_http=True,
+        readiness=Diagnostic(DiagnosticStatus.OK, "ready"),
+    )
+    assert "service_registration" not in diagnostics
+    assert "service_manager" not in diagnostics
 
 
 class _Response(BytesIO):
     def __init__(self, status: int, payload: object) -> None:
         super().__init__(json.dumps(payload).encode())
-        self._status = status
+        self.status = status
 
     def getcode(self) -> int:
-        return self._status
+        return self.status
 
 
 _MEMORY_CONTRACT = {
@@ -2080,6 +1692,22 @@ _MEMORY_CONTRACT = {
 }
 
 
+def _mock_doctor_http(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    readiness: object | None = None,
+    extra: tuple[object, ...] = (),
+) -> Mock:
+    ready = (
+        _Response(200, {"status": "ready", "checks": {"runtime": "ready", "database": "ready"}})
+        if readiness is None
+        else readiness
+    )
+    urlopen = Mock(side_effect=[_Response(200, {"status": "ok"}), ready, _Response(200, _MEMORY_CONTRACT), *extra])
+    monkeypatch.setattr(system_cli, "urlopen", urlopen)
+    return urlopen
+
+
 def test_default_doctor_checks_server_without_inspecting_codex(monkeypatch) -> None:
     _mock_optional_personal_service(monkeypatch)
     monkeypatch.setattr(
@@ -2087,17 +1715,7 @@ def test_default_doctor_checks_server_without_inspecting_codex(monkeypatch) -> N
         "verify",
         staticmethod(Mock(side_effect=AssertionError("default doctor must not inspect Codex"))),
     )
-    monkeypatch.setattr(
-        system_cli,
-        "urlopen",
-        Mock(
-            side_effect=[
-                _Response(200, {"status": "ok"}),
-                _Response(200, {"status": "ready", "checks": {"runtime": "ready", "database": "ready"}}),
-                _Response(200, _MEMORY_CONTRACT),
-            ]
-        ),
-    )
+    _mock_doctor_http(monkeypatch)
 
     result = CliRunner().invoke(create_cli([doctor_app]), ["doctor", "--json"])
 
@@ -2117,14 +1735,7 @@ def test_default_doctor_checks_server_without_inspecting_codex(monkeypatch) -> N
 
 def test_default_doctor_uses_client_server_url_from_environment(monkeypatch) -> None:
     monkeypatch.setenv("POWERCONTEXT_CLIENT_SERVER_URL", "http://127.0.0.1:8888/")
-    urlopen = Mock(
-        side_effect=[
-            _Response(200, {"status": "ok"}),
-            _Response(200, {"status": "ready", "checks": {"runtime": "ready", "database": "ready"}}),
-            _Response(200, _MEMORY_CONTRACT),
-        ]
-    )
-    monkeypatch.setattr(system_cli, "urlopen", urlopen)
+    urlopen = _mock_doctor_http(monkeypatch)
 
     result = CliRunner().invoke(create_cli([doctor_app]), ["doctor"])
 
@@ -2138,12 +1749,7 @@ def test_default_doctor_uses_client_server_url_from_environment(monkeypatch) -> 
     ]
 
     # Explicit CLI argument should override the environment variable.
-    urlopen.reset_mock()
-    urlopen.side_effect = [
-        _Response(200, {"status": "ok"}),
-        _Response(200, {"status": "ready", "checks": {"runtime": "ready", "database": "ready"}}),
-        _Response(200, _MEMORY_CONTRACT),
-    ]
+    urlopen = _mock_doctor_http(monkeypatch)
     override = CliRunner().invoke(
         create_cli([doctor_app]),
         ["doctor", "--server-url", "http://127.0.0.1:9999"],
@@ -2188,32 +1794,34 @@ def test_default_doctor_skips_readiness_when_liveness_is_unreachable(monkeypatch
     assert "server readiness: skipped - not checked because Server liveness failed" in result.output
     assert urlopen.call_count == 1
 
+    machine = CliRunner().invoke(create_cli([doctor_app]), ["doctor", "--json"])
+    assert machine.exit_code == 1
+    payload = json.loads(machine.output)
+    assert payload["ok"] is False
+    assert payload["status"] == "failed"
+    assert payload["checks"]["package"]["status"] == "ok"
+    assert payload["checks"]["server_liveness"]["status"] == "failed"
+    assert payload["checks"]["server_readiness"]["status"] == "skipped"
+
 
 def test_default_doctor_preserves_not_ready_checks_in_human_and_json_output(monkeypatch) -> None:
     _mock_optional_personal_service(monkeypatch)
 
-    def responses() -> list[object]:
-        readiness = HTTPError(
+    def not_ready_error() -> HTTPError:
+        return HTTPError(
             "http://127.0.0.1:8000/health/ready",
             503,
             "Service Unavailable",
             hdrs=Message(),
             fp=_Response(
                 503,
-                {
-                    "status": "not_ready",
-                    "checks": {
-                        "runtime": "ready",
-                        "database": "unavailable",
-                    },
-                },
+                {"status": "not_ready", "checks": {"runtime": "ready", "database": "unavailable"}},
             ),
         )
-        return [_Response(200, {"status": "ok"}), readiness, _Response(200, _MEMORY_CONTRACT)]
 
-    monkeypatch.setattr(system_cli, "urlopen", Mock(side_effect=responses()))
+    _mock_doctor_http(monkeypatch, readiness=not_ready_error())
     human = CliRunner().invoke(create_cli([doctor_app]), ["doctor"])
-    monkeypatch.setattr(system_cli, "urlopen", Mock(side_effect=responses()))
+    _mock_doctor_http(monkeypatch, readiness=not_ready_error())
     machine = CliRunner().invoke(create_cli([doctor_app]), ["doctor", "--json"])
 
     assert human.exit_code == 1
@@ -2242,17 +1850,7 @@ def test_default_doctor_preserves_not_ready_checks_in_human_and_json_output(monk
 )
 def test_default_doctor_reports_readiness_transport_failure(monkeypatch, failure, detail) -> None:
     _mock_optional_personal_service(monkeypatch)
-    monkeypatch.setattr(
-        system_cli,
-        "urlopen",
-        Mock(
-            side_effect=[
-                _Response(200, {"status": "ok"}),
-                failure,
-                _Response(200, _MEMORY_CONTRACT),
-            ]
-        ),
-    )
+    _mock_doctor_http(monkeypatch, readiness=failure)
     result = CliRunner().invoke(create_cli([doctor_app]), ["doctor", "--json"])
     assert result.exit_code == 1
     checks = json.loads(result.output)["checks"]
@@ -2281,17 +1879,7 @@ def test_default_doctor_reports_readiness_transport_failure(monkeypatch, failure
 )
 def test_default_doctor_distinguishes_readiness_overload_from_invalid_responses(monkeypatch, status, error, detail):
     _mock_optional_personal_service(monkeypatch)
-    monkeypatch.setattr(
-        system_cli,
-        "urlopen",
-        Mock(
-            side_effect=[
-                _Response(200, {"status": "ok"}),
-                _Response(status, {"error": error}),
-                _Response(200, _MEMORY_CONTRACT),
-            ]
-        ),
-    )
+    _mock_doctor_http(monkeypatch, readiness=_Response(status, {"error": error}))
 
     result = CliRunner().invoke(create_cli([doctor_app]), ["doctor", "--server-url", "http://127.0.0.1:8000", "--json"])
 
@@ -2307,27 +1895,23 @@ def test_default_doctor_preserves_degraded_checks_in_human_and_json_output(monke
     _mock_optional_personal_service(monkeypatch)
     monkeypatch.setattr(system_cli, "version", lambda _package: "0.0.2")
 
-    def responses() -> list[_Response]:
-        return [
-            _Response(200, {"status": "ok"}),
-            _Response(
-                200,
-                {
-                    "status": "degraded",
-                    "checks": {
-                        "runtime": "ready",
-                        "database": "ready",
-                        "inference.embedding": "misconfigured",
-                    },
+    def degraded_readiness() -> _Response:
+        return _Response(
+            200,
+            {
+                "status": "degraded",
+                "checks": {
+                    "runtime": "ready",
+                    "database": "ready",
+                    "inference.embedding": "misconfigured",
                 },
-            ),
-            _Response(200, _MEMORY_CONTRACT),
-            _Response(200, [{"scope_id": "default", "display_name": "Default", "summary": ""}]),
-        ]
+            },
+        )
 
-    monkeypatch.setattr(system_cli, "urlopen", Mock(side_effect=responses()))
+    scopes = (_Response(200, [{"scope_id": "default", "display_name": "Default", "summary": ""}]),)
+    _mock_doctor_http(monkeypatch, readiness=degraded_readiness(), extra=scopes)
     human = CliRunner().invoke(create_cli([doctor_app]), ["doctor"])
-    monkeypatch.setattr(system_cli, "urlopen", Mock(side_effect=responses()))
+    _mock_doctor_http(monkeypatch, readiness=degraded_readiness(), extra=scopes)
     machine = CliRunner().invoke(create_cli([doctor_app]), ["doctor", "--json"])
 
     assert human.exit_code == 1
@@ -2391,47 +1975,58 @@ def _mock_optional_personal_service(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
-def test_doctor_codex_reports_missing_cli_and_skipped_plugin(tmp_path, monkeypatch, server_checks) -> None:
-    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex"))
-    monkeypatch.setattr(system_cli, "_codex_path_executable", lambda: None)
+@pytest.mark.parametrize(
+    ("host", "cli_check"),
+    [("codex", "codex"), ("claude-code", "claude_code"), ("dsh", "dsh")],
+)
+def test_doctor_reports_missing_cli_and_skipped_plugin(
+    tmp_path, monkeypatch, server_checks, host: str, cli_check: str
+) -> None:
+    if host == "codex":
+        monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex"))
+        monkeypatch.setattr(system_cli, "_codex_path_executable", lambda: None)
+    elif host == "claude-code":
+        monkeypatch.setattr(system_cli, "which", lambda _name: None)
+    else:
+        import powercontext.cli.dsh as dsh_cli
 
-    result = CliRunner().invoke(create_cli([doctor_app]), ["doctor", "codex", "--json"])
+        monkeypatch.setattr(dsh_cli, "which", lambda _name: None)
+
+    result = CliRunner().invoke(create_cli([doctor_app]), ["doctor", host, "--json"])
 
     assert result.exit_code == 1
-    checks = json.loads(result.output)["hosts"]["codex"]["checks"]
-    assert checks["codex"]["status"] == "failed"
+    checks = json.loads(result.output)["hosts"][host]["checks"]
+    assert checks[cli_check]["status"] == "failed"
     assert checks["plugin"]["status"] == "skipped"
 
 
-def test_doctor_codex_requires_an_enabled_powercontext_plugin(monkeypatch, server_checks) -> None:
-    monkeypatch.setattr(system_cli, "_codex_path_executable", lambda: "/usr/bin/codex")
-    monkeypatch.setattr(system_cli, "_run_codex_json", lambda *_args: {"installed": []})
+@pytest.mark.parametrize(
+    ("host", "expected_message"),
+    [
+        ("codex", "plugin: failed - PowerContext plugin is not installed"),
+        ("claude-code", "plugin: failed - PowerContext plugin is not installed"),
+        ("dsh", "plugin: failed - PowerContext DSH plugin is not registered in the Web profile"),
+    ],
+)
+def test_doctor_requires_an_installed_powercontext_plugin(
+    monkeypatch, server_checks, host: str, expected_message: str
+) -> None:
+    if host == "codex":
+        monkeypatch.setattr(system_cli, "_codex_path_executable", lambda: "/usr/bin/codex")
+        monkeypatch.setattr(system_cli, "_run_codex_json", lambda *_args: {"installed": []})
+    elif host == "claude-code":
+        monkeypatch.setattr(system_cli, "which", lambda _name: "/usr/bin/claude")
+        monkeypatch.setattr(system_cli, "_run_claude_json", lambda *_args: [])
+    else:
+        import powercontext.cli.dsh as dsh_cli
 
-    result = CliRunner().invoke(create_cli([doctor_app]), ["doctor", "codex"])
+        monkeypatch.setattr(dsh_cli, "which", lambda _name: "/usr/bin/dsh")
+        monkeypatch.setattr(dsh_cli, "_run_dsh", lambda *_args, **_kwargs: "id: other-plugin\n")
 
-    assert result.exit_code == 1
-    assert "plugin: failed - PowerContext plugin is not installed" in result.output
-
-
-def test_doctor_claude_code_reports_missing_cli_and_skipped_plugin(monkeypatch, server_checks) -> None:
-    monkeypatch.setattr(system_cli, "which", lambda _name: None)
-
-    result = CliRunner().invoke(create_cli([doctor_app]), ["doctor", "claude-code", "--json"])
-
-    assert result.exit_code == 1
-    checks = json.loads(result.output)["hosts"]["claude-code"]["checks"]
-    assert checks["claude_code"]["status"] == "failed"
-    assert checks["plugin"]["status"] == "skipped"
-
-
-def test_doctor_claude_code_requires_an_enabled_powercontext_plugin(monkeypatch, server_checks) -> None:
-    monkeypatch.setattr(system_cli, "which", lambda _name: "/usr/bin/claude")
-    monkeypatch.setattr(system_cli, "_run_claude_json", lambda *_args: [])
-
-    result = CliRunner().invoke(create_cli([doctor_app]), ["doctor", "claude-code"])
+    result = CliRunner().invoke(create_cli([doctor_app]), ["doctor", host])
 
     assert result.exit_code == 1
-    assert "plugin: failed - PowerContext plugin is not installed" in result.output
+    assert expected_message in result.output
 
 
 def test_doctor_claude_reports_enabled_plugin_load_errors(monkeypatch, server_checks):
@@ -2531,57 +2126,8 @@ def test_setup_dsh_fails_when_dsh_cli_is_missing(tmp_path: Path, monkeypatch, in
     assert "DeepSeek Harness CLI is not installed" in result.output
 
 
-def test_doctor_dsh_reports_missing_cli_and_skipped_plugin(monkeypatch, server_checks) -> None:
-    import powercontext.cli.dsh as dsh_cli
-
-    monkeypatch.setattr(dsh_cli, "which", lambda _name: None)
-
-    result = CliRunner().invoke(create_cli([doctor_app]), ["doctor", "dsh", "--json"])
-
-    assert result.exit_code == 1
-    checks = json.loads(result.output)["hosts"]["dsh"]["checks"]
-    assert checks["dsh"]["status"] == "failed"
-    assert checks["plugin"]["status"] == "skipped"
-
-
-def test_doctor_dsh_requires_the_installed_plugin(monkeypatch, server_checks) -> None:
-    import powercontext.cli.dsh as dsh_cli
-
-    monkeypatch.setattr(dsh_cli, "which", lambda _name: "/usr/bin/dsh")
-    monkeypatch.setattr(dsh_cli, "_run_dsh", lambda *_args, **_kwargs: "id: other-plugin\n")
-
-    result = CliRunner().invoke(create_cli([doctor_app]), ["doctor", "dsh"])
-
-    assert result.exit_code == 1
-    assert "plugin: failed - PowerContext DSH plugin is not registered in the Web profile" in result.output
-
-
 def test_codex_configuration_and_doctor_follow_the_native_installation_not_old_cache(tmp_path, monkeypatch):
-    monkeypatch.setattr(system_cli, "which", lambda _name: "/usr/bin/codex")
-    monkeypatch.setattr(system_cli, "_codex_path_executable", lambda: "/usr/bin/codex")
-    monkeypatch.setattr(
-        system_cli,
-        "_run_codex_json",
-        lambda *_args: {
-            "installed": [
-                {
-                    "name": "powercontext",
-                    "installed": True,
-                    "enabled": True,
-                    "pluginId": "powercontext@powercontext",
-                    "marketplaceName": "powercontext",
-                    "version": "0.1.0",
-                }
-            ]
-        },
-    )
-    monkeypatch.setattr(
-        system_cli,
-        "_probe_codex_mcp_status",
-        lambda **_kwargs: {
-            "tools": {name: {} for name in system_cli._CODEX_FULL_MCP_TOOLS},
-        },
-    )
+    _fake_codex_installed(monkeypatch, tools={name: {} for name in _declared_codex_mcp_tools()})
     monkeypatch.setattr(
         system_cli,
         "server_diagnostics",
