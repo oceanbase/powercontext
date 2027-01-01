@@ -742,6 +742,7 @@ class AtomicMemorySourceWindowProcessor:
         extraction_rules = (
             pipeline.extraction_instructions if extraction_prompt is None else extraction_prompt.compiled_instructions
         )
+        extraction_version = None if extraction_prompt is None else extraction_prompt.selected_version
         # Apply deployment rules and Scope guidance within the one-pass conversation's own reply contract.
         reconciliation_system_prompt = (
             None if reconciliation_prompt is None else reconciliation_prompt.system_prompt_instructions
@@ -753,7 +754,10 @@ class AtomicMemorySourceWindowProcessor:
             pipeline,
             pipeline.conversation,
             one_pass_instructions(
-                extraction_rules, guidance, reconciliation_system_prompt=reconciliation_system_prompt
+                extraction_rules,
+                guidance,
+                extraction_version=extraction_version,
+                reconciliation_system_prompt=reconciliation_system_prompt,
             ),
             metadata,
             self.config.input_tokens_limit,
@@ -783,6 +787,7 @@ class AtomicMemorySourceWindowProcessor:
                     one_pass_instructions(
                         extraction_rules,
                         guidance,
+                        extraction_version=extraction_version,
                         reconciliation_system_prompt=reconciliation_system_prompt,
                         evidence_in_prefix=True,
                     ),

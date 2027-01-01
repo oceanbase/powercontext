@@ -131,7 +131,7 @@ def test_topic_matching_rules_survive_guidance_overrides(
 @pytest.mark.parametrize(
     ("profile", "mode", "expected"),
     [
-        ("coding", "auto", "d5710373a98de39210622d8885a33aff7da823239c5ca6da4ec4ce2f1ae9e205"),
+        ("coding", "auto", "b5f7f2cb47e7809d6fe537776335fd3ad7b231b7c06f138c2eab9f325bd640ec"),
         ("coding", "custom", "2847c4a9850e0781b261a563b2004a6c9ab0a30a99d92289b68b1e80420b4b37"),
         ("conversation", "auto", "998de756954c6ef8f0a4d0e41925a40a4b30802221b1f10893e90d37112f5cd5"),
         ("conversation", "custom", "77e27ae58317b011116a7310b8639d7bda2691154460a56df32e1a307d430353"),
@@ -155,7 +155,10 @@ def test_unassigned_prompt_bytes_match_upstream(profile: str, mode: Literal["aut
     guidance = reconciled.instructions if mode == "custom" else None
     for prefixed in (False, True):
         instructions[f"one-pass/prefix={prefixed}"] = one_pass_instructions(
-            extracted.compiled_instructions, guidance, evidence_in_prefix=prefixed
+            extracted.compiled_instructions,
+            guidance,
+            extraction_version=extracted.selected_version,
+            evidence_in_prefix=prefixed,
         )
     fingerprints = {key: sha256(value.encode("utf-8")).hexdigest() for key, value in instructions.items()}
     assert sha256(json.dumps(fingerprints, sort_keys=True).encode("utf-8")).hexdigest() == expected

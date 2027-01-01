@@ -405,11 +405,22 @@ Redis 队列：
 
 ### 抽取 Profile、Rerank 与 Experience 孵化
 
-- **抽取 Profile**：默认 `coding` 保留跨任务偏好、决策、约束与未完成进度；如需从对话中保留人物事实、关系、精确日期与事件，可设为 `conversation`（仅影响后续 Source 处理）：
+默认 `coding` 抽取策略要求 `per_candidate` 与 `one_pass` 分别判断每条陈述。例如，发布规则要求
+Linux 环境使用 `Python >=3.11`。即使开发者从运行 Python 3.9 的机器切换到运行 Python 3.12 的机器，
+抽取器仍应保留发布规则、Linux 这一适用条件及支持该规则的证据。应排除本机解释器版本、缺少的工具、
+检出路径、工作区的未提交状态、单次测试结果以及从代码即可看出的常规补丁摘要。
+
+抽取器还应保留长期偏好、必需的环境变量、设计决策及理由、重新发现成本较高的事实和具体的未完成事项。
+例如，迁移检查点及下一块待验证的分片有助于后续接手。故障排查步骤适合写入 Experience 或 Skill。
+实际筛选效果取决于模型。这些指导仅用于后续采用内置默认策略的抽取。Scope 自定义指令和部署覆盖指令的行为保持不变。
+
+如需从对话证据中保留可独立回答的人物事实、关系、事件、精确日期、列表和历史状态，可选择 `conversation`。
 
 ```bash
 export POWERCONTEXT_SERVER_RUNTIME_MEMORY_EXTRACTION_PROFILE=conversation
 ```
+
+抽取策略只影响后续 Source 处理。已有 Memory 修订保持原样。
 
 - **LLM Listwise Rerank**：默认关闭。开启后对粗排候选池使用 `temperature=0` 的 generation 模型（或独立 `POWERCONTEXT_SERVER_INFERENCE_RERANK_MODEL`）重排，详见 [RFC 0080](/zh/rfcs/0080_memory_search_reranking/)：
 

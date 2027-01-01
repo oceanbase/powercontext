@@ -580,9 +580,20 @@ command-line arguments, documentation, or Memory. Replace `provider:model-name` 
 Pydantic AI. Scheduled extraction requires both a generation model and
 `POWERCONTEXT_SERVER_RUNTIME_SCHEDULE_SECONDS`. An explicit Memory write does not require either.
 
-The default `coding` extraction profile keeps cross-task work context such as preferences, decisions, constraints,
-expensive facts, and unfinished progress. Select `conversation` when the product must preserve independently
-answerable personal facts, relationships, events, exact dates, lists, and historical states from dialogue evidence:
+The default `coding` profile asks both `per_candidate` and `one_pass` to evaluate claims separately.
+For example, a release policy requiring `Python >=3.11` on Linux stays relevant when a developer moves from
+a machine running Python 3.9 to one running Python 3.12. The extractor should keep the policy, its Linux condition
+and supporting evidence. A local interpreter version, missing tool, checkout path, dirty tree, individual test
+result or routine patch summary should be left out.
+
+The guidance also preserves durable preferences, required environment variables, decisions and their reasons,
+facts that are costly to rediscover, and concrete unfinished work. A migration checkpoint and the next shard
+awaiting verification can help someone resume. A troubleshooting recipe belongs in an Experience or Skill.
+Selection is model-dependent. The guidance applies to future extraction using the built-in default.
+Scope-owned custom instructions and deployment overrides keep their existing behavior.
+
+Select `conversation` to preserve independently answerable personal facts, relationships, events, exact dates,
+lists and historical states from dialogue evidence.
 
 ```bash
 export POWERCONTEXT_SERVER_RUNTIME_MEMORY_EXTRACTION_PROFILE=conversation
