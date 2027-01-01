@@ -268,11 +268,11 @@ def _prepare_server_storage(settings, *, injected_embedding=False, embedding_pro
         _check_unmanaged_optional_profile(database)
         return None
     if database.kind == "oceanbase":
-        from .connections import MaintenanceConnections
+        from .connections import inspect_oceanbase_startup
         from .vector_profile import require_matching_embedding_profile
 
-        def verify(connection, identity, guard):
-            if connection is None or "pc_schema_revision" not in inspect(connection).get_table_names():
+        def verify(connection):
+            if "pc_schema_revision" not in inspect(connection).get_table_names():
                 raise MigrationError(
                     "migration_required", "Initialize the remote database with an explicit db-migrate job."
                 )
@@ -282,7 +282,7 @@ def _prepare_server_storage(settings, *, injected_embedding=False, embedding_pro
             check_server_schema(connection, _bundle=bundle)
             return _record_validated_startup(_connection_target(connection), bundle.head, profile)
 
-        return MaintenanceConnections(database).run(verify)
+        return asyncio.run(inspect_oceanbase_startup(database, verify))
     runner = deployment_runner(settings, embedding_profile=profile)
     try:
         plan = runner.plan()
@@ -368,7 +368,7 @@ def _check_unmanaged_optional_profile(database):
     """
     from powercontext.builtin.persistence.dream_schema import check_dream_schema
 
-    from .connections import MaintenanceConnections
+    from .connections import MaintenanceConnections, inspect_oceanbase_startup
 
     def check(connection):
         if "pc_schema_revision" in inspect(connection).get_table_names():
@@ -378,7 +378,10 @@ def _check_unmanaged_optional_profile(database):
             )
         check_dream_schema(connection)
 
-    if database.kind != "sqlite":
+    if database.kind == "oceanbase":
+        asyncio.run(inspect_oceanbase_startup(database, check))
+        return
+    if database.kind == "seekdb":
         MaintenanceConnections(database).run(
             lambda connection, identity, guard: check(connection) if connection is not None else None
         )

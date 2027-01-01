@@ -22,7 +22,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from typer.testing import CliRunner
 
-from powercontext.builtin.persistence.migrations.connections import MaintenanceConnections
+from powercontext.builtin.persistence.migrations import connections
 from powercontext.builtin.persistence.migrations.deployment import deployment_runner
 from powercontext.builtin.persistence.migrations.models import MigrationError
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
@@ -38,21 +38,21 @@ def test_background_cli_rejects_uninitialized_remote_storage_before_business_wri
     path.touch()
     before = path.read_bytes()
 
-    def inspect_local_database(_self, operation, *, writable=False):
+    async def inspect_local_database(_config, check):
         # Exercise the real remote admission decision with an actual empty SQL
         # inventory. This substitutes only the network connection, not native OB.
-        assert writable is False
         engine = create_engine(f"sqlite:///{path}")
         try:
             with engine.connect() as connection:
-                return operation(connection, None, lambda: None)
+                connection.exec_driver_sql("PRAGMA query_only=ON")
+                return check(connection)
         finally:
             engine.dispose()
 
     def unexpected_business_profile(*args, **kwargs):
         pytest.fail("uninitialized remote storage reached a business profile")
 
-    monkeypatch.setattr(MaintenanceConnections, "run", inspect_local_database)
+    monkeypatch.setattr(connections, "inspect_oceanbase_startup", inspect_local_database)
     monkeypatch.setattr(cli, "open_builtin_access_control", unexpected_business_profile)
     monkeypatch.setattr(cli, "open_builtin_runtime", unexpected_business_profile)
     monkeypatch.setenv("POWERCONTEXT_SERVER_DATABASE_KIND", "oceanbase")

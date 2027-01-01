@@ -539,9 +539,23 @@ Select the database using the existing [Server configuration](configuration.md).
 initialize business tables from current application metadata. OceanBase must already have a user database in a
 MySQL-mode user tenant; these commands do not create a cluster, tenant, or database.
 
-OceanBase maintenance must be able to read the tenant ID, cluster ID, and tenant creation metadata through
+After migration, `powercontext server run` needs only `SELECT`, `INSERT`, `UPDATE`, and `DELETE` on the core Server
+database. Grant access to separate plugin databases as required by each plugin. Startup checks the MySQL
+compatibility mode, `DATABASE()`, and `effective_tenant_id()` before validating the schema and data. It does not
+query `oceanbase.*` system views. An uninitialized database still returns `migration_required`.
+
+Startup can detect only triggers visible to the runtime account. Without `TRIGGER`, `SHOW TRIGGERS` can return
+no rows even when triggers exist. To check for unexpected triggers, run `powercontext server db-migrate verify`
+with a maintenance account that also has `TRIGGER` on the Server database.
+
+All four `db-migrate` commands require a maintenance account that can read the tenant ID, cluster ID, and tenant
+creation metadata through
 `effective_tenant_id()`, `oceanbase.GV$OB_PARAMETERS`, and `oceanbase.DBA_OB_TENANTS`. Unavailable permissions or incomplete
 identity return `target_identity_unavailable`; a proxy hostname is not used as a substitute database identity.
+
+Use a separate `--env-file` with maintenance credentials for offline commands. `processing-migrate`,
+`atomic-memory-migrate`, and `atomic-memory-rebuild-projection` check the same OceanBase identity.
+`access-ownership-migrate` runs `CREATE TABLE IF NOT EXISTS` even with `--action plan` and needs `CREATE` privileges.
 
 A lock wait timeout, deadlock, or SQLite lock conflict during domain migration or validation returns
 `storage_lock_contention`. An identifiable failure to establish or maintain a database connection returns
