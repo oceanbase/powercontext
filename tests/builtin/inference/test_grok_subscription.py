@@ -26,7 +26,6 @@ from pathlib import Path
 from unittest.mock import patch
 from urllib.parse import parse_qs
 
-import httpx
 import httpx2
 import pytest
 from pydantic import AnyHttpUrl, SecretStr
@@ -46,9 +45,9 @@ def _worker(path: Path, endpoint: str, connection) -> None:
     """Use real HTTP and the real shared-file auth; only redirect the test's wire destination."""
 
     async def run() -> None:
-        async with httpx.AsyncClient(trust_env=False) as wire:
+        async with httpx2.AsyncClient(trust_env=False) as wire:
 
-            async def token_exchange(request: httpx.Request) -> httpx.Response:
+            async def token_exchange(request: httpx2.Request) -> httpx2.Response:
                 assert str(request.url) == "https://auth.x.ai/oauth2/token"
                 return await wire.post(endpoint + "/oauth2/token", content=request.content, headers=request.headers)
 
@@ -59,7 +58,7 @@ def _worker(path: Path, endpoint: str, connection) -> None:
             with patch.object(
                 grok,
                 "AsyncOAuth2Client",
-                partial(grok.AsyncOAuth2Client, transport=httpx.MockTransport(token_exchange)),
+                partial(grok.AsyncOAuth2Client, transport=httpx2.MockTransport(token_exchange)),
             ):
                 async with httpx2.AsyncClient(
                     auth=grok.GrokCliAuth(path, clock=lambda: _EXPIRED["now"]), transport=httpx2.MockTransport(resource)
@@ -250,7 +249,7 @@ def test_grok_rejects_unsupported_endpoint_configuration(option: str, tmp_path: 
 
 @pytest.mark.parametrize("failure", ["token_response", "resource_response"])
 def test_grok_model_does_not_replay_failed_exchanges(
-    failure: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    failure: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, oauth_http
 ) -> None:
     from pydantic_ai import Agent
     from pydantic_ai.exceptions import ModelHTTPError
@@ -262,11 +261,11 @@ def test_grok_model_does_not_replay_failed_exchanges(
     token_requests = []
     resource_requests = []
 
-    def token_response(request: httpx.Request) -> httpx.Response:
+    def token_response(request: httpx2.Request) -> httpx2.Response:
         token_requests.append(request)
         if failure == "token_response":
-            return httpx.Response(400, json={"error": "invalid_grant", "error_description": "synthetic-secret-error"})
-        return httpx.Response(
+            return httpx2.Response(400, json={"error": "invalid_grant", "error_description": "synthetic-secret-error"})
+        return httpx2.Response(
             200,
             json={
                 "access_token": "synthetic-renewed",
@@ -279,14 +278,7 @@ def test_grok_model_does_not_replay_failed_exchanges(
         resource_requests.append(request)
         return httpx2.Response(500, json={"error": {"message": "synthetic failure"}})
 
-    class Client(httpx2.AsyncClient):
-        def __init__(self, **kwargs):
-            super().__init__(**kwargs, transport=httpx2.MockTransport(resource_response))
-
-    monkeypatch.setattr(httpx2, "AsyncClient", Client)
-    monkeypatch.setattr(
-        grok, "AsyncOAuth2Client", partial(grok.AsyncOAuth2Client, transport=httpx.MockTransport(token_response))
-    )
+    oauth_http(token_response, resource_response)
 
     async def run() -> None:
         async with AsyncExitStack() as resources:

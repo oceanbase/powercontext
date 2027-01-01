@@ -853,26 +853,26 @@ def test_scope_descriptors_resource_versions_and_loads_after_freeze(tmp_path) ->
     )
 
     upgrade_support = json.loads((repo_root / "release/upgrade-support.json").read_text(encoding="utf-8"))
-    upgrade_support["target_version"] = "1.6.5"
+    upgrade_support["target_version"] = "1.6.6"
     (copy_root / "release").mkdir(parents=True, exist_ok=True)
     (copy_root / "release/upgrade-support.json").write_text(
         json.dumps(upgrade_support, ensure_ascii=False, indent=2) + "\n",
         encoding="utf-8",
     )
     (copy_root / "openapi").mkdir(parents=True, exist_ok=True)
-    (copy_root / "openapi/powercontext.yaml").write_text("info:\n  version: 1.6.5\n", encoding="utf-8")
+    (copy_root / "openapi/powercontext.yaml").write_text("info:\n  version: 1.6.6\n", encoding="utf-8")
 
-    assert schema.freeze(copy_root, "1.6.5") == "v1_6_5"
+    assert schema.freeze(copy_root, "1.6.6") == "v1_6_6"
 
     resources = copy_root / schema.SERVER
-    frozen_module = resources / "scope_descriptors_v1_6_5.py"
+    frozen_module = resources / "scope_descriptors_v1_6_6.py"
     assert frozen_module.is_file()
     assert not (resources / "scope_descriptors_000.py").exists()
 
     manifest = json.loads((resources / "manifest.json").read_text(encoding="utf-8"))
     step = next(item for item in manifest["domain_steps"] if item["id"] == "scope_descriptors")
-    assert step["revision"] == "v1_6_5"
-    assert step["module"] == "scope_descriptors_v1_6_5.py"
+    assert step["revision"] == "v1_6_6"
+    assert step["module"] == "scope_descriptors_v1_6_6.py"
 
     frozen_bundle = MigrationBundle(resources)
     runner = ScopeDescriptorsMigrationRunner(
