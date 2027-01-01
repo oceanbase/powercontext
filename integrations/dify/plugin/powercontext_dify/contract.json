@@ -987,6 +987,7 @@
             "minimum": 1
           },
           "content": {
+            "description": "Profile content has schema powercontext.profile.v1 for text or powercontext.profile.v2 for structured snapshots. Both include content (Markdown), media_type and generation. A v2 summary may be empty. The attributes map holds scalars or null. Each optional attribute_details entry gives the value origin, timestamp, evidence, withdrawal or conflict reason, and current lock state.",
             "type": "object",
             "additionalProperties": true
           },
@@ -2058,6 +2059,36 @@
             "anyOf": [
               {
                 "$ref": "#/components/schemas/ArtifactReference"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "DreamSourceReference": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "source_type",
+          "source_id"
+        ],
+        "properties": {
+          "source_type": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "source_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "locator": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SourceLocator"
               },
               {
                 "type": "null"
@@ -4060,6 +4091,112 @@
           "powercontext.prepared-handoff.v1"
         ]
       },
+      "ProfileAttributeDetail": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "origin": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ProfileAttributeOrigin"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "updated_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ProfileAttributeReason"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "locked": {
+            "type": "boolean",
+            "default": false
+          },
+          "sources": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProfileEvidence"
+            }
+          },
+          "evidence_after": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "analysis_fingerprint": {
+            "type": "string"
+          },
+          "last_receipt": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SourceTypeReference"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "ProfileAttributeOrigin": {
+        "type": "string",
+        "enum": [
+          "model",
+          "manual",
+          "external"
+        ]
+      },
+      "ProfileAttributeReason": {
+        "type": "string",
+        "enum": [
+          "conflict",
+          "withdrawn"
+        ]
+      },
+      "ProfileAttributeValue": {
+        "description": "A nonempty string, a finite number, a boolean, or null for conflicting evidence.",
+        "oneOf": [
+          {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          {
+            "type": "integer"
+          },
+          {
+            "type": "number",
+            "not": {
+              "type": "integer"
+            }
+          },
+          {
+            "type": "boolean"
+          }
+        ]
+      },
       "ProfileCandidateProposal": {
         "type": "object",
         "additionalProperties": false,
@@ -4074,12 +4211,70 @@
           "schema": {
             "type": "string",
             "enum": [
-              "powercontext.profile-candidate.v1"
+              "powercontext.profile-candidate.v1",
+              "powercontext.profile-candidate.v2"
             ]
           },
           "content": {
-            "type": "string",
-            "minLength": 1
+            "type": "string"
+          },
+          "attributes": {
+            "anyOf": [
+              {
+                "type": "object",
+                "additionalProperties": {
+                  "anyOf": [
+                    {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "integer"
+                    },
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "boolean"
+                    }
+                  ]
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "attribute_details": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ProfileAttributeDetail"
+            }
+          },
+          "field_fingerprints": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "initial_sources": {
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/SourceTypeReference"
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "source_window": {
             "anyOf": [
@@ -4152,6 +4347,42 @@
           },
           "generation_enabled": {
             "type": "boolean"
+          },
+          "field_fingerprints": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "ProfileEvidence": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "source_type",
+          "source_id",
+          "content_digest"
+        ],
+        "properties": {
+          "source_type": {
+            "type": "string"
+          },
+          "source_id": {
+            "type": "string"
+          },
+          "content_digest": {
+            "type": "string"
+          },
+          "locator": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SourceLocator"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },
@@ -4175,14 +4406,38 @@
       },
       "ProfileWriteContent": {
         "type": "object",
+        "description": "Text Profiles require nonblank content. For a structured Profile, supply attribute_updates or remove with original evidence per changed key. Omit content to keep the summary. Use schema powercontext.profile.v2 for a summary-only edit. Locks and server-maintained provenance cannot be edited here.",
         "additionalProperties": false,
-        "required": [
-          "content"
-        ],
         "properties": {
+          "schema": {
+            "$ref": "#/components/schemas/ProfileWriteSchema"
+          },
           "content": {
-            "type": "string",
-            "minLength": 1
+            "type": "string"
+          },
+          "attribute_updates": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ProfileAttributeValue"
+            }
+          },
+          "remove": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": {
+              "type": "string"
+            }
+          },
+          "evidence": {
+            "type": "object",
+            "description": "Cite the exact original Source references for each field, including any locator.",
+            "additionalProperties": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "$ref": "#/components/schemas/DreamSourceReference"
+              }
+            }
           },
           "restored_from_revision": {
             "anyOf": [
@@ -4196,6 +4451,12 @@
             ]
           }
         }
+      },
+      "ProfileWriteSchema": {
+        "type": "string",
+        "enum": [
+          "powercontext.profile.v2"
+        ]
       },
       "PromptContent": {
         "type": "object",

@@ -1161,6 +1161,9 @@ def test_mysql_full_server_registers_portable_storage_and_retains_timestamp_prec
         inventory = mysql_inventory(connection)
         receipt = inventory["tables"]["pc_portable_restore_receipts"]
         assert receipt["columns"]["projections_ready"]["type"] == ["tinyint", ["1"]]
+        config = inventory["tables"]["pc_profile_policies"]["columns"]["attribute_config"]
+        assert config["type"] == ["mediumtext", []] and config["nullable"]
+        assert (config["charset"], config["collation"]) == ("utf8mb4", "utf8mb4_bin")
         for table, column in (
             ("pc_artifacts", "created_at"),
             ("pc_profile_policies", "updated_at"),
@@ -1285,6 +1288,7 @@ def _load_full_server_baseline(backend: _BackendTarget) -> None:
         ("CREATE TABLE pc_memory_artifact_archive", "s1400"),
         ("CREATE TABLE pc_atomic_memory_evidence_schema", "v1_5_0_001"),
         ("CREATE TABLE pc_source_evidence_bindings", "v1_5_0_001"),
+        ("ALTER TABLE pc_profile_policies ADD COLUMN attribute_config", "v1_6_4"),
     ],
     ids=(
         "retained-copy",
@@ -1293,6 +1297,7 @@ def _load_full_server_baseline(backend: _BackendTarget) -> None:
         "next-revision",
         "evidence-marker",
         "evidence-bindings",
+        "profile-attribute-config",
     ),
 )
 def test_mysql_full_server_interruption_preserves_history_and_original_maintenance(

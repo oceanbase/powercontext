@@ -51,6 +51,7 @@ from powercontext.builtin.artifacts.memory import (
 )
 from powercontext.builtin.artifacts.profile.models import normalize_profile_markdown
 from powercontext.builtin.artifacts.profile.service import ProfileGenerationInput, ProfileGenerationOutput
+from powercontext.builtin.artifacts.profile.structured import StructuredProfileInput, StructuredProfileOutput
 from powercontext.builtin.artifacts.topic_memory.admission import TopicMemoryContentAdmission
 from powercontext.builtin.artifacts.topic_memory.generation import (
     TopicMemoryEvidence,
@@ -117,6 +118,8 @@ def validate_demonstration(value: BaseModel, output: BaseModel) -> None:  # noqa
     elif isinstance(value, ProfileGenerationInput) and isinstance(output, ProfileGenerationOutput):
         if output.content is not None:
             normalize_profile_markdown(output.content)
+    elif isinstance(value, StructuredProfileInput) and isinstance(output, StructuredProfileOutput):
+        output.validate_for(value)
     elif isinstance(value, ArtifactGenerationInput):
         _identities(item.evidence_id for item in value.evidence)
         if value.target_evidence_id is not None:

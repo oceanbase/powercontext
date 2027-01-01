@@ -9,9 +9,11 @@ Prompt customization is available on current `master`. It changes operation guid
 change output schemas, tool availability, or permissions. Captured user prompts are [Source evidence](sources.md),
 which is a separate workflow.
 
-`profile.generate` customizes Profile generation during automatic or manual flushes. Custom content affects only
-future processing windows; evidence boundaries, person attribution, sensitive-attribute safeguards, and the output
-contract remain fixed by the server.
+For automatic or manual flushes, customize `profile.generate` for text Profiles and `profile.generate_structured`
+for [Profiles with structured attributes](use-profiles.md). Each key has its own instructions and demonstrations.
+A structured example must cite eligible evidence for each updated or removed attribute. Changes affect only future
+processing windows. The server fixes evidence boundaries, person attribution, sensitive-attribute safeguards and
+the output contract.
 
 `atomic_memory.reconcile` customizes how an extracted Memory candidate is compared with related memories and earlier
 candidates from the same window. When `atomic_memory.extract` and `atomic_memory.reconcile` both use Auto, an earlier

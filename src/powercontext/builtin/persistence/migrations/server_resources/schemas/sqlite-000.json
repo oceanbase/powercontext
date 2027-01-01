@@ -1,0 +1,5 @@
+{
+  "statements": [
+    "ALTER TABLE pc_profile_policies ADD COLUMN attribute_config TEXT NULL"
+  ]
+}

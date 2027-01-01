@@ -32,8 +32,8 @@ from powercontext.artifacts import ArtifactRef
 from powercontext.builtin.artifacts.atomic_memory.models import AtomicMemoryContent
 from powercontext.builtin.artifacts.experience import ExperienceContent
 from powercontext.builtin.artifacts.handoff.models import HandoffContent
+from powercontext.builtin.artifacts.profile.edits import correct, load_profile_evidence
 from powercontext.builtin.artifacts.profile.models import (
-    ProfileCandidateProposal,
     ProfileDreamPolicy,
     ProfileWriteContent,
 )
@@ -96,6 +96,7 @@ from powercontext.builtin.processing_diagnostics import (
     safe_classify_processing_error,
     safe_log_fields,
 )
+from powercontext.builtin.records import BaseValueConflictError, InvalidBaseAccessRequestError
 from powercontext.builtin.review.errors import ArtifactTargetConflictError, InvalidCandidateError
 from powercontext.builtin.review.generation import SkillGenerationOrigin, validate_skill_lineage
 from powercontext.builtin.review.models import Candidate, CandidateStatus
@@ -117,6 +118,7 @@ class DreamService:
     def __init__(
         self,
         *,
+        profiles=None,
         database: AsyncDatabase,
         artifacts: ArtifactRepository,
         evidence: EvidenceFactory,
@@ -132,6 +134,7 @@ class DreamService:
         processing: ScopeInvocation | None = None,
         catalog_changes: CatalogFactory | None = None,
     ) -> None:
+        self.profiles = profiles
         self.database = database
         self.repository = DreamRepository()
         self.artifacts = artifacts
@@ -246,7 +249,9 @@ class DreamService:
                 request=request,
                 principal_id=principal_id,
                 request_generation=intent.requested_generation,
-                profile_policy=None if profile_policy is None else ProfileDreamPolicy.from_policy(profile_policy),
+                profile_policy=None
+                if profile_policy is None
+                else ProfileDreamPolicy.from_policy(profile_policy, self.profiles),
             )
             return (await self.repository.create(connection, record)).run
 
@@ -433,6 +438,7 @@ class DreamService:
                 target_evidence_id=_target_evidence_id(record.request),
                 evidence=resolved.projection,
                 profile_policy=record.profile_policy,
+                profile_context=await self._profile_context(record, resolved),
                 prompt_definition=prompt_definition,
                 tag_target=record.request.tag_target,
                 before_tags=before_tags,
@@ -565,12 +571,39 @@ class DreamService:
             await self.repository.finish(connection, record, completed)
             await self._complete_invocation(connection)
 
-    async def _check_profile_policy(self, connection: AsyncConnection, record: DreamRecord) -> None:
+    async def _profile_context(self, record: DreamRecord, resolved: ResolvedEvidence):
+        if record.run.operation != "revise_profile" or record.run.target is None or self.profiles is None:
+            return None
+        from powercontext.builtin.dream.generation import dream_profile_context
+
+        scope_id = record.run.scope_id
+        async with self._transaction() as connection:
+            policy = await self._check_profile_policy(connection, record)
+            fields = self.profiles.default_policy.fields_for(policy.attributes)
+            current = await self.artifacts.get(connection, scope_id, record.run.target)
+            if not fields:
+                if current.content.attributes is not None:
+                    raise DreamError("policy_changed")
+                return None
+            projected = {item.evidence_id for item in resolved.projection.evidence}
+            refs = {
+                node.evidence_id: node.source
+                for node in resolved.manifest.nodes
+                if node.source is not None
+                and node.role == "root"
+                and node.evidence_id in projected
+                and not node.historical
+            }
+            sources = await load_profile_evidence(self.profiles.sources, connection, scope_id, refs)
+            return dream_profile_context(current.content, fields, sources, subject_key=policy.subject_key)
+
+    async def _check_profile_policy(self, connection: AsyncConnection, record: DreamRecord):
         policy = await ProfilePolicyRepository().get(connection, record.run.scope_id, for_update=True)
         if record.profile_policy is None or policy is None:
             raise DreamError("capability_unavailable")
-        if ProfileDreamPolicy.from_policy(policy).digest != record.profile_policy.digest:
+        if ProfileDreamPolicy.from_policy(policy, self.profiles).digest != record.profile_policy.digest:
             raise DreamError("policy_changed")
+        return policy
 
     async def _propose(  # noqa: C901 - operation-specific Candidate adapters share one atomic Run commit
         self,
@@ -628,12 +661,21 @@ class DreamService:
                 candidate_id=_candidate_id(record),
             )
         elif isinstance(plan.proposal, ProfileWriteContent) and record.run.operation == "revise_profile":
-            await self._check_profile_policy(connection, record)
+            effective = await self._check_profile_policy(connection, record)
             policy = record.profile_policy
             if policy is None or record.run.target is None or self.generator is None:
                 raise DreamError("capability_unavailable")
-            proposal = ProfileCandidateProposal(
-                content=plan.proposal.content,
+            current = await self.artifacts.get(connection, record.run.scope_id, record.run.target)
+            command = plan.proposal
+            if policy.field_fingerprints:
+                command = command.model_copy(update={"schema_": "powercontext.profile.v2"})
+            try:
+                snapshot = await correct(
+                    self.profiles, connection, effective, current.content, command, selected.sources, origin="model"
+                )
+            except (BaseValueConflictError, InvalidBaseAccessRequestError) as error:
+                raise DreamError("invalid_generation_output") from error
+            proposal = snapshot.propose(
                 dream_run_id=record.run.run_id,
                 policy_snapshot=policy,
                 policy_digest=policy.digest,

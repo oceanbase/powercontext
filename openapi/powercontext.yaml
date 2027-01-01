@@ -494,6 +494,48 @@ paths:
           $ref: "#/components/responses/InternalError"
         "503":
           $ref: "#/components/responses/Unavailable"
+  /v1/scopes/{scope_id}/profile/attributes:
+    patch:
+      tags: [profile]
+      summary: Update Profile attributes and locks
+      description: >-
+        Immediately commit one atomic edit without running a model or moving the processing cursor.
+        Requires artifact.read and either scope.contribute for creation or artifact.write for an existing Profile.
+        A matching idempotent retry returns the original revision and ETag, even after later updates.
+        Omit If-Match to merge into the latest revision. Only set may introduce a new key.
+      operationId: patch_profile_attributes
+      x-powercontext-access: {resolver: profile_attributes_access}
+      parameters:
+        - name: scope_id
+          in: path
+          required: true
+          schema: {type: string, minLength: 1, maxLength: 256, pattern: '.*\S.*'}
+        - name: If-Match
+          in: header
+          required: false
+          schema: {type: string, pattern: '^"revision:[1-9][0-9]{0,18}"$'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/PatchProfileAttributesRequest"}
+      responses:
+        "200":
+          description: The committed, unchanged or replayed Profile revision.
+          headers:
+            ETag: {$ref: "#/components/headers/ArtifactETag"}
+            X-PowerContext-Request-ID: {$ref: "#/components/headers/RequestId"}
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ArtifactRevision"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "412": {$ref: "#/components/responses/PreconditionFailed"}
+        "422": {$ref: "#/components/responses/InvalidRequest"}
+        "500": {$ref: "#/components/responses/InternalError"}
+        "503": {$ref: "#/components/responses/Unavailable"}
   /v1/profile/flush:
     post:
       tags: ["profile"]
@@ -5678,7 +5720,7 @@ paths:
           required: true
           schema:
             type: string
-            enum: [memory.extract, memory.rerank, atomic_memory.extract, atomic_memory.reconcile, experience.incubate, experience.generate, skill.generate, handoff.generate, topic_memory.probe, topic_memory.global, topic_memory.planner, topic_memory.evolve, topic_memory.temporary, topic_memory.reduce, topic_memory.reconcile, profile.generate]
+            enum: [memory.extract, memory.rerank, atomic_memory.extract, atomic_memory.reconcile, experience.incubate, experience.generate, skill.generate, handoff.generate, topic_memory.probe, topic_memory.global, topic_memory.planner, topic_memory.evolve, topic_memory.temporary, topic_memory.reduce, topic_memory.reconcile, profile.generate, profile.generate_structured]
       requestBody:
         required: true
         content:
@@ -6976,6 +7018,106 @@ components:
           maxItems: 2
           items:
             $ref: "#/components/schemas/SourceRecord"
+    ProfileAttributeType:
+      type: string
+      enum: [string, integer, number, boolean, enum]
+      default: string
+    ProfileAttributeOrigin:
+      type: string
+      enum: [model, manual, external]
+    ProfileAttributeReason:
+      type: string
+      enum: [conflict, withdrawn]
+    ProfileWriteSchema:
+      type: string
+      enum: [powercontext.profile.v2]
+    ProfileAttributeValue:
+      description: A nonempty string, a finite number, a boolean, or null for conflicting evidence.
+      oneOf:
+        - {type: string, nullable: true}
+        - {type: integer}
+        - {type: number, not: {type: integer}}
+        - {type: boolean}
+    ProfileAttributeDefinition:
+      type: object
+      additionalProperties: false
+      required: [description]
+      properties:
+        description: {type: string, minLength: 1, pattern: '.*\S.*'}
+        type: {$ref: "#/components/schemas/ProfileAttributeType"}
+        values:
+          type: array
+          description: Required only for enum. Values must be distinct.
+          minItems: 1
+          uniqueItems: true
+          items: {type: string}
+    ProfileSourceKey:
+      type: object
+      additionalProperties: false
+      required: [source_type, source_id]
+      properties:
+        source_type: {type: string, minLength: 1, maxLength: 128}
+        source_id: {type: string, minLength: 1, maxLength: 256}
+    ProfileEvidence:
+      type: object
+      additionalProperties: false
+      required: [source_type, source_id, content_digest]
+      properties:
+        source_type: {type: string}
+        source_id: {type: string}
+        content_digest: {type: string}
+        locator:
+          $ref: "#/components/schemas/SourceLocator"
+          nullable: true
+    ProfileAttributeDetail:
+      type: object
+      additionalProperties: false
+      properties:
+        origin:
+          $ref: "#/components/schemas/ProfileAttributeOrigin"
+          nullable: true
+        updated_at: {type: string, format: date-time, nullable: true}
+        reason:
+          $ref: "#/components/schemas/ProfileAttributeReason"
+          nullable: true
+        locked: {type: boolean, default: false}
+        sources:
+          type: array
+          items: {$ref: "#/components/schemas/ProfileEvidence"}
+        evidence_after: {type: integer, minimum: 0}
+        analysis_fingerprint: {type: string}
+        last_receipt:
+          $ref: "#/components/schemas/SourceTypeReference"
+          nullable: true
+    PatchProfileAttributesRequest:
+      type: object
+      additionalProperties: false
+      description: >-
+        At least one operation must be nonempty. Lists must have unique keys. Only set may share
+        a key with lock or unlock. Set locks by default. Remove withdraws a value and locks the key.
+      properties:
+        set:
+          type: object
+          description: Only nonempty scalar values are accepted. Use remove to withdraw a value.
+          additionalProperties:
+            anyOf:
+              - {type: string}
+              - {type: integer}
+              - {type: number}
+              - {type: boolean}
+        remove:
+          type: array
+          uniqueItems: true
+          items: {type: string}
+        lock:
+          type: array
+          uniqueItems: true
+          items: {type: string}
+        unlock:
+          type: array
+          uniqueItems: true
+          items: {type: string}
+        idempotency_key: {type: string, minLength: 1, pattern: '.*\S.*'}
     PutProfilePolicyRequest:
       type: "object"
       additionalProperties: false
@@ -6990,6 +7132,16 @@ components:
         expected_version:
           type: "integer"
           minimum: 0
+        attributes:
+          description: False disables attributes, true follows the deployment definition, and a map replaces all fields. Omit to preserve the current selection.
+          oneOf:
+            - {type: boolean}
+            - type: object
+              minProperties: 1
+              additionalProperties:
+                oneOf:
+                  - {type: string}
+                  - {$ref: "#/components/schemas/ProfileAttributeDefinition"}
     ProfilePolicyResponse:
       type: "object"
       additionalProperties: false
@@ -7014,6 +7166,17 @@ components:
         updated_at:
           type: "string"
           format: "date-time"
+        attributes:
+          description: False disables attributes, true follows the deployment definition, and a map replaces all fields.
+          default: false
+          oneOf:
+            - {type: boolean}
+            - type: object
+              minProperties: 1
+              additionalProperties:
+                oneOf:
+                  - {type: string}
+                  - {$ref: "#/components/schemas/ProfileAttributeDefinition"}
     FlushProfileRequest:
       type: "object"
       additionalProperties: false
@@ -7024,6 +7187,11 @@ components:
           minLength: 1
           maxLength: 256
           pattern: ".*\\S.*"
+        initial_sources:
+          type: array
+          description: Select already consumed Sources for the first Profile only. Does not advance the cursor.
+          minItems: 1
+          items: {$ref: "#/components/schemas/ProfileSourceKey"}
     FlushProfileResponse:
       type: "object"
       additionalProperties: false
@@ -7051,13 +7219,29 @@ components:
           type: "string"
           nullable: true
     ProfileWriteContent:
-      type: "object"
+      type: object
+      description: >-
+        Text Profiles require nonblank content. For a structured Profile, supply attribute_updates or remove
+        with original evidence per changed key. Omit content to keep the summary. Use schema powercontext.profile.v2
+        for a summary-only edit. Locks and server-maintained provenance cannot be edited here.
       additionalProperties: false
-      required: ["content"]
       properties:
-        content:
-          type: "string"
-          minLength: 1
+        schema: {$ref: "#/components/schemas/ProfileWriteSchema"}
+        content: {type: string}
+        attribute_updates:
+          type: object
+          additionalProperties: {$ref: "#/components/schemas/ProfileAttributeValue"}
+        remove:
+          type: array
+          uniqueItems: true
+          items: {type: string}
+        evidence:
+          type: object
+          description: Cite the exact original Source references for each field, including any locator.
+          additionalProperties:
+            type: array
+            minItems: 1
+            items: {$ref: "#/components/schemas/DreamSourceReference"}
         restored_from_revision:
           type: "integer"
           minimum: 1
@@ -7084,6 +7268,9 @@ components:
           default: 1
         generation_enabled:
           type: "boolean"
+        field_fingerprints:
+          type: object
+          additionalProperties: {type: string}
     ProfileCandidateProposal:
       type: "object"
       additionalProperties: false
@@ -7091,10 +7278,28 @@ components:
       properties:
         schema:
           type: "string"
-          enum: ["powercontext.profile-candidate.v1"]
+          enum: ["powercontext.profile-candidate.v1", "powercontext.profile-candidate.v2"]
         content:
           type: "string"
-          minLength: 1
+        attributes:
+          type: object
+          nullable: true
+          additionalProperties:
+            anyOf:
+              - {type: string, nullable: true}
+              - {type: integer}
+              - {type: number}
+              - {type: boolean}
+        attribute_details:
+          type: object
+          additionalProperties: {$ref: "#/components/schemas/ProfileAttributeDetail"}
+        field_fingerprints:
+          type: object
+          additionalProperties: {type: string}
+        initial_sources:
+          type: array
+          nullable: true
+          items: {$ref: "#/components/schemas/SourceTypeReference"}
         source_window:
           $ref: "#/components/schemas/ProfileSourceWindow"
           nullable: true
@@ -7322,6 +7527,11 @@ components:
           type: integer
           minimum: 1
         content:
+          description: >-
+            Profile content has schema powercontext.profile.v1 for text or powercontext.profile.v2 for structured
+            snapshots. Both include content (Markdown), media_type and generation. A v2 summary may be empty.
+            The attributes map holds scalars or null. Each optional attribute_details entry gives the
+            value origin, timestamp, evidence, withdrawal or conflict reason, and current lock state.
           type: object
           additionalProperties: true
         sources:
@@ -14378,7 +14588,7 @@ components:
           nullable: true
     PromptKey:
       type: string
-      enum: [memory.extract, memory.rerank, atomic_memory.extract, atomic_memory.reconcile, experience.incubate, experience.generate, skill.generate, handoff.generate, topic_memory.probe, topic_memory.global, topic_memory.planner, topic_memory.evolve, topic_memory.temporary, topic_memory.reduce, topic_memory.reconcile, profile.generate]
+      enum: [memory.extract, memory.rerank, atomic_memory.extract, atomic_memory.reconcile, experience.incubate, experience.generate, skill.generate, handoff.generate, topic_memory.probe, topic_memory.global, topic_memory.planner, topic_memory.evolve, topic_memory.temporary, topic_memory.reduce, topic_memory.reconcile, profile.generate, profile.generate_structured]
     PromptContent:
       type: object
       additionalProperties: false

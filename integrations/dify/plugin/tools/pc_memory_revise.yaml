@@ -124,6 +124,12 @@ output_schema:
         content:
           $ref: '#/definitions/Result/properties/content'
           type: object
+          description: Profile content has schema powercontext.profile.v1 for text
+            or powercontext.profile.v2 for structured snapshots. Both include content
+            (Markdown), media_type and generation. A v2 summary may be empty. The
+            attributes map holds scalars or null. Each optional attribute_details
+            entry gives the value origin, timestamp, evidence, withdrawal or conflict
+            reason, and current lock state.
         sources:
           $ref: '#/definitions/Result/properties/sources'
           type: array
@@ -213,6 +219,12 @@ output_schema:
           type: integer
           minimum: 1
         content:
+          description: Profile content has schema powercontext.profile.v1 for text
+            or powercontext.profile.v2 for structured snapshots. Both include content
+            (Markdown), media_type and generation. A v2 summary may be empty. The
+            attributes map holds scalars or null. Each optional attribute_details
+            entry gives the value origin, timestamp, evidence, withdrawal or conflict
+            reason, and current lock state.
           type: object
           additionalProperties: true
         sources:

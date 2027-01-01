@@ -52,6 +52,7 @@ GENERATION_MODES = frozenset({
     "automatic",
     "manual_create",
     "manual_replace",
+    "external_input",
     "review_approved",
     "rollback",
     "dream_review_approved",

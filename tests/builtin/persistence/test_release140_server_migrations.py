@@ -149,6 +149,19 @@ def test_registered_sources_choose_distinct_lineages(tmp_path, release, expected
     assert plan.revisions == runner.bundle.revisions[1:]
 
 
+@pytest.mark.parametrize("source", [None, "1.4.0"], ids=["1.3.0", "1.4.0"])
+def test_gateway_schema_remains_distinct_across_profile_upgrade(source):
+    standard = server_bundle(source_release=source)
+    gateway = server_bundle(source_release=source, gateway_state=True)
+    # A Gateway database must still be recognized at the last frozen revision before it can upgrade.
+    gateway.verify("v1_6_5", "d2b1c61fb4b2caa95440758e0b7a681b8ff22fe0a08c3a4594638d9e59b6eaa5")
+    for revision in ("v1_6_5", gateway.head):
+        with pytest.raises(MigrationError, match="incompatible_schema"):
+            gateway.verify(revision, standard.fingerprints[revision][0])
+        with pytest.raises(MigrationError, match="incompatible_schema"):
+            standard.verify(revision, gateway.fingerprints[revision][0])
+
+
 @pytest.mark.parametrize(("vectors", "code"), [(False, False), (True, False), (False, True), (True, True)])
 def test_release140_four_sqlite_configurations_preserve_candidates_and_serve(tmp_path, vectors, code):
     settings, embedding, runner = _source(tmp_path, vectors=vectors, code=code)

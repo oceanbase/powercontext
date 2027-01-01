@@ -51,7 +51,7 @@ def canonical_view(family: str, content: dict[str, Any]) -> object:
     """Return the family content used to decide whether a rollback would change the head."""
 
     if family == "profile":
-        return content.get("content")
+        return (content.get("content"), content.get("attributes"), content.get("attribute_details"))
     if family == "topic-memory":
         return (content.get("title"), content.get("summary"), content.get("detail"))
     if family == "prompt":
@@ -78,6 +78,8 @@ def replace_body(family: str, content: dict[str, Any], source_revision: int, rea
 
     if family == "profile":
         payload: dict[str, Any] = {"content": content.get("content")}
+        if content.get("attributes") is not None:
+            payload["schema"] = "powercontext.profile.v2"
     elif family == "topic-memory":
         payload = {name: content[name] for name in ("title", "summary", "detail")}
     elif family == "handoff":
@@ -142,7 +144,10 @@ def comparison(family: str, left: dict[str, Any], right: dict[str, Any]) -> list
     """Readable rows for two stored content objects. The left side is the opened revision."""
 
     if family == "profile":
-        return [_text_row("content", left.get("content"), right.get("content"))]
+        fields = ["content"]
+        if left.get("attributes") is not None or right.get("attributes") is not None:
+            fields.extend(["attributes", "attribute_details"])
+        return [_text_row(name, left.get(name), right.get(name)) for name in fields]
     if family == "topic-memory":
         return [_text_row(name, left.get(name), right.get(name)) for name in ("title", "summary", "detail")]
     if family == "prompt":

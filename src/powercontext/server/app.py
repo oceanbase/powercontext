@@ -91,6 +91,8 @@ from powercontext.builtin.artifacts.merge_models import (
     InvalidArtifactMergePreviewError,
     InvalidArtifactMergeStateError,
 )
+from powercontext.builtin.artifacts.profile.models import ProfileAttributePatch, ProfileSourceKey
+from powercontext.builtin.artifacts.profile.structured import StructuredProfileOutputError
 from powercontext.builtin.artifacts.prompt import GeneratePromptDemonstrations, PromptError
 from powercontext.builtin.artifacts.skill import (
     AgentKind,
@@ -196,6 +198,7 @@ from powercontext.builtin.authz.owner_recovery import (
     owner_recovery_available,
     owner_recovery_session,
     owner_write_access,
+    recover_owner_before_write,
 )
 from powercontext.builtin.authz.profiles import (
     ARTIFACT_FAMILY_PROFILES,
@@ -241,6 +244,7 @@ from powercontext.builtin.persistence.errors import (
 from powercontext.builtin.persistence.skill_publications import SkillPublication
 from powercontext.builtin.persistence.source_collection import SourceCollectionError
 from powercontext.builtin.processing_status import ProcessingStatusApplication
+from powercontext.builtin.profile_config import ProfileAttributeConfig
 from powercontext.builtin.publication import (
     ArtifactPublicationApplication,
     ArtifactPublicationConflictError,
@@ -614,6 +618,7 @@ from powercontext.http import (
     MemoryEntryAccessSelector,
     MemoryMutationResponse,
     MergeArtifactsRequest,
+    PatchProfileAttributesRequest,
     PlanAccessOwnershipRequest,
     PluginOpenApiDocument,
     PluginPage,
@@ -904,6 +909,7 @@ from powercontext.http._generated.operations import (
     LIST_SOURCES,
     MERGE_ARTIFACTS,
     OPENAPI_VERSION,
+    PATCH_PROFILE_ATTRIBUTES,
     PC_SOURCE_ADD,
     PC_SOURCE_RUNNERS,
     PC_SOURCE_STATUS,
@@ -997,6 +1003,7 @@ from powercontext.server.ownership import (
 )
 from powercontext.server.plugins import PluginManager
 from powercontext.server.processing_status import ProcessingStatusCacheControl, processing_status_response
+from powercontext.server.profile_access import ProfileWriteAccess
 from powercontext.server.request_id import REQUEST_ID_HEADER, HttpRequestIdMiddleware
 from powercontext.server.retrieval_observation import observe_retrieval
 from powercontext.server.routing import EncodedPathAPIRoute
@@ -1616,6 +1623,8 @@ def create_app(
     @app.exception_handler(PowerContextError)
     @app.exception_handler(PersistenceError)
     async def application_error(request: Request, error: Exception) -> JSONResponse:
+        if isinstance(error, StructuredProfileOutputError):
+            request.state.failure_reported = True
         return _application_error_response(error)
 
     @app.exception_handler(Exception)
@@ -1689,6 +1698,7 @@ def create_app(
     _add_route(app, CREATE_SUBJECT_SOURCE, create_subject_source)
     _add_route(app, GET_PROFILE_POLICY, get_profile_policy)
     _add_route(app, PUT_PROFILE_POLICY, put_profile_policy)
+    _add_route(app, PATCH_PROFILE_ATTRIBUTES, patch_profile_attributes)
     _add_route(app, FLUSH_PROFILE, flush_profile)
     _add_route(app, GET_SOURCE, get_source)
     _add_route(app, CREATE_ARTIFACT, create_artifact)
@@ -3120,13 +3130,50 @@ async def put_profile_policy(
 ) -> ProfilePolicyResponse:
     if application.profiles is None:
         raise _RuntimeNotReadyError
+    attributes = None
+    if "attributes" in request.model_fields_set:
+        selection = request.model_dump(mode="json", include={"attributes"}, exclude_unset=True)
+        attributes = ProfileAttributeConfig.model_validate(selection).attributes
     policy = await application.profiles.put_policy(
         scope_id,
+        attributes=attributes,
         generation_enabled=request.generation_enabled,
         activation_mode=request.activation_mode.value,
         expected_version=request.expected_version,
     )
     return ProfilePolicyResponse.model_validate(policy.model_dump(mode="json"))
+
+
+async def patch_profile_attributes(
+    scope_id: _ScopePathId,
+    request: PatchProfileAttributesRequest,
+    response: Response,
+    http_request: Request,
+    application: Annotated[ServerApplication, Depends(_require_application)],
+    if_match: Annotated[str | None, Header(alias="If-Match", pattern='^"revision:[1-9][0-9]{0,18}"$')] = None,
+) -> ArtifactRevision:
+    if application.profiles is None:
+        raise _RuntimeNotReadyError
+    access = access_control_for_mode(http_request.app.state.access_control, mode=http_request.app.state.access_mode)
+    hooks = ProfileWriteAccess(
+        access, current_principal(), scope_id, _access_audit_context(PATCH_PROFILE_ATTRIBUTES.operation_id)
+    )
+    patch = ProfileAttributePatch.model_validate(request.model_dump(mode="python", by_alias=True, exclude_unset=True))
+    await recover_owner_before_write(hooks.resource, hooks.principal)
+    async with hooks.decision_audit():
+        result = await application.profiles.patch_attributes(
+            scope_id,
+            patch,
+            expected_revision=None if if_match is None else int(if_match[len('"revision:') : -1]),
+            caller=_caller_id(),
+            authorize_commit=hooks.authorize_patch,
+            on_commit=hooks.on_commit,
+        )
+    await flush_owner_writes(artifact=hooks.resource)
+    # A replay may name an older revision. Reading the head here would also race later writers.
+    record = await application.records.for_scope(scope_id).get_artifact_revision("profile", "profile", result.revision)
+    response.headers["ETag"] = _artifact_etag(record.revision)
+    return _artifact_revision_response(record)
 
 
 async def flush_profile(
@@ -3137,42 +3184,26 @@ async def flush_profile(
     if application.profiles is None:
         raise _RuntimeNotReadyError
     access = access_control_for_mode(http_request.app.state.access_control, mode=http_request.app.state.access_mode)
-    resource = ResourceRef.artifact(request.scope_id, family="profile", artifact_id="profile")
     context = _access_audit_context(FLUSH_PROFILE.operation_id)
-    principal = _require_principal() if access is not None else None
-
-    async def authorize_snapshot(current):
-        if access is not None and current is not None:
-            await access.require(principal, AccessAction.ARTIFACT_WRITE, resource, context=context)
-
-    async def on_commit(connection, artifact, candidate):
-        if access is None:
-            return
-        if principal is None:
-            raise AccessIdentityRequiredError
-        bound = owner_write_access(access, connection)
-        if artifact is not None and await bound.artifact_owner(resource) is None:
-            await bound.establish_artifact_owner(
-                resource,
-                principal,
-                idempotency_key=bounded_idempotency_key("profile-owner", request.scope_id),
-                context=context,
-            )
-        if candidate is not None:
-            await bound.attest_candidate_owner(
-                scope_id=request.scope_id,
-                candidate_id=candidate.candidate_id,
-                family="profile",
-                proposed_owner=principal,
-                target=None if candidate.target is None else resource,
-                idempotency_key=bounded_idempotency_key("candidate-owner", request.scope_id, candidate.candidate_id),
-            )
-
-    result = await application.profiles.flush(
-        request.scope_id, authorize_snapshot=authorize_snapshot, on_commit=on_commit
+    hooks = ProfileWriteAccess(
+        access, current_principal(), request.scope_id, context, initial_sources=request.initial_sources is not None
     )
+    initial_sources = None
+    if request.initial_sources is not None:
+        if access is not None:
+            await access.require(_require_principal(), AccessAction.SCOPE_READ, hooks.scope, context=context)
+        initial_sources = tuple(ProfileSourceKey.model_validate(item.model_dump()) for item in request.initial_sources)
+    await recover_owner_before_write(hooks.resource, hooks.principal)
+    async with hooks.decision_audit():
+        result = await application.profiles.flush(
+            request.scope_id,
+            initial_sources=initial_sources,
+            authorize_snapshot=hooks.authorize_snapshot,
+            authorize_commit=hooks.authorize_flush,
+            on_commit=hooks.on_commit,
+        )
     await flush_owner_writes(
-        artifact=resource,
+        artifact=hooks.resource,
         candidate=None if result.candidate_id is None else (request.scope_id, result.candidate_id),
     )
     return FlushProfileResponse.model_validate(result.model_dump(mode="json"))
@@ -6943,6 +6974,13 @@ def _path_scope_access(
     return ((action, ResourceRef.scope(_nested_request_value(payload, "scope_id"))),)
 
 
+def _profile_attributes_access(payload: Mapping[str, Any], _deployment_id: str):
+    # Always require read before looking up an idempotency receipt. The write check
+    # depends on whether the locked snapshot already exists.
+    resource = ResourceRef.artifact(_nested_request_value(payload, "scope_id"), family="profile", artifact_id="profile")
+    return ((AccessAction.ARTIFACT_READ, resource),)
+
+
 def _path_scope_read_access(
     payload: Mapping[str, Any],
     _deployment_id: str,
@@ -7209,6 +7247,7 @@ _NAMED_ACCESS_RESOLVERS: dict[
     "exact_experience_access": _exact_experience_access,
     "exact_memory_access": _exact_memory_access,
     "exact_skill_access": _exact_skill_access,
+    "profile_attributes_access": _profile_attributes_access,
     "path_scope_admin_access": _path_scope_admin_access,
     "path_scope_read_access": _path_scope_read_access,
     "path_artifact_read_access": _path_artifact_read_access,
@@ -7326,16 +7365,19 @@ def _observe_application_operation(
                 _observe_application(app, operation, "failure", started_at)
                 diagnostic_error = _application_log_error(operation, response_status, error)
                 try:
-                    _log_operation(
-                        logging.ERROR if response_status >= status.HTTP_500_INTERNAL_SERVER_ERROR else logging.WARNING,
-                        "PowerContext application operation failed",
-                        operation=operation.operation_id,
-                        outcome="failure",
-                        started_at=started_at,
-                        error=diagnostic_error,
-                        error_code=error_code,
-                        status_code=response_status,
-                    )
+                    if not isinstance(error, StructuredProfileOutputError):
+                        _log_operation(
+                            logging.ERROR
+                            if response_status >= status.HTTP_500_INTERNAL_SERVER_ERROR
+                            else logging.WARNING,
+                            "PowerContext application operation failed",
+                            operation=operation.operation_id,
+                            outcome="failure",
+                            started_at=started_at,
+                            error=diagnostic_error,
+                            error_code=error_code,
+                            status_code=response_status,
+                        )
                     _log_scope_operations(
                         operation, scope_ids, "failure", started_at, error_code=error_code, status_code=response_status
                     )
@@ -7530,6 +7572,13 @@ def _application_log_error(
     response_status: int,
     error: Exception,
 ) -> Exception | None:
+    # Validation exceptions can retain complete request data on the exception chain.
+    if (
+        "profile" in operation.tags
+        or isinstance(error, PydanticValidationError)
+        or isinstance(error.__cause__, PydanticValidationError)
+    ):
+        return None
     if _sensitive_operation_error(error) or (
         operation.operation_id == SEARCH_TOPIC_MEMORY.operation_id
         and response_status >= status.HTTP_500_INTERNAL_SERVER_ERROR
@@ -7896,18 +7945,31 @@ def _map_base_access_error(error: Exception) -> tuple[int, str, str, dict[str, A
             {"field": error.field, "reason": error.reason},
         )
     if isinstance(error, InvalidBaseAccessRequestError):
-        response_status = (
-            status.HTTP_400_BAD_REQUEST
-            if error.field in {"If-Match", "limit", "mode"}
-            else status.HTTP_422_UNPROCESSABLE_CONTENT
-        )
-        return (
-            response_status,
-            "distinct_scopes_required" if error.reason == "distinct_scopes_required" else "invalid_request",
-            "The request is invalid.",
-            {"field": error.field, "reason": error.reason},
-        )
+        return _invalid_base_request_error(error)
     return None
+
+
+def _invalid_base_request_error(error: InvalidBaseAccessRequestError) -> tuple[int, str, str, dict[str, Any]]:
+    if error.field.startswith(("set.", "attributes.")):
+        field, key = error.field.split(".", 1)
+        kind = "int_type" if "integer" in error.reason else "value_error"
+        return (
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "invalid_request",
+            "The request violates the API contract.",
+            {"errors": [{"loc": ["body", field, key], "type": kind, "msg": error.reason}]},
+        )
+    response_status = (
+        status.HTTP_400_BAD_REQUEST
+        if error.field in {"If-Match", "limit", "mode"}
+        else status.HTTP_422_UNPROCESSABLE_CONTENT
+    )
+    return (
+        response_status,
+        "distinct_scopes_required" if error.reason == "distinct_scopes_required" else "invalid_request",
+        "The request is invalid.",
+        {"field": error.field, "reason": error.reason},
+    )
 
 
 def _map_scope_error(error: Exception) -> tuple[int, str, str, dict[str, Any] | None] | None:

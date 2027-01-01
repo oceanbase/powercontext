@@ -97,6 +97,13 @@ async def require_matching_source(
     submitted = await _submitted_body(writer, connection, scope_id, family, command)
     if submitted != _stored_body(family, historical.content):
         raise InvalidBaseAccessRequestError("content", "does not match the restored revision")
+    if (
+        family == "profile"
+        and isinstance(current.content, ProfileContent)
+        and current.content.attributes is not None
+        and current.content.snapshot() != historical.content.snapshot()
+    ):
+        return
     if submitted == _stored_body(family, current.content):
         raise InvalidBaseAccessRequestError("content", "matches the current head")
 

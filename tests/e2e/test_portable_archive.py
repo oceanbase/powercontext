@@ -50,6 +50,7 @@ from powercontext.builtin.persistence.sqlite import SQLiteConfig
 from powercontext.builtin.persistence.tables import (
     ARTIFACTS_TABLE,
     MEMORY_ENTRY_VERSIONS_TABLE,
+    PROFILE_POLICIES_TABLE,
     SCOPES_TABLE,
     SOURCE_JOURNAL_HEADS_TABLE,
     SOURCES_TABLE,
@@ -424,13 +425,121 @@ def test_archive_exported_by_a_released_version_restores_and_restores_again(
                         select(ARTIFACTS_TABLE.c.metadata).where(ARTIFACTS_TABLE.c.scope_id == RELEASED_SCOPE)
                     )
                 ).scalars()
+                assert (
+                    await connection.scalar(
+                        select(PROFILE_POLICIES_TABLE.c.attribute_config).where(
+                            PROFILE_POLICIES_TABLE.c.scope_id == RELEASED_SCOPE
+                        )
+                    )
+                    is None
+                )
                 assert set(metadata) == {None}
+            assert (await target.profiles.get_policy(RELEASED_SCOPE)).attributes is False
             # Re-exported at the current schema, the history is the same records the target already holds.
             reexport = tmp_path / "reexport.pcb"
             await target.portability.export([RELEASED_SCOPE], reexport, authorize=authorize)
             assert (await target.portability.restore(reexport)).inserted == 0
 
     asyncio.run(scenario())
+
+
+def _oceanbase_test_config() -> Iterator[BuiltinConfig]:
+    live_url = os.environ.get("POWERCONTEXT_TEST_OCEANBASE_URL")
+    if not live_url:
+        pytest.skip("set POWERCONTEXT_TEST_OCEANBASE_URL for an isolated server database")
+    url = make_url(live_url)
+    name = "pc_archive_" + uuid4().hex
+    engine = create_engine(url.set(drivername="mysql+pymysql"), hide_parameters=True)
+    try:
+        with engine.begin() as connection:
+            connection.exec_driver_sql(f"CREATE DATABASE `{name}`")
+        try:
+            yield BuiltinConfig(
+                database=OceanBaseConfig(url=SecretStr(url.set(database=name).render_as_string(hide_password=False)))
+            )
+        finally:
+            with engine.begin() as connection:
+                connection.exec_driver_sql(f"DROP DATABASE `{name}`")
+    finally:
+        engine.dispose()
+
+
+@pytest.fixture
+def profile_source_config() -> Iterator[BuiltinConfig]:
+    yield from _oceanbase_test_config()
+
+
+@pytest.mark.parametrize("target_config", ["server"], indirect=True)
+def test_archive_restores_personal_profile_policy_and_pending_window(
+    tmp_path: Path, target_config: BuiltinConfig, profile_source_config: BuiltinConfig
+) -> None:
+    class Generator:
+        async def generate(self, value):
+            return "Prefers phone." if value.previous_content is None else "Prefers email."
+
+    async def authorize(_scopes: tuple[str, ...]) -> None:
+        pass
+
+    async def scenario() -> None:
+        archive = tmp_path / "pending-profile.pcb"
+        async with open_builtin_contexts(profile_source_config) as source:
+            group = await source.scopes.create(
+                ScopeDraft(title="Group", summary="Personal routing", idempotency_key="group")
+            )
+            person, _ = await source.subject_sources.create(group.scope_id, "U1", "Please call me.")
+            source.profiles.generator = Generator()
+            assert (await source.profiles.flush(person)).current_cursor == 1
+            policy = await source.profiles.get_policy(person)
+            await source.profiles.put_policy(
+                person, generation_enabled=True, activation_mode="review_required", expected_version=policy.version
+            )
+            await source.subject_sources.create(group.scope_id, "U1", "Please email me instead.")
+            pending = await source.profiles.flush(person)
+            assert pending.candidate_id is not None
+            await source.portability.export([person], archive, authorize=authorize)
+
+        def forge_window(records):
+            version = next(item for item in records if item["record_type"] == "candidate_version")
+            proposal = json.loads(base64.b64decode(version["payload"]["proposal"]["base64"]))
+            proposal["source_window"] = {"after": 8, "through": 9}
+            version["payload"]["proposal"]["base64"] = base64.b64encode(json.dumps(proposal).encode()).decode()
+            return records
+
+        forged = tmp_path / "forged-window.pcb"
+        forged.write_bytes(archive.read_bytes())
+        _rewrite_archive_records(forged, forge_window)
+        async with open_builtin_contexts(target_config) as target:
+            with pytest.raises(BundleFormatError, match="Profile window"):
+                await target.portability.restore(forged)
+            assert (await target.portability.restore(archive)).projections_ready
+            assert (await target.portability.restore(archive)).inserted == 0
+        async with open_builtin_contexts(target_config) as target:
+            restored = await target.profiles.get_policy(person)
+            assert restored.attributes is True and restored.subject_key == "U1"
+            assert restored.pending_candidate_id == pending.candidate_id
+            assert (await target.profiles.flush(person)).current_cursor == 1
+            await target.review(person).approve(pending.candidate_id, 1)
+            assert (await target.profiles.flush(person)).current_cursor == 2
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    "config", ['{"attributes":true,"lock_on_set":false}', '{"attributes":true,"subject_key":" U1"}']
+)
+def test_archive_rejects_invalid_personal_profile_config(tmp_path: Path, config: str) -> None:
+    archive = tmp_path / "personal.pcb"
+    archive.write_bytes(RELEASED_ARCHIVE.read_bytes())
+
+    def inject_config(records):
+        policy = next(item for item in records if item["record_type"] == "profile_policy")
+        policy["schema_version"] = 2
+        policy["payload"]["attribute_config"] = config
+        return records
+
+    _rewrite_archive_records(archive, inject_config)
+    with pytest.raises(BundleFormatError, match="attribute configuration"):
+        asyncio.run(PortableBundleService.inspect(archive))
 
 
 @pytest.mark.parametrize(
@@ -1140,26 +1249,7 @@ def target_config(tmp_path: Path, short_tmp_path: Path, request: pytest.FixtureR
             pytest.skip("install powercontext[seekdb] for the embedded database")
         yield BuiltinConfig(database=SeekDBConfig(path=short_tmp_path / "seekdb"))
     elif request.param == "server":
-        live_url = os.environ.get("POWERCONTEXT_TEST_OCEANBASE_URL")
-        if not live_url:
-            pytest.skip("set POWERCONTEXT_TEST_OCEANBASE_URL for an isolated server database")
-        url = make_url(live_url)
-        name = "pc_archive_" + uuid4().hex
-        engine = create_engine(url.set(drivername="mysql+pymysql"), hide_parameters=True)
-        try:
-            with engine.begin() as connection:
-                connection.exec_driver_sql(f"CREATE DATABASE `{name}`")
-            try:
-                yield BuiltinConfig(
-                    database=OceanBaseConfig(
-                        url=SecretStr(url.set(database=name).render_as_string(hide_password=False))
-                    )
-                )
-            finally:
-                with engine.begin() as connection:
-                    connection.exec_driver_sql(f"DROP DATABASE `{name}`")
-        finally:
-            engine.dispose()
+        yield from _oceanbase_test_config()
     else:
         yield BuiltinConfig(database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'target.db'}"))
 

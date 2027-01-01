@@ -5,7 +5,7 @@ description: Generate Scope profiles from Source evidence, review proposed chang
 
 # Generate and review Scope profiles
 
-A Profile is a complete Markdown snapshot derived from one Scope's evidence, not a source of truth.
+A Profile holds a Markdown summary of one Scope's evidence. Personal scopes can also store structured attributes with per-field evidence.
 User scopes typically describe one person; group scopes retain speaker attribution.
 Each Scope has one singleton: `family=profile, artifact_id=profile`.
 
@@ -37,6 +37,50 @@ Both actual scopes require contribution permission. Creating a binding additiona
 a newly created Scope grants scope.contributor to the authenticated Principal. This does not grant access to an
 existing Scope. subject_key is not an authenticated Principal. Existing rebind/unbind operations do not migrate
 history; multiple subjects bound to one Scope mix their evidence.
+
+## Enable structured attributes for a personal Scope
+
+Suppose an application needs a customer's budget and preferred contact method. Add the following line to the Server's `.env` and start it. Write conversations through `subject-sources` and save the returned `subject_scope_id`. The examples use `S_U1`.
+
+```bash
+POWERCONTEXT_SERVER_RUNTIME_PROFILE_DEFAULT_POLICY='{"enabled":true,"attributes":{"budget":{"description":"Explicit budget in CNY","type":"integer"},"channel":{"description":"Preferred contact method","type":"enum","values":["sms","phone"]}},"lock_on_set":true,"on_invalid_output":"block"}'
+```
+
+- `enabled` defaults to `false`. When enabled, newly created subject scopes follow the deployment definitions. Existing policies stay in text mode. The first opt-in checks subject bindings. Multiple subjects or a later mismatched subject write return 409 and roll back the operation.
+- GET `/v1/scopes/S_U1/profile-policy` returns the version. With version 1, the PUT below selects deployment fields and requires review. Omitting `attributes` keeps the existing selection and defaults to off on manual policy creation. Pass `false` to pause structured processing for this person, a non-empty field map to replace all deployment fields, or `true` to follow deployment defaults again.
+- Deployment `attributes` defaults to `true` and selects `name`, `occupation`, `location`, `language`, `interests` and `communication_preference`. Use ASCII identifiers. A non-empty description string defines a string field. Types include `string`, `integer`, `number`, `boolean` and `enum`. An enum requires distinct, non-empty string options. Definitions use model context, so select only the fields the application needs.
+
+```http
+PUT /v1/scopes/S_U1/profile-policy
+Content-Type: application/json
+
+{"generation_enabled":true,"activation_mode":"review_required","expected_version":1,"attributes":true}
+```
+
+### Read and correct values
+
+POST `/v1/profile/flush` with `{"scope_id":"S_U1"}`. After publication or approval, GET `/v1/scopes/S_U1/artifacts/profile/profile`. Read current values from `content.attributes`. Inspect `content.attribute_details` for origin, lock state, timestamps and evidence in that Scope. `content.content` is a conversation summary. Direct edits preserve the summary. Never infer missing or withdrawn values from it. Prepared context includes only the summary when explicitly selected.
+
+With revision 1, correct the budget and add a membership tier. New evidence can update the budget. The tier defaults to locked. This publishes immediately without model calls or consuming a conversation window. Omit `If-Match` for initial creation.
+
+```http
+PATCH /v1/scopes/S_U1/profile/attributes
+Content-Type: application/json
+If-Match: "revision:1"
+
+{"set":{"budget":400000,"tier":"gold"},"unlock":["budget"],"idempotency_key":"correction-42"}
+```
+
+- Creation requires `scope.contribute`, updates require `artifact.write` and reading the result requires `artifact.read`. The response includes the revision and `ETag`. An exact retry by the same caller in the same Scope replays the original revision even after later updates. Reuse with different operations or a different precondition returns 409. A stale `If-Match` on a new request returns 412.
+- `set` can add scalar values outside the configured fields. With `lock_on_set=false`, new values default to unlocked and existing locks are preserved. Explicit `lock` and `unlock` take precedence. A lock-only edit retains the value, timestamp and evidence. `{"remove":["budget"]}` withdraws and locks the value. `{"unlock":["budget"]}` permits future extraction while keeping the withdrawal.
+- Unlocking or changing a value that ends up unlocked records the current journal high watermark. Pending messages already stored cannot update that key. The model can change configured, unlocked fields using only later arrivals for each key. External values and receipts stay out of model input. Deduplicate upstream because each redelivery gets a new position.
+- `on_invalid_output=block` retains the window after invalid model output. `skip` consumes only the material actually sent, logs a redacted WARN and returns `noop` without partial publication. Unauthorized changes, forged evidence, timeouts, context limits and transport failures still block. Pausing after v2 publication makes `flush` return `disabled` and new PATCH requests return 409. History remains readable.
+
+### Switch configuration across instances
+
+`server run` selects one complete JSON object from the process variable, selected environment file or product defaults, in that order. Sources never merge. The standalone SDK accepts `RuntimeConfig.profile_default_policy` explicitly. Sharing a database does not synchronize this startup setting.
+
+Pause writes, manual triggers and dispatch. Drain old tasks. Run `powercontext config profile-fingerprint` in the actual launch environment of each API, background and standby instance. Match `--env-file PATH` or `--no-env-file` where applicable. Use `--file-only` for services that treat their file as authoritative. Compare results before starting any new process. Once they match, restart all instances, recreate workers and resume traffic. The fingerprint covers field definitions, enablement, default locking and invalid-output handling. Roll back by restoring the same prior configuration and restarting all instances.
 
 ## Policy and generation
 
@@ -73,8 +117,7 @@ deployments can reuse their existing background identity.
 POST `/v1/profile/flush` with `{"scope_id":"S_GROUP"}` processes one bounded window even when scheduling is disabled.
 Manual Flush uses the caller's permissions and does not require a background principal. Results are updated, noop,
 review_pending, disabled, or conflict. Existing generation timeouts and request limits apply.
-Failures retain the cursor; lineage-only Sources are filtered. Unchanged Markdown advances the cursor without
-creating an automatic Revision. No new Source means no regeneration.
+Failures retain the cursor except for explicit `skip`. Lineage-only Sources are filtered. Unchanged summaries and attributes advance the cursor without creating an automatic Revision. No new Source means no regeneration.
 
 Windows contain at most 32 raw journal records, or 31 when the previous Profile is also evidence.
 Each admitted Scope invocation processes one finite window; remaining ordinary work stays dirty for the next cron opportunity. Multiple instances may duplicate model calls, but
@@ -85,10 +128,16 @@ Policy/Cursor/Head checks permit only one committed result.
 review_required creates an existing Candidate without changing the committed Profile; pending review blocks later
 automatic windows for that Scope. Use existing Candidate Get/List/Revise/Approve/Reject operations:
 
-- Revise changes only proposal.content; preserve source_refs, artifact_refs, and target.
+- Revise edits `proposal.content` for text profiles. Structured corrections may also use `attribute_updates` or `remove` with authorized `evidence` per key. Preserve `source_refs`, `artifact_refs` and `target`.
 - Approve atomically commits the Profile, closes the Candidate, advances the cursor, and clears the policy pointer.
 - Reject requires a reason and consumes the window without automatic retry.
-- Manual Replace remains available. A changed Head prevents stale approval but does not prevent rejection.
+- Manual Replace remains available. Text-only proposals with stale heads can still be rejected. A new structured revision invalidates pending proposals. If effective fields or structured mode change, handling the stale proposal clears its pointer without consuming the window. Review requests return 409.
+
+To initialize from previously consumed evidence when no Profile or pending proposal exists, include `"initial_sources":[{"source_type":"content","source_id":"S1"}]` in `flush`. Choose original Sources in the same Scope. Approval and rejection both preserve the regular cursor.
+
+For a structured field correction, copy the exact original `source_type` and `source_id` into the field's `evidence`, including the `locator` when present. Dream proposals use the references in `profile_context.source_refs`. The `initial_sources` selector takes only `source_type` and `source_id`.
+
+For v2 PUT, send the current `If-Match`. An example `content` object is `{"attribute_updates":{"budget":300000},"evidence":{"budget":[{"source_type":"content","source_id":"S1"}]}}`. For a summary-only edit, provide `"schema":"powercontext.profile.v2"` and `content`. Legacy text requests cannot replace v2. Manual edits and Dream respect locks and evidence cutoffs. Restoration cannot roll back business receipts.
 
 Use the existing Artifact API to create a Profile:
 
@@ -126,7 +175,7 @@ snapshots and does not generate content. Default prepare requests exclude Profil
 
 ## Storage and deployment
 
-Only `pc_profile_policies` is new. Profile content and generation metadata use the existing Artifact BLOB;
+Use [database migrations](../operate/database-migrations.md) to add nullable `attribute_config` to `pc_profile_policies` for personal field selection and the known subject key. Old rows retain `NULL`. Primary and foreign keys stay unchanged. Profile content and generation metadata use the existing Artifact BLOB;
 review context uses the Candidate BLOB. Scope, Binding, Source, Head, Lineage, Cursor, and access tables are reused.
 Normal deployments create the policy table through the existing schema initialization without altering existing tables.
 

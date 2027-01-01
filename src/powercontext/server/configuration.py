@@ -49,7 +49,12 @@ class ServerConfigurationError(ValueError):
     """Report a failure while loading or constructing Server settings."""
 
     def __init__(self, cause: EnvironmentFileError | OSError | ValidationError | ValueError) -> None:
-        super().__init__(str(cause))
+        message = str(cause)
+        if isinstance(cause, ValidationError) and any(
+            error["loc"][:2] == ("runtime", "profile_default_policy") for error in cause.errors(include_input=False)
+        ):
+            message = f"POWERCONTEXT_SERVER_RUNTIME_PROFILE_DEFAULT_POLICY\n{message}"
+        super().__init__(message)
         self.cause = cause
 
 

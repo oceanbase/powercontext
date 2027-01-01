@@ -17,20 +17,19 @@ limitations under the License.
 <style>
   me .original-content { white-space: pre-wrap; overflow-wrap: anywhere; overscroll-behavior: contain; }
 </style>
-{% set selected = namespace(number=none) %}
-{% for item in related_sources %}{% if item.source_id == source_id and item.source_type == source_type %}{% set selected.number = loop.index %}{% endif %}{% endfor %}
 <div class="modal-header">
   <div class="w-100">
     <div class="d-flex align-items-center flex-wrap gap-3">
       <h2 class="modal-title" id="evidence-title">{{ t.source_label }}</h2>
       {% if related_sources|length > 1 %}
       <div class="dropdown">
-        <button id="evidence-source-picker" class="btn dropdown-toggle" type="button" data-bs-toggle="dropdown" aria-expanded="false" {% if not standalone|default(false) %}autofocus{% endif %}>{{ t.no_title }} {{ selected.number or '' }}</button>
+        <button id="evidence-source-picker" class="btn dropdown-toggle" type="button" data-bs-toggle="dropdown" aria-expanded="false" {% if not standalone|default(false) %}autofocus{% endif %}>{{ t.no_title }} {{ source_number or '' }}</button>
         <div class="dropdown-menu dropdown-menu-scrollable">
           {% for item in related_sources %}
-          <a href="{{ link('evidence/' ~ item.source_id, origin=origin, source_type=item.source_type) }}" class="dropdown-item {% if loop.index == selected.number %}active{% endif %}"
-             {% if loop.index == selected.number %}aria-current="true"{% endif %}
-             hx-get="{{ link('evidence/' ~ item.source_id, origin=origin, source_type=item.source_type) }}" hx-target="#evidence-content" hx-select="unset" hx-swap="innerHTML" hx-push-url="false" hx-indicator="#evidence-loading">
+          {% set url = link('evidence/' ~ item.source_id, origin=origin, source_type=item.source_type, profile_ref=loop.index if profile_attribute is not none else none) %}
+          <a href="{{ url }}" class="dropdown-item {% if loop.index == source_number %}active{% endif %}"
+             {% if loop.index == source_number %}aria-current="true"{% endif %}
+             hx-get="{{ url }}" hx-target="#evidence-content" hx-select="unset" hx-swap="innerHTML" hx-push-url="false" hx-indicator="#evidence-loading">
             {{ t.no_title }} {{ loop.index }}
           </a>
           {% endfor %}

@@ -99,7 +99,10 @@ class PromptDefinition:
     def is_noop_output(self, output: BaseModel, /) -> bool:
         if self.noop_field is None:
             return False
-        value = output.model_dump(mode="json")[self.noop_field]
+        data = output.model_dump(mode="json")
+        if self.key == "profile.generate_structured":
+            return data["content"] is None and not data["attribute_updates"] and not data["remove"]
+        value = data[self.noop_field]
         return value is None or value == []
 
     def resolve(

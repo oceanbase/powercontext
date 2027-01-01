@@ -231,6 +231,13 @@ does not replace the archive schema version or record-type compatibility checks.
 format `0` downgrade. A reader rejects unknown archive or record schema versions before target writes. Keep the old
 binary available until a restore drill succeeds when upgrading across a PowerContext major release.
 
+`profile_policy` record schema version `2` carries the personal field selection and known subject key in
+`attribute_config`. Version `1` restores this column as `NULL`. A selection of `true` follows the target
+deployment's fields. The archive does not carry deployment defaults. When restoring a new Scope with a
+pending Profile review, the reader checks the proposal's Source window against that Scope's archived
+journal and restores the position immediately before the window so review can continue. It does not
+replace existing cursors or advance the window.
+
 `artifact_revision` uses record schema version `3`, which adds `metadata` naming the plugin and plugin version that
 wrote the revision. Readers also accept schema version `2` records exported by earlier releases and restore them with
 null `metadata`; restoring such an archive again does not report them as conflicts. `artifact_head`,

@@ -52,6 +52,7 @@ else:
 
 from powercontext._blas import set_default_openblas_threads
 from powercontext._logging import error_category, is_inference_failure_code, log_context, log_safely
+from powercontext.builtin.artifacts.profile.structured import StructuredProfileOutputError
 from powercontext.builtin.inference.observability import (
     ProviderObservationCollector,
     ProviderObservationReport,
@@ -2590,6 +2591,13 @@ class ArtifactProcessingSupervisor:
         failures: int = 0,
         delay: float = 0,
     ) -> None:
+        # Profile reported a content-free warning where it knew whether this response consumed a window.
+        # Keep retry, failure accounting and the attempt completion log, without a second failure event.
+        if isinstance(error, StructuredProfileOutputError) or (
+            isinstance(error, _WorkerExecutionError)
+            and error.failure.exception_type == StructuredProfileOutputError.__name__
+        ):
+            return
         cancelled = isinstance(error, asyncio.CancelledError) or (
             isinstance(error, _WorkerExecutionError) and error.failure.cancelled
         )
@@ -2807,7 +2815,7 @@ def _run_spawned_worker(
             error_code = _worker_error_code(error)
             diagnostics = safe_classify_processing_error(error)
             block = error.block if isinstance(error, ArtifactProcessingBlockedError) else None
-            level = logging.ERROR
+            level = logging.INFO if isinstance(error, StructuredProfileOutputError) else logging.ERROR
             outcome = "failure"
             event = "artifact_processing.worker.failed"
             message = "Artifact processing worker interrupted"

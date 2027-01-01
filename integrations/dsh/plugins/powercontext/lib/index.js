@@ -292,6 +292,17 @@ const OPERATIONS = {
 		successStatuses: [200],
 		emptyStatuses: []
 	},
+	patch_profile_attributes: {
+		method: "PATCH",
+		path: "/v1/scopes/{scope_id}/profile/attributes",
+		location: "body",
+		scopeMode: "none",
+		pathParameters: ["scope_id"],
+		queryParams: [],
+		headerParams: ["If-Match"],
+		successStatuses: [200],
+		emptyStatuses: []
+	},
 	flush_profile: {
 		method: "POST",
 		path: "/v1/profile/flush",

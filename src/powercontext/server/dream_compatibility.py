@@ -54,7 +54,7 @@ def require_candidate_contract(request: Request, candidate: Any) -> None:
 
 
 def _legacy_profile(result: dict[str, Any]) -> None:
-    if result.get("schema") == "powercontext.profile.v1":
+    if result.get("schema") in ("powercontext.profile.v1", "powercontext.profile.v2"):
         generation = dict(result.get("generation", {}))
         if generation.get("mode") == "dream_review_approved":
             raise DreamError("client_upgrade_required")

@@ -187,6 +187,7 @@ from powercontext.builtin.processing_diagnostics import (
     ProcessingStage,
     attach_diagnostics,
 )
+from powercontext.builtin.profile_config import ProfileDefaultPolicy
 from powercontext.builtin.publication import ArtifactPublicationApplication
 from powercontext.builtin.review.generation import (
     GeneratedCandidateResult,
@@ -364,6 +365,7 @@ class _ScopedServices:
     auto_approve_experience: bool
     auto_approve_skill: bool
     approval_security: WorkerSecurity | None
+    profiles: RelationalProfileService
 
     def generation_sources(self) -> GenerationSourceAccess:
         return GenerationSourceAccess(self.repositories.sources)
@@ -399,6 +401,7 @@ class _ScopedServices:
 
     def review(self, connection: AsyncConnection | None = None) -> ReviewService:
         return ReviewService(
+            profiles=self.profiles,
             database=self.database,
             scope_id=self.scope_id,
             candidates=self.repositories.candidates,
@@ -549,6 +552,7 @@ class RelationalContexts:
         self,
         *,
         database: AsyncDatabase,
+        profile_default_policy: ProfileDefaultPolicy | None = None,
         topic_memory_index: TopicMemoryIndex | None = None,
         atomic_memory_index: AtomicMemoryIndex | None = None,
         atomic_memory_preview_signing_secret: bytes | None = None,
@@ -760,11 +764,20 @@ class RelationalContexts:
             handoff_artifact_id=handoff_artifact_id,
         )
         self._handoff_writer = handoff_writer
+        self.profiles = RelationalProfileService(
+            database,
+            self.repositories.sources,
+            self.repositories.artifacts,
+            self.repositories.candidates,
+            default_policy=profile_default_policy,
+            id_factory=id_factory,
+            prompt_service=self.prompts,
+        )
         family_writers = FamilyManagementWriterRegistry((
             AtomicMemoryManagementWriter(self.atomic_memory),
             topic_memory_writer,
             PromptManagementWriter(self.repositories.artifacts, self.prompt_registry),
-            ProfileManagementWriter(self.repositories.artifacts),
+            ProfileManagementWriter(self.repositories.artifacts, self.profiles),
             ExperienceManagementWriter(self.repositories.artifacts, self.experience_index),
             SkillManagementWriter(
                 self.repositories.artifacts,
@@ -773,14 +786,6 @@ class RelationalContexts:
             ),
             handoff_writer,
         ))
-        self.profiles = RelationalProfileService(
-            database,
-            self.repositories.sources,
-            self.repositories.artifacts,
-            self.repositories.candidates,
-            id_factory=id_factory,
-            prompt_service=self.prompts,
-        )
         self.subject_sources = SubjectSourceService(database, self.repositories.sources)
         self.tags = RelationalTagService(
             database,
@@ -904,6 +909,7 @@ class RelationalContexts:
         processing: ScopeInvocation | None = None,
     ) -> DreamService:
         return DreamService(
+            profiles=self.profiles,
             database=self.database,
             artifacts=self.repositories.artifacts,
             evidence=lambda scope_id, authorizer: self._services_for(scope_id).evidence(authorizer),
@@ -1813,6 +1819,7 @@ class RelationalContexts:
             auto_approve_experience=scope_id in self.experience_auto_approve_scopes,
             auto_approve_skill=scope_id in self.skill_auto_approve_scopes,
             approval_security=self.approval_security,
+            profiles=self.profiles,
         )
 
 

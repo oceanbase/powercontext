@@ -15,10 +15,11 @@ The design follows [RFC #1771](https://github.com/oceanbase/powercontext/pull/17
 `powercontext server db-migrate status/plan/apply/verify` default to `--bundle server` and use the configured persistent SQLite, embedded seekDB, or OceanBase MySQL database. Explicit environment files are authoritative; arbitrary bundle paths are not accepted.
 
 The full Server framework uses two normalization checkpoints before its shared migration chain for the PowerContext
-1.6.5 target (stored compatibility IDs shown below):
+1.6.5 target. Both paths end at the frozen revision `v1_6_5` in that release. Development builds continue
+to the unpublished revision `000`. The paths below use stored compatibility IDs.
 
-- **1.3.0:** `s1300 → s1400 → s1401 → s1402 → v1_4_1_004 → v1_4_1_005 → v1_4_1_006 → v1_5_0_001 → v1_5_0_002 → v1_5_0_003 → v1_5_0_004 → v1_5_0_005 → v1_5_0_006 → v1_6_0 → v1_6_3 → v1_6_4 → v1_6_5`.
-- **1.4.0:** `r1400 → s1400 → s1401 → s1402 → v1_4_1_004 → v1_4_1_005 → v1_4_1_006 → v1_5_0_001 → v1_5_0_002 → v1_5_0_003 → v1_5_0_004 → v1_5_0_005 → v1_5_0_006 → v1_6_0 → v1_6_3 → v1_6_4 → v1_6_5` through a separate frozen source bridge.
+- **1.3.0:** `s1300 → s1400 → s1401 → s1402 → v1_4_1_004 → v1_4_1_005 → v1_4_1_006 → v1_5_0_001 → v1_5_0_002 → v1_5_0_003 → v1_5_0_004 → v1_5_0_005 → v1_5_0_006 → v1_6_0 → v1_6_3 → v1_6_4 → v1_6_5 → 000`.
+- **1.4.0:** `r1400 → s1400 → s1401 → s1402 → v1_4_1_004 → v1_4_1_005 → v1_4_1_006 → v1_5_0_001 → v1_5_0_002 → v1_5_0_003 → v1_5_0_004 → v1_5_0_005 → v1_5_0_006 → v1_6_0 → v1_6_3 → v1_6_4 → v1_6_5 → 000` through a separate frozen source bridge.
 
 Application release numbers and schema revisions are distinct. The 1.4.0 release is not the `s1400` checkpoint:
 its existing Candidate schema is current, but its Topic attempt storage still needs the registered bridge.
@@ -184,6 +185,7 @@ literal mutable draft ID `000`. The registered revisions are:
 | `v1_6_3` | 1.6.3 | — | `v1_6_3` | Indexed pending markers for Processing intents |
 | `v1_6_4` | 1.6.4 | — | `v1_6_4` | Processing claims, reports and database queue |
 | `v1_6_5` | 1.6.5 | — | `v1_6_5` | Dream and access relationship indexes, optional vector backfill and Gateway state tables |
+| `000` | Unpublished | — | `000` | Nullable `pc_profile_policies.attribute_config` column |
 
 Revision `v1_6_3` adds `is_requested` and `is_dirty` to `pc_artifact_processing_intents` and indexes each
 marker with `binding_name` and `pending_sequence`. The migration derives the markers from the existing
@@ -211,11 +213,20 @@ Do not mix node versions because older nodes can miss Scope-level revocations.
 [Back up the database and its maintenance evidence](#backup-choices), then run
 `powercontext server db-migrate` with `plan`, `apply` and `verify` in order. Restart only after verification succeeds.
 
-Both registered source paths reach `v1_6_5` after `v1_6_4`. CI selects the 1.3.0 baseline for upgrade acceptance.
+The unpublished revision `000` follows `v1_6_5` on both the 1.3.0 and 1.4.0 source paths. Its only change is
+the nullable `pc_profile_policies.attribute_config` column for a personal Profile's field selection and known
+subject key. Existing rows keep `NULL` and continue in text mode. The primary key, foreign keys and indexes
+on this table are unchanged.
+
+Before restarting, compare policy row counts, generation switches, activation modes, versions, timestamps,
+pending Candidate references and Profile cursors. Restore the deployment's
+`POWERCONTEXT_SERVER_RUNTIME_PROFILE_DEFAULT_POLICY` separately on every Server and Worker.
+
+CI selects the 1.3.0 baseline for upgrade acceptance. The following paths use migration names.
 
 ```text
-1.3.0: v1_3_0_000 -> v1_4_1_001 -> v1_4_1_002 -> v1_4_1_003 -> v1_4_1_004 -> v1_4_1_005 -> v1_4_1_006 -> v1_5_0_001 -> v1_5_0_002 -> v1_5_0_003 -> v1_5_0_004 -> v1_5_0_005 -> v1_5_0_006 -> v1_6_0 -> v1_6_3 -> v1_6_4 -> v1_6_5
-1.4.0: v1_4_0_000 -> v1_4_1_001 -> v1_4_1_002 -> v1_4_1_003 -> v1_4_1_004 -> v1_4_1_005 -> v1_4_1_006 -> v1_5_0_001 -> v1_5_0_002 -> v1_5_0_003 -> v1_5_0_004 -> v1_5_0_005 -> v1_5_0_006 -> v1_6_0 -> v1_6_3 -> v1_6_4 -> v1_6_5
+1.3.0: v1_3_0_000 -> v1_4_1_001 -> v1_4_1_002 -> v1_4_1_003 -> v1_4_1_004 -> v1_4_1_005 -> v1_4_1_006 -> v1_5_0_001 -> v1_5_0_002 -> v1_5_0_003 -> v1_5_0_004 -> v1_5_0_005 -> v1_5_0_006 -> v1_6_0 -> v1_6_3 -> v1_6_4 -> v1_6_5 -> 000
+1.4.0: v1_4_0_000 -> v1_4_1_001 -> v1_4_1_002 -> v1_4_1_003 -> v1_4_1_004 -> v1_4_1_005 -> v1_4_1_006 -> v1_5_0_001 -> v1_5_0_002 -> v1_5_0_003 -> v1_5_0_004 -> v1_5_0_005 -> v1_5_0_006 -> v1_6_0 -> v1_6_3 -> v1_6_4 -> v1_6_5 -> 000
 ```
 
 `status` and `plan` show `source_migration`, `target_migration` and `pending_migrations`

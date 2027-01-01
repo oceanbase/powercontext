@@ -11,7 +11,7 @@
 
 """Readable projections of saved proposals; never generate a reason or evidence."""
 
-from powercontext.server.dashboard.presenters import artifact_destination, artifact_family_label
+from powercontext.server.dashboard.presenters import artifact_destination, artifact_family_label, profile_attributes
 
 _FIELDS = {
     "experience": ("lesson", "situation", "action", "outcome", "failure"),
@@ -82,6 +82,20 @@ def candidate_title(candidate, t):
 def content_fields(family, proposed, baseline=None):
     """Compare content fields against the recorded target, not today's head."""
     before = baseline or {}
+    if family == "profile" and (proposed.get("attributes") is not None or before.get("attributes") is not None):
+        previous, current = profile_attributes(before), profile_attributes(proposed)
+        summary = content_fields("profile", {"content": proposed.get("content")}, {"content": before.get("content")})
+        return summary + [
+            {
+                "name": f"attribute:{key}",
+                "label": key,
+                "before": previous.get(key),
+                "after": current.get(key),
+                "changed": previous.get(key) != current.get(key),
+                "technical": False,
+            }
+            for key in dict.fromkeys((*current, *previous))
+        ]
     ignored = {"schema"} | ({"generation"} if family == "profile" else set())
     keys = list(_FIELDS.get(family, ()))
     keys.extend(sorted((proposed.keys() | before.keys()) - set(keys) - ignored))

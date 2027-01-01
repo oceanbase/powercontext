@@ -210,7 +210,7 @@ pub enum {{classname}} {
     {{#description}}
     /// {{{.}}}
     {{/description}}
-    {{{name}}}({{#isModel}}{{^avoidBoxedModels}}Box<{{/avoidBoxedModels}}{{/isModel}}{{#isInteger}}i64{{/isInteger}}{{^isInteger}}{{{dataType}}}{{/isInteger}}{{#isModel}}{{^avoidBoxedModels}}>{{/avoidBoxedModels}}{{/isModel}}),
+    {{{name}}}({{#isNullable}}Option<{{/isNullable}}{{#isModel}}{{^avoidBoxedModels}}Box<{{/avoidBoxedModels}}{{/isModel}}{{#isInteger}}i64{{/isInteger}}{{^isInteger}}{{{dataType}}}{{/isInteger}}{{#isModel}}{{^avoidBoxedModels}}>{{/avoidBoxedModels}}{{/isModel}}{{#isNullable}}>{{/isNullable}}),
 {{/composedSchemas.oneOf}}
 }
 

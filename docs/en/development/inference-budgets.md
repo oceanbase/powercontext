@@ -73,6 +73,7 @@ applying its own request count, timeout, input allowance, and output cap. Retry 
 | --- | --- | --- |
 | Atomic extraction / reconciliation | Keep contiguous windows and comparison batches; selection checks both legacy business limits and request allowances; final SDK input is checked separately | Only reducible rejections before any model call use existing window reduction; reject oversized single or minimum comparison inputs; never advance past unprocessed input |
 | Ordinary Profile generation | Preserve the previous Profile and select a contiguous Source prefix | One deadline spans local selections; an already-sent request or retry overflow never starts fresh generation; commit only the processed prefix |
+| Structured Profile generation | Count field definitions and eligible evidence. Only automatic selection can shrink the Source window before dispatch. | One deadline covers selection and a single model request. A truncated response cannot be continued. |
 | Automatic Experience incubation | Keep complete Task Outcomes and select a contiguous Source prefix; reject oversized individual cases rather than slicing; check complete requests | Only a rejection before any request was sent reduces the window; commit only the processed prefix; do not publish incomplete cases or advance failed input |
 | Explicit Experience / Skill generation | Caller-selected evidence is required; check both character bounds and the complete request | Reject rather than dropping evidence or creating a degraded Candidate |
 | Handoff | Count objective, rollover reasons, required evidence, and output instructions | Do not omit essential handoff information to fit |
@@ -143,6 +144,7 @@ resolver as Runtime.
 | `memory.rerank` | `context_tokens` | 114654 | not applicable | 4096 | 6250 | 2 | 30 |
 | `memory.write-gate` | `context_tokens` | 114654 | not applicable | 4096 | 6250 | 2 | 30 |
 | `profile.generate` | `context_tokens` | 114654 | not applicable | 4096 | 6250 | 2 | 30 |
+| `profile.generate_structured` | `context_tokens` | 114654 | not applicable | 4096 | 6250 | 1 | 30 |
 | `prompt_demonstrations` | `context_tokens` | 114654 | not applicable | 4096 | 6250 | 2 | 30 |
 | `skill.generate` | `context_tokens` | 114654 | not applicable | 4096 | 6250 | 2 | 30 |
 | `topic_memory.evolve` | `context_tokens` | 110460 | 100000 | 8290 | 6250 | 2 | 30 |

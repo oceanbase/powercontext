@@ -106,6 +106,19 @@ class ContentSource(Source):
     handoff_receipt: bool = False
 
     @property
+    def profile_patch_target(self) -> ContentSourceTarget | None:
+        """Identify server-owned Profile receipts without changing the content v1 manifest."""
+
+        if (
+            self.internal is not None
+            and self.internal.operation in {"artifact_create", "artifact_replace"}
+            and self.internal.target.family == "profile"
+            and self.metadata.get("operation") == "profile_patch"
+        ):
+            return self.internal.target
+        return None
+
+    @property
     def is_working_note(self) -> bool:
         """Whether this captured Source is explicitly session-local work state."""
 

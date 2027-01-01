@@ -32,6 +32,7 @@ from pydantic import (
     field_validator,
     model_validator,
 )
+from pydantic_settings import NoDecode
 
 from powercontext.builtin.artifacts.memory.prompts import MemoryExtractionProfile
 from powercontext.builtin.artifacts.prompt.models import SYSTEM_PROMPT_ID_PATTERN, SystemPromptEntry
@@ -62,6 +63,7 @@ from powercontext.builtin.persistence.atomic_memory_index import DEFAULT_ATOMIC_
 from powercontext.builtin.persistence.oceanbase import OceanBaseConfig
 from powercontext.builtin.persistence.seekdb import SeekDBConfig
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
+from powercontext.builtin.profile_config import ProfileDefaultPolicy
 from powercontext.builtin.runtime._scope_cache import DEFAULT_SCOPE_CACHE_SIZE
 from powercontext.builtin.runtime.decision_policy import DecisionPolicyMode, DecisionPrivacyBoundary
 from powercontext.limits import (
@@ -103,6 +105,16 @@ class RuntimeConfig(BaseModel):
     """Built-in runtime policy and scheduler configuration."""
 
     model_config = ConfigDict(extra="forbid")
+    # Keep each settings source opaque until precedence has selected a whole policy.
+    profile_default_policy: Annotated[ProfileDefaultPolicy, NoDecode] = Field(default_factory=ProfileDefaultPolicy)
+
+    @field_validator("profile_default_policy", mode="before")
+    @classmethod
+    def decode_profile_policy(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            return ProfileDefaultPolicy.model_validate_json(value)
+        return value
+
     _processing_aliases_used: tuple[str, ...] = PrivateAttr(default=())
 
     @model_validator(mode="wrap")
@@ -608,7 +620,11 @@ class InferenceConfig(BaseModel):
         allowance = self.generation_operation_budgets.get(operation)
         requests = self.generation_max_requests
         timeout = self.generation_timeout_seconds
-        if operation == "memory.rerank":
+        # Structured Profile validates references on a single complete response.
+        structured_profile = operation == "profile.generate_structured"
+        if structured_profile:
+            requests = 1
+        elif operation == "memory.rerank":
             requests = self.rerank_max_requests or requests
             timeout = self.rerank_timeout_seconds or timeout
         elif operation == "memory.write-gate":
@@ -617,6 +633,7 @@ class InferenceConfig(BaseModel):
         return InferenceLimits(
             max_requests=min(requests, allowance.max_requests or requests) if allowance is not None else requests,
             timeout_seconds=(min(timeout, allowance.timeout_seconds or timeout) if allowance is not None else timeout),
+            allow_continuations=not structured_profile,
         )
 
     def rerank_demonstration_limits(self) -> InferenceLimits:

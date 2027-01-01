@@ -145,6 +145,7 @@ from powercontext.http._generated.models import (
     MemoryMutationResponse,
     MergeArtifactsRequest,
     MergeAtomicMemoryRequest,
+    PatchProfileAttributesRequest,
     PlanAccessOwnershipRequest,
     PluginOpenApiDocument,
     PluginPage,
@@ -589,6 +590,38 @@ PUT_PROFILE_POLICY = Operation[PutProfilePolicyRequest, ProfilePolicyResponse](
         503: {"$ref": "#/components/responses/Unavailable"},
     },
     access=AccessRequirement(action="scope.admin", resource="scope", scope_id_field="scope_id", resolver="request"),
+)
+
+PATCH_PROFILE_ATTRIBUTES = Operation[PatchProfileAttributesRequest, ArtifactRevision](
+    method="PATCH",
+    path="/v1/scopes/{scope_id}/profile/attributes",
+    operation_id="patch_profile_attributes",
+    request_type=PatchProfileAttributesRequest,
+    request_location="body",
+    path_parameters=("scope_id",),
+    response_type=ArtifactRevision,
+    success_status=200,
+    summary="Update Profile attributes and locks",
+    tags=("profile",),
+    scope_mode="none",
+    responses={
+        200: {
+            "description": "The committed, unchanged or replayed Profile revision.",
+            "headers": {
+                "ETag": {"$ref": "#/components/headers/ArtifactETag"},
+                "X-PowerContext-Request-ID": {"$ref": "#/components/headers/RequestId"},
+            },
+        },
+        401: {"$ref": "#/components/responses/Unauthorized"},
+        403: {"$ref": "#/components/responses/Forbidden"},
+        404: {"$ref": "#/components/responses/NotFound"},
+        409: {"$ref": "#/components/responses/Conflict"},
+        412: {"$ref": "#/components/responses/PreconditionFailed"},
+        422: {"$ref": "#/components/responses/InvalidRequest"},
+        500: {"$ref": "#/components/responses/InternalError"},
+        503: {"$ref": "#/components/responses/Unavailable"},
+    },
+    access=AccessRequirement(action=None, resource=None, scope_id_field=None, resolver="profile_attributes_access"),
 )
 
 FLUSH_PROFILE = Operation[FlushProfileRequest, FlushProfileResponse](

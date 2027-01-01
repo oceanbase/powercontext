@@ -61,6 +61,21 @@ class DashboardAPI:
             headers=headers,
         )
 
+    async def profile_prompt_keys(self, scope: str) -> tuple[str, ...]:
+        """Use the next flush's policy even when viewing an older Profile revision."""
+        plain, structured = "profile.generate", "profile.generate_structured"
+        application = getattr(self.app.state, "application", None)
+        defaults = getattr(getattr(application, "profiles", None), "default_policy", None)
+        if defaults is None:
+            return plain, structured
+        if not defaults.enabled:
+            return (plain,)
+        try:
+            policy = await self.read(f"/v1/scopes/{segment(scope)}/profile-policy")
+        except ReadError as error:
+            return (plain,) if error.status == 404 else (plain, structured)
+        return (structured,) if defaults.fields_for(policy["attributes"]) else (plain,)
+
     async def atomic_memory_list(self, scope, *, state, limit, cursor):
         return await self.read(
             "/v1/atomic-memory/list",

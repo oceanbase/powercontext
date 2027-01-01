@@ -16,6 +16,7 @@
 """Schema-bound Profile generation; Source contents are untrusted evidence."""
 
 from powercontext.builtin.artifacts.profile.service import ProfileGenerationInput, ProfileGenerationOutput
+from powercontext.builtin.artifacts.profile.structured import StructuredProfileInput
 from powercontext.builtin.inference import StructuredGenerator
 
 PROFILE_INSTRUCTIONS_VERSION = "powercontext.profile.generate.v2"
@@ -82,9 +83,20 @@ class LLMProfileGenerator:
         generator: StructuredGenerator[ProfileGenerationInput, ProfileGenerationOutput],
         *,
         timeout_seconds: float | None = None,
+        structured: StructuredGenerator[StructuredProfileInput, str] | None = None,
+        structured_timeout_seconds: float | None = None,
     ):
         self._generator = generator
         self.timeout_seconds = timeout_seconds
+        self._structured = structured
+        self.structured_timeout_seconds = structured_timeout_seconds or timeout_seconds
+
+    async def generate_structured(self, value: StructuredProfileInput, /) -> str:
+        if self._structured is None:
+            from powercontext.builtin.review.generation import GenerationCapabilityUnavailableError
+
+            raise GenerationCapabilityUnavailableError("profile")
+        return (await self._structured.generate(value)).output
 
     async def generate(self, value: ProfileGenerationInput, /) -> str | None:
         return ProfileGenerationOutput.model_validate((await self._generator.generate(value)).output).content

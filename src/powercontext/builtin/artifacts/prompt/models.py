@@ -48,6 +48,7 @@ PromptKey = Literal[
     "topic_memory.reduce",
     "topic_memory.reconcile",
     "profile.generate",
+    "profile.generate_structured",
 ]
 PROMPT_KEYS: tuple[PromptKey, ...] = (
     "atomic_memory.extract",
@@ -66,6 +67,7 @@ PROMPT_KEYS: tuple[PromptKey, ...] = (
     "topic_memory.reduce",
     "topic_memory.reconcile",
     "profile.generate",
+    "profile.generate_structured",
 )
 
 

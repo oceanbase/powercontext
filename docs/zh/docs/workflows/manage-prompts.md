@@ -12,7 +12,7 @@ description: 按 Scope 修改操作提示词、检查示例并恢复 Prompt 版�
 
 ### 关键 Prompt 行为说明
 
-- **`profile.generate`**：自定义自动或手动 flush 时的画像生成指令，仅影响后续处理窗口。画像的证据边界、人物归属、敏感属性禁止推断和输出契约仍由服务端固定。
+- 自动或手动 flush 时，文本画像使用 **`profile.generate`**，[启用结构化属性的画像](use-profiles.md)使用 **`profile.generate_structured`**。两个操作分别配置指令和示例。结构化示例必须为每个更新或删除的属性引用可用证据。修改仅影响后续处理窗口。画像的证据边界、人物归属、敏感属性禁止推断和输出契约仍由服务端固定。
 - **`atomic_memory.reconcile`**：自定义提取出的 Memory 候选与相关记忆及同窗口先前候选的比较方式：
   - **均为 Auto**：`atomic_memory.extract` 与 `atomic_memory.reconcile` 均为 Auto 时，只有达到已发布相关记忆门槛的先前候选才参与比较；无比较对象的候选直接保留，不发起 reconcile。
   - **任一为 Custom**：每个候选都会与同窗口的全部先前候选一起执行 reconcile。
@@ -28,7 +28,7 @@ description: 按 Scope 修改操作提示词、检查示例并恢复 Prompt 版�
 
 下面以 `memory.extract` 为例演示首次创建和条件替换。
 
-常见 `prompt_key` 包括：`profile.generate`、`memory.extract`、`memory.rerank`、`experience.incubate`、`experience.generate`、`skill.generate` 和 `handoff.generate`。
+常见 `prompt_key` 包括：`profile.generate`、`profile.generate_structured`、`memory.extract`、`memory.rerank`、`experience.incubate`、`experience.generate`、`skill.generate` 和 `handoff.generate`。
 
 > [!IMPORTANT]
 > 提交 POST 或 PUT 前，请先调用 GET 检查目标操作状态。如果状态为 `disabled`、`unsupported`，或当前运行时未配置 Prompt customization provider，保存会返回 `prompt_customization_unavailable`；此时请改用内置 Auto 模式，或先配置支持的运行时。

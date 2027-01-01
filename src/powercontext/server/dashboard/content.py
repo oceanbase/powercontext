@@ -23,7 +23,7 @@ from powercontext.server.dashboard.api import DashboardAPI, ReadError, segment
 from powercontext.server.dashboard.markdown import profile_html
 from powercontext.server.dashboard.navigation import positive_revision
 from powercontext.server.dashboard.pagination import PAGE_SIZE, cursor_links, list_links, list_page
-from powercontext.server.dashboard.presenters import memory_view, usage_view
+from powercontext.server.dashboard.presenters import memory_view, profile_attributes, usage_view
 from powercontext.server.dashboard.revisions import load_history
 
 RECORDS = {"handoff-detail": "handoff", "experience": "experience", "skill": "skill"}
@@ -194,6 +194,7 @@ async def load_content(api: DashboardAPI, request: Request, ctx: dict[str, Any])
     elif page == "topics":
         await load_topics(api, request, ctx)
     elif page == "profile":
+        ctx["profile_prompt_keys"] = await api.profile_prompt_keys(ctx["scope"])
         await load_profile(api, request, ctx)
     elif page == "prompts":
         await load_prompts(api, request, ctx)
@@ -265,6 +266,7 @@ async def load_prompts(api: DashboardAPI, request: Request, ctx: dict[str, Any])
         "topic_memory.reduce",
         "topic_memory.reconcile",
         "profile.generate",
+        "profile.generate_structured",
     )
     for value in await api.prompt_configurations(ctx["scope"], keys):
         if isinstance(value, ReadError):
@@ -392,7 +394,15 @@ async def load_profile(api: DashboardAPI, request: Request, ctx: dict[str, Any],
     ctx["data"]["profile"] = record
     ctx["profile_html"] = profile_html(record["content"])
     ctx["source_record"] = record
-    ctx["related_sources"] = [source for source in record["sources"] if source["source_type"] == "content"]
+    ctx["profile_attributes"] = profile_attributes(record)
+    attribute = query.get("profile_attribute")
+    if not include_history and attribute is not None:
+        # Only follow references persisted on the requested revision. A carried
+        # value can cite an older conversation outside the current source window.
+        detail = ctx["profile_attributes"].get(attribute, {}).get("detail", {})
+        ctx["related_sources"] = detail.get("sources", []) if detail.get("origin") in {"manual", "model"} else []
+    else:
+        ctx["related_sources"] = [source for source in record["sources"] if source["source_type"] == "content"]
 
 
 def present_search(result, request, ctx):

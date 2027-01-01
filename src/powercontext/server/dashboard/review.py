@@ -133,6 +133,8 @@ async def _detail(api: DashboardAPI, request: Request, ctx: dict[str, Any], deta
         # The public revision input accepts Profile content, while the stored proposal also has generation metadata.
         if candidate["family"] == "profile":
             revision["proposal"] = {"content": proposal["content"]}
+            if proposal.get("attributes") is not None:
+                revision["proposal"].update(schema="powercontext.profile.v2", attribute_updates={}, evidence={})
     if request.query_params.get("view") == "history":
         if api.builtin is None:
             detail["history"] = (

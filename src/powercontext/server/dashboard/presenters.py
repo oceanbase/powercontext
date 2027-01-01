@@ -37,6 +37,15 @@ def source_view(source: dict[str, Any] | None) -> dict[str, Any] | None:
     }
 
 
+def profile_attributes(record: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """Include withdrawn business keys even after their value has been removed."""
+    values = record.get("attributes") or {}
+    details = record.get("attribute_details") or {}
+    return {
+        key: {"value": values.get(key), "detail": details.get(key, {})} for key in dict.fromkeys((*values, *details))
+    }
+
+
 def memory_view(response: dict[str, Any]) -> list[dict[str, Any]]:
     """Keep the independent Artifact identity of each Atomic Memory record."""
 

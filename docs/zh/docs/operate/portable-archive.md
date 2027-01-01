@@ -119,6 +119,8 @@ powercontext archive restore ./payments.pcb --env-file ./oceanbase.env --yes
 - **大小与编码约束**：Bundle ID 须为标准小写带连字符 UUID；归档总文件上限 **512 MiB**、manifest 上限 **256 KiB**、解压后 record 流上限 **2 GiB**（最多 **2,000,000** 条 record，单行 NDJSON 不超过 **8 MiB**）。二进制字段采用 canonical Base64，时间戳采用无时区规范 ISO 文本（不接受替代编码、带时区偏移或越界值）。
 - **Schema 演进规则**：Reader 拒绝未知的 archive/record schema version（`writer` 仅产出格式 `1`，不支持降级至 `0`）。`artifact_revision` 当前使用 schema version `3`（较 `2` 新增 `metadata` 字段，兼容读取旧版 `2` 记录并将 `metadata` 设为 `null`）；`artifact_head`、`artifact_lineage_artifact` 与 `candidate_head` 要求 schema version `2`，拒绝不完整的 `1` 表示。若源库历史 revision 元数据为空，导出保留 `null` 不自动补造。跨大版本升级前，请保留旧版二进制直至完成恢复演练。
 
+`profile_policy` 记录的 schema version `2` 在 `attribute_config` 中保存个人字段选择和已知主体标识。恢复版本 `1` 时该列为 `NULL`。选择 `true` 的个人使用目标部署的字段定义。归档不包含部署默认配置。恢复含待审 Profile 的新 Scope 时，系统会用该 Scope 归档中的 Source 日志核对提案窗口，恢复到窗口开始前的位置，以便继续审核。恢复不会覆盖已有游标或推进窗口。
+
 ## 部署原生备份建议
 
 需要 crash-consistent 的全库物理备份时，请使用部署原生方案：

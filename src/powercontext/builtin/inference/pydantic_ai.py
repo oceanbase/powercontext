@@ -507,9 +507,15 @@ class PydanticAIStructuredGenerator(Generic[InputT, OutputT]):
                 model = _ResponseDiagnosticsModel(model, allow_continuations=self._limits.allow_continuations)
             profile = getattr(model, "profile", None)
             supports_native = bool(profile) and bool(profile.get("supports_json_schema_output", False))
-            output_spec: Any = (
-                NativeOutput(output_type) if prefer_native_output and supports_native else PromptedOutput(output_type)
-            )
+            # A text contract lets the operation check references on the complete response before schema
+            # validation. PromptedOutput(str) instead asks for a JSON wrapper and may retry an invalid response.
+            output_spec: Any = str
+            if output_type is not str:
+                output_spec = (
+                    NativeOutput(output_type)
+                    if prefer_native_output and supports_native
+                    else PromptedOutput(output_type)
+                )
             self._agent = Agent(
                 model if budget is None else BudgetedModel.wrap(model),
                 deps_type=input_type,

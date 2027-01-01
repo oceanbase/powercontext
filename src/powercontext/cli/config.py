@@ -434,6 +434,33 @@ def show_command(
         typer.echo(f"{name}={value}")
 
 
+@app.command("profile-fingerprint")
+def profile_fingerprint(
+    env_file: Annotated[Path | None, typer.Option(help="Use the same environment file as the Server.")] = None,
+    no_env_file: Annotated[bool, typer.Option("--no-env-file", help="Read process variables only.")] = False,
+    file_only: Annotated[
+        bool, typer.Option("--file-only", help="Match launchers that use an authoritative file.")
+    ] = False,
+) -> None:
+    """Compare effective Profile defaults across processes before starting any workers."""
+    from powercontext.server.configuration import (
+        ServerConfigurationError,
+        resolve_server_environment_file,
+        server_settings_context,
+    )
+
+    if no_env_file and (env_file or file_only):
+        _fail("--no-env-file conflicts with --env-file and --file-only")
+    selected = resolve_server_environment_file(env_file, discover=not no_env_file)
+    if file_only and selected is None:
+        _fail("--file-only requires an environment file")
+    try:
+        with server_settings_context(env_file=selected, process_environment_overrides=not file_only) as settings:
+            typer.echo(settings.runtime.profile_default_policy.fingerprint)
+    except ServerConfigurationError as error:
+        _fail(str(error))
+
+
 @app.command("validate")
 def validate_command(
     env_file: Annotated[Path, typer.Option(help="Environment file to validate.")] = Path(".env"),
