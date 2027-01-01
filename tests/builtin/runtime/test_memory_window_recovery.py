@@ -73,7 +73,9 @@ async def create_scope(contexts, count):
         await contexts.scopes.create(ScopeDraft(title="Recovery", summary="Recovery", idempotency_key=str(uuid4())))
     ).scope_id
     for index in range(count):
-        await contexts.records.create_source(scope, "content", f"Fact {index}")
+        await contexts.records.capture_source(
+            scope, "content", f"fact-{index}", f"Fact {index}", {"origin": "codex", "session_id": "recovery"}
+        )
     return scope
 
 

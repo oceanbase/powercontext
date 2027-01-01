@@ -264,20 +264,25 @@ def test_a_prefix_that_would_cost_more_is_not_used(tmp_path, caplog, prefix_toke
     ] == [reason]
 
 
-@pytest.mark.parametrize(
-    "sources",
-    [
-        [_turn("turn-1", handle=None)],
-        [_turn("turn-1"), _turn("turn-2", handle="b" * 32)],
-    ],
-    ids=["no-handle", "several-sources"],
-)
-def test_windows_without_a_single_prefixed_turn_use_normal_extraction(tmp_path, sources) -> None:
+def test_a_turn_without_a_prefix_handle_uses_normal_extraction(tmp_path) -> None:
     gateway = _Gateway(500, {})
-    extractor = _flush(tmp_path, gateway, sources)
+    extractor = _flush(tmp_path, gateway, [_turn("turn-1", handle=None)])
 
     assert gateway.requests == []
     assert extractor.calls == 1
+
+
+def test_each_single_turn_uses_its_own_prefix_in_a_mixed_window(tmp_path) -> None:
+    gateway = _Gateway(500, {})
+    extractor = _flush(tmp_path, gateway, [_turn("turn-1"), _turn("turn-2", handle="b" * 32)])
+
+    assert [request["handle"] for request in gateway.requests] == ["a" * 32, "b" * 32]
+    for position, request in enumerate(gateway.requests, start=1):
+        instruction = request["instruction"]
+        assert isinstance(instruction, str)
+        assert f'"evidence_id": "source:{position}"' in instruction
+        assert f'"evidence_id": "source:{3 - position}"' not in instruction
+    assert extractor.calls == 2
 
 
 def _part(index: int, count: int, *, handle: bool) -> dict[str, object]:

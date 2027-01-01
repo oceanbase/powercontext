@@ -174,7 +174,11 @@ def test_stage_budget_uses_the_exact_input_sent_and_rejects_uncompressed_overflo
                         ContentCapture(
                             source_id=f"turn-{index}",
                             content=f"Preserve independent migration condition {index}.",
-                            metadata={"repository_rules": "preserve evidence; " * 120},
+                            metadata={
+                                "origin": "codex",
+                                "session_id": "encoding-budget",
+                                "repository_rules": "preserve evidence; " * 120,
+                            },
                         )
                     )
                 async with contexts.database.transaction() as connection:
@@ -470,7 +474,13 @@ def test_operation_budget_shrinks_the_window_without_skipping_sources(monkeypatc
             async with composition.open_builtin_contexts(config, candidate_pipeline=pipeline) as contexts:
                 scope = await contexts.get("bounded-operation")
                 for index in range(3):
-                    await scope.sources.capture(ContentCapture(source_id=f"s-{index}", content="Fact " + "X" * 8000))
+                    await scope.sources.capture(
+                        ContentCapture(
+                            source_id=f"s-{index}",
+                            content="Fact " + "X" * 8000,
+                            metadata={"origin": "codex", "session_id": "operation-budget"},
+                        )
+                    )
                 with pytest.raises(InferenceBudgetExceededError):
                     await scope.triggers.flush(limit=3)
                 assert (await scope.triggers.cursor()).sequence == 0
