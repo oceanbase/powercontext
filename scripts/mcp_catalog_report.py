@@ -20,7 +20,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, cast
@@ -199,6 +199,80 @@ def _validate_schema(tool: dict[str, Any], field: str, index: int) -> None:
         raise CatalogValidationError(message)
 
 
+# Strings the MCP Tool model's lax boolean validation accepts, compared case-insensitively.
+_LAX_BOOLEAN_STRINGS = frozenset({"0", "1", "f", "false", "n", "no", "off", "on", "t", "true", "y", "yes"})
+
+
+def _is_lax_boolean(value: Any) -> bool:
+    if isinstance(value, str):
+        return value.lower() in _LAX_BOOLEAN_STRINGS
+    return isinstance(value, (bool, int, float)) and value in (0, 1)
+
+
+def _is_string_array(value: Any) -> bool:
+    return isinstance(value, list) and all(isinstance(item, str) for item in value)
+
+
+# (member, validity check, expected value) for optional members that the MCP Tool model types.
+_FieldRule = tuple[str, Callable[[Any], bool], str]
+_STRING: tuple[Callable[[Any], bool], str] = (lambda value: isinstance(value, str), "a string or null")
+_OBJECT: tuple[Callable[[Any], bool], str] = (lambda value: isinstance(value, dict), "a JSON object or null")
+_BOOLEAN: tuple[Callable[[Any], bool], str] = (_is_lax_boolean, "a boolean or null")
+_TOOL_RULES: tuple[_FieldRule, ...] = (
+    ("title", *_STRING),
+    ("description", *_STRING),
+    ("annotations", *_OBJECT),
+    ("icons", lambda value: isinstance(value, list), "a JSON array or null"),
+    ("_meta", *_OBJECT),
+    ("execution", *_OBJECT),
+)
+_NESTED_RULES: dict[str, tuple[_FieldRule, ...]] = {
+    "annotations": (
+        ("title", *_STRING),
+        ("readOnlyHint", *_BOOLEAN),
+        ("destructiveHint", *_BOOLEAN),
+        ("idempotentHint", *_BOOLEAN),
+        ("openWorldHint", *_BOOLEAN),
+    ),
+    "execution": (
+        (
+            "taskSupport",
+            lambda value: value in ("forbidden", "optional", "required"),
+            "one of 'forbidden', 'optional', 'required', or null",
+        ),
+    ),
+}
+_ICON_RULES: tuple[_FieldRule, ...] = (
+    ("mimeType", *_STRING),
+    ("sizes", _is_string_array, "an array of strings or null"),
+)
+
+
+def _check_optional_fields(value: dict[str, Any], rules: Sequence[_FieldRule], index: int, prefix: str = "") -> None:
+    for member, is_valid, expected in rules:
+        member_value = value.get(member)
+        if member_value is not None and not is_valid(member_value):
+            # Name the path only: member values may carry private content.
+            message = f"Invalid tool definition at result.tools[{index}]: '{prefix}{member}' must be {expected}."
+            raise CatalogValidationError(message)
+
+
+def _validate_optional_tool_fields(tool: dict[str, Any], index: int) -> None:
+    """Reject optional members whose types the MCP Tool model rejects; unknown members stay allowed."""
+    _check_optional_fields(tool, _TOOL_RULES, index)
+    for member, rules in _NESTED_RULES.items():
+        if tool.get(member) is not None:
+            _check_optional_fields(tool[member], rules, index, f"{member}.")
+    for position, icon in enumerate(tool.get("icons") or ()):
+        path = f"icons[{position}]"
+        if not isinstance(icon, dict) or not isinstance(icon.get("src"), str):
+            message = (
+                f"Invalid tool definition at result.tools[{index}]: '{path}' must be a JSON object with a string 'src'."
+            )
+            raise CatalogValidationError(message)
+        _check_optional_fields(icon, _ICON_RULES, index, f"{path}.")
+
+
 def _extract_complete_tools(payload: Any) -> tuple[list[dict[str, Any]], set[str]]:
     """Validate a complete MCP tools/list response and return the tools and their unique names."""
     result = _extract_result_object(payload)
@@ -217,11 +291,9 @@ def _extract_complete_tools(payload: Any) -> tuple[list[dict[str, Any]], set[str
             message = f"Invalid tool name at result.tools[{index}]: expected a non-empty string."
             raise CatalogValidationError(message)
         tool = cast(dict[str, Any], item)
-        if not isinstance(tool.get("description"), (str, type(None))):
-            message = f"Invalid tool definition at result.tools[{index}]: 'description' must be a string or null."
-            raise CatalogValidationError(message)
+        _validate_optional_tool_fields(tool, index)
         _validate_schema(tool, "inputSchema", index)
-        if "outputSchema" in tool:
+        if tool.get("outputSchema") is not None:
             _validate_schema(tool, "outputSchema", index)
         if name in seen_names:
             duplicate_names.add(name)

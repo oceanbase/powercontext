@@ -26,7 +26,9 @@ from typing import Any
 
 import mcp_catalog
 import mcp_catalog_report
+import pydantic
 import pytest
+from mcp.types import Tool
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 REPORT_SCRIPT = REPO_ROOT / "scripts" / "mcp_catalog_report.py"
@@ -285,6 +287,108 @@ def test_rejects_non_string_description_without_echoing_value(description: objec
 
     report = mcp_catalog_report.analyze_catalog({"result": {"tools": tools[:2]}})
     assert report.tool_count == 2
+
+
+_SECRET_VALUES = ("secret", "discard", "12345")
+
+
+@pytest.mark.parametrize(
+    ("members", "path"),
+    [
+        ({"annotations": "discard"}, "annotations"),
+        ({"annotations": ["secret"]}, "annotations"),
+        ({"title": 12345}, "title"),
+        ({"title": {"secret": 1}}, "title"),
+        ({"icons": "secret"}, "icons"),
+        ({"icons": {"secret": 1}}, "icons"),
+        ({"_meta": "secret"}, "_meta"),
+        ({"_meta": ["secret"]}, "_meta"),
+        ({"execution": "secret"}, "execution"),
+        ({"execution": ["secret"]}, "execution"),
+        ({"annotations": {"title": ["secret"]}}, "annotations.title"),
+        ({"annotations": {"readOnlyHint": "secret"}}, "annotations.readOnlyHint"),
+        ({"annotations": {"destructiveHint": 12345}}, "annotations.destructiveHint"),
+        ({"annotations": {"idempotentHint": ["secret"]}}, "annotations.idempotentHint"),
+        ({"annotations": {"openWorldHint": {"secret": True}}}, "annotations.openWorldHint"),
+        ({"icons": ["secret"]}, "icons[0]"),
+        ({"icons": [{}]}, "icons[0]"),
+        ({"icons": [{"src": "https://example.org/a.png"}, {"src": 12345}]}, "icons[1]"),
+        ({"icons": [{"src": "a.png", "mimeType": ["secret"]}]}, "icons[0].mimeType"),
+        ({"icons": [{"src": "a.png", "sizes": "secret"}]}, "icons[0].sizes"),
+        ({"icons": [{"src": "a.png", "sizes": ["48x48", 12345]}]}, "icons[0].sizes"),
+        ({"execution": {"taskSupport": "secret"}}, "execution.taskSupport"),
+    ],
+)
+def test_rejects_optional_tool_members_the_mcp_tool_model_rejects(members: dict[str, Any], path: str) -> None:
+    bad_tool = {"name": "bad", "inputSchema": {"type": "object"}, **members}
+    with pytest.raises(pydantic.ValidationError):
+        Tool.model_validate(bad_tool)
+
+    tools = [{"name": "ok", "inputSchema": {"type": "object"}}, bad_tool]
+    with pytest.raises(mcp_catalog_report.CatalogValidationError) as error:
+        mcp_catalog_report.analyze_catalog({"result": {"tools": tools}})
+    message = str(error.value)
+    assert message.startswith(f"Invalid tool definition at result.tools[1]: '{path}' must be ")
+    for raw in _SECRET_VALUES:
+        assert raw not in message
+
+
+def test_accepts_null_empty_lax_and_extension_optional_members_the_mcp_tool_model_accepts() -> None:
+    schema = {"type": "object"}
+    tools = [
+        {
+            "name": "all_null",
+            "inputSchema": schema,
+            **dict.fromkeys(("title", "description", "outputSchema", "annotations", "icons", "_meta", "execution")),
+        },
+        {"name": "all_empty", "title": "", "inputSchema": schema, "annotations": {}, "icons": [], "_meta": {}},
+        {
+            "name": "nested_null",
+            "inputSchema": schema,
+            "annotations": dict.fromkeys((
+                "title",
+                "readOnlyHint",
+                "destructiveHint",
+                "idempotentHint",
+                "openWorldHint",
+                "x-hint",
+            )),
+            "icons": [{"src": "", "mimeType": None, "sizes": None, "theme": "dark"}],
+            "execution": {"taskSupport": None, "x-mode": 1},
+        },
+        {
+            "name": "lax_and_extensions",
+            "inputSchema": schema,
+            "annotations": {"readOnlyHint": "true", "destructiveHint": 0, "idempotentHint": 1.0, "openWorldHint": "No"},
+            "icons": [{"src": "icon.svg", "mimeType": "image/svg+xml", "sizes": []}],
+            "execution": {"taskSupport": "required"},
+            "x-extension": ["any", {"json": None}],
+        },
+    ]
+    for tool in tools:
+        Tool.model_validate(tool)
+
+    report = mcp_catalog_report.analyze_catalog({"result": {"tools": tools}})
+    assert report.tool_count == len(tools)
+
+
+def test_cli_rejects_non_object_annotations_without_echoing_value(tmp_path: Path) -> None:
+    catalog_file = tmp_path / "catalog.json"
+    catalog_file.write_text(
+        '{"result":{"tools":[{"name":"lookup","inputSchema":{"type":"object"},"annotations":"discard"}]}}',
+        encoding="utf-8",
+    )
+    run = subprocess.run(
+        [sys.executable, "-I", "-S", str(REPORT_SCRIPT), str(catalog_file)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert run.returncode == 1
+    assert "Invalid tool definition at result.tools[0]: 'annotations' must be a JSON object or null." in run.stderr
+    assert "discard" not in run.stderr
+    assert not run.stdout
 
 
 @pytest.mark.parametrize("field", ["inputSchema", "outputSchema"])
