@@ -19,6 +19,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -329,3 +330,21 @@ def test_valid_typed_fields_and_unknown_extensions_keep_exact_byte_count() -> No
             assert f"Total bytes: {_compact_bytes([tool])}" in proc.stdout
         for private_value in ("秘密说明", "内部字段", "秘密数据", "secret.png", "unknown-extension-data"):
             assert private_value not in proc.stdout
+
+
+@pytest.mark.parametrize("output_format", ["text", "json"])
+def test_redirected_output_is_utf8_with_legacy_stdio(output_format: str) -> None:
+    tool = {"name": "工具_beta", "inputSchema": {"type": "object"}}
+    payload = json.dumps({"result": {"tools": [tool]}}, ensure_ascii=False).encode()
+    proc = subprocess.run(
+        [sys.executable, "-S", str(SCRIPT_PATH), "-", "--format", output_format],
+        input=payload,
+        env={**os.environ, "PYTHONIOENCODING": "cp1252:strict"},
+        capture_output=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    rendered = proc.stdout.decode("utf-8")
+    assert tool["name"] in rendered
+    if output_format == "json":
+        assert json.loads(rendered)["total_bytes"] == _compact_bytes([tool])

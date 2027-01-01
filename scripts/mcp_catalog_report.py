@@ -419,9 +419,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 2
 
     if args.output_format == "json":
-        sys.stdout.write(json.dumps(report, ensure_ascii=False, indent=2, allow_nan=False) + "\n")
+        rendered = json.dumps(report, ensure_ascii=False, indent=2, allow_nan=False) + "\n"
     else:
-        sys.stdout.write(format_text_report(report))
+        rendered = format_text_report(report)
+    # Redirected reports are UTF-8 even when the host uses a legacy code page.
+    output = getattr(sys.stdout, "buffer", None)
+    if output is None:
+        sys.stdout.write(rendered)
+    else:
+        output.write(rendered.encode("utf-8"))
     return 0
 
 
