@@ -185,7 +185,7 @@ make schema-freeze VERSION=X.Y.Z
 make release-check
 ```
 
-- **命令分工**：`version-bump` 同步发布声明与生成的 API；`schema-freeze` 校验版本一致与来源链，将 `000` 冻结为 `vX_Y_Z`、重命名专属资源、更新字面量引用并刷新持久化摘要（无开发迁移时沿用原 head）。
+- **命令分工**：`version-bump` 同步发布声明与生成的 API；`schema-freeze` 校验版本一致与来源链，将 `000` 冻结为 `vX_Y_Z`、重命名专属资源并更新字面量引用（无开发迁移时沿用原 head）。随后的 `make release-check` 会与上一个发布 tag 比较受管文件，发布仍至少需要一个 `release/schema-reviews/` 下的审查文件；请新增或保留一个写明冻结 revision 的审查。
 - **发版门禁**：发版 PR 须在发布说明中记录软件版本与 schema head，并通过升级门禁验证最终产物（正式产物禁止含未冻结 `000`）。发布后的下次结构变更再基于新 head 创建 `000`。
 
 > [!NOTE]

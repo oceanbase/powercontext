@@ -165,11 +165,12 @@ event, table and statement. SQLite preserves quoted tokens and normalizes only u
 
 Regenerate installation support regions with
 `uv run python scripts/upgrade_release_gate.py --write-docs` and run `make upgrade-policy-check`. When persistence
-inputs change, calculate `managed_digest(ROOT)` from `upgrade_release_gate`, review the compatibility impact, and
-update both the digest and rationale in `schema_review`. The inputs include persistence, optional code storage,
+inputs change, add or change one review file under `release/schema-reviews/` that states why stored data and upgrades
+stay compatible, or which revision handles the change. The inputs include persistence, optional code storage,
 Server identity and authorization, and shared limits used in table definitions. Add new schema owners to
-`MANAGED_INPUTS` when introducing them. The digest intentionally includes non-schema code: it forces a review of
-changes, but does not infer semantic compatibility or replace real upgrade tests.
+`MANAGED_INPUTS` when introducing them. CI compares these inputs with the pull request base, and `make release-check`
+compares them with the last release tag; a review file forces a review of changes, but does not infer semantic
+compatibility or replace real upgrade tests.
 
 Build one wheel and its matching `.tar.gz` source distribution into `dist/`, then run `make upgrade-release-test`. Before release, additionally run
 `uv run python scripts/run_upgrade_release_gate.py --release`. The release workflow uses its own commit for gate
@@ -217,8 +218,8 @@ selected installed-release cases remain disjoint and parallel. Other CI suites c
 
 ## Regression checks
 
-The shared prepare job runs gate, publication and schema-equivalence regressions before checking the reviewed
-persistence digest. Digest failure still blocks preparation; the earlier regression result remains visible.
+The shared prepare job runs gate, publication and schema-equivalence regressions before checking the upgrade
+policy. A policy failure still blocks preparation; the earlier regression result remains visible.
 The raw DDL comparator preserves quoted literals, comments and identifier boundaries, normalizing only unquoted
 whitespace and table-level auto-increment counters. Native logical table reflection remains authoritative for
 seekDB/OceanBase comparisons, with views and triggers also compared. SQL literal differences must never disappear

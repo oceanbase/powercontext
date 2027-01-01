@@ -236,7 +236,7 @@ jobs:
           path: ${{ steps.python-env.outputs.cache-path }}
           key: ${{ steps.python-env.outputs.cache-key }}
 
-      - name: Check upgrade policy and persistence digest
+      - name: Check upgrade policy and persistence reviews
         run: make upgrade-policy-check
 
       - name: Resolve Python version and hook cache directory
@@ -265,11 +265,13 @@ jobs:
       - name: Run repository quality checks
         run: make check-quality
 
-      - name: Validate cumulative migration against the PR base
+      - name: Validate cumulative migration and persistence reviews against the PR base
         if: github.event_name == 'pull_request'
         env:
           SCHEMA_BASE: ${{ github.event.pull_request.base.sha }}
-        run: uv run --locked python scripts/schema_release.py check --base-ref "$SCHEMA_BASE"
+        run: |
+          uv run --locked python scripts/schema_release.py check --base-ref "$SCHEMA_BASE"
+          uv run --locked python scripts/upgrade_release_gate.py --base-ref "$SCHEMA_BASE"
 
       - name: Test cumulative schema freezing and replay
         run: uv run --locked pytest tests/test_schema_release.py tests/test_schema_draft.py -q

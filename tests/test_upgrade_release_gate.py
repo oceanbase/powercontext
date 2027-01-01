@@ -57,7 +57,6 @@ def release(tmp_path, monkeypatch):
         "format": 2,
         "target_version": "2.0.0",
         "mode": "upgrade-required",
-        "schema_review": {"persistence_sha256": gate.managed_digest(tmp_path), "rationale": "No upgrades supported"},
         "cases": [],
         "automatic_sources": None,
     }
@@ -133,11 +132,72 @@ def test_release_rejects_wrong_artifact_version(release):
         gate.gate(root, wheel, root / "evidence", release=True)
 
 
-def test_schema_change_needs_a_new_compatibility_review(release):
+def commit_release_fixture(root: Path) -> str:
+    def git(*args: str) -> str:
+        return subprocess.check_output(
+            [
+                gate.GIT,
+                "-c",
+                "core.hooksPath=/dev/null",
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.com",
+                *args,
+            ],
+            cwd=root,
+            text=True,
+        ).strip()
+
+    git("init", "--quiet")
+    git("add", ".")
+    git("commit", "--quiet", "--no-gpg-sign", "-m", "Fixture baseline")
+    return git("rev-parse", "HEAD")
+
+
+def test_persistence_change_needs_a_review_file(release):
+    root, _, _ = release
+    base = commit_release_fixture(root)
+    (root / "src/powercontext/builtin/persistence/tables.py").write_text("# different schema\n")
+    with pytest.raises(gate.GateError, match="add or change a review file"):
+        gate.require_schema_review(root, base)
+    review = root / gate.REVIEWS / "pending-watermarks.md"
+    review.parent.mkdir()
+    review.write_text("Pending watermark upserts stay per-binding; no stored row or revision changes.\n")
+    gate.require_schema_review(root, base)
+
+
+def test_persistence_review_comparison_is_skipped_without_a_base(release):
     root, _, _ = release
     (root / "src/powercontext/builtin/persistence/tables.py").write_text("# different schema\n")
-    with pytest.raises(gate.GateError, match="Persistence changed"):
-        gate.load_policy(root)
+    gate.require_schema_review(root, None)
+
+
+def test_unchanged_persistence_inputs_need_no_review(release):
+    root, _, _ = release
+    base = commit_release_fixture(root)
+    gate.require_schema_review(root, base)
+
+
+def test_untracked_changes_count_before_their_first_commit(release):
+    root, _, _ = release
+    base = commit_release_fixture(root)
+    (root / "src/powercontext/builtin/persistence/new_owner.py").write_text("# new managed input\n")
+    review = root / gate.REVIEWS / "new-owner.md"
+    review.parent.mkdir()
+    review.write_text("The new owner writes no rows before its first revision.\n")
+    gate.require_schema_review(root, base)
+    review.unlink()
+    with pytest.raises(gate.GateError, match="add or change a review file"):
+        gate.require_schema_review(root, base)
+
+
+def test_explicit_or_unknown_base_refs_fail_loudly(release):
+    root, _, _ = release
+    with pytest.raises(gate.GateError, match="--base-ref must not be empty"):
+        gate.require_schema_review(root, "  ")
+    with pytest.raises(gate.GateError, match="Unknown --base-ref"):
+        gate.require_schema_review(root, "refs/heads/missing-baseline")
 
 
 def test_supported_mode_cannot_succeed_with_an_empty_matrix(release):
@@ -158,13 +218,14 @@ def test_supported_mode_cannot_succeed_with_an_empty_matrix(release):
         "src/powercontext/limits.py",
     ],
 )
-def test_schema_owners_outside_persistence_need_compatibility_review(release, relative):
+def test_schema_owners_outside_persistence_need_a_review_file(release, relative):
     root, _, _ = release
+    base = commit_release_fixture(root)
     owner = root / relative
     owner.parent.mkdir(parents=True, exist_ok=True)
     owner.write_text("# changed managed schema input\n")
-    with pytest.raises(gate.GateError, match="Persistence changed"):
-        gate.load_policy(root)
+    with pytest.raises(gate.GateError, match="add or change a review file"):
+        gate.require_schema_review(root, base)
 
 
 def supported_case(root, policy):
@@ -842,31 +903,6 @@ def test_seekdb_diagnostics_share_one_budget_with_maintenance_evidence(tmp_path)
     assert manifest["budget_exhausted"] is True
 
 
-@pytest.mark.parametrize(
-    "relative",
-    [
-        "src/powercontext/builtin/persistence/tables.py",
-        "src/powercontext/builtin/persistence/revision.sql",
-        "src/powercontext/builtin/code/layout.json",
-        "src/powercontext/builtin/authz/repository.py",
-        "src/powercontext/server/identity.py",
-        "src/powercontext/limits.py",
-    ],
-)
-def test_checkout_line_endings_preserve_compatibility_review(release, relative):
-    root, _, policy = release
-    path = root / relative
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(b"first line\nsecond line\n")
-    policy["schema_review"]["persistence_sha256"] = gate.managed_digest(root)
-    (root / gate.MANIFEST).write_text(json.dumps(policy))
-    path.write_bytes(b"first line\r\nsecond line\r\n")
-    assert gate.load_policy(root)["schema_review"] == policy["schema_review"]
-    path.write_bytes(b"first line\r\nchanged content\r\n")
-    with pytest.raises(gate.GateError, match="file set or content; CRLF/LF normalized"):
-        gate.load_policy(root)
-
-
 def test_artifact_hashes_do_not_normalize_bytes(tmp_path):
     artifact = tmp_path / "artifact"
     artifact.write_bytes(b"payload\n")
@@ -1267,7 +1303,7 @@ def test_parallel_failed_case_still_records_failure_and_allows_other_workers(rel
 def test_parallel_workers_reject_changed_preparation_inputs(parallel_reports, monkeypatch, changed):
     root, prepared, _reports, policy = parallel_reports
     if changed == "policy":
-        policy["schema_review"]["rationale"] += " Changed review."
+        policy["mode"] = "supported-upgrades"
         parallel.write_json(root / gate.MANIFEST, policy)
     elif changed == "checkout":
         monkeypatch.setenv("GITHUB_SHA", "another-commit")

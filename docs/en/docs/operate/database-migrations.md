@@ -317,9 +317,10 @@ make release-check
 The first command synchronizes release declarations and generated APIs. The second requires those
 declarations to agree, validates all source chains, and freezes `000` as `vX_Y_Z`. It renames
 000-owned resources and updates literal references in manifests, scripts and profiles. It validates
-the complete staged result and unchanged historical revision checksums before writing, then refreshes
-the persistence digest. Review the existing compatibility rationale rather than treating this digest
-refresh as upgrade acceptance. If no draft exists, freezing is a no-op; existing heads remain unchanged.
+the complete staged result and unchanged historical revision checksums before writing. `make
+release-check` then compares the managed inputs with the last release tag, so the release still needs
+at least one review under `release/schema-reviews/`; add or keep one that names the frozen revision.
+If no draft exists, freezing is a no-op; existing heads remain unchanged.
 
 The release PR records the software version and schema head in release notes and verifies the exact
 publication artifacts using the existing upgrade gate. Both release source checks and wheel acceptance

@@ -193,9 +193,11 @@ pnpm --dir integrations/dsh/plugins/powercontext pack:release 1.6.0-rc.1
 正确拒绝旧库，都不能满足门禁。`upgrade-required` 和 `supported-upgrades` 两种模式均在相同必测矩阵通过后允许发布。
 验收契约和证据要求见仓库中的 `tests/release_upgrades/README.md`。
 
-`make check` 和 `make release-check` 会核对策略及双语安装说明。受管持久化文件变化时，必须审查兼容性影响，
-更新摘要和理由。摘要用于触发审查，本身不证明迁移正确。受管文本的哈希会将 CRLF 归一为 LF，避免检出行尾
-差异误报兼容性变更；发行包哈希仍覆盖完整原始字节。`make version-bump` 同时更新策略中的目标版本；
+`make check` 和 `make release-check` 会核对策略及双语安装说明。修改受管持久化文件的 PR 必须同时新增或修改
+`release/schema-reviews/` 下的一个审查文件，说明存储数据与升级为何保持兼容，或由哪个 revision 处理该变更。
+CI 以 PR 基线比较这些文件，互不相关的持久化变更不再编辑同一行；`make release-check` 与上一个发布 tag 比较，
+发布期间修改这些文件仍至少需要一个审查，已发布版本的审查文件可以删除。审查文件用于触发审查，本身不证明
+迁移正确。`make version-bump` 同时更新策略中的目标版本；
 支持矩阵变化后，运行 `uv run python scripts/upgrade_release_gate.py --write-docs` 更新安装说明中的支持范围。
 
 将唯一的目标 wheel 和配套源码包构建到 `dist/` 后，执行声明的升级组合验收：

@@ -26,7 +26,6 @@ from pathlib import Path
 import pytest
 import schema_release as schema
 from sqlalchemy import create_engine
-from upgrade_release_gate import managed_digest
 
 from powercontext.builtin.persistence.migrations import MigrationBundle, MigrationError, SQLiteMigrationRunner
 from powercontext.builtin.persistence.migrations.bundle import sqlite_inventory
@@ -56,7 +55,6 @@ def set_version(root, version):
         root / "release/upgrade-support.json",
         {
             "target_version": version,
-            "schema_review": {"persistence_sha256": "pending", "rationale": "Fixture compatibility review"},
         },
     )
     contract = root / "openapi/powercontext.yaml"
@@ -143,14 +141,12 @@ def test_cumulative_sql_preserves_data_before_and_after_freeze(draft, tmp_path):
     assert schema.freeze(root, "1.5.3") is None
 
 
-def test_freeze_keeps_review_digest_valid_after_formatting(draft):
+def test_freeze_leaves_the_release_policy_untouched(draft):
     root, _ = draft
-    command = [sys.executable, "-m", "ruff", "format", str(root / schema.SERVER)]
-    subprocess.run(command, check=True)
+    manifest = root / "release/upgrade-support.json"
+    before = manifest.read_bytes()
     schema.freeze(root, "1.5.3")
-    review = json.loads((root / "release/upgrade-support.json").read_text())["schema_review"]
-    subprocess.run(command, check=True)
-    assert managed_digest(root) == review["persistence_sha256"]
+    assert manifest.read_bytes() == before
 
 
 @pytest.mark.parametrize("declaration", ["revision", "revision: str"])

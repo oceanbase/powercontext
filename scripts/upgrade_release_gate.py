@@ -39,6 +39,10 @@ from upgrade_release_matrix import STABLE, resolve_matrix
 
 ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = Path("release/upgrade-support.json")
+# One short review file per topic replaces the single shared rationale line that
+# made independent persistence pull requests conflict in this manifest.
+REVIEWS = Path("release/schema-reviews")
+GIT = shutil.which("git") or "/usr/bin/git"
 # One acceptance process owns the shared upgrade fixtures and the final fresh
 # comparison. Its observation budget is separate from each command's guard.
 CONFIGURATION_ACCEPTANCE_TIMEOUT_SECONDS = 3600
@@ -82,28 +86,65 @@ def sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def managed_digest(root: Path) -> str:
-    """Bind the review declaration to all persistence inputs, not a new-file count.
+def resolve_base(root: Path, base_ref: str) -> str:
+    result = subprocess.run(  # noqa: S603 -- fixed git executable, no shell
+        [GIT, "rev-parse", "--verify", "--end-of-options", f"{base_ref}^{{commit}}"],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        raise GateError(f"Unknown --base-ref {base_ref!r}; pass a reachable commit or omit the comparison")
+    return result.stdout.strip()
 
-    This deliberately over-approximates schema changes. It is a review trigger,
-    not a claim to prove SQL or data-format compatibility from Python syntax.
-    Normalize checkout line endings; artifact hashes must retain their exact bytes.
+
+def changed_paths(root: Path, base: str, paths: tuple[str, ...]) -> list[str]:
+    """List checkout paths under `paths` whose content differs from the base commit.
+
+    The diff covers committed and uncommitted changes to tracked paths; new
+    untracked files are listed separately so a fresh schema owner or review
+    file counts before its first commit.
     """
-    inputs = [root / relative for relative in MANAGED_INPUTS]
-    files = {
-        path.relative_to(root).as_posix(): hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
-        for location in inputs
-        for path in (location.rglob("*") if location.is_dir() else [location])
-        if path.is_file() and path.suffix in {".py", ".sql", ".json"}
-    }
-    require(files, "No managed persistence inputs found")
-    return hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()
+    changed: list[str] = []
+    for command in (
+        [GIT, "diff", "--name-only", base, "--", *paths],
+        [GIT, "ls-files", "--others", "--exclude-standard", "--", *paths],
+    ):
+        result = subprocess.run(  # noqa: S603 -- fixed git executable and repository paths, no shell
+            command, cwd=root, capture_output=True, text=True, check=False
+        )
+        if result.returncode != 0:
+            raise GateError(f"Cannot compare with the base commit {base}: {result.stderr.strip()}")
+        changed.extend(line for line in result.stdout.splitlines() if line)
+    return sorted(set(changed))
+
+
+def require_schema_review(root: Path, base_ref: str | None) -> None:
+    """Gate persistence changes on a matching review file change.
+
+    CI compares the managed inputs with the pull request base and
+    `make release-check` with the last release tag, so two pull requests
+    that change different files add different review files instead of
+    editing one shared line. Without a base, as in a local `make check`,
+    the comparison is skipped.
+    """
+    if base_ref is None:
+        return
+    require(base_ref.strip(), "--base-ref must not be empty; omit it to run without the comparison")
+    base = resolve_base(root, base_ref)
+    if not changed_paths(root, base, MANAGED_INPUTS):
+        return
+    require(
+        changed_paths(root, base, (REVIEWS.as_posix(),)),
+        "Persistence inputs changed since the base; add or change a review file under release/schema-reviews",
+    )
 
 
 def load_policy(root: Path) -> dict[str, Any]:
     policy = json.loads((root / MANIFEST).read_text(encoding="utf-8"))
     require(
-        set(policy) == {"format", "target_version", "mode", "schema_review", "cases", "automatic_sources"},
+        set(policy) == {"format", "target_version", "mode", "cases", "automatic_sources"},
         "Invalid policy fields",
     )
     require(policy["format"] == 2, "Unsupported upgrade policy format")
@@ -113,15 +154,6 @@ def load_policy(root: Path) -> dict[str, Any]:
         match is not None and match[1] == policy["target_version"], "Upgrade policy target differs from API release"
     )
     require(policy["mode"] in {"upgrade-required", "supported-upgrades"}, "Unknown upgrade policy mode")
-    review = policy["schema_review"]
-    require(set(review) == {"persistence_sha256", "rationale"}, "Invalid schema review fields")
-    require(
-        isinstance(review["rationale"], str) and review["rationale"].strip(), "Schema compatibility rationale required"
-    )
-    require(
-        review["persistence_sha256"] == managed_digest(root),
-        "Persistence changed (file set or content; CRLF/LF normalized): update the compatibility review",
-    )
     cases = policy["cases"]
     require(isinstance(cases, list), "Upgrade cases must be a list")
     automatic = policy["automatic_sources"]
@@ -567,9 +599,11 @@ def main() -> int:
     parser.add_argument("--release", action="store_true")
     parser.add_argument("--release-notes", type=Path)
     parser.add_argument("--write-docs", action="store_true")
+    parser.add_argument("--base-ref")
     args = parser.parse_args()
     try:
         policy = load_policy(ROOT)
+        require_schema_review(ROOT, args.base_ref)
         check_docs(ROOT, policy, write=args.write_docs)
         if args.wheel:
             require(args.output is not None, "--output is required with --wheel")
@@ -582,6 +616,8 @@ def main() -> int:
             )
         else:
             require(not args.release, "--release requires the actual release wheel")
+        if args.base_ref is not None:
+            print(f"Persistence review requirements verified against base: {args.base_ref}")
         print(f"Upgrade policy: {policy['mode']}; source/backend combinations are resolved against the target wheel")
     except (GateError, OSError, ValueError, subprocess.SubprocessError, ElementTree.ParseError) as error:
         print(f"Upgrade release gate failed: {error}", file=sys.stderr)

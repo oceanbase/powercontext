@@ -119,9 +119,10 @@ Read the migration guide before changing managed storage:
 - Only released-version upgrades are supported. A database or recovery plan created by unpublished `000`
   is disposable: rebuild it when the draft changes or freezes. Do not stamp it as a released revision.
 - Release PRs run `make version-bump VERSION=X.Y.Z`, then `make schema-freeze VERSION=X.Y.Z`.
-  Freezing renames `000` to `vX_Y_Z`, including owned paths and registrations, and refreshes the
-  persistence digest after validating unchanged frozen history. Review the compatibility rationale,
-  record the version/head in release notes, and pass `make release-check` and artifact upgrade acceptance.
+  Freezing renames `000` to `vX_Y_Z`, including owned paths and registrations, after validating unchanged
+  frozen history. Keep or add a review file under `release/schema-reviews/` for the persistence changes
+  of the release, record the version/head in release notes, and pass `make release-check` and artifact
+  upgrade acceptance.
   Publication rejects unfrozen drafts. No pending schema change means no new revision.
 - After release, the next schema PR starts a new `000` after the frozen head. Published revisions,
   including legacy sequence and PR-based names, retain their identities and resources permanently.
