@@ -584,6 +584,15 @@ async fn main() {
         && channel_configs
             .iter()
             .any(|(_, subscription)| subscription.is_none());
+    let upstream_timeout = parse_timeout_seconds(
+        "PC_GATEWAY_UPSTREAM_TIMEOUT_SECONDS",
+        std::env::var_os("PC_GATEWAY_UPSTREAM_TIMEOUT_SECONDS").as_deref(),
+        120,
+    )
+    .unwrap_or_else(|reason| {
+        eprintln!("{reason}");
+        std::process::exit(2);
+    });
     let request_timeout = parse_timeout_seconds(
         "PC_GATEWAY_REQUEST_TIMEOUT_SECONDS",
         std::env::var_os("PC_GATEWAY_REQUEST_TIMEOUT_SECONDS").as_deref(),
@@ -719,8 +728,13 @@ async fn main() {
                     Some(pc_gateway_auth::Subscription::Codex) => degradation_allowed,
                     Some(_) => false,
                 };
-            let mut transport = channel_transport(kind, upstream_proxy.clone(), codex_websocket)
-                .with_independent(independent);
+            let mut transport = channel_transport(
+                kind,
+                upstream_proxy.clone(),
+                codex_websocket,
+                upstream_timeout,
+            )
+            .with_independent(independent);
             if let Some(budget) = &budget {
                 transport = transport.with_response_budget(budget.shared.clone());
             }
@@ -1075,8 +1089,9 @@ fn channel_transport(
     kind: Option<pc_gateway_auth::Subscription>,
     upstream_proxy: Option<Option<reqwest::Proxy>>,
     codex_websocket: bool,
+    upstream_timeout: Duration,
 ) -> GatewayTransport {
-    let mut http_transport = ReqwestTransport::new(Duration::from_secs(120));
+    let mut http_transport = ReqwestTransport::new(upstream_timeout);
     if let Some(proxy) = upstream_proxy {
         http_transport = http_transport.with_proxy(proxy);
     }
