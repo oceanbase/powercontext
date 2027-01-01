@@ -14,6 +14,7 @@
 
 use crate::{CanonicalMessage, CanonicalRequest, Role};
 use serde_json::Value;
+use std::hash::Hasher;
 
 /// The current prompt is the latest user message other than a standalone harness reminder.
 pub fn last_user_index(request: &CanonicalRequest) -> Option<usize> {
@@ -21,6 +22,52 @@ pub fn last_user_index(request: &CanonicalRequest) -> Option<usize> {
         .messages
         .iter()
         .rposition(|message| message.role == Role::User && !is_reminder_only(&message.content))
+}
+
+/// Match the same messages for turn replay and inferred conversations. Stream
+/// JSON into the digest so large data URIs and tool results are never copied.
+pub fn hash_replay_messages(
+    messages: &[CanonicalMessage],
+    responses: bool,
+    state: &mut impl Hasher,
+) -> serde_json::Result<()> {
+    struct Digest<'a, H>(&'a mut H);
+    impl<H: Hasher> std::io::Write for Digest<'_, H> {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.write(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut digest = Digest(state);
+    if !responses {
+        return serde_json::to_writer(digest, messages);
+    }
+    for CanonicalMessage {
+        role,
+        content,
+        content_null,
+        tool_calls,
+        tool_call_id,
+        extra_fields,
+    } in messages
+    {
+        serde_json::to_writer(
+            &mut digest,
+            &(role, content, content_null, tool_calls, tool_call_id),
+        )?;
+        for (key, value) in extra_fields {
+            // Responses defaults an omitted user item type to "message". Keep
+            // the original spelling on the wire and all other fields in the key.
+            if *role == Role::User && key == "type" && value == "message" {
+                continue;
+            }
+            serde_json::to_writer(&mut digest, &(key, value))?;
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn is_host_reminder(message: &CanonicalMessage) -> bool {
