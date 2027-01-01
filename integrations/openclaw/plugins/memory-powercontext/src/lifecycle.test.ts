@@ -247,6 +247,43 @@ function createLifecycleHarness() {
 }
 
 describe("PowerContext lifecycle", () => {
+  it("skips OpenClaw's memory flush placeholder, keeping pending user Sources flushable", async () => {
+    const harness = createLifecycleHarness();
+    const session = { agentId: "main", sessionKey: "agent:main:review" };
+    const end = harness.hooks.get("agent_end")!;
+    const checkpoint = harness.registerAgain().get("before_compaction")!;
+    const messages = [{ role: "user", content: "Continue the OpenClaw runtime event." }];
+    await end({ success: true, messages: [{ role: "user", content: "Keep this." }] }, session);
+    await harness.hooks.get("before_prompt_build")!(
+      { messages: [], prompt: "Internal memory flush" },
+      { ...session, trigger: "memory" },
+    );
+    await checkpoint({ messages, messageCount: 1 }, { sessionKey: session.sessionKey });
+    await end({ success: true, messages }, { ...session, trigger: "memory" });
+    expect(harness.capturedScopes).toEqual(["scp_default"]);
+    expect(harness.flushScopes).toEqual(["scp_default"]);
+    expect(harness.contextQueries).toEqual(["Internal memory flush"]);
+  });
+
+  it("keeps user-authored runtime-event text and quoted examples at both capture hooks", async () => {
+    const harness = createLifecycleHarness();
+    const session = { agentId: "main", sessionKey: "agent:main:review" };
+    const prepare = harness.hooks.get("before_prompt_build")!;
+    const placeholder = "Continue the OpenClaw runtime event.";
+    await prepare({ messages: [], prompt: "Internal memory flush" }, { ...session, trigger: "memory" });
+    for (const [trigger, content] of [
+      ["memory", 'Explain "' + placeholder + '"'],
+      ["user", placeholder],
+    ]) {
+      const messages = [{ role: "user", content }];
+      await prepare({ messages: [], prompt: content }, { ...session, trigger });
+      await harness.hooks.get("before_compaction")!({ messages, messageCount: 1 }, { sessionKey: session.sessionKey });
+      await harness.hooks.get("agent_end")!({ success: true, messages }, { ...session, trigger });
+    }
+    expect(harness.capturedScopes).toHaveLength(4);
+    expect(harness.contextQueries.at(-1)).toBe(placeholder);
+  });
+
   it("flushes every project with accepted pending Sources at session end", async () => {
     const harness = createLifecycleHarness();
     const sessionContext = {

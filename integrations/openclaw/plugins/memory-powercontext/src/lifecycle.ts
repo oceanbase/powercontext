@@ -73,7 +73,7 @@ export type LifecycleState = {
   sessionScopes: Map<string, Set<string>>;
   activeRunProjects: Map<string, readonly string[]>;
   completedRunProjects: Map<string, readonly string[]>;
-  sessionProjects: Map<string, readonly string[]>;
+  sessionPrompts: Map<string, { projectKeys?: readonly string[]; memoryFlush: boolean }>;
   pendingPositions: Map<string, number>;
   confirmedCursors: Map<string, number>;
   normalFlushQueue: QueuedFlush[];
@@ -86,7 +86,7 @@ export function createLifecycleState(): LifecycleState {
     sessionScopes: new Map(),
     activeRunProjects: new Map(),
     completedRunProjects: new Map(),
-    sessionProjects: new Map(),
+    sessionPrompts: new Map(),
     pendingPositions: new Map(),
     confirmedCursors: new Map(),
     normalFlushQueue: [],
@@ -101,7 +101,7 @@ export function createLifecycleState(): LifecycleState {
 // boundary can flush what any run captured. The state lives on `globalThis` because a registration is not guaranteed
 // to share a module instance with the others. Change the key's version whenever `LifecycleState` changes shape, so a
 // rebuilt plugin loaded into a running Gateway never adopts an older object.
-const SHARED_STATE_KEY = Symbol.for("powercontext.openclaw.memory-lifecycle-state.v1");
+const SHARED_STATE_KEY = Symbol.for("powercontext.openclaw.memory-lifecycle-state.v2");
 
 export function sharedLifecycleState(): LifecycleState {
   const holder = globalThis as typeof globalThis & { [SHARED_STATE_KEY]?: LifecycleState };
@@ -174,7 +174,7 @@ export function registerPowerContextLifecycle(api: OpenClawPluginApi, deps: Life
     sessionScopes,
     activeRunProjects,
     completedRunProjects,
-    sessionProjects,
+    sessionPrompts,
     pendingPositions,
     confirmedCursors,
     normalFlushQueue,
@@ -188,15 +188,15 @@ export function registerPowerContextLifecycle(api: OpenClawPluginApi, deps: Life
   // `before_compaction` carries neither a run nor its active projects, only the session key. OpenClaw queues a
   // session's runs and compactions on one session lane, so the session's most recent prompt belongs to the run being
   // compacted, or to the session's last run when compaction happens between runs; the checkpoint resolves with
-  // that run's projects. A prompt context without `activeProjectKeys` clears the session's entry.
-  const trackRecent = (
-    records: Map<string, readonly string[]>,
+  // that run's projects and trigger. Never retain prompt text.
+  const trackRecent = <T>(
+    records: Map<string, T>,
     key: string,
-    projectKeys: readonly string[],
+    value: T,
     limit: number,
   ) => {
     records.delete(key);
-    records.set(key, projectKeys);
+    records.set(key, value);
     if (records.size > limit) {
       records.delete(records.keys().next().value!);
     }
@@ -205,21 +205,6 @@ export function registerPowerContextLifecycle(api: OpenClawPluginApi, deps: Life
     if (runId && projectKeys) {
       trackRecent(activeRunProjects, runId, [...projectKeys], MAX_TRACKED_RUNS);
     }
-  };
-  const rememberSessionProjects = (sessionKey: string | undefined, projectKeys: readonly string[] | undefined) => {
-    const key = sessionKey?.trim();
-    if (!key) {
-      return;
-    }
-    if (projectKeys) {
-      trackRecent(sessionProjects, key, [...projectKeys], MAX_TRACKED_SESSIONS);
-    } else {
-      sessionProjects.delete(key);
-    }
-  };
-  const latestSessionProjects = (sessionKey: string | undefined): readonly string[] | undefined => {
-    const key = sessionKey?.trim();
-    return key ? sessionProjects.get(key) : undefined;
   };
   const completeRunProjects = (runId: string | undefined): readonly string[] | undefined => {
     if (!runId) {
@@ -380,6 +365,7 @@ export function registerPowerContextLifecycle(api: OpenClawPluginApi, deps: Life
     channel?: string;
     messages: unknown[];
     eventIdentity: string;
+    memoryFlush: boolean;
     signal?: AbortSignal;
   }, resolvedScopeId?: string): Promise<number | undefined> => {
     const config = deps.getConfig();
@@ -393,6 +379,11 @@ export function registerPowerContextLifecycle(api: OpenClawPluginApi, deps: Life
     // Check the whole latest user text, because truncation can shorten a credential below a recognizable shape.
     const text = latestUserText(params.messages);
     if (!text || containsSecret(text, serverToken(config))) {
+      return;
+    }
+    // OpenClaw supplies this exact synthetic user turn for a runtime-only memory flush.
+    // Real users can also type or quote the same sentence.
+    if (params.memoryFlush && text === "Continue the OpenClaw runtime event.") {
       return;
     }
     const content = captureTranscript(params.messages, config.captureMaxChars);
@@ -488,7 +479,13 @@ export function registerPowerContextLifecycle(api: OpenClawPluginApi, deps: Life
 
   api.on("before_prompt_build", async (event, ctx) => {
     rememberRunProjects(ctx.runId, ctx.activeProjectKeys);
-    rememberSessionProjects(ctx.sessionKey, ctx.activeProjectKeys);
+    const key = ctx.sessionKey?.trim();
+    if (key) {
+      trackRecent(sessionPrompts, key, {
+        projectKeys: ctx.activeProjectKeys && [...ctx.activeProjectKeys],
+        memoryFlush: ctx.trigger === "memory",
+      }, MAX_TRACKED_SESSIONS);
+    }
     const config = deps.getConfig();
     const agentId = readAgentId(ctx.agentId);
     if (
@@ -553,6 +550,7 @@ export function registerPowerContextLifecycle(api: OpenClawPluginApi, deps: Life
         sessionId: ctx.sessionId,
         sessionKey: ctx.sessionKey,
         activeProjectKeys: ctx.activeProjectKeys ?? runProjects,
+        memoryFlush: ctx.trigger === "memory",
         channel: ctx.channel ?? ctx.messageProvider,
         messages: event.messages,
         eventIdentity: lifecycleEventIdentity(event.messages, { runId: event.runId }),
@@ -569,7 +567,8 @@ export function registerPowerContextLifecycle(api: OpenClawPluginApi, deps: Life
       return;
     }
     // No OpenClaw compaction path reports active projects; resolve with those of the session's most recent prompt.
-    const activeProjectKeys = ctx.activeProjectKeys ?? latestSessionProjects(ctx.sessionKey);
+    const prompt = sessionPrompts.get(ctx.sessionKey?.trim() ?? "");
+    const activeProjectKeys = ctx.activeProjectKeys ?? prompt?.projectKeys;
     let scopeId: string;
     try {
       scopeId = await resolveScope({
@@ -592,6 +591,7 @@ export function registerPowerContextLifecycle(api: OpenClawPluginApi, deps: Life
           activeProjectKeys,
           channel: ctx.channel ?? ctx.messageProvider,
           messages: event.messages,
+          memoryFlush: ctx.trigger ? ctx.trigger === "memory" : prompt?.memoryFlush === true,
           eventIdentity: lifecycleEventIdentity(event.messages, {
             messageCount: event.messageCount,
             compactingCount: event.compactingCount,
@@ -676,6 +676,7 @@ export function registerPowerContextLifecycle(api: OpenClawPluginApi, deps: Life
     if (!agentId || !deps.isPrivateSession(agentId, sessionKey)) {
       return;
     }
+    if (sessionKey) sessionPrompts.delete(sessionKey.trim());
     const observedScopes = sessionScopes.get(event.sessionId);
     sessionScopes.delete(event.sessionId);
     const scopes = observedScopes?.size ? [...observedScopes] : [];
