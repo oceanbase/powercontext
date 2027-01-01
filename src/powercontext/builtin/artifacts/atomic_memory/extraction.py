@@ -105,14 +105,15 @@ _CODING_SCOPE_SELECTION = (
 )
 
 _CODING_DEFAULT_SELECTION = """
-Keep durable decisions and reasons, project constraints, required environment variables, costly-to-rediscover
-facts and attributed preferences ("The user prefers ..."). A working_note must identify unfinished work and
-any checkpoint needed to resume it. Keep literals, language and conditions intact.
-Exclude ordinary logs, facts easily read from code, and machine observations (locally installed versions,
-missing tools, checkout paths), one-off test results, dirty trees and routine patches such as file moves or renames.
-Distinguish a stated setting from a requirement to use it.
-For example, when a developer reports a local compiler version and a release policy specifies the supported
-toolchain, retain only the release requirement. Cite only the evidence for that requirement.
+Keep project constraints, required environment variables and facts costly to rediscover.
+Rewrite preferences as attributed statements ("The user prefers ...").
+A working_note must state unfinished work and any checkpoint needed to resume it.
+Keep a decision with its date and reasons.
+Exclude logs, routine patches like file moves or renames, one-off tests, dirty trees, local versions, missing
+tools and checkout paths. Preserve literal values, conditions and language.
+For example, from a statement of the team's deployed version and a local repair recipe, keep only
+the deployed version as a fact. A reports "本机有 Go 1.21。" B states "天琴生产环境要求 Go >=1.22。"
+Keep only the production constraint and cite only B. Ignore the local observation.
 """.strip()
 
 

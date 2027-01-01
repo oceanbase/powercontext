@@ -85,11 +85,12 @@ decides what is kept; return an empty list only when the evidence states no fact
 """.strip()
 
 _CODING_ENTRY_SELECTION = """
-List every explicit project constraint, even if a developer's machine differs. For a release rule
-and a local observation, list only the release rule. Include concrete unfinished work with the checkpoint
+Select individual statements before recall. Keep explicit project constraints. When a local installation
+and a project requirement appear together, create only one entry for the requirement. Omit machine state
+from every entry and operation. Include concrete unfinished work with the checkpoint
 needed to resume. Omit routine tasks, transient observations and procedures. Return an empty list if no
-eligible statement remains. In every step copy technical literals directly from the Source, including version
-operators and their exact spacing.
+eligible statement remains. In every step copy technical literals directly from the Source. If an operator touches
+a version number, keep them adjacent. For example, `>=2.1` must appear exactly as `>=2.1`.
 """.strip()
 
 _INSTRUCTIONS = """

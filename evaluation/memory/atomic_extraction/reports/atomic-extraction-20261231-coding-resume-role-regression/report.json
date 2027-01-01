@@ -45,9 +45,9 @@
   "prompts": {
     "coding": {
       "builtin_version": "powercontext.atomic-memory.extract.coding.v5",
-      "compiled_digest": "69b1ffd7207d5bdea49e7bad002e9c2b3035fc00f2f2bf1816ffc1d0831b25ef",
+      "compiled_digest": "1d37917605c923d970aef6e445d46d4f609d7df3bdda7edcd495d1b87abf51bc",
       "definition_version": "powercontext.prompt.atomic-memory.extract.v2",
-      "instructions_sha256": "43773f250f5edf296c55a16b7cb145f4fb4697cdd971e7c0bb63a182e2096e8c",
+      "instructions_sha256": "85d85c35582754335a48cd514160206efdc31f1cb3802812e7d3e19c3ca92d13",
       "key": "atomic_memory.extract"
     },
     "conversation": {
@@ -73,8 +73,8 @@
     "provider": "openai-chat",
     "timeout_seconds": 360.0
   },
-  "run_id": "atomic-extraction-20261231-coding-constraints-regression",
-  "run_manifest_sha256": "7a274e8df5e550190f46ab6d214effe07d6d9896680c35068bfaf5c498a0b556",
+  "run_id": "atomic-extraction-20261231-coding-resume-role-regression",
+  "run_manifest_sha256": "5dd4d569cd24d2207d1b14757f2f9892b8b4de57237b7c4f0b7c9771ff79d297",
   "schema_version": "powercontext.atomic-memory-extraction-report.v1",
   "status": "passed"
 }
