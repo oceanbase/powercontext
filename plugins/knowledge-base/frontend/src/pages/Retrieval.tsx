@@ -17,7 +17,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Alert, Button, Card, Empty, Flex, Input, Select, Space, Spin, Tag, Typography } from "@oceanbase/design";
 import { SearchOutlined, SwapOutlined } from "@oceanbase/icons";
 import { useDocumentChanges, useHead, useRetrieve } from "../hooks";
-import { isForbidden, service } from "../services";
+import { service } from "../services";
 import type { Hit, KB, Location } from "../types";
 import {
   COMPARE_LIMIT,
@@ -31,6 +31,7 @@ import {
   formatRankSummary,
   hitLocation,
   hitMatchKey,
+  isForbiddenStatus,
   type CompareRunState,
   type MatchEntry,
 } from "../retrievalCompare";
@@ -57,7 +58,7 @@ function CompareHitCard({
 }) {
   const document = useHead(hit.scope_id, hit.document.artifact_id);
   useEffect(() => {
-    if (isForbidden(document.error)) onForbidden(document.error);
+    if (isForbiddenStatus(document.error)) onForbidden(document.error);
   }, [document.error, onForbidden]);
   const title = document.data?.content.title || hit.heading_path.at(-1) || "文档";
   const badge = formatMatchBadge(entry, allSucceeded);
@@ -141,7 +142,6 @@ export function Retrieval({
         setSubmitted("");
         mutationResetRef.current();
       },
-      isForbidden,
     });
   }
 
@@ -161,7 +161,7 @@ export function Retrieval({
   }, [scopeKey]);
 
   useEffect(() => {
-    if (submitted === signature && isForbidden(mutation.error)) {
+    if (submitted === signature && isForbiddenStatus(mutation.error)) {
       controllerRef.current?.clearOnAccessDenied(latestScopeRef.current, mutation.error);
       setSubmitted("");
       mutationResetRef.current();

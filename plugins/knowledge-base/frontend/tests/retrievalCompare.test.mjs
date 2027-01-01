@@ -262,6 +262,32 @@ test("clears all results on 403 access denial and ignores late responses", async
   assert.deepEqual(latest.modes.hybrid.hits, []);
 });
 
+test("a 401 during retry invalidates earlier hits and late results in all modes", async () => {
+  const hybrid = deferred();
+  let attempts = 0;
+  const controller = createCompareController({
+    retrieve: async (_space, _scopes, _query, mode) => {
+      if (mode === "fts") return { hits: [makeHit("doc-before")] };
+      if (mode === "hybrid") return hybrid.promise;
+      throw Object.assign(new Error("request failed"), { status: ++attempts === 1 ? 503 : 401 });
+    },
+    onChange() {},
+  });
+  controller.start(makeSnapshot());
+  await flush();
+  assert.equal(controller.getState().modes.fts.hits.length, 1);
+  assert.equal(controller.retry("vector"), true);
+  await flush();
+  assert.equal(controller.getState().accessDeniedError?.status, 401);
+  assert.equal(controller.retry("vector"), false);
+  hybrid.resolve({ hits: [makeHit("doc-late")] });
+  await flush();
+  for (const mode of COMPARE_MODES) {
+    assert.deepEqual(controller.getState().modes[mode].hits, []);
+    assert.equal(controller.getState().modes[mode].status, "idle");
+  }
+});
+
 test("ignores late responses after scope change or a newer Compare run", async () => {
   const run1 = { fts: deferred(), vector: deferred(), hybrid: deferred() };
   const run2 = { fts: deferred(), vector: deferred(), hybrid: deferred() };

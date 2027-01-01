@@ -103,7 +103,8 @@ export function hitLocation(hit: Hit): Location {
 }
 
 export function isForbiddenStatus(error: unknown): boolean {
-  return typeof error === "object" && error !== null && "status" in error && (error as { status?: unknown }).status === 403;
+  return typeof error === "object" && error !== null && "status" in error &&
+    (error.status === 401 || error.status === 403);
 }
 
 export function unavailableRevisionMessage(revision: number, kind: "revision" | "chunk"): {
@@ -195,9 +196,7 @@ export function createCompareController(options: {
   retrieve: RetrieveFn;
   onChange: (state: CompareRunState | null) => void;
   onAccessDenied?: (error: unknown) => void;
-  isForbidden?: (error: unknown) => boolean;
 }) {
-  const isForbidden = options.isForbidden ?? isForbiddenStatus;
   let state: CompareRunState | null = null;
   let nextRunId = 0;
 
@@ -227,7 +226,7 @@ export function createCompareController(options: {
       })
       .catch((error: unknown) => {
         if (!state || state.runId !== runId || state.modes[mode].attemptId !== attemptId) return;
-        if (isForbidden(error)) {
+        if (isForbiddenStatus(error)) {
           nextRunId += 1;
           emit({
             runId: nextRunId,
