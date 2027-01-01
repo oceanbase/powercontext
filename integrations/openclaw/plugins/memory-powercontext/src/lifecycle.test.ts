@@ -247,6 +247,19 @@ function createLifecycleHarness() {
 }
 
 describe("PowerContext lifecycle", () => {
+  it("skips an operational turn without recapturing an older request", async () => {
+    const harness = createLifecycleHarness();
+    await harness.hooks.get("agent_end")!(
+      { success: true, messages: [
+        { role: "user", content: "previous request" },
+        { role: "user", content: "HEARTBEAT_OK" },
+      ] },
+      { agentId: "main", sessionId: "session-1", sessionKey: "agent:main:telegram:direct:user-1" },
+    );
+    expect(harness.capturedSourceIds).toEqual([]);
+    expect(harness.warnings).toEqual([]);
+  });
+
   it("flushes every project with accepted pending Sources at session end", async () => {
     const harness = createLifecycleHarness();
     const sessionContext = {
