@@ -1,5 +1,14 @@
 # Repository Guidelines
 
+## Design Decisions
+
+These rules apply to every agent working on PowerContext, including delegated agents, across design, implementation, documentation and review.
+
+- **Keep commitments narrow.** Distinguish existing guarantees, confirmed decisions, implementation choices and proposals. Before publishing an RFC, issue, PR or review, show the contributor any new guarantees and explain which alternatives they rule out. Check examples, tables, tests and translations too. Keep unconfirmed choices open.
+- **Evaluate designs independently and confirm key decisions.** Explain the user need, alternatives and tradeoffs to the human contributor directing the work. Get their explicit confirmation before adopting choices that affect architecture, public behavior, defaults, data lifecycle, security, compatibility or substantial operating costs. Routine implementation details need no sign-off.
+  Even for a design on `master`, explain its original purpose, scope and fit before seeking confirmation. Respect accepted contracts within their scope. Call out any extension of optional or experimental behavior to the default path. Follow the existing [owner discussion and RFC process](docs/en/development/issue-pr-policy.md) as well.
+- **Justify safeguards.** Identify the threat or failure, the trust boundary, what the safeguard actually prevents and what remains possible. Compare simpler options, including omitting or removing the mechanism. Weigh severity and likelihood against false rejections, lost work, latency, new failure modes and maintenance. Assess default and opt-in use separately. Revisit the premise when fixes keep adding state or races. Preserve required and explicitly enabled protections unless the project approves a change.
+
 ## Project Structure & Module Organization
 
 `powercontext` is a Python package built with `uv` and Hatchling. Runtime code lives in `src/powercontext/`; keep public package exports in `src/powercontext/__init__.py` and place new modules beside related code. Tests live in `tests/`; organize focused tests around observable behavior and keep cross-component acceptance scenarios in `tests/e2e/`. Documentation is split by locale under `docs/en/` and `docs/zh/`, with RFC material in each locale's `rfcs/` directory. The Fumadocs site lives in `website/`; its generated `content/docs/`, `.generated/`, and `out/` directories are not source material. `gateway/` and `desktop/` are separate Cargo workspaces that the Python build never touches; see [Rust Gateway](#rust-gateway) below.

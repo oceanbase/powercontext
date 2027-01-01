@@ -9,6 +9,10 @@ For module contacts, see [MAINTAINERS.md](MAINTAINERS.md). Read the
 [issue and PR collaboration policy](docs/en/development/issue-pr-policy.md)
 ([中文](docs/zh/development/issue-pr-policy.md)) for response targets, review decisions and handoffs.
 
+When working with an agent, follow the [design guidelines](AGENTS.md#design-decisions).
+Discuss the user need and alternatives with the agent and confirm key design choices, even when reusing a
+pattern from `master`. Distinguish the behavior users can rely on from details the implementation can change.
+
 # Types of Contributions
 
 ## Report Bugs

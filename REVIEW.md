@@ -19,6 +19,10 @@ As an owner, request changes for demonstrated correctness failures, such as brok
 
 Weigh the cost of a fix against the realistic likelihood and impact of the failure. Do not request defensive guards for contrived or virtually unreachable scenarios when the guard reintroduces lock contention, adds hot-path work, couples unrelated boundaries, or complicates normal execution.
 
+Check which guarantee actually applies. Flag new commitments hidden in examples, tests or translations. An existing implementation on `master` alone cannot justify imposing the same constraint elsewhere. For example, if a test checks only that a new request gets fresh results, look for a separate requirement before insisting on immediate cache reclamation.
+
+For a safeguard, explain the specific risk it reduces and the impact on valid requests, both by default and when users opt in. Check that required protections still hold. When repeated fixes create new failure modes, consider whether a simpler design could preserve the guarantee.
+
 List alternative abstractions, versioning policies, and optimization strategies as `Design note (non-blocking)` unless they violate an established requirement. Explain the tradeoff. Quantify performance concerns and distinguish extra work from failure at a supported scale or a breached budget.
 
 Legacy input may be rejected or supported. Neither policy is inherently a defect. Accepting input that the implementation then cannot read or reuse is a defect. Check the full chosen policy, including existing records and version conflicts; do not require backward compatibility by default.
