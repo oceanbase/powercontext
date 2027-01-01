@@ -14,6 +14,7 @@ Start with the operational task you need:
 | Upgrade or switch background supervision mode | [Migrate Artifact processing state](artifact-processing-migration.md) |
 | Export a local SQLite archive or restore one | [Portable archive](portable-archive.md) |
 | Inspect logs, metrics, and traces | [Observability](observability.md) |
+| Measure MCP tool catalog size and preview exclusions offline | [MCP tool catalog report](mcp-catalog-report.md) |
 | Send traces to an analysis service | [Phoenix](trace-with-phoenix.md), [Langfuse](trace-with-langfuse.md) |
 | Diagnose failures and restore service or data | [Troubleshoot](troubleshoot.md) |
 | Look up defaults and environment variables | [Configuration](configuration.md) |
