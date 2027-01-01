@@ -203,14 +203,22 @@ def test_catalog_http_client_preserves_separate_result_and_version_history(tmp_p
     asyncio.run(scenario())
 
 
-def test_legacy_profile_read_gets_upgrade_signal_without_disguising_mode():
+@pytest.mark.parametrize(
+    "profile_content",
+    [
+        {"schema": "powercontext.profile.v1"},
+        {"schema": "powercontext.profile.v2", "attributes": {"city": "Shenzhen"}},
+    ],
+    ids=["v1", "v2"],
+)
+def test_legacy_profile_read_gets_upgrade_signal_without_disguising_mode(profile_content):
     app = FastAPI()
     app.middleware("http")(negotiate_dream_contract)
 
     @app.get("/v1/scopes/example/artifacts/profile/profile")
     async def profile():
         return {
-            "schema": "powercontext.profile.v1",
+            **profile_content,
             "content": "Based in Shenzhen",
             "generation": {"mode": "dream_review_approved", "dream_run_id": "run-1"},
         }
@@ -218,6 +226,7 @@ def test_legacy_profile_read_gets_upgrade_signal_without_disguising_mode():
     with TestClient(app) as client:
         old = client.get("/v1/scopes/example/artifacts/profile/profile")
         assert old.status_code == 426
+        assert old.json()["error"]["code"] == "client_upgrade_required"
         assert old.json()["error"]["details"]["required_dream_contract"] == 2
         current = client.get(
             "/v1/scopes/example/artifacts/profile/profile", headers={"X-PowerContext-Dream-Contract": "2"}

@@ -237,8 +237,16 @@ def test_dream_profile_preserves_exact_citations_through_review(database):
                 decision["expected_version"] = revised.json()["version"]
                 approved = await client.post("/v1/candidates/approve", json=decision)
                 assert approved.status_code == 200, approved.text
-                current = await client.get(f"/v1/scopes/{scope}/artifacts/profile/profile")
-                assert current.json()["content"]["attribute_details"]["budget"] == detail
+                path = f"/v1/scopes/{scope}/artifacts/profile/profile"
+                legacy = await client.get(path)
+                assert legacy.status_code == 426
+                assert legacy.json()["error"]["code"] == "client_upgrade_required"
+                current = await client.get(path, headers={"X-PowerContext-Dream-Contract": "2"})
+                assert current.status_code == 200
+                content = current.json()["content"]
+                assert content["generation"]["mode"] == "dream_review_approved"
+                assert content["generation"]["dream_run_id"] == accepted.run_id
+                assert content["attribute_details"]["budget"] == detail
                 await _check_dashboard_spans(client, scope)
 
     asyncio.run(scenario())
