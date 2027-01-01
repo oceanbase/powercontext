@@ -645,10 +645,13 @@ The compaction keeps these rules:
   middle of a paragraph still reaches the model. This holds in every script, including the scripts that write no
   spaces between their words, such as Chinese, Thai, Khmer and Burmese, and it holds when the words are separated by
   any Unicode space, such as a nonbreaking space.
-- A fenced block counts as code only when its opening line ends with a language name and its closing backticks stand
-  on their own line. A block that names no language, or names `markdown`, `md`, `text` or `txt`, holds prose and
-  stays whole. Text that merely names the backticks opens no block, so the words between two mentions are not folded
-  together with a later code block.
+- A fenced block counts as code only when its opening line ends with a language name. A block that names no language,
+  or names `markdown`, `md`, `plaintext`, `text` or `txt`, holds prose and stays whole. Text that merely names the
+  backticks opens no block, so the words between two mentions are not folded together with a later code block.
+- A block starts at its backticks. The text before them on the opening line stays complete, and it does not count
+  toward the 2048 characters of the block. The first later line that carries three backticks decides where the block
+  ends: a line that holds only backticks, with or without a leading `>`, closes the block. Any other line leaves the end
+  unclear, so the opening line is kept and the text after it is not folded as code.
 - A fenced code block longer than **2048 characters** is folded to its first 200 and last 100 characters, with an
   explicit `[code_folded, N chars]` marker.
 - A line longer than **4096 characters** is folded to its first 240 and last 80 characters, with an explicit

@@ -38,15 +38,22 @@ _PREPARED_BLOCK_RE = re.compile(
 _BLANK_LINES_RE = re.compile(r"\n{3,}")
 
 # A fenced block counts as code only when its shape says so: the opening
-# backticks are followed by a language name and nothing else, and the closing
-# backticks stand on their own line. A sentence that merely names the
-# backticks opens no block, so the words between two mentions stay evidence.
-_FENCE_OPEN_RE = re.compile(r"^.*?```[^\S\n]*(?P<language>[A-Za-z0-9_+#-]*)[^\S\n]*$")
-_FENCE_CLOSE_RE = re.compile(r"^[^\S\n]*`{3,}[^\S\n]*$")
+# backticks are followed by a language name and nothing else. A sentence that
+# merely names the backticks opens no block, so the words between two mentions
+# stay evidence. The text before the backticks belongs to the message and not
+# to the block, so it stays complete and does not count toward the block
+# limit.
+_FENCE_OPEN_RE = re.compile(r"(?P<prefix>.*?)```[^\S\n]*(?P<language>[A-Za-z0-9_+#-]*)[^\S\n]*$")
+
+# The first later line that carries three backticks decides where the block
+# ends. A line that holds only backticks, with or without a leading '>', closes
+# the block. Any other line leaves the end unclear, and the block is kept.
+_FENCE_MARKER_RE = re.compile(r"`{3}")
+_FENCE_CLOSE_RE = re.compile(r"^[^\S\n]*>?[^\S\n]*`{3,}[^\S\n]*$")
 
 # A block that holds prose rather than code stays whole. It names no
 # language, or a name that only describes prose.
-_PROSE_FENCE_LANGUAGES = frozenset({"", "markdown", "md", "text", "txt"})
+_PROSE_FENCE_LANGUAGES = frozenset({"", "markdown", "md", "plaintext", "text", "txt"})
 
 # Container traversal stops here so a deep or cyclic payload reaches the
 # bounded-source check as a handled rejection instead of a RecursionError.
@@ -134,20 +141,29 @@ def _strip_prepared_blocks(text: str) -> str:
 
 
 def _closing_fence_line(lines: list[str], start: int) -> int | None:
-    """Return the index of the line that closes a fenced block."""
+    """Return the index of the line that closes a fenced block.
+
+    The first later line that carries three backticks decides. A line that
+    holds only backticks, with or without a leading '>', closes the block. Any
+    other line leaves the end unclear, and the caller keeps the opening line.
+    """
 
     for index in range(start, len(lines)):
+        if _FENCE_MARKER_RE.search(lines[index]) is None:
+            continue
         if _FENCE_CLOSE_RE.match(lines[index]):
             return index
+        break
     return None
 
 
 def _fold_fenced_blocks(text: str, max_code_block_chars: int) -> str:
     """Fold fenced blocks that carry code and keep the ones that carry prose.
 
-    A block is folded only when the opening line names a language and the
-    closing backticks stand on their own line. Text that merely names the
-    backticks opens no block, so the words between two mentions stay intact.
+    A block starts at its backticks, so the text before them on the opening
+    line stays complete and does not count toward the block limit. A block
+    whose end is unclear is kept as it is, and the search goes on from the
+    next line.
     """
 
     lines = text.split("\n")
@@ -155,24 +171,25 @@ def _fold_fenced_blocks(text: str, max_code_block_chars: int) -> str:
     index = 0
     total = len(lines)
     while index < total:
-        opener = _FENCE_OPEN_RE.match(lines[index])
+        opener = _FENCE_OPEN_RE.search(lines[index])
         if opener is None:
             result.append(lines[index])
             index += 1
             continue
         close = _closing_fence_line(lines, index + 1)
         if close is None:
-            # Without a closing line of its own the block never opens, so the
-            # rest of the text is prose that names the backticks.
-            result.extend(lines[index:])
-            break
-        block = "\n".join(lines[index : close + 1])
+            # The end of the block is unclear, so the opening line is kept.
+            result.append(lines[index])
+            index += 1
+            continue
+        prefix = opener.group("prefix")
+        block = "\n".join([lines[index][len(prefix) :], *lines[index + 1 : close + 1]])
         language = opener.group("language").lower()
         if language in _PROSE_FENCE_LANGUAGES or len(block) <= max_code_block_chars:
             result.extend(lines[index : close + 1])
         else:
             omitted = len(block) - 300
-            result.append(f"{block[:200]}\n...[code_folded, {omitted} chars]...\n{block[-100:]}")
+            result.append(f"{prefix}{block[:200]}\n...[code_folded, {omitted} chars]...\n{block[-100:]}")
         index = close + 1
     return "\n".join(result)
 

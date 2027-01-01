@@ -850,6 +850,65 @@ def test_precompress_keeps_text_between_a_backtick_mention_and_a_code_block() ->
     assert "[code_folded," in compacted
 
 
+# The text before the backticks on the opening line belongs to the message and
+# not to the block, so it stays complete and does not count toward the block
+# limit.
+_PARAGRAPH_BEFORE_THE_BACKTICKS = (
+    "A user writes a paragraph that explains what the change does and why it matters. "
+    "The middle of it records the decision that the team took. "
+) * 4
+
+
+def test_precompress_keeps_the_text_before_the_backticks_of_a_block() -> None:
+    paragraph = _PARAGRAPH_BEFORE_THE_BACKTICKS + "Decision: the limit is 37 This is the script: ```python"
+    prefix = paragraph[: paragraph.rindex("```python")]
+
+    compacted = precompress_source_text(paragraph + "\n" + "```python\n" + ("print('step')\n" * 200) + "```\n")
+    # The paragraph is kept complete, and the script folds as code.
+    assert compacted.startswith(prefix)
+    assert "Decision: the limit is 37" in compacted
+    assert "[code_folded," in compacted
+
+    # The text before the backticks does not count toward the block limit, so a
+    # block that is short on its own is kept whole.
+    short_script = "```python\n" + ("print('step')\n" * 100) + "```\n"
+    assert len(short_script) < 2048
+    assert "[code_folded," not in precompress_source_text(paragraph + "\n" + short_script)
+
+
+# A block that closes in another way leaves the end unclear, so the opening
+# line is kept and the text that follows it is not folded as code.
+_NOTES_BEFORE_A_BLOCK = "The notes explain the situation in detail before the command runs. " * 30
+
+
+def test_precompress_keeps_the_text_after_an_unclear_block_end() -> None:
+    notes = _NOTES_BEFORE_A_BLOCK
+    notes = notes[:1200] + "Decision: the limit is 37" + notes[1200:2300]
+
+    # A reply below a quoted block whose quoted block ends with "> ```".
+    quoted = "> ```bash\n> ls -la\n> ```\n"
+    compacted = precompress_source_text(quoted + notes + "\n```bash\necho hi\n```\n")
+    assert "Decision: the limit is 37" in compacted
+
+    # A block whose last code line ends with the backticks.
+    trailing = "```bash\nretry(3)```\n"
+    compacted = precompress_source_text(trailing + notes + "\n```bash\necho hi\n```\n")
+    assert "Decision: the limit is 37" in compacted
+
+
+def test_precompress_keeps_prose_inside_a_plaintext_fence() -> None:
+    plan = "Step one prepares the change and names every file it touches. " * 30
+    plan += "Decision: the limit is 37"
+    plan += "Step two verifies the result and reports what it found. " * 30
+    fenced = "```plaintext\n" + plan + "\n```\n"
+
+    assert len(fenced) > 2048
+    assert precompress_source_text(fenced) == fenced
+    assert "Decision: the limit is 37" in precompress_source_text(fenced)
+    # A block that names a code language still folds.
+    assert "[code_folded," in precompress_source_text(fenced.replace("plaintext", "python"))
+
+
 # Thai, Khmer and Burmese prose carries no spaces between its words, so a
 # long line of it looks like machine output to a word-shaped test.
 _THAI_PARAGRAPH = ("ทดสอบการทำงานของระบบ" * 200) + "การตัดสินใจคือขีดจำกัดคือ 37" + ("ทดสอบการทำงานของระบบ" * 200)
