@@ -1,0 +1,70 @@
+<!--
+Copyright (c) 2026 OceanBase.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+-->
+
+<dialog id="similar-memories" aria-labelledby="similar-title" hx-boost="false"
+        data-scope="{{ scope }}" data-artifact="{{ selected_note.artifact_id }}" data-revision="{{ selected_note.revision }}"
+        data-lang="{{ language }}" data-loading="{{ t.loading }}" data-denied="{{ t.similar_denied }}"
+        data-unavailable="{{ t.similar_unavailable }}" data-inactive="{{ t.similar_inactive }}"
+        data-search-error="{{ t.similar_search_error }}" data-compare-error="{{ t.similar_compare_error }}">
+  <style>
+    me {
+      width: min(60rem, 100% - 2rem);
+      max-width: none;
+      max-height: calc(100dvh - 2rem);
+      margin: auto;
+      padding: 0;
+      border: 0;
+      border-radius: var(--tblr-border-radius-lg);
+      background: var(--tblr-bg-surface);
+      color: var(--tblr-body-color);
+      box-shadow: var(--tblr-shadow-lg);
+    }
+    me::backdrop { background: rgb(15 23 42 / 45%); }
+    me[open] { display: flex; flex-direction: column; }
+    me .badge { max-width: 100%; white-space: normal; overflow-wrap: anywhere; color: var(--tblr-body-color) !important; }
+    [data-bs-theme="dark"] me a, [data-bs-theme="dark"] me [aria-pressed="false"]:not(:hover) {
+      color: color-mix(in srgb, var(--tblr-primary) 55%, var(--tblr-body-color));
+    }
+    me .similar-body { overflow: auto; overscroll-behavior: contain; }
+    me .similar-body:has([data-message]:not(:empty)) [data-suggestions]:not(:empty) { margin-top: 1rem; }
+    me .similar-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; }
+    me .similar-preview { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
+    me .similar-text { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 1rem; line-height: 1.75; }
+    me .similar-text ins, me .similar-text del { border-radius: .2rem; text-decoration-thickness: 2px; }
+    me .similar-text ins { background: rgba(var(--tblr-green-rgb), .17); text-underline-offset: .2em; }
+    me .similar-text del { background: rgba(var(--tblr-red-rgb), .15); }
+    me .similar-text [data-break]::before { content: "↵"; }
+    me .similar-text [data-space]::before { content: "␣"; }
+    me [aria-pressed="true"] { background: var(--tblr-primary); color: var(--tblr-white); }
+    @media (max-width: 767px) { me .similar-columns { grid-template-columns: minmax(0, 1fr); } }
+  </style>
+  <header class="d-flex align-items-center justify-content-between gap-3 p-3 px-md-4 border-bottom">
+    <div>
+      <h2 class="mb-1" id="similar-title">{{ t.similar_title }}</h2>
+      <div class="text-secondary small">{{ t.scope_label }} · {{ scope_descriptor.title }}</div>
+    </div>
+    <button type="button" class="btn-close" data-similar-close aria-label="{{ t.similar_close }}" autofocus></button>
+  </header>
+  <div class="similar-body p-3 p-md-4">
+    <div role="status" class="d-flex align-items-center gap-3">
+      <span data-message></span>
+      <button type="button" class="btn btn-sm" data-retry hidden>{{ t.retry }}</button>
+    </div>
+    <div data-comparison></div>
+    <div data-suggestions></div>
+  </div>
+</dialog>
+<script type="module" src="/dashboard/static/similar-memories.js"></script>

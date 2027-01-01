@@ -141,6 +141,29 @@ both accept `kind`, `tags` and `tag_match: "all" | "any"`, with limits of 1–10
 [Artifact tag API](manage-artifact-tags.md) with `{type: "artifact", family: "atomic-memory", artifact_id: "M"}`
 for new targets.
 
+## Compare two memories in the Dashboard
+
+Open **Memories** in the Dashboard, choose a Scope and open an active memory. With access control enabled,
+sign in through the Dashboard with read access to that Scope.
+
+1. Select **Find similar memories**. This runs one text search in the current Scope using the displayed
+   revision. It needs no embedding provider. If the text exceeds 8,192 characters, a notice explains that
+   only the first 8,192 are searched.
+2. Review the suggestions. Of the first six hits, the Dashboard skips the starting ID at every revision and
+   shows up to five other active memories in search order, once per ID. Follow a revision link to read that
+   exact version, or select **Compare** to see both full texts.
+3. For example, if one memory requires Python 3.11 and another requires Python 3.12, look for the struck-through
+   **3.11** and underlined **3.12**. If the last entry in a single-line platform list also changes from
+   `arm64` to `riscv64`, the comparison marks the two edits separately and leaves the unchanged platforms
+   between them unmarked. The two sides show the IDs, revisions and kinds. Identical texts have an explicit
+   notice. Press **Esc** or use **Close comparison** to return to the open memory.
+
+If another writer updates either memory, the comparison still reads the selected revisions. If a revision is
+unavailable, the Dashboard reports it without switching versions. An empty list means the search completed
+without other matches. **Retry** repeats only the failed search or exact comparison.
+Changing Scope or losing access clears the comparison.
+Suggestions are for review. Searching and comparing leave content, tags and lifecycle state unchanged.
+
 ## Merge and restore
 
 `POST /v1/atomic-memory/merges` requires at least two exact active input references and state versions, plus result content:

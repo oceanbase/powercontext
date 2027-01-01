@@ -46,6 +46,7 @@ limitations under the License.
 {% if errors.get('notes') %}{{ read_error(errors.notes, t.notes) }}{% endif %}
 {% if not errors.get('notes') or data.notes or selected_note %}
 {% if record_only %}<a class="d-inline-block mb-3" href="{{ link('notes', artifact=none, revision=none, compare=none, notes_revision_cursor=none, fragment='') }}">← {{ t.notes_list }}</a>{% endif %}
+{% set can_find_similar = selected_note and selected_note.state == 'active' and not record_only %}
 <div class="row row-cards">
   {% if not record_only or search_query %}<aside class="{{ 'col-12' if record_only else 'col-xl-4' }}">
   {% if record_only %}{% if search_query %}{{ search_form(t.search_notes, 8192, mode=search_mode) }}{% endif %}<details><summary class="mb-3">{{ t.note_search_results }}</summary>{% endif %}
@@ -75,5 +76,8 @@ limitations under the License.
 </div>
 {% include 'components/revision-history.html' %}
 {% include 'components/evidence-modal.html' %}
+{% if can_find_similar %}
+{% include 'components/similar-memories.html' %}
+{% endif %}
 {% endif %}
 </div>
