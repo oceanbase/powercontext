@@ -404,3 +404,30 @@ test("renders localized Chinese retry labels and gone-revision notice", async ()
     ),
   );
 });
+
+test("requires editing an oversized query instead of retrying the same invalid input", async () => {
+  vi.useFakeTimers();
+  const search = vi
+    .spyOn(desktopApi, "search")
+    .mockRejectedValueOnce({ code: "invalid_input" })
+    .mockResolvedValueOnce(releaseHit);
+  render(
+    <TooltipProvider>
+      <MemoryWorkspace state={makeState()} language="en" />
+    </TooltipProvider>,
+  );
+  const input = screen.getByRole("textbox", { name: "Search memories" });
+  fireEvent.change(input, { target: { value: "x".repeat(8193) } });
+  await act(() => vi.advanceTimersByTimeAsync(250));
+  expect(screen.getByRole("alert").textContent).toContain(
+    "Check the input and length limits.",
+  );
+  expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+
+  fireEvent.change(input, { target: { value: "release" } });
+  await act(() => vi.advanceTimersByTimeAsync(250));
+  expect(search).toHaveBeenCalledTimes(2);
+  expect(
+    screen.getByRole("button", { name: "Release checklist v3" }),
+  ).toBeTruthy();
+});

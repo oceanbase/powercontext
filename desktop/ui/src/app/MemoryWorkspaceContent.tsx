@@ -172,6 +172,7 @@ function nativeMemoryItem(
 }
 
 const NON_RETRYABLE_READ_CODES = new Set([
+  "invalid_input",
   "forbidden",
   "unauthorized",
   "credential_missing",
