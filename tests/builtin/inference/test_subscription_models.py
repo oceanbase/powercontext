@@ -341,7 +341,10 @@ from pathlib import Path
 if sys.argv[1:] == ["auth", "status"]:
     print(json.dumps({{"authMethod":"claude.ai"}}))
 else:
-    Path({str(record)!r}).write_text(str(os.getpid()))
+    target = Path({str(record)!r})
+    ready = target.with_suffix(".tmp")
+    ready.write_text(str(os.getpid()))
+    ready.rename(target)
     time.sleep(300)
 """)
 

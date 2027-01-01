@@ -1606,10 +1606,13 @@ def test_replace_binding_completes_when_discovery_times_out_in_cleanup(tmp_path)
                 release_cleanup.set()
                 await asyncio.wait_for(starter, timeout=2.0)
                 await asyncio.wait_for(replacing, timeout=2.0)
-                await _wait(lambda: len(replacement.assignments) == 1)
+                await _wait(lambda: supervisor.family_status["memory"]["completed"] == 1)
+                async with asyncio.timeout(5):
+                    while await queue.size(BINDING) != 0:  # noqa: ASYNC110 - drain any overlapping discovery hint
+                        await asyncio.sleep(0.005)
+                assert [work.scope_id for work in replacement.assignments] == ["pending"]
                 assert not rescanned.is_set()
                 assert not original.assignments
-                assert await queue.size(BINDING) == 0
             finally:
                 release_cleanup.set()
                 await asyncio.wait_for(supervisor.close(), timeout=4.0)
