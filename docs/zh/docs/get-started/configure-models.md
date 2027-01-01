@@ -30,6 +30,8 @@ OPENAI_API_KEY=<从受保护的环境或 secret manager 提供>
 POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL=openai:gpt-4.1-mini
 ```
 
+向导还提供 [Atlas Cloud](https://www.atlascloud.ai/docs?utm_source=github&utm_medium=link&utm_campaign=powercontext)（OpenAI 兼容网关），仅用于 Generation。它使用 `openai-chat` 适配器，基础地址为 `https://api.atlascloud.ai/v1`，因此 Embedding 需要单独配置连接。
+
 ## 向已初始化的部署添加生成模型
 
 首次启动未配置模型的部署，后续添加 Generation 时会保留已有 Scope、Source 和 Memory，但需先完成一次离线的 Processing 配置切换。切换完成前，Server 会以 `incompatible_processing_configuration` 拒绝启动以保护已有记录。

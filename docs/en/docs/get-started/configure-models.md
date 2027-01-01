@@ -39,6 +39,9 @@ POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL=openai:gpt-4.1-mini
 The available model still depends on the provider account and region. Other providers use the same
 `provider:model-name` form; use a model name supported by that provider instead of copying the OpenAI example.
 
+The wizard also lists [Atlas Cloud](https://www.atlascloud.ai/docs?utm_source=github&utm_medium=link&utm_campaign=powercontext), an OpenAI-compatible gateway, for Generation only. It uses the
+`openai-chat` adapter with base URL `https://api.atlascloud.ai/v1`, so Embedding needs a separate connection.
+
 Embedding can share an endpoint and credentials with Generation, but usually uses a different model.
 Its dimension must match an output size the selected model supports. The Embedding Profile ID names that combination
 of model, dimension, and vector conventions; it is not another API key. For a new database, you can use the suggested ID.
