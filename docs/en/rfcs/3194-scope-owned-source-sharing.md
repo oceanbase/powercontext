@@ -165,18 +165,27 @@ reports that the index is ready.
   model still needs to identify the specific matter.
 - Profile can combine current facts and enduring traits clearly attributed to the same person across
   sources. For example, “Your adapter is at reception” can establish ownership. Omit the temporary
-  location. A single assignment does not establish a profession, skill or preference. In free-form Profiles covering multiple facts, paraphrases may lose their link to a specific original. A late message can still overwrite a newer fact. Use `review_required` when messages can arrive out of order.
+  location. A single assignment does not establish a profession, skill or preference.
+  In free-form Profiles covering multiple facts, paraphrases may lose their link to a specific original.
+  A late message can still overwrite a newer fact. Use `review_required` when messages can arrive out of order.
 
 In a Scope that has received shared material, an Atomic Memory or Topic Memory revision without direct
 evidence can inherit origins from up to four levels of parent revisions in the same family. Skip
-automatic updates if the origin remains unclear. If a topic update cites only undated backfills and
-each predates all known evidence from its own origin, keep the newer topic and advance the cursor.
+automatic updates if the origin remains unclear.
+
+When a topic update cites only undated messages that predate the evidence for the current fact in
+their respective origins, preserve the current title and summary. If the proposal retains the title
+and the complete original summary and detail, an appended passage can be saved as earlier context
+in the detail. For example, an old message naming an index key can supplement a completed indexing
+task without reopening it. Compare subsequent deliveries against the revision supporting the newer
+fact while that evidence remains available. Skip rewrites, repeated text and additions exceeding
+the detail limit. The cursor advances in either case.
 
 A new Artifact family consuming Content reuses the consuming Scope's window reads, reference resolution, evidence checks, and cursor commits. It applies its own policy to eligible material. No changes to the subscription endpoint or repeat delivery per family are required. The family's starting cursor determines where processing of historical inputs begins.
 
 ## Scopes used only for storage and distribution
 
-Add `processing_enabled` to `pc_scopes`. Creation defaults to `true`. Updates use `expected_version` and preserve the current value when omitted. Reads and recovery preserve this setting. Global configuration and family policies still apply when enabled.
+Add `processing_enabled` to `pc_scopes`. Creation defaults to `true`. Updates use `expected_version` and preserve the current value when omitted. Reads and recovery preserve this setting. Scope responses omit the default. HTTP clients must treat an absent field as `true` and an explicit `false` as paused. Global configuration and family policies still apply when enabled.
 
 With `false`, storage, reads, one-time sharing, incoming and outgoing subscriptions, and manual Artifact writes remain available. Startup reconciliation records pending work even for paused Scopes, including after a portable restore. Automatic scheduling, explicit generation, and flush cannot process Sources or advance cursors until reenabled.
 
@@ -399,7 +408,7 @@ The first release clears bodies only through purge, retaining the original ident
 
 Any future physical deletion operation must reject deletion with `source_in_use` while an original or tombstone is still referenced, or while the Scope being deleted owns referenced originals or has associated subscriptions. Cleanup of a consuming Scope must first handle its subscriptions, references, evidence, and processing progress while retaining originals in other Scopes.
 
-Existing `pc_sources` rows have null origin columns and `origin_key`. Existing bodies, SourceRefs, journal positions, and historical evidence remain unchanged. At implementation, follow the [migration guide](../docs/operate/database-migrations.md) and fold changes into unpublished cumulative revision `000`. Update SQL, snapshots, native recovery layouts, and registrations together. Upgrade all read, write, evidence, and recovery paths before enabling sharing. Once references or tombstones exist, neither mix old readers nor downgrade directly. Upgrade strict clients with the Server even when sharing is unused. Scope responses include `processing_enabled` and Source responses include storage information.
+Existing `pc_sources` rows have null origin columns and `origin_key`. Existing bodies, SourceRefs, journal positions, and historical evidence remain unchanged. At implementation, follow the [migration guide](../docs/operate/database-migrations.md) and fold changes into unpublished cumulative revision `000`. Update SQL, snapshots, native recovery layouts, and registrations together. Upgrade all read, write, evidence, and recovery paths before enabling sharing. Once references or tombstones exist, neither mix old readers nor downgrade directly. Strict clients can still read enabled Scope responses. Upgrade clients before they encounter paused Scopes with `processing_enabled` set to `false` or Source responses with additional storage fields.
 
 All four families accept existing integer cursors. Upgrade all readers, writers, and archive tools before starting the default per-origin processing. To restore mixed windows, set `RuntimeConfig(source_independent_cursors=False)` on every process. The new runtime finishes registered batches before mixing subsequent material. Older versions cannot read cursors with pending positions. Before a downgrade, verify that all Scopes, including paused ones, have returned to integer cursors. Downgrade restrictions for shared records still apply.
 
