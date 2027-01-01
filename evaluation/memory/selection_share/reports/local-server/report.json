@@ -1,0 +1,275 @@
+{
+  "schema_version": "powercontext.selection-share-report.v1",
+  "caveat": "These counts describe observed Atomic Memory selections and their rendered bytes. They cannot establish relevance, delivery to an agent, or actual token savings.",
+  "request_scope": "S1",
+  "windows": [
+    {
+      "measured_requests": 5,
+      "empty_requests": 1,
+      "missing_receipts": 0,
+      "duplicate_rows": 0,
+      "selections": 10,
+      "rendered_bytes": 4419,
+      "truncated_selections": 1,
+      "top_by_selections": [
+        "M1",
+        "M3",
+        "M2",
+        "M4"
+      ],
+      "top_by_byte_share": [
+        "M1",
+        "M3",
+        "M2",
+        "M4"
+      ],
+      "memories": [
+        {
+          "memory": "M1",
+          "source_scope": "S1",
+          "selections": 3,
+          "requests": 3,
+          "rendered_bytes": 2747,
+          "truncated_selections": 1,
+          "byte_share_pct": 62.1634,
+          "revisions": [
+            {
+              "revision": 1,
+              "selections": 3,
+              "requests": 3,
+              "rendered_bytes": 2747,
+              "truncated_selections": 1
+            }
+          ]
+        },
+        {
+          "memory": "M2",
+          "source_scope": "S1",
+          "selections": 2,
+          "requests": 2,
+          "rendered_bytes": 492,
+          "truncated_selections": 0,
+          "byte_share_pct": 11.1337,
+          "revisions": [
+            {
+              "revision": 1,
+              "selections": 2,
+              "requests": 2,
+              "rendered_bytes": 492,
+              "truncated_selections": 0
+            }
+          ]
+        },
+        {
+          "memory": "M3",
+          "source_scope": "S1",
+          "selections": 3,
+          "requests": 3,
+          "rendered_bytes": 690,
+          "truncated_selections": 0,
+          "byte_share_pct": 15.6144,
+          "revisions": [
+            {
+              "revision": 1,
+              "selections": 3,
+              "requests": 3,
+              "rendered_bytes": 690,
+              "truncated_selections": 0
+            }
+          ]
+        },
+        {
+          "memory": "M4",
+          "source_scope": "S1",
+          "selections": 2,
+          "requests": 2,
+          "rendered_bytes": 490,
+          "truncated_selections": 0,
+          "byte_share_pct": 11.0885,
+          "revisions": [
+            {
+              "revision": 1,
+              "selections": 2,
+              "requests": 2,
+              "rendered_bytes": 490,
+              "truncated_selections": 0
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "measured_requests": 3,
+      "empty_requests": 1,
+      "missing_receipts": 0,
+      "duplicate_rows": 0,
+      "selections": 5,
+      "rendered_bytes": 2094,
+      "truncated_selections": 0,
+      "top_by_selections": [
+        "M4",
+        "M1",
+        "M2",
+        "M3"
+      ],
+      "top_by_byte_share": [
+        "M1",
+        "M4",
+        "M2",
+        "M3"
+      ],
+      "memories": [
+        {
+          "memory": "M1",
+          "source_scope": "S1",
+          "selections": 1,
+          "requests": 1,
+          "rendered_bytes": 1106,
+          "truncated_selections": 0,
+          "byte_share_pct": 52.8176,
+          "revisions": [
+            {
+              "revision": 1,
+              "selections": 1,
+              "requests": 1,
+              "rendered_bytes": 1106,
+              "truncated_selections": 0
+            }
+          ]
+        },
+        {
+          "memory": "M2",
+          "source_scope": "S1",
+          "selections": 1,
+          "requests": 1,
+          "rendered_bytes": 268,
+          "truncated_selections": 0,
+          "byte_share_pct": 12.7985,
+          "revisions": [
+            {
+              "revision": 2,
+              "selections": 1,
+              "requests": 1,
+              "rendered_bytes": 268,
+              "truncated_selections": 0
+            }
+          ]
+        },
+        {
+          "memory": "M3",
+          "source_scope": "S1",
+          "selections": 1,
+          "requests": 1,
+          "rendered_bytes": 230,
+          "truncated_selections": 0,
+          "byte_share_pct": 10.9838,
+          "revisions": [
+            {
+              "revision": 1,
+              "selections": 1,
+              "requests": 1,
+              "rendered_bytes": 230,
+              "truncated_selections": 0
+            }
+          ]
+        },
+        {
+          "memory": "M4",
+          "source_scope": "S1",
+          "selections": 2,
+          "requests": 2,
+          "rendered_bytes": 490,
+          "truncated_selections": 0,
+          "byte_share_pct": 23.4002,
+          "revisions": [
+            {
+              "revision": 1,
+              "selections": 2,
+              "requests": 2,
+              "rendered_bytes": 490,
+              "truncated_selections": 0
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "comparison": {
+    "totals": {
+      "measured_requests": {
+        "window_1": 5,
+        "window_2": 3,
+        "change": -2
+      },
+      "selections": {
+        "window_1": 10,
+        "window_2": 5,
+        "change": -5
+      },
+      "rendered_bytes": {
+        "window_1": 4419,
+        "window_2": 2094,
+        "change": -2325
+      },
+      "truncated_selections": {
+        "window_1": 1,
+        "window_2": 0,
+        "change": -1
+      }
+    },
+    "memories": [
+      {
+        "memory": "M1",
+        "source_scope": "S1",
+        "presence": "both",
+        "window_1_selections": 3,
+        "window_2_selections": 1,
+        "window_1_rendered_bytes": 2747,
+        "window_2_rendered_bytes": 1106,
+        "rendered_bytes_change": -1641,
+        "window_1_byte_share_pct": 62.1634,
+        "window_2_byte_share_pct": 52.8176,
+        "byte_share_change_pp": -9.3458
+      },
+      {
+        "memory": "M3",
+        "source_scope": "S1",
+        "presence": "both",
+        "window_1_selections": 3,
+        "window_2_selections": 1,
+        "window_1_rendered_bytes": 690,
+        "window_2_rendered_bytes": 230,
+        "rendered_bytes_change": -460,
+        "window_1_byte_share_pct": 15.6144,
+        "window_2_byte_share_pct": 10.9838,
+        "byte_share_change_pp": -4.6306
+      },
+      {
+        "memory": "M2",
+        "source_scope": "S1",
+        "presence": "both",
+        "window_1_selections": 2,
+        "window_2_selections": 1,
+        "window_1_rendered_bytes": 492,
+        "window_2_rendered_bytes": 268,
+        "rendered_bytes_change": -224,
+        "window_1_byte_share_pct": 11.1337,
+        "window_2_byte_share_pct": 12.7985,
+        "byte_share_change_pp": 1.6647
+      },
+      {
+        "memory": "M4",
+        "source_scope": "S1",
+        "presence": "both",
+        "window_1_selections": 2,
+        "window_2_selections": 2,
+        "window_1_rendered_bytes": 490,
+        "window_2_rendered_bytes": 490,
+        "rendered_bytes_change": 0,
+        "window_1_byte_share_pct": 11.0885,
+        "window_2_byte_share_pct": 23.4002,
+        "byte_share_change_pp": 12.3117
+      }
+    ]
+  }
+}
