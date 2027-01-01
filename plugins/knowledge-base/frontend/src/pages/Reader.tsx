@@ -27,7 +27,7 @@ import {
   trackProcessing,
 } from "../hooks";
 import { useQueryClient } from "@tanstack/react-query";
-import { isForbidden } from "../services";
+import { ApiError, isForbidden } from "../services";
 import type { Location } from "../types";
 import { Failure } from "../components/Feedback";
 import { Markdown } from "../components/Markdown";
@@ -74,6 +74,16 @@ export function Reader({
     return (
       <PageContainer className="kb-page reader-page" title="文档详情" onBack={onBack}>
         <Alert type="warning" showIcon message="无权查看此文档" />
+      </PageContainer>
+    );
+  }
+  if (
+    location.chunk && location.chunk === selectedId && location.revision === revision &&
+    [directory.error, body.error].some((error) => error instanceof ApiError && [404, 410].includes(error.status))
+  ) {
+    return (
+      <PageContainer className="kb-page reader-page" title="文档详情" onBack={onBack}>
+        <Alert type="warning" showIcon message={`无法访问检索命中的 v${revision} 版本或分块，请返回后重新检索。`} />
       </PageContainer>
     );
   }

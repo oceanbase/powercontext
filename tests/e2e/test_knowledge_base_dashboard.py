@@ -421,6 +421,183 @@ def test_dashboard_cross_library_retrieval_chunk_removal_and_forget(tmp_path):
     asyncio.run(scenario())
 
 
+def test_dashboard_comparison_submits_the_selected_scope_only_on_click(tmp_path):
+    async def scenario():
+        async with dashboard(tmp_path) as (call, page, frame, origin, expect):
+            space = (await call("GET", "/me/default-space"))["space_scope_id"]
+            a, b = await library(call, "Alpha", space), await library(call, "Beta", space)
+            await upload(call, tmp_path, a, "a.md", "# Backup\n\nBack up the database.")
+            await upload(call, tmp_path, b, "b.md", "# Restore\n\nUse the most recent snapshot.")
+            requests = []
+            page.on("request", lambda r: requests.append(r.post_data_json) if r.url.endswith("/retrieve") else None)
+            await page.goto(origin + "/dashboard/plugins/knowledge-base")
+            await select_library(frame, "Alpha")
+            await frame.get_by_role("tab", name="检索测试", exact=True).click()
+            compare = frame.get_by_role("button", name="对比检索", exact=True)
+            query = frame.get_by_role("textbox", name="检索问题")
+            scopes = frame.get_by_role("combobox", name="检索知识库")
+            await query.fill("   ")
+            await expect(compare).to_be_disabled()
+            await scopes.press("ArrowDown")
+            await frame.get_by_text("Beta", exact=True).last.click()
+            await scopes.press("Escape")
+            await query.fill("backup")
+            await expect(compare).to_be_enabled()
+            assert requests == []
+            await compare.click()
+            await expect(frame.get_by_text("各取前 5 条", exact=False)).to_be_visible()
+            assert sorted(r["mode"] for r in requests) == ["fts", "hybrid", "vector"]
+            for request in requests:
+                assert request["limit"] == 5
+                assert request["query"] == "backup"
+                assert request["space_scope_id"] == space
+                assert request["scope_ids"] == [a["scope_id"], b["scope_id"]]
+            await expect(frame.get_by_role("region", name="全文检索结果")).to_contain_text("a.md")
+            await expect(frame.get_by_role("region", name="向量检索结果")).to_contain_text("b.md")
+            await query.press("Enter")
+            await expect(frame.locator(".markdown-body").first).to_be_visible()
+            assert len(requests) == 4 and requests[-1]["mode"] == "hybrid" and requests[-1]["limit"] == 10
+            await expect(frame.locator(".comparison-grid")).to_have_count(0)
+            await compare.click()
+            await expect(frame.get_by_text("各取前 5 条", exact=False)).to_be_visible()
+            await scopes.press("Backspace")
+            await expect(frame.locator(".comparison-grid")).to_have_count(0)
+            await scopes.press("Backspace")
+            await expect(compare).to_be_disabled()
+            await query.press("Enter")
+            assert len(requests) == 7
+            for index in range(19):
+                await library(call, f"Extra {index}", space)
+            await page.reload()
+            await select_library(frame, "Alpha")
+            await frame.get_by_role("tab", name="检索测试", exact=True).click()
+            await query.fill("backup")
+            await scopes.press("Backspace")
+            await scopes.press("ArrowDown")
+            for _ in range(20):
+                await scopes.press("Enter")
+                await scopes.press("ArrowDown")
+            await expect(compare).to_be_enabled()
+            await scopes.press("Enter")
+            await expect(compare).to_be_disabled()
+            await query.press("Enter")
+            assert len(requests) == 7
+
+    asyncio.run(scenario())
+
+
+def test_dashboard_comparison_preserves_ranks_retries_and_opens_exact_chunk(tmp_path):
+    async def scenario():
+        async with dashboard(tmp_path) as (call, page, frame, origin, expect):
+            space = (await call("GET", "/me/default-space"))["space_scope_id"]
+            kb = await library(call, "Operations", space)
+            await upload(call, tmp_path, kb, "backup.md", "# Backup\n\nBackup now.\n\n# Verify\n\nVerify the backup.")
+            await upload(call, tmp_path, kb, "restore.md", "# Restore\n\nRecover a snapshot.")
+            # 使用真实分块。仅模拟检索顺序、超时和失效版本。阅读器始终访问真实服务。
+            payload = {"space_scope_id": space, "scope_ids": [kb["scope_id"]], "query": "backup", "mode": "vector"}
+            hits = (await call("POST", "/retrieve", json=payload))["hits"]
+            a, b, c = (next(hit for hit in hits if word in hit["text"]) for word in ("now", "Verify", "Recover"))
+            replies = {"fts": [a, b], "vector": [b, c], "hybrid": [b, a]}
+            modes = []
+
+            async def intercept(route):
+                mode = route.request.post_data_json["mode"]
+                modes.append(mode)
+                if mode == "vector" and modes.count(mode) == 1:
+                    await route.fulfill(status=504, json={"error": {"message": "timeout"}})
+                else:
+                    await route.fulfill(json={"hits": replies[mode]})
+
+            await page.route("**/retrieve", intercept)
+            await page.goto(origin + "/dashboard/plugins/knowledge-base")
+            await select_library(frame, "Operations")
+            await frame.get_by_role("tab", name="检索测试", exact=True).click()
+            await frame.get_by_role("textbox", name="检索问题").fill("backup")
+            compare = frame.get_by_role("button", name="对比检索", exact=True)
+            await compare.click()
+            grid = frame.locator(".comparison-grid")
+            await expect(grid.get_by_text("检索失败", exact=True)).to_be_visible()
+            await expect(grid.locator(".comparison-hit")).to_have_count(4)
+            await expect(grid.locator("[data-shared]")).to_have_count(0)
+            await grid.get_by_role("button", name="重试", exact=True).click()
+            await expect(grid.get_by_text("仅向量检索", exact=True)).to_be_visible()
+            assert sorted(modes) == ["fts", "hybrid", "vector", "vector"]
+            assert modes[-1] == "vector"
+            for label, words, badges in (
+                ("全文", ["now", "Verify"], ["两种命中", "三种均命中"]),
+                ("向量", ["Verify", "Recover"], ["三种均命中", "仅向量检索"]),
+                ("混合", ["Verify", "now"], ["三种均命中", "两种命中"]),
+            ):
+                region = frame.get_by_role("region", name=label + "检索结果")
+                await expect(region.locator(".comparison-title strong")).to_have_text(["#1", "#2"])
+                await expect(region.locator(".comparison-snippet")).to_contain_text(words)
+                await expect(region.locator("[data-shared]")).to_have_text(badges)
+            second = frame.get_by_role("region", name="全文检索结果").get_by_role("button").nth(1)
+            await second.focus()
+            await expect(grid.locator('[data-active="true"]')).to_have_count(3)
+            await second.press("Enter")
+            await expect(frame.locator(".reader-content .markdown-body")).to_contain_text("Verify the backup")
+            await frame.get_by_role("button", name="back", exact=True).click()
+
+            other = {**b, "document": {**b["document"], "revision": 999}}
+            replies.update(fts=[b], vector=[other], hybrid=[])
+            await compare.click()
+            await expect(grid.get_by_text("没有匹配的分块", exact=True)).to_be_visible()
+            await expect(grid.get_by_text("仅全文检索", exact=True)).to_be_visible()
+            await expect(grid.get_by_text("仅向量检索", exact=True)).to_be_visible()
+            await grid.get_by_role("button").filter(has_text="v999").click()
+            await expect(frame.get_by_text("无法访问检索命中的 v999", exact=False)).to_be_visible()
+            await expect(frame.locator(".reader-content .markdown-body")).to_have_count(0)
+
+    asyncio.run(scenario())
+
+
+def test_dashboard_comparison_ignores_late_results_and_clears_on_denial(tmp_path):
+    async def scenario():
+        async with dashboard(tmp_path) as (call, page, frame, origin, expect):
+            space = (await call("GET", "/me/default-space"))["space_scope_id"]
+            kb = await library(call, "Operations", space)
+            await upload(call, tmp_path, kb, "a.md", "# Backup\n\nBack up now.")
+            payload = {"space_scope_id": space, "scope_ids": [kb["scope_id"]], "query": "backup", "mode": "fts"}
+            hits = (await call("POST", "/retrieve", json=payload))["hits"]
+            release = asyncio.Event()
+
+            async def intercept(route):
+                request = route.request.post_data_json
+                if request["query"] == "old" and request["mode"] == "vector":
+                    await release.wait()
+                if request["query"] == "denied" and request["mode"] == "hybrid":
+                    await route.fulfill(status=403, json={"error": {"message": "denied"}})
+                else:
+                    await route.fulfill(json={"hits": [] if request["query"] == "new" else hits})
+
+            await page.route("**/retrieve", intercept)
+            await page.goto(origin + "/dashboard/plugins/knowledge-base")
+            await select_library(frame, "Operations")
+            await frame.get_by_role("tab", name="检索测试", exact=True).click()
+            query = frame.get_by_role("textbox", name="检索问题")
+            compare = frame.get_by_role("button", name="对比检索", exact=True)
+            await query.fill("old")
+            await compare.click()
+            await expect(frame.locator(".comparison-hit")).to_have_count(2)
+            await query.fill("new")
+            await expect(frame.locator(".comparison-grid")).to_have_count(0)
+            await compare.click()
+            empty = frame.get_by_text("没有匹配的分块", exact=True)
+            await expect(empty).to_have_count(3)
+            async with page.expect_response(
+                lambda r: r.url.endswith("/retrieve") and r.request.post_data_json["query"] == "old"
+            ):
+                release.set()
+            await expect(empty).to_have_count(3)
+            await query.fill("denied")
+            await compare.click()
+            await expect(frame.get_by_text("已清除对比结果", exact=False)).to_be_visible()
+            await expect(frame.locator(".comparison-grid")).to_have_count(0)
+
+    asyncio.run(scenario())
+
+
 def test_dashboard_html_table_hit_has_visible_cell_text_without_embedding_html(tmp_path):
     async def scenario():
         async with dashboard(tmp_path) as (call, page, frame, origin, expect):
