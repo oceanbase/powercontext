@@ -804,6 +804,24 @@ def test_default_projection_sanitizer_withholds_a_provider_prefixed_secret() -> 
     assert benign.request.subject == "risk-assessment-planning"
 
 
+def test_projection_sanitizer_redacts_configured_inference_header_secrets() -> None:
+    # Inference header values resolved from settings (for example a Server ``.env``
+    # file) never reach ``os.environ``; the composition surfaces them as extra_secrets.
+    sanitizer = KnownSecretDecisionRequestSanitizer(extra_secrets=("Bearer gen-synthetic-000111",))
+    projection = sanitizer.sanitize(
+        DecisionRequest(
+            DecisionKind.MEMORY_WRITE_GATE.value,
+            "Keep this?",
+            "Rotate gen-synthetic-000111 before the release window.",
+        )
+    )
+
+    assert projection.is_permitted is True
+    assert projection.request is not None
+    assert "gen-synthetic-000111" not in projection.request.subject
+    assert "[REDACTED]" in projection.request.subject
+
+
 def test_hosted_redacted_sanitizes_candidate_values_before_json_encoding(monkeypatch) -> None:
     secret = 'synthetic-quote"line\nback\\slash-1987'  # noqa: S105 - synthetic redaction sentinel.
     monkeypatch.setenv("REVIEW_PASSWORD", secret)

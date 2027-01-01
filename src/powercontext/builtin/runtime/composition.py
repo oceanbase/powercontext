@@ -21,7 +21,7 @@ import logging
 import os
 import sys
 import warnings
-from collections.abc import AsyncIterator, Callable, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Iterable, Mapping, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager, nullcontext, suppress
 from datetime import timedelta
 from functools import partial
@@ -377,10 +377,33 @@ def _require_decision_backend(runtime: RuntimeConfig, configured: DecisionModel 
         raise BuiltinConfigurationError("decision-model")
 
 
+def _configured_inference_secret_values(inference: InferenceConfig) -> tuple[str, ...]:
+    """Return the configured inference credential values the sanitizer must redact.
+
+    These headers are resolved from settings (including a Server ``.env`` file) and never
+    reach ``os.environ``, so they are surfaced here instead of relying on the environment.
+    """
+
+    values: list[str] = []
+    for headers in (
+        inference.generation_headers,
+        inference.rerank_headers,
+        inference.decision_headers,
+        inference.embedding_headers,
+        inference.prefix_extraction_gateway_headers,
+    ):
+        for secret in headers.values():
+            value = secret.get_secret_value()
+            if value:
+                values.append(value)
+    return tuple(values)
+
+
 def _resolve_memory_write_gate_sanitizer(
     runtime: RuntimeConfig,
     decision_request_sanitizer: DecisionRequestProjectionSanitizer | None,
     decision_model: DecisionModel | None = None,
+    extra_secrets: Iterable[str] = (),
 ) -> DecisionRequestProjectionSanitizer | None:
     """Resolve the explicitly selected projection boundary for hosted Memory gate egress."""
 
@@ -398,7 +421,7 @@ def _resolve_memory_write_gate_sanitizer(
         if decision_model is not None and bool(getattr(decision_model, "is_local_only", False)):
             return None
         if runtime.memory_write_gate_sanitizer == "known_secrets":
-            return KnownSecretDecisionRequestSanitizer()
+            return KnownSecretDecisionRequestSanitizer(extra_secrets=extra_secrets)
         raise BuiltinConfigurationError("decision-projection-sanitizer")
     return decision_request_sanitizer
 
@@ -408,12 +431,13 @@ def _resolve_runtime_decision_request_sanitizer(
     decision_request_sanitizer: DecisionRequestProjectionSanitizer | None,
     memory_write_gate: MemoryWriteGate | None,
     decision_model: DecisionModel | None,
+    extra_secrets: Iterable[str] = (),
 ) -> DecisionRequestProjectionSanitizer | None:
     """Resolve projection safety only when Runtime owns the gate composition."""
 
     if memory_write_gate is not None:
         return decision_request_sanitizer
-    return _resolve_memory_write_gate_sanitizer(runtime, decision_request_sanitizer, decision_model)
+    return _resolve_memory_write_gate_sanitizer(runtime, decision_request_sanitizer, decision_model, extra_secrets)
 
 
 def _configured_memory_write_gate(
@@ -421,6 +445,7 @@ def _configured_memory_write_gate(
     decision_model: DecisionModel | None,
     runtime: RuntimeConfig,
     decision_request_sanitizer: DecisionRequestProjectionSanitizer | None = None,
+    extra_secrets: Iterable[str] = (),
 ) -> MemoryWriteGate | None:
     """Resolve the Memory write gate: an explicit injection wins, then configuration builds one.
 
@@ -437,6 +462,7 @@ def _configured_memory_write_gate(
         runtime,
         decision_request_sanitizer,
         decision_model,
+        extra_secrets,
     )
     gate = build_memory_write_gate(
         decision_model,
@@ -673,17 +699,20 @@ async def open_builtin_runtime(  # noqa: C901
             tracing,
             timeout_seconds=config.inference.decision_timeout_seconds or config.inference.generation_timeout_seconds,
         )
+        inference_secret_values = _configured_inference_secret_values(config.inference)
         resolved_decision_request_sanitizer = _resolve_runtime_decision_request_sanitizer(
             config.runtime,
             decision_request_sanitizer,
             memory_write_gate,
             configured_decision,
+            inference_secret_values,
         )
         configured_gate = _configured_memory_write_gate(
             memory_write_gate,
             configured_decision,
             config.runtime,
             resolved_decision_request_sanitizer,
+            inference_secret_values,
         )
         if embedding_model is None:
             configured_embedding_source, readiness_embedding = await _embedding_models(
@@ -2445,6 +2474,7 @@ async def preflight_builtin_runtime(
                 config.runtime,
                 decision_request_sanitizer,
                 generated_pipelines[7],
+                _configured_inference_secret_values(config.inference),
             )
         if config.inference.embedding_model is not None:
             await _embedding_models(config.inference, resources, None)

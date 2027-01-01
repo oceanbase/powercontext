@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
@@ -31,7 +31,7 @@ from typing import Protocol, cast
 
 from powercontext.builtin.decision_projection_contract import DecisionProjectionFact
 from powercontext.builtin.runtime.decision_model import DecisionRequest
-from powercontext.redaction import REDACTED, known_secret_values, redact_known_secrets
+from powercontext.redaction import REDACTED, configured_secret_values, known_secret_values, redact_known_secrets
 
 _FACT_RE = re.compile(r"^[a-z][a-z0-9_.-]{0,63}$")
 _MAX_FACTS = 8
@@ -173,8 +173,10 @@ class KnownSecretDecisionRequestSanitizer:
     above; it is not a general PII or arbitrary password detector.
     """
 
-    def __init__(self, *, codex_home: Path | None = None) -> None:
-        self._known_secrets = tuple(sorted(known_secret_values(codex_home=codex_home), key=len, reverse=True))
+    def __init__(self, *, codex_home: Path | None = None, extra_secrets: Iterable[str] = ()) -> None:
+        known = set(known_secret_values(codex_home=codex_home))
+        known.update(configured_secret_values(extra_secrets))
+        self._known_secrets = tuple(sorted(known, key=len, reverse=True))
 
     def sanitize(self, request: DecisionRequest, /) -> DecisionRequestProjection:
         subject, subject_has_material = self._sanitize_subject(request.subject)
