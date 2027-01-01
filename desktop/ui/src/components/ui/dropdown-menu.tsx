@@ -69,7 +69,7 @@ function DropdownMenuItem({
       data-slot="dropdown-menu-item"
       data-destructive={destructive || undefined}
       className={cn(
-        "flex cursor-default select-none items-center rounded-sm px-3 py-2 text-[length:var(--pc-text-dropdown)] font-normal leading-[var(--pc-leading-dropdown)] outline-none data-[highlighted]:bg-accent data-[disabled]:pointer-events-none data-[disabled]:opacity-50 data-[destructive]:text-destructive",
+        "flex cursor-default select-none items-center rounded-sm px-3 py-2 text-[length:var(--pc-text-dropdown)] font-normal leading-[var(--pc-leading-dropdown)] outline-none data-[highlighted]:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset data-[disabled]:pointer-events-none data-[disabled]:opacity-50 data-[destructive]:text-destructive",
         className,
       )}
       {...props}
@@ -86,7 +86,7 @@ function DropdownMenuRadioItem({
     <DropdownMenuPrimitive.RadioItem
       data-slot="dropdown-menu-radio-item"
       className={cn(
-        "relative flex cursor-default select-none items-center rounded-sm px-3 py-2 pr-9 text-[length:var(--pc-text-dropdown)] font-normal leading-[var(--pc-leading-dropdown)] outline-none data-[highlighted]:bg-accent data-[disabled]:pointer-events-none data-[disabled]:opacity-50",
+        "relative flex cursor-default select-none items-center rounded-sm px-3 py-2 pr-9 text-[length:var(--pc-text-dropdown)] font-normal leading-[var(--pc-leading-dropdown)] outline-none data-[highlighted]:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset data-[disabled]:pointer-events-none data-[disabled]:opacity-50",
         className,
       )}
       {...props}
