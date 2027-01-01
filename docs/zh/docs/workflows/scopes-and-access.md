@@ -25,6 +25,31 @@ Scope 用于隔离项目上下文。不透明的 `scope_id` 仅标识数据边�
 | 持久绑定或默认指针存在，但指向的 Scope 已丢失 | `409 scope_binding_target_missing`（`error.details.scope_id` 保留原目标 ID） | 解析在该绑定处立即停止，不改用其他绑定或默认 Scope。客户端 `Ensure()` 须向上传播冲突，由运维排查丢失、恢复原 Scope 或显式修复绑定 |
 | 启用权限控制后，Subject Source 写入无权访问绑定目标 | `403`（响应不含目标 ID） | 在返回绑定冲突前先校验贡献权限 |
 
+### 绑定 Lody 的 worktree
+
+[Lody](https://lody.ai) 可以让每个会话在独立的 Git worktree 中运行。对于 GitHub 仓库，这个 worktree 来自 Lody 自己管理的一份克隆，你在自己代码目录上的绑定对它不生效，会话会使用 Server 的默认 Scope。可以用 Lody 的[初始化脚本](https://lody.ai/zh/docs/worktrees)绑定每个新 worktree：
+
+1. 在运行会话的机器上安装 `powercontext` 命令，并将 Agent 接入 PowerContext。
+2. 在 Lody 中打开 **Settings → Projects**，选择对应仓库。
+3. 在 macOS 或 Linux 上，在 **Worktree setup** 中填入以下内容，将路径换成你的 PowerContext 环境文件，将 `<SCOPE_ID>` 换成项目的 Scope ID：
+
+   ```bash
+   set -a
+   . "$HOME/powercontext/.env"
+   set +a
+   powercontext scope binding set <SCOPE_ID> --cwd .
+   ```
+
+4. 新建一个会话，在它的 worktree 中加载同一个环境文件，然后运行 `powercontext scope resolve --integration <host> --cwd .`，其中 `<host>` 为 Agent 对应的宿主名，如 `claude-code` 或 `codex`，确认返回的是项目的 Scope。
+
+Lody 会在每个新 worktree 中、Agent 启动之前运行这段脚本，因此每个仓库只需设置一次。已有的 worktree 不会补跑这段脚本。
+
+环境文件提供 Server 地址和 token。不要把 token 写进脚本，因为 Lody 会将脚本保存在项目设置中。如果脚本找不到 `powercontext`，请改用在终端运行 `command -v powercontext` 得到的完整路径。
+
+如果某一行执行失败（例如 Server 没有运行），Lody 不会启动会话。如需照常启动，可在最后一行末尾加上 `|| true`；此时会话使用默认 Scope，新记忆也会保存在那里。
+
+添加到 Lody 的本地项目，其 worktree 会沿用你代码目录的绑定，不需要这段脚本。
+
 ## 启用访问控制
 
 共享或远程部署时，按[部署认证](../operate/deploy-server.md)将 `POWERCONTEXT_SERVER_ACCESS_MODE` 设为 `enforced`：

@@ -31,6 +31,40 @@ Scope previously existed.
 With enforced access, subject-source writes require contribution access to the bound target before returning this conflict;
 callers without that permission receive 403 without the target ID.
 
+### Bind Lody worktrees
+
+[Lody](https://lody.ai) can run each session in its own Git worktree. For a GitHub repository, Lody creates that worktree
+from a clone it manages. A binding on your own checkout does not reach it, so the session uses the Server default Scope.
+Bind each new worktree with Lody's [setup script](https://lody.ai/docs/worktrees):
+
+1. On the machine that runs the sessions, install the `powercontext` command and connect your Agent to PowerContext.
+2. In Lody, open **Settings → Projects** and select the repository.
+3. On macOS or Linux, add these lines to **Worktree setup**. Replace the path with your PowerContext environment file
+   and `<SCOPE_ID>` with the project's Scope ID:
+
+   ```bash
+   set -a
+   . "$HOME/powercontext/.env"
+   set +a
+   powercontext scope binding set <SCOPE_ID> --cwd .
+   ```
+
+4. Start a new session. In its worktree, load the same environment file and run
+   `powercontext scope resolve --integration <host> --cwd .` with your Agent's host name, such as `claude-code` or
+   `codex`. Check that it returns the project's Scope.
+
+Lody runs the script in every new worktree before the Agent starts, so you set it once per repository. It does not run
+in worktrees that already exist.
+
+The environment file supplies the Server address and token. Do not write the token into the script, because Lody stores
+the script in the project's settings. If the script cannot find `powercontext`, use the full path that
+`command -v powercontext` prints in your terminal.
+
+If a line fails, for example because the Server is stopped, Lody does not start the session. To start it anyway, add
+`|| true` to the last line. That session then uses the default Scope, and its memories are kept there.
+
+A worktree of a local project that you added to Lody uses your checkout's binding and does not need this script.
+
 ## Enable access control
 
 For shared or remote use, follow [deployment authentication](../operate/deploy-server.md#enable-authentication) and
