@@ -26,7 +26,7 @@ from unittest.mock import AsyncMock
 import pytest
 from pc_knowledge_base.content import ContentError
 from pc_knowledge_base.embedding import DEFAULT_MODEL, PINNED_MODELS, Embedding, _fit_input, resolve_pinned_model
-from pc_knowledge_base.models import KBCreate, identity
+from pc_knowledge_base.models import KBCreate, Retrieve, identity
 from pc_knowledge_base.service import ApiError, KnowledgeBase
 from pc_knowledge_base.store import Store
 
@@ -290,6 +290,49 @@ def test_deployment_profile_guard_before_scope_creation_and_publication(tmp_path
         with pytest.raises(ApiError, match="Embedding profile changed"):
             await other.update_artifact(SimpleNamespace(scope_id="mixed"), None)
         assert changed.calls == 0
+        await store.engine.dispose()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("dimension", [384, 512])
+@pytest.mark.parametrize("pinned", [True, False])
+def test_retrieval_rejects_incompatible_legacy_library_before_embedding(
+    tmp_path: Path, dimension: int, pinned: bool
+) -> None:
+    async def scenario() -> None:
+        storage = _FakeStorage(tmp_path / "mixed.db")
+        ctx = _FakeCtx(storage)
+        original = _FakeEmbedding("en", 384)
+        store = Store(storage, original.dimension)
+        await store.initialize()
+        kb = KnowledgeBase(ctx, store, None, original)
+        space = (await kb.default())["space_scope_id"]
+        await store.add_resource("original", "scope", "settings", {"embedding_profile": original.profile}, space)
+        # An upgrade read must validate existing registrations without pinning a model.
+        await kb.retrieve(SimpleNamespace(scope_id="original", body=Retrieve(query="hello", mode="fts")))
+        key = ("deployment", "deployment", "embedding-profile-v1")
+        assert await store.resource(*key) is None
+        if pinned:
+            await kb.kb_create(SimpleNamespace(body=KBCreate(title="new", idempotency_key="new", space_scope_id=space)))
+
+        changed = _FakeEmbedding("other", dimension)
+        await store.add_resource("mixed", "scope", "settings", {"embedding_profile": changed.profile}, space)
+        restarted = Store(storage, dimension)
+        other = KnowledgeBase(ctx, restarted, None, changed)
+        for mode in ("vector", "hybrid", "fts"):
+            with pytest.raises(ApiError, match="Embedding profile changed") as error:
+                await other.retrieve(SimpleNamespace(scope_id="mixed", body=Retrieve(query="hello", mode=mode)))
+            assert error.value.status == 409
+        with pytest.raises(ApiError, match="Embedding profile changed"):
+            await other.search_artifacts(SimpleNamespace(scope_id="mixed", search={"query": "hello"}))
+        assert changed.calls == 0
+        pin = await store.resource(*key)
+        if pinned:
+            assert pin["value"]["embedding_profile"] == original.profile
+        else:
+            assert pin is None
+        await restarted.engine.dispose()
         await store.engine.dispose()
 
     asyncio.run(scenario())

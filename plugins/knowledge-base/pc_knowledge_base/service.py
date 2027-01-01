@@ -270,7 +270,7 @@ class KnowledgeBase:
             fail("Space changed; refresh before retrying")
         return await self.visible_space(key)
 
-    async def _require_deployment_profile(self):
+    async def _require_deployment_profile(self, *, pin_if_missing=True):
         # All libraries share the plugin's vector storage, even across spaces. The
         # resource primary key arbitrates concurrent first registrations without
         # holding a SQL transaction across the host's Scope creation call.
@@ -283,6 +283,8 @@ class KnowledgeBase:
             libraries = await self.store.rows(resources, resource_kind="scope", resource_key="settings")
             if any(row["value"]["embedding_profile"] != profile for row in libraries):
                 fail("Embedding profile changed; restore the configured model. Online model switching is not supported")
+            if not pin_if_missing:
+                return
             pin = await self.store.add_resource(*key, {"embedding_profile": profile})
         if pin["value"]["embedding_profile"] != profile:
             fail("Embedding profile changed; restore the configured model. Online model switching is not supported")
@@ -1282,6 +1284,9 @@ class KnowledgeBase:
     ):
         if not scopes:
             return [], []
+        # A legacy library can match this process even when the shared deployment does not.
+        # Both scoped and generic searches must validate the profile without writing a pin.
+        await self._require_deployment_profile(pin_if_missing=False)
         vector = [] if mode == "fts" else (await self.embedding.embed([query_text], query=True))[0]
         query_ids = extract_identifiers(query_text)
         heads = {}
