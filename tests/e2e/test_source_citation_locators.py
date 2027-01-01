@@ -76,6 +76,7 @@ def test_locators_survive_upgrade_reopen_http_and_mcp(tmp_path):
         connection.execute("DROP INDEX ix_pc_access_relationships_subject_resource")
         connection.execute("DROP INDEX ix_pc_access_relationships_scope_binding")
         connection.execute("DROP INDEX ix_pc_dream_operation_list")
+        connection.execute("ALTER TABLE pc_artifact_processing_leases DROP COLUMN recovery_state")
         connection.execute("DROP INDEX ix_pc_processing_intent_requested")
         connection.execute("DROP INDEX ix_pc_processing_intent_dirty")
         connection.execute("ALTER TABLE pc_artifact_processing_intents DROP COLUMN is_requested")

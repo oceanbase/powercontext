@@ -91,8 +91,8 @@ def _supervisor(profile, launcher, **options):
     return ArtifactProcessingSupervisor(
         database=profile.database,
         bindings=(binding,),
-        scan_interval_seconds=0.01,
-        pop_interval_seconds=0.01,
+        scan_interval_seconds=options.pop("scan_interval_seconds", 0.01),
+        pop_interval_seconds=options.pop("pop_interval_seconds", 0.01),
         retry_base_seconds=RETRY_SECONDS,
         retry_cap_seconds=RETRY_SECONDS,
         retry_jitter=lambda *_: 1,
@@ -226,6 +226,54 @@ def test_supervisor_closes_its_queue_when_it_stops(tmp_path):
                 await asyncio.sleep(0.05)
                 assert not queue.closed
             assert queue.closed
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(("new_request", "fail_on_stop"), [(False, False), (True, False), (False, True)])
+def test_stopped_shared_worker_is_rediscovered_ahead_of_a_backlog(tmp_path, new_request, fail_on_stop):
+    async def scenario():
+        async with _profile(tmp_path, "stopped") as profile:
+            db = profile.database
+            intents = ArtifactProcessingIntentRepository()
+            async with db.transaction() as connection:
+                for number in range(20):
+                    await intents.mark_dirty(connection, str(number), BINDING)
+                await intents.request(connection, "stopped", BINDING)
+                # An earlier, already due business failure must survive the cancellation.
+                await claim_intent(connection, "stopped", BINDING, "previous")
+                report = FailureReport(
+                    failures=1,
+                    failed_at=await database_utc_now(connection) - timedelta(seconds=2 * RETRY_SECONDS),
+                    request_generation=1,
+                    error_code="scope_error",
+                    stage="worker",
+                )
+                await intents.release(connection, "stopped", BINDING, "previous", report=report)
+            gate = asyncio.Event()
+            first = _Launcher(db, gates={"stopped": gate}, on_work=_fail)
+            async with _supervisor(profile, first, queue=DatabaseArtifactProcessingQueue(db)):
+                await _wait(lambda: (BINDING, "stopped") in first.active)
+                if new_request:
+                    await _request(db, BINDING, "stopped")
+                if fail_on_stop:
+                    # Let the Worker fail as close() starts, before cancellation can reach it.
+                    gate.set()
+            row = await _schedule(db, BINDING, "stopped")
+            assert row.claim_token is None and row.report == report and row.handled_generation == 0
+
+            # Fill the front of the next scan. No new request or dependency outcome
+            # will wake the interrupted Scope at the far end of this backlog.
+            async with db.transaction() as connection:
+                for number in range(20):
+                    await intents.request(connection, str(number), BINDING)
+            resumed = _Launcher(db, gates={"5": asyncio.Event()})
+            async with _supervisor(profile, resumed, queue=DatabaseArtifactProcessingQueue(db), queue_limit=1):
+                await _wait(lambda: (BINDING, "5") in resumed.active)
+                row = await _schedule(db, BINDING, "stopped")
+                assert row.handled_generation == (2 if new_request else 1)
+                assert row.claim_token is None and row.report is None
+                assert [work.scope_id for work in resumed.assignments].count("stopped") == 1
 
     asyncio.run(scenario())
 
@@ -819,11 +867,11 @@ def test_leader_keeps_queueing_while_its_local_pop_is_blocked(tmp_path):
                 await super().put(binding_name, items, put_at)
                 queued.set()
 
-            async def pop(self, binding_name, limit):
+            async def pop(self, binding_name, limit, **kwargs):
                 if self.stall:
                     blocked.set()
                     await resume.wait()
-                return await super().pop(binding_name, limit)
+                return await super().pop(binding_name, limit, **kwargs)
 
         async with _profile(tmp_path, "discover-during-pop") as profile:
             queue = SlowPop(profile.database)
@@ -882,6 +930,14 @@ def test_shared_queue_does_not_reoffer_a_scope_between_local_pop_and_claim(tmp_p
     asyncio.run(scenario())
 
 
+async def _wait_for_replacement(supervisor, queue):
+    await _wait(lambda: supervisor.family_status["memory"]["completed"] == 1)
+    # A scan overlapping the pop can enqueue one more hint before the claim commits.
+    async with asyncio.timeout(5):
+        while await queue.size(BINDING) != 0:  # noqa: ASYNC110 - wait for the consumer to drain the hint
+            await asyncio.sleep(0.005)
+
+
 @pytest.mark.parametrize("end", ["lease_loss", "replacement", "shutdown"])
 def test_shared_queue_stops_inflight_discovery_before_handing_off(tmp_path, end):
     async def scenario():
@@ -923,10 +979,7 @@ def test_shared_queue_stops_inflight_discovery_before_handing_off(tmp_path, end)
                         await supervisor.close()
                     assert stopped.is_set()
                 if end == "replacement":
-                    await _wait(lambda: supervisor.family_status["memory"]["completed"] == 1)
-                    async with asyncio.timeout(5):
-                        while await queue.size(BINDING) != 0:  # noqa: ASYNC110 - drain any overlapping discovery hint
-                            await asyncio.sleep(0.005)
+                    await _wait_for_replacement(supervisor, queue)
                     assert [work.scope_id for work in successor.assignments] == ["pending"]
                 assert not launcher.assignments
                 assert await queue.size(BINDING) == 0
@@ -1400,6 +1453,70 @@ def test_pops_follow_their_interval_when_scans_wake_the_node_in_between(tmp_path
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize(
+    ("peer_takes", "race"), [(2, "pop"), (7, "pop"), (2, "refill"), (2, "first-put"), (7, "first-put")]
+)
+def test_short_pop_rechecks_a_stocked_queue_without_waiting_for_another_completion(tmp_path, peer_takes, race):
+    async def scenario():
+        async with _profile(tmp_path, "peer-drain") as profile:
+            db = profile.database
+            peer = DatabaseArtifactProcessingQueue(db)
+            intents = ArtifactProcessingIntentRepository()
+            async with db.transaction() as connection:
+                for index in range(16):
+                    await intents.request(connection, f"{index:02}", BINDING)
+
+            snapshot = asyncio.Event()
+            popped = asyncio.Event()
+
+            class SharedQueue(DatabaseArtifactProcessingQueue):
+                published = False
+
+                async def put(self, binding_name, items, put_at):
+                    await super().put(binding_name, items, put_at)
+                    self.published = True
+
+                def ready_to_race(self):
+                    return self.published if race == "first-put" else bool(launcher.assignments)
+
+                async def size(self, binding_name):
+                    delay = race != "pop" and self.ready_to_race() and not snapshot.is_set()
+                    depth = await super().size(binding_name)
+                    if delay:
+                        # Return a stale count after the consumer has already lost its pop.
+                        snapshot.set()
+                        await popped.wait()
+                    return depth
+
+                async def pop(self, binding_name, limit, **kwargs):
+                    if self.ready_to_race() and not popped.is_set():
+                        if race != "pop":
+                            await snapshot.wait()
+                        # Another consumer wins the delete race for our entire read.
+                        await peer.pop(binding_name, peer_takes)
+                        popped.set()
+                        return ()
+                    return await super().pop(binding_name, limit, **kwargs)
+
+            first = [] if race == "first-put" else ["00"]
+            next_scope = f"{peer_takes + len(first):02}"
+            launcher = _Launcher(db, gates={next_scope: asyncio.Event()})
+            async with _default_intervals(
+                profile,
+                launcher,
+                queue=SharedQueue(db),
+                queue_limit=8,
+                oceanbase_tick_seconds=30,
+                discovery_page_delay_seconds=20,
+                scan_interval_seconds=60,
+                pop_interval_seconds=60,
+            ):
+                await _wait(lambda: (BINDING, next_scope) in launcher.active, timeout_seconds=10)
+                assert [work.scope_id for work in launcher.assignments] == [*first, next_scope]
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("shared", [False, True])
 def test_scan_follows_its_short_delay_once_the_queue_is_popped(tmp_path, shared):
     async def scenario():
@@ -1606,7 +1723,8 @@ def test_replace_binding_completes_when_discovery_times_out_in_cleanup(tmp_path)
                 release_cleanup.set()
                 await asyncio.wait_for(starter, timeout=2.0)
                 await asyncio.wait_for(replacing, timeout=2.0)
-                await _wait(lambda: len(replacement.assignments) == 1)
+                await _wait_for_replacement(supervisor, queue)
+                assert [work.scope_id for work in replacement.assignments] == ["pending"]
                 assert not rescanned.is_set()
                 assert not original.assignments
                 assert await queue.size(BINDING) == 0

@@ -23,9 +23,10 @@ from typing import cast
 from redis.asyncio import Redis
 from redis.asyncio.retry import Retry
 from redis.backoff import NoBackoff
+from redis.exceptions import WatchError
 from typing_extensions import override
 
-from powercontext.builtin.runtime.processing_queue import ArtifactProcessingQueue, QueuedScope
+from powercontext.builtin.runtime.processing_queue import ArtifactProcessingQueue, HoldCheck, QueuedScope
 
 _KEY_PREFIX = "powercontext:processing-queue:"
 # A call that cannot reach Redis fails within this time, without retries of its own; the Supervisor tries again at
@@ -36,12 +37,17 @@ _EPOCH = datetime(1970, 1, 1, tzinfo=UTC).replace(tzinfo=None)
 _MICROSECOND = timedelta(microseconds=1)
 
 
+def _decode(member: str, score: float | str) -> QueuedScope:
+    scope_id, _, generation = member.rpartition(":")
+    return QueuedScope(scope_id, int(generation), _EPOCH + int(score) * _MICROSECOND)
+
+
 class RedisArtifactProcessingQueue(ArtifactProcessingQueue):
     """One sorted set per binding. A member is ``<scope_id>:<report_generation>``, scored by the put time in microseconds.
 
     The generation is part of the member, so a Scope that is put again under another generation while it is still
-    queued gets a second message. The older one is dropped when it is claimed. Each method is one Redis command:
-    ``ZADD NX`` to put, ``ZPOPMIN`` to pop and ``ZCARD`` for the size.
+    queued gets a second message. The older one is dropped when it is claimed. Only a node with a paused
+    dependency needs to inspect deliveries before popping them.
     """
 
     shared = True
@@ -71,12 +77,51 @@ class RedisArtifactProcessingQueue(ArtifactProcessingQueue):
         if limit <= 0:
             return ()
         popped = await self._client.zpopmin(self._key(binding_name), limit)
-        taken = []
-        for member, score in popped:
-            # The client decodes replies, so a member is a str.
-            scope_id, _, generation = cast(str, member).rpartition(":")
-            taken.append(QueuedScope(scope_id, int(generation), _EPOCH + int(score) * _MICROSECOND))
+        return tuple(_decode(cast(str, member), score) for member, score in popped)
+
+    @override
+    async def pop_during_pause(self, binding_name: str, limit: int, check: HoldCheck) -> tuple[QueuedScope, ...]:
+        if limit <= 0:
+            return ()
+        key = self._key(binding_name)
+        # Look past held deliveries, but never use the extra candidates to
+        # drain more locally paused work than this node has free slots.
+        head = cast(list[tuple[str, float]], await self._client.zrange(key, 0, 2 * limit - 1, withscores=True))
+        if not head:
+            return ()
+        items = [_decode(member, score) for member, score in head]
+        held, cutoff = await check([item.scope_id for item in items])
+        taken, remove = [], []
+        cleanup = limit
+        for (member, _), item in zip(head, items, strict=True):
+            if len(taken) == limit:
+                break
+            if item.scope_id not in held:
+                taken.append(item)
+            elif held[item.scope_id]:
+                if not cleanup or cutoff is None or item.put_at is None or item.put_at > cutoff:
+                    continue
+                cleanup -= 1
+            remove.append(member)
+        if not remove or not await self._remove_unchanged(key, head, remove):
+            return ()
         return tuple(taken)
+
+    async def _remove_unchanged(self, key: str, head: list[tuple[str, float]], remove: list[str]) -> bool:
+        # Start WATCH only after the database read. Verify both member and
+        # score so a peer's re-enqueue of the same generation survives.
+        async with self._client.pipeline() as pipe:
+            await pipe.watch(key)
+            if await pipe.zrange(key, 0, len(head) - 1, withscores=True) != head:
+                return False
+            pipe.multi()
+            pipe.zrem(key, *remove)
+            try:
+                await pipe.execute()
+            except WatchError:
+                # A competing consumer made progress. Yield until the next poll.
+                return False
+        return True
 
     @override
     async def size(self, binding_name: str) -> int:

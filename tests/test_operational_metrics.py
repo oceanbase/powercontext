@@ -141,6 +141,7 @@ def test_log_delivery_failure_is_counted_without_changing_log_result(capsys):
 def test_collection_cost_and_labels_depend_on_registered_families_not_scope_count():
     durations = DurationObservations()
     durations.record("noop", 0.01)
+    durations.record("deferred", 0.02)
     processing = SimpleNamespace(
         attempt_durations=durations.snapshot(),
         discovery_durations=(),
@@ -168,11 +169,17 @@ def test_collection_cost_and_labels_depend_on_registered_families_not_scope_coun
     )
     metrics = ServerMetrics(role="background")
     metrics.operational.replace(cast(BuiltinRuntime, runtime))
+    metrics.observe_processing("memory", "deferred", 0.02)
     rendered = metrics.render().decode()
     assert "private-error" not in rendered
     samples = _samples(rendered)
     _assert_no_exact_pending_age(samples)
     assert _value(samples, "artifact_processing_attempt_duration_seconds_count", family="memory", outcome="noop") == 1
+    for metric in ("attempt", "invocation"):
+        assert (
+            _value(samples, f"artifact_processing_{metric}_duration_seconds_count", family="memory", outcome="deferred")
+            == 1
+        )
     assert _value(samples, "artifact_processing_errors_total", family="memory", category="unavailable") == 1
     assert _value(samples, "artifact_processing_oldest_observed_pending_age_seconds", family="memory") == 50
     assert _value(samples, "artifact_processing_observed_pending_scopes", family="memory") == 1000

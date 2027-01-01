@@ -31,6 +31,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from powercontext.builtin.persistence.database import AsyncDatabase
 from powercontext.builtin.persistence.processing_intents import BlockedReport, FailureReport
 from powercontext.builtin.persistence.sqlite import SQLiteConfig, SQLiteProfile
+from powercontext.builtin.persistence.supervision import database_utc_now
 from powercontext.builtin.persistence.tables import SHARED_TABLES
 from powercontext.builtin.runtime.processing_database_queue import DatabaseArtifactProcessingQueue
 from powercontext.builtin.runtime.processing_queue import (
@@ -167,6 +168,73 @@ def test_nodes_popping_a_shared_queue_at_once_each_get_different_messages(tmp_pa
             delivered = [scope for node_taken in taken for scope in node_taken]
             assert sorted(delivered) == scopes
             assert await handle().size("memory") == 0
+
+    asyncio.run(scenario())
+
+
+def test_redis_pause_preserves_a_new_delivery_of_the_same_generation() -> None:
+    async def scenario() -> None:
+        async with _redis_queue() as handle:
+            queue, peer = handle(), handle()
+            item = QueuedScope("scope:1", 2)
+            later = NOW + timedelta(seconds=1)
+            await queue.put("memory", [item], NOW)
+
+            async def check(scopes):
+                assert await peer.pop("memory", 1) == (QueuedScope("scope:1", 2, NOW),)
+                await peer.put("memory", [item], later)
+                return {scopes[0]: True}, NOW
+
+            assert await queue.pop_during_pause("memory", 1, check) == ()
+            assert await peer.pop("memory", 1) == (QueuedScope("scope:1", 2, later),)
+
+    asyncio.run(scenario())
+
+
+def test_redis_pause_bounds_local_cleanup_and_drains_cluster_holds_despite_new_arrivals() -> None:
+    async def scenario() -> None:
+        async with _redis_queue() as handle:
+            queue, peer = handle(), handle()
+            later = NOW + timedelta(seconds=1)
+            await queue.put("memory", [QueuedScope(scope, 1) for scope in ("a", "b", "c")], NOW)
+            await queue.put("memory", [QueuedScope("cluster", 1)], later)
+
+            async def check(scopes):
+                await peer.put("memory", [QueuedScope("tail", 1)], later)
+                return {scope: scope != "cluster" for scope in scopes}, NOW
+
+            assert await queue.pop_during_pause("memory", 2, check) == ()
+            # Only two aged local holds were removed. The cluster hold could not serve a peer.
+            assert await peer.pop("memory", 4) == (QueuedScope("c", 1, NOW), QueuedScope("tail", 1, later))
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("held", [False, True], ids=["local-hint", "durable-hold"])
+def test_skip_locked_consumer_leaves_fresh_held_work_for_a_healthy_peer(tmp_path, held) -> None:
+    async def scenario() -> None:
+        config = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'queue.db'}")
+        async with SQLiteProfile.open(config, tables=SHARED_TABLES) as profile:
+            queue = DatabaseArtifactProcessingQueue(profile.database)
+            peer = DatabaseArtifactProcessingQueue(profile.database)
+            # Exercise MySQL's pop selection. SQLite does not implement row locks.
+            queue._skip_locked = True
+            async with profile.database.transaction() as connection:
+                now = await database_utc_now(connection)
+            await queue.put("memory", [QueuedScope("a", 1), QueuedScope("b", 2)], now)
+
+            async def holds(_connection, scopes):
+                return {scope: True for scope in scopes if scope == "a"}
+
+            taken = await queue.pop(
+                "memory",
+                1,
+                held_messages=holds if held else None,
+                yield_to_peer=None if held else lambda scope, _generation: scope == "a",
+                grace_seconds=60,
+            )
+            assert taken == (QueuedScope("b", 2, now),)
+            assert await peer.pop("memory", 1) == (QueuedScope("a", 1, now),)
 
     asyncio.run(scenario())
 

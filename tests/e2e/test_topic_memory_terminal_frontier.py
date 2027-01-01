@@ -20,6 +20,7 @@ import asyncio
 import json
 import logging
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import cast
 
@@ -53,13 +54,39 @@ from powercontext.server.settings import McpConfig, ServerSettings
 
 class _Provider(ThreadingHTTPServer):
     calls = 0
+    fault_stage: str | None = None
+    failures = 0
+    last_failure = 0.0
+    first_recovery_call = 0.0
 
 
 class _Handler(BaseHTTPRequestHandler):
     def do_POST(self):
-        cast(_Provider, self.server).calls += 1
+        provider = cast(_Provider, self.server)
+        provider.calls += 1
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        message = {"role": "assistant", "content": '{"probes":[]}'}
+        arguments = '{"probes":[]}'
+        if provider.fault_stage:
+            stage = "global" if "Evolve the whole Window" in json.dumps(request["messages"]) else "probe"
+            if stage == provider.fault_stage and provider.failures < 3:
+                provider.failures += 1
+                provider.last_failure = time.monotonic()
+                body = b'{"error":{"message":"temporarily unavailable"}}'
+                self.send_response(503)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            if provider.failures == 3 and not provider.first_recovery_call:
+                provider.first_recovery_call = time.monotonic()
+            if provider.fault_stage == "global":
+                arguments = (
+                    '{"probes":[{"query":"zircon","evidence_ids":["evidence-0001"]}]}'
+                    if stage == "probe"
+                    else '{"ambiguous":false,"proposals":[]}'
+                )
+        message = {"role": "assistant", "content": arguments}
         finish_reason = "stop"
         if request.get("tools"):
             message = {
@@ -69,7 +96,7 @@ class _Handler(BaseHTTPRequestHandler):
                     {
                         "id": "probe-result",
                         "type": "function",
-                        "function": {"name": request["tools"][0]["function"]["name"], "arguments": '{"probes":[]}'},
+                        "function": {"name": request["tools"][0]["function"]["name"], "arguments": arguments},
                     }
                 ],
             }
@@ -330,6 +357,88 @@ def test_http_recovery_preserves_blocks_across_restart_and_processing_mode_chang
                         )
                     ).state.value == "idle"
         assert "private source sentinel" not in caplog.text
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        provider.shutdown()
+        provider.server_close()
+        thread.join(timeout=5)
+
+
+@pytest.mark.parametrize("stage", ["probe", "global"])
+def test_spawned_topic_recovers_last_attempt_after_three_http_503s(tmp_path, monkeypatch, stage):
+    monkeypatch.setenv("OPENAI_API_KEY", "local-test-provider")
+    provider = _Provider(("127.0.0.1", 0), _Handler)
+    thread = threading.Thread(target=provider.serve_forever, daemon=True)
+    thread.start()
+
+    async def scenario():
+        app = create_server_app(
+            settings=ServerSettings(
+                database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'interrupted.db'}"),
+                inference=InferenceConfig(
+                    generation_model="openai-chat:backoff",
+                    generation_base_url=AnyHttpUrl(f"http://127.0.0.1:{provider.server_port}/v1"),
+                ),
+                runtime=RuntimeConfig(artifact_processing_families=("topic-memory",)),
+                mcp=McpConfig(enabled=False),
+            )
+        )
+        async with (
+            app.router.lifespan_context(app),
+            httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as transport,
+        ):
+            client = PowerContextClient("http://testserver", http_client=transport, trust_transport_security=True)
+            database = app.state.application._provider.database
+            scope = (await client.get_default_scope()).scope_id
+            await client.capture_content_source(
+                CaptureContentSourceRequest(scope_id=scope, source_id="source", content="zircon changed")
+            )
+            async with database.transaction() as connection:
+                await connection.execute(
+                    insert(BUDGETS).values(
+                        scope_id=scope,
+                        binding_name=BINDING,
+                        source_after=0,
+                        source_through=1,
+                        attempt_id="previous-business-failure",
+                        attempts=2,
+                        requests=4,
+                        tokens=1000,
+                        failure_code="",
+                    )
+                )
+            provider.fault_stage = stage
+            initial_calls = provider.calls
+            await client.flush_topic_memory(FlushTopicMemoryRequest(scope_id=scope))
+            async with asyncio.timeout(120):
+                while True:
+                    budget, cursor, pending, intent = await _snapshot(database, scope)
+                    assert intent is not None
+                    if provider.failures == 3 and budget and budget["finished_at"] is not None:
+                        break
+                    await asyncio.sleep(0.1)
+                assert cursor == 0 and pending is not None
+                assert budget["attempts"] == 3 and budget["failure_code"] == ""
+                assert budget["last_error_code"] == f"dependency_interrupted_{stage}"
+                assert budget["requests"] > 4 and budget["tokens"] > 1000
+                status_request = TopicMemoryProcessingStatusRequest(scope_id=scope)
+                status = await client.get_topic_memory_processing_status(status_request)
+                assert status.state.value == "pending" and status.block is None
+                while True:
+                    budget, cursor, pending, intent = await _snapshot(database, scope)
+                    if cursor == 1:
+                        break
+                    assert cursor == 0
+                    await asyncio.sleep(0.1)
+            assert budget is None and pending is None
+            assert intent.handled_generation == intent.requested_generation
+            assert provider.first_recovery_call - provider.last_failure >= 30
+            # The fourth attempt is a real call. A paused global must also prevent wasted probes.
+            assert provider.calls - initial_calls == (4 if stage == "probe" else 8)
+            assert (await client.get_topic_memory_processing_status(status_request)).state.value == "idle"
+            assert app.state.application.artifact_processing_supervisor.family_status["topic-memory"]["failed"] == 0
 
     try:
         asyncio.run(scenario())

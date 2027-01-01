@@ -26,9 +26,13 @@ Inspect the plan with the deployment configuration that will run after migration
 powercontext server processing-migrate --action plan --env-file .env
 ```
 
+If the unmanaged SDK database still has the four-column `pc_artifact_processing_leases` table,
+the plan reports `required: true`. With writers stopped, `apply` adds the nullable `recovery_state TEXT` column
+without backfilling rows or changing terms. An unknown layout or a legacy key under `dep:` blocks the upgrade.
+
 A database written by an earlier release can lack intent columns of this release. The plan lists them in
 `missing_intent_columns` and reports `required: true`. `apply` adds them, derives the request and dirty markers from
-the existing counters and indexes them before any other step; the claim and report columns start empty. With an
+the existing counters and indexes them. The claim and report columns start empty. With an
 unchanged configuration no Lease is invalidated.
 While it does so the migration phase is `intent_columns:` followed by the phase it returns to. If `apply` is
 interrupted in that phase, the plan reports `required: true`, `verify` reports `intent marker backfill is not complete`
@@ -92,8 +96,9 @@ remain available; the runtime no longer treats that table as an active queue.
 Use the same coordinated shutdown and write pause. Select the new mode in every
 replica's configuration, plan the change, then apply it with a **new migration
 ID**, for example `global-to-dedicated-1`. Switching back also needs a new ID.
-The migration advances and invalidates all old Lease generations before startup
-under the new mode. It preserves request counters, dirty markers, Topic targets,
+The migration advances and invalidates the old scheduling terms for `global` and
+`artifact:<family>` before startup under the new mode. It includes retired groups and preserves
+the independent recovery records under `dep:v1:`. It preserves request counters, dirty markers, Topic targets,
 Cursor values and schedule checkpoints. It does not replay the legacy import.
 
 SQLite and embedded SeekDB keep their single-host `all` role in either mode.

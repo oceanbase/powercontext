@@ -1,0 +1,5 @@
+{
+  "statements": [
+    "ALTER TABLE pc_artifact_processing_leases ADD COLUMN recovery_state TEXT"
+  ]
+}

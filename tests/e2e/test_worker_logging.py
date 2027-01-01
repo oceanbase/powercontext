@@ -47,12 +47,14 @@ from sqlalchemy.exc import OperationalError
 from powercontext.builtin import processing_diagnostics
 from powercontext.builtin.authz.errors import AccessDeniedError
 from powercontext.builtin.code.telemetry import stage
+from powercontext.builtin.dependency_outcomes import AdmissionDenial, DependencyFailureKind
 from powercontext.builtin.inference import (
     InferenceConfigurationError,
     InferenceTimeoutError,
     InferenceUnavailableError,
     InvalidInferenceOutputError,
 )
+from powercontext.builtin.inference.recovery import DependencyInterrupted
 from powercontext.builtin.persistence.bootstrap import DatabaseAccessError
 from powercontext.builtin.persistence.migrations.deployment import server_bundle
 from powercontext.builtin.persistence.migrations.models import MigrationError
@@ -536,6 +538,13 @@ def _logging_worker(assignment: ArtifactProcessingWorkAssignment) -> ArtifactPro
             fields["selected_count"] = 1
     if assignment.scope_id in _MIGRATION_FAILURES:
         _fail_migration_probe(assignment.scope_id)
+    interruption = {
+        "5xx": DependencyFailureKind.SERVER_ERROR,
+        "paused": AdmissionDenial.PAUSED,
+        "control": AdmissionDenial.CONTROL_UNAVAILABLE,
+    }.get(assignment.scope_id)
+    if interruption is not None:
+        raise DependencyInterrupted(interruption, capability="generation")
     _raise_inference_failure(assignment.scope_id)
     if assignment.scope_id == "cancellation":
         raise asyncio.CancelledError(_PRIVATE)
@@ -630,7 +639,7 @@ def _assert_spawned_failure_case(
         assert failure["error_code"] == "worker_cancelled"
     if scope_id == "cancellation-subclass":
         assert failure["exception_type"] == child["exception_type"] == "_WorkerCancelled"
-    assert "request_id" not in failure
+    assert "request_id" not in failure and "request_id" not in child
     if scope_id == "diagnosed-failure":
         for record in (failure, child):
             assert record["processing_stage"] == "business_validation"
@@ -642,6 +651,76 @@ def _assert_spawned_failure_case(
             assert record["provider_request_id"] == "req-1"
             assert record["finish_reason"] == "length"
             assert record["failure_location"] == "atomic_memory.extract"
+
+
+@pytest.mark.parametrize(
+    ("scope_id", "category", "code"),
+    [
+        ("5xx", "dependency", "model_unavailable"),
+        ("paused", None, None),
+        ("control", None, None),
+        ("connection", "unavailable", _MIGRATION_FAILURES["connection"]),
+        ("disconnect", "unavailable", _MIGRATION_FAILURES["disconnect"]),
+    ],
+)
+def test_spawned_worker_defers_interrupted_work_without_reporting_failure(
+    capfd, caplog, tmp_path, monkeypatch, scope_id, category, code
+) -> None:
+    output = io.StringIO()
+    handler = logging.StreamHandler(output)
+    handler.setFormatter(JsonFormatter())
+    handler.addFilter(OperationalContextFilter())
+    parent_logger = logging.getLogger("powercontext")
+    monkeypatch.setattr(parent_logger, "handlers", [handler])
+    monkeypatch.setattr(parent_logger, "propagate", False)
+
+    async def run() -> dict[str, Any]:
+        async with SQLiteProfile.open(
+            SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'supervisor-logs.db'}"), tables=SHARED_TABLES
+        ) as profile:
+            intents = ArtifactProcessingIntentRepository()
+            async with profile.database.transaction() as connection:
+                await intents.request(connection, scope_id, "memory-source-window")
+            binding = ArtifactProcessingBinding(
+                "memory-source-window",
+                "memory",
+                SpawnArtifactProcessingWorkerLauncher(
+                    _logging_worker, initializer=WorkerLogging(ServerLoggingConfig(format="json"))
+                ),
+            )
+            token = bind_request_id("unrelated-parent-request")
+            try:
+                async with ArtifactProcessingSupervisor(
+                    database=profile.database, bindings=(binding,), lease_mode="single-process"
+                ) as supervisor:
+                    assert current_request_id() == "unrelated-parent-request"
+                    parent_logger.info("Caller observation", extra={"event": "caller.observed"})
+                    record = await _wait_for_supervisor_event(output, "artifact_processing.attempt.completed")
+                    status = supervisor.family_status["memory"]
+                    assert status["failed"] == 0 and not status["last_error"]
+                    async with profile.database.transaction() as connection:
+                        pending = await intents.schedule(connection, scope_id, binding.binding_name)
+                        assert pending is not None and pending.requested_generation > pending.handled_generation
+                        assert pending.report is None and pending.report_generation == 0
+                    return record
+            finally:
+                reset_request_id(token)
+
+    with caplog.at_level(logging.INFO, logger="powercontext"):
+        terminal = asyncio.run(run())
+    records = _json_records(output.getvalue())
+    child_output = capfd.readouterr()
+    child_records = _json_records(child_output.out)
+    child = next(record for record in child_records if record.get("event") == "artifact_processing.worker.returned")
+    assert terminal.get("error_code") == child.get("error_code") == code
+    assert not any(record.get("event") == "artifact_processing.failed" for record in records)
+    assert not any(record.get("event") == "artifact_processing.worker.failed" for record in child_records)
+    assert terminal["worker_id"] == child["worker_id"]
+    assert terminal["outcome"] == child["outcome"] == "deferred"
+    assert terminal.get("error_category") == child.get("error_category") == category
+    assert terminal["level"] == "INFO"
+    assert "request_id" not in terminal and "request_id" not in child
+    assert _PRIVATE not in output.getvalue() + child_output.out + child_output.err
 
 
 def test_supervisor_traces_and_logs_preserve_spawned_worker_failure_semantics(
@@ -781,11 +860,9 @@ def test_supervisor_classifies_all_worker_failure_variants(caplog, tmp_path, mon
         ("dependency", "dependency", "failure"),
         ("invalid-output", "dependency", "failure"),
         ("unexpected", "internal", "failure"),
-        ("connection", "unavailable", "failure"),
         ("session-limit", "unavailable", "failure"),
         ("identity", "dependency", "failure"),
         ("lock", "conflict", "failure"),
-        ("disconnect", "unavailable", "failure"),
         ("permission", "authorization", "failure"),
         ("database-grant", "authorization", "failure"),
         ("projection", "internal", "failure"),
@@ -908,6 +985,15 @@ class _BrokenLogging:
     def __call__(self) -> None:
         WorkerLogging(ServerLoggingConfig(format="json"))()
         raise ValueError(_PRIVATE)
+
+
+async def _wait_for_supervisor_event(output: io.StringIO, event_name: str) -> dict[str, Any]:
+    async with asyncio.timeout(_WORKER_LIFECYCLE_TIMEOUT_SECONDS):
+        while True:
+            for record in _json_records(output.getvalue()):
+                if record.get("event") == event_name:
+                    return record
+            await asyncio.sleep(0.01)
 
 
 def _json_records(output: str) -> list[dict[str, Any]]:

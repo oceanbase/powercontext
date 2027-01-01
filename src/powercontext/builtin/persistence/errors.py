@@ -142,3 +142,27 @@ class ArtifactProcessingWaveIncompleteError(RepositoryError):
             f"artifact processing wave {binding_name!r}/{scope_id!r} is incomplete: "
             f"cursor {cursor} does not cover target {target}"
         )
+
+
+def is_database_interruption(error: BaseException) -> bool:
+    """Exclude lock timeouts, permissions, schema failures and application deadlines."""
+    from sqlalchemy.exc import DBAPIError, DisconnectionError
+    from sqlalchemy.exc import TimeoutError as PoolTimeout
+
+    current: BaseException | None = error
+    seen: set[int] = set()
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if isinstance(current, (DisconnectionError, PoolTimeout)):
+            return True
+        if isinstance(current, DBAPIError):
+            return bool(
+                current.connection_invalidated
+                or (
+                    current.orig
+                    and current.orig.args
+                    and current.orig.args[0] in (1040, 1042, 1053, 2002, 2003, 2006, 2013, 2055)
+                )
+            )
+        current = current.__cause__
+    return False

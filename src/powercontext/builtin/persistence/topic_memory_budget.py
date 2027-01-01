@@ -16,7 +16,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
 from uuid import uuid4
 
@@ -24,6 +24,7 @@ from sqlalchemy import delete, insert, select, update
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from powercontext.builtin.artifacts.topic_memory.generation import TopicMemoryGenerationError
+from powercontext.builtin.inference.budget import TOPIC_MEMORY_STAGES
 from powercontext.builtin.persistence.cursors import SourceCursorRepository
 from powercontext.builtin.persistence.database import AsyncDatabase
 from powercontext.builtin.persistence.errors import GenerationConflictError
@@ -65,13 +66,24 @@ RECOVERABLE_TOPIC_MEMORY_REJECTIONS = frozenset({
 TOPIC_MEMORY_HEAD_CONFLICT = "head_conflict"
 
 
-def _spent_attempts(row: Mapping[Any, Any]) -> int:
-    """Attempts charged to the ceiling; a head conflict hands its attempt to the recomputation.
+_INTERRUPTION = "dependency_interrupted"
+_INTERRUPTED_STAGES = {
+    stage: f"{_INTERRUPTION}_{stage}" for stage in (*TOPIC_MEMORY_STAGES, "query_embedding", "document_embedding")
+}
+_STAGE_BY_ERROR = {code: stage for stage, code in _INTERRUPTED_STAGES.items()}
 
-    The conflicted attempt's provider reservations stay charged, so the request and token
-    ceilings still bound how often a moving head can make the window recompute.
-    """
-    return int(row["attempts"]) - (row.get("last_error_code") == TOPIC_MEMORY_HEAD_CONFLICT)
+
+def spent_attempts(row: Mapping[Any, Any]) -> int:
+    """Hand one settled attempt back, retaining every provider reservation."""
+    code = row.get("last_error_code")
+    interrupted = row.get("finished_at") is not None and (code == _INTERRUPTION or code in _STAGE_BY_ERROR)
+    return int(row["attempts"]) - (code == TOPIC_MEMORY_HEAD_CONFLICT or interrupted)
+
+
+def _interrupted_stage(row: Mapping[Any, Any] | None, through: int) -> str | None:
+    if row is None or row["finished_at"] is None or row["attempt_source_through"] != through:
+        return None
+    return _STAGE_BY_ERROR.get(row["last_error_code"])
 
 
 def exhausted_reason(row: Mapping[Any, Any]) -> str:
@@ -84,7 +96,7 @@ def exhausted_reason(row: Mapping[Any, Any]) -> str:
     code = str(row["failure_code"])
     if code and code not in RECOVERABLE_TOPIC_MEMORY_REJECTIONS:
         return code
-    if _spent_attempts(row) >= MAX_TOPIC_MEMORY_WORK_ATTEMPTS:
+    if spent_attempts(row) >= MAX_TOPIC_MEMORY_WORK_ATTEMPTS:
         # A recoverable code survives only the attempt that recorded it (``begin``
         # clears it), so it is named only when the final attempt ended with it;
         # the ceiling only says how many attempts were spent on it.
@@ -155,7 +167,7 @@ def _topic_memory_budget_error(
 
 async def require_topic_memory_work_available(
     connection: AsyncConnection, scope_id: str, binding_name: str, source_after: int
-) -> None:
+) -> Mapping[Any, Any] | None:
     """Worker-side guard before Source materialization and projection."""
     row = await load_topic_memory_work_budget(connection, scope_id, binding_name, source_after)
     if row is not None and (reason := exhausted_reason(row)):
@@ -164,6 +176,45 @@ async def require_topic_memory_work_available(
             tokens=int(row["tokens"]),
             token_ceiling=_ceiling_dimension(int(row["requests"]), int(row["tokens"])),
         )
+    return row
+
+
+async def record_topic_memory_interruption(
+    connection: AsyncConnection,
+    scope_id: str,
+    binding_name: str,
+    *,
+    claim_token: str,
+    attempt_id: str,
+    stage: str | None,
+) -> None:
+    """Settle only the interrupted attempt, in the transaction releasing its claim.
+
+    A lost commit response can leave the cursor advanced, an older attempt on
+    disk, or no row at all. None of these authorizes a refund on another attempt.
+    """
+    await lock_source_head(connection, scope_id)
+    cursor = await SourceCursorRepository().load(connection, scope_id, binding_name, for_update=True)
+    await ArtifactProcessingIntentRepository().require_claim(connection, scope_id, binding_name, claim_token)
+    table = TOPIC_MEMORY_WORK_BUDGETS_TABLE
+    await connection.execute(
+        update(table)
+        .where(
+            table.c.scope_id == scope_id,
+            table.c.binding_name == binding_name,
+            table.c.source_after == (0 if cursor is None else cursor.cursor.sequence),
+            table.c.holder_id == claim_token,
+            table.c.attempt_id == attempt_id,
+            table.c.started_at.is_not(None),
+            table.c.finished_at.is_(None),
+            table.c.last_error_code.is_(None),
+            table.c.failure_code == "",
+        )
+        .values(
+            finished_at=await database_utc_now(connection),
+            last_error_code=_INTERRUPTED_STAGES.get(stage or "", _INTERRUPTION),
+        )
+    )
 
 
 async def record_topic_memory_work_failure(
@@ -230,6 +281,22 @@ class TopicMemoryWorkBudget:
         self.cursor_generation = cursor_generation
         self.claim_token = claim_token
         self.attempt_id = str(uuid4())
+        self.started = False
+        self._inspection: tuple[str | None, str | None] | None = None
+
+    async def inspect_window(self, connection: AsyncConnection) -> str | None:
+        """Read the last interruption hint while materializing this exact window."""
+        row = await require_topic_memory_work_available(connection, self.scope_id, self.binding_name, self.source_after)
+        stage = _interrupted_stage(row, self.source_through)
+        self._inspection = (None if row is None else row["attempt_id"], stage)
+        return stage
+
+    def _revalidate(self, row: Mapping[Any, Any] | None) -> None:
+        if self._inspection is not None and self._inspection != (
+            None if row is None else row["attempt_id"],
+            _interrupted_stage(row, self.source_through),
+        ):
+            raise TopicMemoryGenerationError("window_attempt_superseded")
 
     def _key(self):
         table = TOPIC_MEMORY_WORK_BUDGETS_TABLE
@@ -256,63 +323,54 @@ class TopicMemoryWorkBudget:
         )
 
     async def begin(self) -> None:
-        table = TOPIC_MEMORY_WORK_BUDGETS_TABLE
-        reason = ""
+        """Open an attempt with no provider charges (e.g. a local rejection)."""
         async with self.database.transaction() as connection:
             await self._lock(connection)
-            row = (
-                (await connection.execute(select(table).where(*self._key()).with_for_update())).mappings().one_or_none()
-            )
-            if row is None:
-                await connection.execute(
-                    insert(table).values(
-                        scope_id=self.scope_id,
-                        binding_name=self.binding_name,
-                        source_after=self.source_after,
-                        source_through=self.source_through,
-                        attempt_id=self.attempt_id,
-                        attempts=1,
-                        requests=0,
-                        tokens=0,
-                        failure_code="",
-                    )
-                )
-            elif reason := exhausted_reason(row):
-                await connection.execute(update(table).where(*self._key()).values(failure_code=reason))
-            else:
-                # Not exhausted, so any recorded code is recoverable: it described the
-                # previous attempt, and the new attempt must earn its own.
-                await connection.execute(
-                    update(table)
-                    .where(*self._key())
-                    .values(
-                        attempts=_spent_attempts(row) + 1,
-                        attempt_id=self.attempt_id,
-                        source_through=max(self.source_through, row["source_through"]),
-                        failure_code="",
-                    )
-                )
-            if not reason:
-                await connection.execute(
-                    update(table)
-                    .where(*self._key())
-                    .values(
-                        attempt_source_through=self.source_through,
-                        started_at=await database_utc_now(connection),
-                        finished_at=None,
-                        last_error_code=None,
-                        # The attempt is alive while the intent row still carries this claim.
-                        supervisor_group=None,
-                        supervisor_generation=None,
-                        holder_id=self.claim_token,
-                    )
-                )
-        if reason:
-            raise _topic_memory_budget_error(
+            error = await self._begin(connection)
+        if error is not None:
+            raise error
+        self.started = True
+
+    async def _begin(self, connection: AsyncConnection) -> TopicMemoryGenerationError | None:
+        table = TOPIC_MEMORY_WORK_BUDGETS_TABLE
+        row = await load_topic_memory_work_budget(
+            connection, self.scope_id, self.binding_name, self.source_after, for_update=True
+        )
+        if row is not None and (reason := exhausted_reason(row)):
+            await connection.execute(update(table).where(*self._key()).values(failure_code=reason))
+            return _topic_memory_budget_error(
                 reason,
-                tokens=None if row is None else int(row["tokens"]),
-                token_ceiling=None if row is None else _ceiling_dimension(int(row["requests"]), int(row["tokens"])),
+                tokens=int(row["tokens"]),
+                token_ceiling=_ceiling_dimension(int(row["requests"]), int(row["tokens"])),
             )
+        self._revalidate(row)
+        values = {
+            "attempts": 1 if row is None else spent_attempts(row) + 1,
+            "attempt_id": self.attempt_id,
+            "source_through": self.source_through if row is None else max(self.source_through, row["source_through"]),
+            "failure_code": "",
+            "attempt_source_through": self.source_through,
+            "started_at": await database_utc_now(connection),
+            "finished_at": None,
+            "last_error_code": None,
+            "supervisor_group": None,
+            "supervisor_generation": None,
+            "holder_id": self.claim_token,
+        }
+        if row is None:
+            await connection.execute(
+                insert(table).values(
+                    scope_id=self.scope_id,
+                    binding_name=self.binding_name,
+                    source_after=self.source_after,
+                    requests=0,
+                    tokens=0,
+                    **values,
+                )
+            )
+        else:
+            await connection.execute(update(table).where(*self._key()).values(**values))
+        return None
 
     async def _current(self, connection: AsyncConnection):
         table = TOPIC_MEMORY_WORK_BUDGETS_TABLE
@@ -321,42 +379,54 @@ class TopicMemoryWorkBudget:
             raise TopicMemoryGenerationError("window_attempt_superseded")
         return row
 
-    async def reserve(self, *, requests: int, tokens: int) -> None:
+    async def reserve(
+        self,
+        *,
+        requests: int,
+        tokens: int,
+        authorize: Callable[[AsyncConnection], Awaitable[None]] | None = None,
+    ) -> None:
+        """Start and reserve together, locking recovery rows only after budget validation."""
         if requests < 1 or tokens < 1:
             raise TopicMemoryGenerationError("invalid_work_reservation")
-        table = TOPIC_MEMORY_WORK_BUDGETS_TABLE
-        reason = ""
         async with self.database.transaction() as connection:
             await self._lock(connection)
-            row = await self._current(connection)
-            reason = str(row["failure_code"])
-            requests_after = row["requests"] + requests
-            tokens_after = row["tokens"] + tokens
-            diagnostic_requests = row["requests"]
-            diagnostic_tokens = row["tokens"]
-            if reason in RECOVERABLE_TOPIC_MEMORY_REJECTIONS:
-                # Diagnosis only: this attempt is still allowed to run and to charge
-                # the reservation, or the frontier could never be retried.
-                reason = ""
-            if not reason and (
-                requests_after > MAX_TOPIC_MEMORY_WORK_REQUESTS or tokens_after > MAX_TOPIC_MEMORY_WORK_TOKENS
-            ):
-                reason = "window_provider_budget_exceeded"
-                diagnostic_requests = requests_after
-                diagnostic_tokens = tokens_after
-            values = (
-                {"failure_code": reason}
-                if reason
-                else {"requests": row["requests"] + requests, "tokens": row["tokens"] + tokens}
-            )
-            await connection.execute(update(table).where(*self._key()).values(**values))
-        # Raise AFTER committing the terminal marker, never roll it back.
-        if reason:
-            raise _topic_memory_budget_error(
+            error = None if self.started else await self._begin(connection)
+            opened = error is None
+            if opened:
+                error = await self._reserve(connection, requests, tokens)
+                if error is None and authorize is not None:
+                    # A lost trial race rolls back both the attempt and this reservation.
+                    await authorize(connection)
+        self.started = opened
+        # A business rejection must commit its terminal marker before it escapes.
+        if error is not None:
+            raise error
+
+    async def _reserve(
+        self, connection: AsyncConnection, requests: int, tokens: int
+    ) -> TopicMemoryGenerationError | None:
+        table = TOPIC_MEMORY_WORK_BUDGETS_TABLE
+        row = await self._current(connection)
+        reason = str(row["failure_code"])
+        if reason and reason not in RECOVERABLE_TOPIC_MEMORY_REJECTIONS:
+            return _topic_memory_budget_error(
                 reason,
-                tokens=diagnostic_tokens,
-                token_ceiling=_ceiling_dimension(diagnostic_requests, diagnostic_tokens),
+                tokens=row["tokens"],
+                token_ceiling=_ceiling_dimension(row["requests"], row["tokens"]),
             )
+        requests_after = row["requests"] + requests
+        tokens_after = row["tokens"] + tokens
+        if requests_after > MAX_TOPIC_MEMORY_WORK_REQUESTS or tokens_after > MAX_TOPIC_MEMORY_WORK_TOKENS:
+            reason = "window_provider_budget_exceeded"
+            await connection.execute(update(table).where(*self._key()).values(failure_code=reason))
+            return _topic_memory_budget_error(
+                reason,
+                tokens=tokens_after,
+                token_ceiling=_ceiling_dimension(requests_after, tokens_after),
+            )
+        await connection.execute(update(table).where(*self._key()).values(requests=requests_after, tokens=tokens_after))
+        return None
 
     async def fail(self, reason: str) -> None:
         """Record a rejection cause on the frontier without storing source text.
@@ -388,8 +458,21 @@ class TopicMemoryWorkBudget:
 
     async def complete(self, connection: AsyncConnection) -> None:
         """Called only inside the atomic publisher, before its Cursor CAS."""
-        row = await self._current(connection)
-        code = str(row["failure_code"])
+        if self.started:
+            row = await self._current(connection)
+            code = str(row["failure_code"])
+        else:
+            # A shorter window may contain only lineage entries. Retire any
+            # old allowance with the cursor, without opening another attempt.
+            if self._inspection is None:
+                raise TopicMemoryGenerationError("window_attempt_superseded")
+            row = await load_topic_memory_work_budget(
+                connection, self.scope_id, self.binding_name, self.source_after, for_update=True
+            )
+            self._revalidate(row)
+            if row is None:
+                return
+            code = exhausted_reason(row)
         if code and code not in RECOVERABLE_TOPIC_MEMORY_REJECTIONS:
             raise _topic_memory_budget_error(
                 code,

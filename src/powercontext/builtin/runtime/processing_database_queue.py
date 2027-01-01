@@ -16,19 +16,21 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-from datetime import datetime
+from collections.abc import Awaitable, Callable, Sequence
+from datetime import datetime, timedelta
 
-from sqlalchemy import Select, delete, func, select
+from sqlalchemy import Row, Select, delete, func, select
 from sqlalchemy.dialects.mysql import insert as mysql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import DBAPIError
+from sqlalchemy.ext.asyncio import AsyncConnection
 from typing_extensions import override
 
 from powercontext.builtin.persistence.bootstrap import mysql_error_code
 from powercontext.builtin.persistence.database import AsyncDatabase
 from powercontext.builtin.persistence.errors import InvalidRepositoryArgumentError, PersistenceError
-from powercontext.builtin.persistence.tables import ARTIFACT_PROCESSING_QUEUE_TABLE
+from powercontext.builtin.persistence.supervision import database_utc_now
+from powercontext.builtin.persistence.tables import ARTIFACT_PROCESSING_INTENTS_TABLE, ARTIFACT_PROCESSING_QUEUE_TABLE
 from powercontext.builtin.runtime.processing_queue import ArtifactProcessingQueue, QueuedScope
 
 # Without locking reads, several nodes read the same head. Leave some rows for a node outpaced by another.
@@ -89,10 +91,20 @@ class DatabaseArtifactProcessingQueue(ArtifactProcessingQueue):
             await connection.execute(statement)
 
     @override
-    async def pop(self, binding_name: str, limit: int) -> tuple[QueuedScope, ...]:
+    async def pop(
+        self,
+        binding_name: str,
+        limit: int,
+        *,
+        yield_to_peer: Callable[[str, int | None], bool] | None = None,
+        held_messages: Callable[[AsyncConnection, Sequence[str]], Awaitable[dict[str, bool]]] | None = None,
+        grace_seconds: float = 0,
+    ) -> tuple[QueuedScope, ...]:
         if limit <= 0:
             return ()
-        if self._skip_locked:
+        # A paused consumer must inspect intent and retry rows before deciding
+        # what to leave for peers. Do those reads without locking the queue head.
+        if self._skip_locked and yield_to_peer is None and held_messages is None:
             try:
                 return await self._pop_available(binding_name, limit)
             except _SkipLockedUnavailable:
@@ -100,16 +112,48 @@ class DatabaseArtifactProcessingQueue(ArtifactProcessingQueue):
                 self._skip_locked = False
         table = ARTIFACT_PROCESSING_QUEUE_TABLE
         async with self._database.transaction() as connection:
-            head = (await connection.execute(_oldest_messages(binding_name).limit(limit * _POP_OVERREAD))).all()
+            statement = _oldest_messages(binding_name).limit(limit * _POP_OVERREAD)
+            if yield_to_peer is not None:
+                # Standby nodes never scan intents. A new request may no longer need the
+                # interrupted stage, even when its report_generation is unchanged.
+                intents = ARTIFACT_PROCESSING_INTENTS_TABLE
+                statement = statement.add_columns(intents.c.requested_generation).outerjoin(
+                    intents,
+                    (intents.c.binding_name == table.c.binding_name) & (intents.c.scope_id == table.c.scope_id),
+                )
+            head = (await connection.execute(statement)).all()
+            held = await held_messages(connection, [row.scope_id for row in head]) if head and held_messages else {}
+            if head and (yield_to_peer is not None or held):
+                # Leave a fresh message to a healthy peer. Compare the database clock
+                # with the original put time, including on duplicate puts.
+                deferred = {scope for scope, local_only in held.items() if local_only}
+                if yield_to_peer is not None:
+                    deferred.update(
+                        row.scope_id for row in head if yield_to_peer(row.scope_id, row.requested_generation)
+                    )
+                if deferred:
+                    cutoff = await database_utc_now(connection) - timedelta(seconds=grace_seconds)
+                    head = [row for row in head if row.scope_id not in deferred or row.put_at <= cutoff]
         if not head:
             return ()
+        return await self._take(binding_name, head, held, limit)
+
+    async def _take(
+        self, binding_name: str, head: Sequence[Row[tuple[object, ...]]], held: dict[str, bool], limit: int
+    ) -> tuple[QueuedScope, ...]:
+        table = ARTIFACT_PROCESSING_QUEUE_TABLE
         taken: list[QueuedScope] = []
         # The deletes share one short transaction. Nodes delete in the same order, so one that meets a
         # row another node is removing waits for that node's commit and then finds the row gone.
         async with self._database.transaction() as connection:
-            for scope_id, report_generation, put_at in head:
+            local_cleanup = limit
+            for row in head:
                 if len(taken) == limit:
                     break
+                scope_id, report_generation, put_at = row.scope_id, row.report_generation, row.put_at
+                local_only = held.get(scope_id, False)
+                if local_only and not local_cleanup:
+                    continue
                 removed = await connection.execute(
                     delete(table).where(
                         table.c.binding_name == binding_name,
@@ -119,7 +163,14 @@ class DatabaseArtifactProcessingQueue(ArtifactProcessingQueue):
                         table.c.put_at == put_at,
                     )
                 )
-                if removed.rowcount == 1:
+                # Drain stale ordinary copies even during a long pause so they
+                # cannot pin the queue head. The durable retry is untouched.
+                # A healthy peer can still serve a locally blocked request. Never
+                # use the overread as extra cleanup capacity, and yield the rest
+                # of this batch if another consumer is already draining the head.
+                if local_only:
+                    local_cleanup = local_cleanup - 1 if removed.rowcount == 1 else 0
+                if removed.rowcount == 1 and scope_id not in held:
                     taken.append(QueuedScope(scope_id, report_generation, put_at))
         return tuple(taken)
 

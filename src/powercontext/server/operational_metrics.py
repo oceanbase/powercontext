@@ -45,6 +45,7 @@ _OUTCOMES = (
     "failure",
     "cancelled",
     "blocked",
+    "deferred",
     "cursor_conflict",
     "head_conflict",
     "leadership_lost",

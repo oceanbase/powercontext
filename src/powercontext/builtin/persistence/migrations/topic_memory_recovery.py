@@ -35,12 +35,14 @@ from typing import Any, Literal
 from uuid import uuid4
 
 from pydantic import ValidationError
-from sqlalchemy import Connection, create_engine, inspect, text
+from sqlalchemy import Connection, create_engine, func, inspect, text, update
 from sqlalchemy.engine import make_url
 
+from powercontext.builtin.persistence.lease_maintenance import lease_layout, scheduling_leases
 from powercontext.builtin.persistence.oceanbase import OceanBaseConfig
 from powercontext.builtin.persistence.seekdb import SeekDBConfig
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
+from powercontext.builtin.persistence.tables import ARTIFACT_PROCESSING_LEASES_TABLE
 from powercontext.builtin.persistence.topic_memory_recovery_schema import (
     ATTEMPTS,
     BLOCKS,
@@ -161,13 +163,8 @@ def _blocks(connection: Connection) -> str:
 
 def _validate_source(connection: Connection) -> None:
     inventory = recovery_inventory(connection, include_leases=True)
-    if LEASES in inventory and not recovery_matches(
-        {LEASES: inventory[LEASES]}, recovery_shape("leases_v0", connection.dialect.name), connection.dialect.name
-    ):
-        raise MigrationError(
-            "incompatible_schema", "The processing lease format is not registered for Topic maintenance."
-        )
-    if ATTEMPTS not in inspect(connection).get_table_names():
+    lease_layout(connection, inventory=inventory)
+    if ATTEMPTS not in inventory:
         return
     invalid = connection.execute(
         text(
@@ -616,10 +613,17 @@ class TopicMemoryRecoveryMigrationRunner:
             if _row_digest(_imported_blocks(connection)) != evidence["blocks"]:
                 raise MigrationError("evidence_conflict", "Retained retry evidence changed during maintenance.")
             _copy(connection)
-        if LEASES in inspect(connection).get_table_names():
+        if (layout := lease_layout(connection)) is not None:
+            leases = ARTIFACT_PROCESSING_LEASES_TABLE
+            expiry = func.utc_timestamp() if connection.dialect.name == "mysql" else func.current_timestamp()
             connection.execute(
-                text(recovery_resource()["conversion"]["revoke_old_fences_" + connection.dialect.name]),
-                {"migration_holder": evidence["window"]},
+                update(leases)
+                .where(scheduling_leases(layout), leases.c.holder_id != evidence["window"])
+                .values(
+                    holder_id=evidence["window"],
+                    supervisor_generation=leases.c.supervisor_generation + 1,
+                    lease_expires_at=expiry,
+                )
             )
         if _budgets(connection) != evidence["budgets"] or _blocks(connection) != evidence["blocks"]:
             raise MigrationError("verification_failed", "Converted Topic evidence or consumed allowance differs.")

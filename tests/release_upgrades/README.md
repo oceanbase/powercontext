@@ -8,7 +8,8 @@ embedded seekDB Code configurations. Missing full migration integration (#2154) 
 
 The declared target release is **1.6.5**. Public migration output maps the two source baselines to
 `v1_3_0_000` / `v1_4_0_000` and the shared steps to `v1_4_1_001`–`v1_4_1_006`, followed by
-`v1_5_0_001`–`v1_5_0_006`, `v1_6_0`, `v1_6_3`, `v1_6_4` and `v1_6_5`. The suite checks the first three `v1_4_1_*` display names while retaining
+`v1_5_0_001`–`v1_5_0_006`, `v1_6_0`, `v1_6_3`, `v1_6_4` and `v1_6_5`. Development wheels with a pending
+migration also apply the shared revision `000`. The suite checks the first three `v1_4_1_*` display names while retaining
 the original revision IDs in execution and recovery evidence.
 
 The `automatic_sources` policy uses `strategy: "fixed-version"` and `source_version: "1.3.0"`.

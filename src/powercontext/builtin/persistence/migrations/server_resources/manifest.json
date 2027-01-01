@@ -72,14 +72,24 @@
     "v1_6_5": [
       "schemas/sqlite-v1_6_5.json",
       "schemas/mysql-v1_6_5.json"
+    ],
+    "000": [
+      "schemas/sqlite-000.json",
+      "schemas/mysql-000.json"
     ]
   },
   "sqlite_vector_upgrades": [
     "schemas/sqlite-v1_6_5.json"
   ],
   "gateway_state": {
-    "revision": "v1_6_5",
-    "sqlite_fingerprint": "d2b1c61fb4b2caa95440758e0b7a681b8ff22fe0a08c3a4594638d9e59b6eaa5"
+    "sqlite_fingerprints": {
+      "v1_6_5": [
+        "d2b1c61fb4b2caa95440758e0b7a681b8ff22fe0a08c3a4594638d9e59b6eaa5"
+      ],
+      "000": [
+        "3936e92c07938449783bf0e456cc22fa728d09fdb30c6c232979f59109958718"
+      ]
+    }
   },
   "sqlite_baselines": {
     "11e8770068a5fe32dfb25681564dbbe586ba0fd0238ed01adf1b09dde8a49f22": "s1300"
@@ -135,6 +145,9 @@
     ],
     "v1_6_5": [
       "a28b28efe84918a60d2e3f00508a83343cda2e12d926dae01622b115e79aa075"
+    ],
+    "000": [
+      "be6b1b5bf8c314b1b69b8d66913d5b86054935b459eeb07979e506c5cbbe96e3"
     ]
   },
   "affected_objects": [
@@ -413,6 +426,17 @@
         "seekdb",
         "oceanbase"
       ]
+    },
+    {
+      "id": "processing_lease_namespaces",
+      "revision": "000",
+      "kind": "data",
+      "module": "processing_leases_000.py",
+      "backends": [
+        "sqlite",
+        "seekdb",
+        "oceanbase"
+      ]
     }
   ],
   "domain_readiness": {
@@ -486,6 +510,12 @@
       "vector_backfill",
       "portable_storage",
       "atomic_memory_evidence_projection"
+    ],
+    "000": [
+      "vector_backfill",
+      "portable_storage",
+      "atomic_memory_evidence_projection",
+      "processing_lease_namespaces"
     ]
   },
   "retained_fingerprints": {
@@ -513,7 +543,8 @@
     "schemas/mysql-v1_5_0_006.json",
     "schemas/mysql-v1_6_3.json",
     "schemas/mysql-v1_6_4.json",
-    "schemas/mysql-v1_6_5.json"
+    "schemas/mysql-v1_6_5.json",
+    "schemas/mysql-000.json"
   ],
   "mysql_history": "mysql",
   "mysql_schema_extensions": {

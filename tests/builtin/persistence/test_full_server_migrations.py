@@ -31,6 +31,7 @@ from powercontext.builtin.persistence.migrations.models import MigrationError
 from powercontext.builtin.persistence.migrations.sqlite import SQLiteMigrationRunner
 from powercontext.builtin.persistence.sqlite import SQLiteConfig, SQLiteProfile
 from powercontext.builtin.persistence.supervision import ArtifactProcessingLeaseRepository
+from powercontext.builtin.runtime.composition import open_builtin_contexts
 from powercontext.builtin.runtime.config import BuiltinConfig
 from powercontext.builtin.runtime.processing_registry import canonical_processing_manifest
 
@@ -113,6 +114,27 @@ def test_archived_memory_history_survives_repeat_apply_and_runtime_admission(sou
             assert [tuple(row) for row in rows] == [archived]
 
     asyncio.run(read_archive())
+
+
+def test_upgrade_preserves_optional_lease_index_and_allows_runtime_startup(source):
+    with closing(sqlite3.connect(source.database)) as connection, connection:
+        connection.execute("CREATE INDEX lease_by_holder ON pc_artifact_processing_leases(holder_id)")
+
+    apply(source)
+    assert source.verify().state == "ready"
+
+    async def startup():
+        config = SQLiteConfig(url=f"sqlite+aiosqlite:///{source.database}")
+        async with (
+            open_builtin_contexts(BuiltinConfig(database=config)) as contexts,
+            contexts.database.transaction() as connection,
+        ):
+            lease = await ArtifactProcessingLeaseRepository().try_acquire(connection, "new-worker", 15)
+            assert lease is not None
+
+    asyncio.run(startup())
+    with closing(sqlite3.connect(source.database)) as connection:
+        assert connection.execute("PRAGMA index_info(lease_by_holder)").fetchone()[2] == "holder_id"
 
 
 def test_migration_revokes_old_fence_and_allows_expiring_worker_lease(source):
@@ -349,3 +371,16 @@ def test_extension_column_collation_survives_rebuild(source, definition, matches
     with closing(sqlite3.connect(runner.database)) as connection:
         assert connection.execute("SELECT extension_value = 'mixed' FROM pc_artifacts").fetchall() == before
     assert not apply(runner).changed
+
+
+def test_legacy_lease_collision_blocks_before_any_maintenance_write(source):
+    with closing(sqlite3.connect(source.database)) as connection, connection:
+        connection.execute(
+            "INSERT INTO pc_artifact_processing_leases VALUES (?, 'legacy', 1, NULL)",
+            ("dep:v1:" + "a" * 52,),
+        )
+    before = dump(source.database)
+    with pytest.raises(MigrationError, match="reserved dependency key"):
+        source.plan()
+    assert dump(source.database) == before
+    assert not source.evidence_path.exists()

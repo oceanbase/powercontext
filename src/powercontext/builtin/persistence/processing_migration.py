@@ -39,6 +39,8 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from powercontext.builtin.persistence.cursors import SourceCursorRepository
 from powercontext.builtin.persistence.errors import PersistenceError
+from powercontext.builtin.persistence.lease_maintenance import lease_layout, scheduling_leases
+from powercontext.builtin.persistence.migrations.models import MigrationError
 from powercontext.builtin.persistence.processing import ArtifactProcessingPendingRepository
 from powercontext.builtin.persistence.processing_intents import ArtifactProcessingIntentRepository
 from powercontext.builtin.persistence.supervision import database_utc_now
@@ -158,6 +160,7 @@ async def plan_processing_migration(
         phase="uninitialized" if marker is None else str(marker["phase"]),
         required=marker is None
         or marker["phase"] != "complete"
+        or "recovery_state" not in await _columns(connection, LEASES.name)
         or await _intent_upgrade_pending(connection)
         or (
             config_manifest is not None
@@ -198,17 +201,19 @@ async def bootstrap_processing_schema(
             raise ProcessingSchemaNotReadyError(
                 reason="Processing tables must be created before fresh database bootstrap"
             )
+    problems = await _schema_issues(connection)
+    if problems:
+        raise ProcessingSchemaNotReadyError(reason="; ".join(problems))
     await _seed_fresh_marker(connection, _manifest(config_manifest))
     marker = await _marker(connection, for_update=True)
     if marker is not None and marker["phase"] == "complete":
         await assert_processing_schema_ready(connection, config_manifest)
         return
-    for table in (HEADS, SOURCES_TABLE, ARTIFACTS_TABLE, CURSORS, PENDING, WAVES, LEASES, STATES, INTENTS):
+    if await connection.scalar(select(LEASES.c.supervisor_group).where(scheduling_leases("leases_v1")).limit(1)):
+        raise ProcessingSchemaNotReadyError(reason="Existing scheduling terms require offline processing migration")
+    for table in (HEADS, SOURCES_TABLE, ARTIFACTS_TABLE, CURSORS, PENDING, WAVES, STATES, INTENTS):
         if await _count_if_present(connection, table):
             raise ProcessingSchemaNotReadyError(reason="Existing processing data requires offline processing migration")
-    problems = await _schema_issues(connection)
-    if problems:
-        raise ProcessingSchemaNotReadyError(reason="; ".join(problems))
     await _phase(connection, "complete")
 
 
@@ -273,14 +278,14 @@ async def apply_processing_migration(  # noqa: C901 - explicit durable maintenan
     """Apply one resumable step; caller commits this transaction before retry.
 
     A different manifest on an already migrated database is an offline mode
-    switch. It requires a new migration ID and invalidates every old Lease, but
+    switch. It requires a new migration ID and invalidates every old scheduling term, but
     never remaps domain inputs or increments accepted request counters again.
 
     An existing intents table without the columns of a later release first
     gets them, before any other step writes. A column of that name which this
     migration did not add is refused before anything changes.
     ``add_intent_columns=False`` is for a caller that adds and later removes
-    those columns itself.
+    those columns itself while converting a four-column historical lease table.
     """
 
     if not migration_id or len(migration_id) > 64:
@@ -299,6 +304,16 @@ async def apply_processing_migration(  # noqa: C901 - explicit durable maintenan
             reason="The processing schema of this database is not supported by this release and this migration "
             "does not upgrade it: " + "; ".join(unsupported) + ". Nothing was changed."
         )
+    # Unmanaged SDK stores can upgrade here. Historical Server adoption keeps its four-column
+    # contract until the registered Server revision runs. ADD COLUMN is its own resumable step.
+    if add_intent_columns and "recovery_state" not in await _columns(connection, LEASES.name):
+        definition = (
+            "TEXT" if connection.dialect.name == "sqlite" else "TEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NULL"
+        )
+        await connection.exec_driver_sql(
+            f"ALTER TABLE pc_artifact_processing_leases ADD COLUMN recovery_state {definition}"
+        )
+        return ProcessingMigrationProgress(phase="lease_schema")
     marker = await _marker(connection)
     # A run interrupted after its last ADD COLUMN leaves no column missing, and on a released layout no index
     # either, so the recorded phase alone says this step is unfinished.
@@ -359,7 +374,7 @@ async def apply_processing_migration(  # noqa: C901 - explicit durable maintenan
                 # Names/definitions are fixed constants, never user SQL.
                 await connection.exec_driver_sql(f"ALTER TABLE {STATES.name} ADD COLUMN {name} {definition}")
                 return ProcessingMigrationProgress(phase="schema")
-        problems = await _schema_issues(connection)
+        problems = await _schema_issues(connection, historical=not add_intent_columns)
         if problems:
             raise ProcessingSchemaNotReadyError(reason="; ".join(problems))
         await _phase(connection, "invalidate")
@@ -368,7 +383,9 @@ async def apply_processing_migration(  # noqa: C901 - explicit durable maintenan
         holder = "migration-" + hashlib.sha256(migration_id.encode()).hexdigest()[:24]
         expired_at = await database_utc_now(connection) - timedelta(seconds=1)
         await connection.execute(
-            update(LEASES).values(
+            update(LEASES)
+            .where(scheduling_leases("leases_v1" if add_intent_columns else "leases_v0"))
+            .values(
                 holder_id=holder, supervisor_generation=LEASES.c.supervisor_generation + 1, lease_expires_at=expired_at
             )
         )
@@ -442,7 +459,7 @@ async def verify_processing_migration(  # noqa: C901 - independent persisted inv
         if not await _has_table(connection, table.name):
             issues.append("missing " + table.name)
     if not issues:
-        issues.extend(await _schema_issues(connection))
+        issues.extend(await _schema_issues(connection, historical=not intent_markers))
     if not issues and intent_markers and await _intent_upgrade_pending(connection):
         issues.append("intent markers are not indexed")
     if issues:
@@ -677,7 +694,21 @@ async def _columns(connection: AsyncConnection, table_name: str) -> dict[str, di
     return {str(column["name"]): dict(column) for column in columns}
 
 
-async def _schema_issues(connection: AsyncConnection, *, repairable: bool = True) -> list[str]:  # noqa: C901 - DDL postconditions
+async def _lease_issues(connection: AsyncConnection, *, current: bool = True) -> list[str]:
+    try:
+        layout = await connection.run_sync(lease_layout)
+    except MigrationError as error:
+        return [str(error)]
+    if layout is None:
+        return ["missing " + LEASES.name]
+    if current and layout != "leases_v1":
+        return ["missing pc_artifact_processing_leases.recovery_state"]
+    return []
+
+
+async def _schema_issues(  # noqa: C901 - DDL postconditions
+    connection: AsyncConnection, *, repairable: bool = True, historical: bool = False
+) -> list[str]:
     """Validate existing DDL, not merely the presence of an earlier ADD COLUMN.
 
     With ``repairable=False``, leave out what the migration brings itself: a
@@ -685,7 +716,7 @@ async def _schema_issues(connection: AsyncConnection, *, repairable: bool = True
     intent column of a later release.
     """
 
-    problems: list[str] = []
+    problems = await _lease_issues(connection, current=repairable and not historical)
     for table in (*_NEW_TABLES, STATES):
         columns = await _columns(connection, table.name)
         if not columns and not repairable:

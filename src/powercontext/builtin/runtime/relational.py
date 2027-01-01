@@ -123,6 +123,7 @@ from powercontext.builtin.inference import (
     InvalidInferenceOutputError,
     TokenEstimator,
 )
+from powercontext.builtin.inference.recovery import fitting_window, processing_calls
 from powercontext.builtin.persistence.agent_skill_targets import RemoteAgentSkillTargetRepository
 from powercontext.builtin.persistence.artifact_governance import (
     ArtifactGovernance,
@@ -1985,7 +1986,7 @@ class _RelationalTriggers:
         processing: ScopeInvocation | None = None,
         atomic_context: ArtifactSearchExecutionContext | None = None,
     ) -> MemoryFlushResult:
-        async with self._lock:
+        async with self._lock, processing_calls(self._services.database):
             return await self._services.atomic_memory_processor.flush(
                 self._services.scope_id,
                 limit,
@@ -2030,7 +2031,7 @@ class _RelationalExperienceIncubator:
         commit_lock: AbstractAsyncContextManager[None] | None = None,
     ) -> ExperienceIncubationResult:
         commit_lock = nullcontext() if commit_lock is None else commit_lock
-        async with self._lock:
+        async with self._lock, processing_calls(self._services.database):
             async with self._services.database.transaction() as connection:
                 if processing is not None:
                     await processing.start(connection)
@@ -2088,7 +2089,8 @@ class _RelationalExperienceIncubator:
                     source_count=0,
                     candidate_count=0,
                 )
-            incubated_rows, plans = await _incubate_prefix(pipeline, eligible_rows)
+            async with fitting_window("experience.incubate"):
+                incubated_rows, plans = await _incubate_prefix(pipeline, eligible_rows)
             through = action.through
             if len(incubated_rows) < len(eligible_rows):
                 through = eligible_rows[len(incubated_rows)].journal_position - 1

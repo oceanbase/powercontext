@@ -51,6 +51,7 @@ from powercontext.builtin.inference.observability import (
     observe_http_client,
 )
 from powercontext.builtin.inference.privacy import InferenceProtectionConfig
+from powercontext.builtin.inference.recovery import model_call
 from powercontext.builtin.processing_diagnostics import (
     ProcessingDiagnostics,
     ProcessingFailureReason,
@@ -153,35 +154,36 @@ class MiniMaxEmbeddingModel:
 
     async def _embed_batches(self, texts: tuple[str, ...], *, embedding_type: str) -> EmbeddingResult:
         batches = plan_embedding_batches(self._budget, texts, self._batch_size)
-        vectors: list[tuple[float, ...]] = []
-        requests = 0
-        input_tokens: int | None = 0
-        for batch in batches:
-            try:
-                rows, tokens = await asyncio.wait_for(
-                    self._embed_one(batch, embedding_type=embedding_type), timeout=self._timeout
-                )
-                requests += 1
-                input_tokens = input_tokens + tokens if input_tokens is not None and tokens is not None else None
-                vectors.extend(self._validated_vectors(batch, rows))
-            except Exception as error:
-                mapped = _map_embedding_error(error, self._timeout)
-                if mapped is not None and requests:
-                    prior = InferenceUsage(requests=requests, input_tokens=input_tokens)
-                    mapped.usage = prior if mapped.usage is None else combine_inference_usage(prior, mapped.usage)
-                if mapped is not None and mapped is not error:
-                    raise mapped from error
-                raise
-        return EmbeddingResult(
-            vectors=tuple(vectors),
-            usage=InferenceUsage(
-                requests=requests,
-                input_tokens=input_tokens,
-                output_tokens=None,
-                target_model=self._model,
-                incomplete=input_tokens is None,
-            ),
-        )
+        async with model_call("embedding", batches=len(batches)):
+            vectors: list[tuple[float, ...]] = []
+            requests = 0
+            input_tokens: int | None = 0
+            for batch in batches:
+                try:
+                    rows, tokens = await asyncio.wait_for(
+                        self._embed_one(batch, embedding_type=embedding_type), timeout=self._timeout
+                    )
+                    requests += 1
+                    input_tokens = input_tokens + tokens if input_tokens is not None and tokens is not None else None
+                    vectors.extend(self._validated_vectors(batch, rows))
+                except Exception as error:
+                    mapped = _map_embedding_error(error, self._timeout)
+                    if mapped is not None and requests:
+                        prior = InferenceUsage(requests=requests, input_tokens=input_tokens)
+                        mapped.usage = prior if mapped.usage is None else combine_inference_usage(prior, mapped.usage)
+                    if mapped is not None and mapped is not error:
+                        raise mapped from error
+                    raise
+            return EmbeddingResult(
+                vectors=tuple(vectors),
+                usage=InferenceUsage(
+                    requests=requests,
+                    input_tokens=input_tokens,
+                    output_tokens=None,
+                    target_model=self._model,
+                    incomplete=input_tokens is None,
+                ),
+            )
 
     async def _embed_one(self, batch: Sequence[str], *, embedding_type: str) -> tuple[list[list[float]], int | None]:
         payload = {"model": self._model, "texts": list(batch), "type": embedding_type}

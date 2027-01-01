@@ -21,7 +21,7 @@ import json
 import logging
 from collections import Counter, deque
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping, Sequence
-from contextlib import AsyncExitStack, asynccontextmanager, nullcontext
+from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
@@ -89,6 +89,7 @@ from powercontext.builtin.artifacts.topic_memory.relatedness import (
     topic_memory_vector_centroid,
 )
 from powercontext.builtin.artifacts.topic_memory.search import bounded_topic_memory_query
+from powercontext.builtin.dependency_outcomes import DependencyFailureKind
 from powercontext.builtin.inference import (
     EmbeddingModel,
     EmbeddingVector,
@@ -99,11 +100,23 @@ from powercontext.builtin.inference import (
     character_token_estimator,
     embed_unique,
 )
+from powercontext.builtin.inference.budget import TOPIC_MEMORY_STAGES, plan_embedding_batches
 from powercontext.builtin.inference.errors import InferenceBudgetExceededError
+from powercontext.builtin.inference.recovery import (
+    DependencyInterrupted,
+    Permit,
+    preflight,
+    topic_stage,
+    topic_window,
+)
 from powercontext.builtin.inference.usage import bind_usage_reporter
 from powercontext.builtin.persistence.cursors import SourceCursorRepository
 from powercontext.builtin.persistence.database import AsyncDatabase
-from powercontext.builtin.persistence.errors import ArtifactProcessingClaimLostError, GenerationConflictError
+from powercontext.builtin.persistence.errors import (
+    ArtifactProcessingClaimLostError,
+    GenerationConflictError,
+    is_database_interruption,
+)
 from powercontext.builtin.persistence.processing import lock_source_head
 from powercontext.builtin.persistence.processing_intents import ArtifactProcessingIntentRepository
 from powercontext.builtin.persistence.sources import SourceRepository, StoredSource
@@ -175,7 +188,7 @@ class _ReservedTopicMemoryGenerator(Generic[InputT, OutputT]):
     def __init__(
         self,
         delegate: StructuredGenerator[InputT, OutputT],
-        reserve: Callable[[BaseModel, str], Awaitable[None]],
+        reserve: Callable[[BaseModel, str], AbstractAsyncContextManager[None]],
         stage: str,
     ) -> None:
         self.delegate = delegate
@@ -183,8 +196,8 @@ class _ReservedTopicMemoryGenerator(Generic[InputT, OutputT]):
         self.stage = stage
 
     async def generate(self, value: InputT, /) -> GenerationResult[OutputT]:
-        await self.reserve(value, self.stage)
-        return await self.delegate.generate(value)
+        async with self.reserve(value, self.stage):
+            return await self.delegate.generate(value)
 
 
 UsageReporter = Callable[[ModelUsagePurpose, ModelUsageOperation, Any], Awaitable[None]]
@@ -510,6 +523,7 @@ class TopicMemoryProcessor:
         stages: TopicMemoryStageSet,
         publisher: TopicMemoryAtomicPublisher,
         embedding_model: EmbeddingModel | None = None,
+        embedding_batches: Callable[[tuple[str, ...]], int] = len,
         usage_reporter: UsageReporter | None = None,
         generation_concurrency: int = 1,
         search_concurrency: int | None = None,
@@ -544,6 +558,7 @@ class TopicMemoryProcessor:
         )
         self._publisher = publisher
         self._embedding_model = embedding_model
+        self._embedding_batches = embedding_batches
         self._document_vectors: ContextVar[dict[str, EmbeddingVector] | None] = ContextVar(
             "topic_memory_document_vectors", default=None
         )
@@ -618,62 +633,114 @@ class TopicMemoryProcessor:
         token = self._work_budget.set(budget)
         vector_token = self._document_vectors.set({})
         self._used_stages.clear()
-        with nullcontext() if self._vector_readiness is None else self._vector_readiness.capture():
-            try:
-                await budget.begin()
-                try:
-                    with (
-                        nullcontext()
-                        if self._tracing is None
-                        else self._tracing.stage("topic_memory.prepare", attributes={})
-                    ):
-                        stored = await self._read_window(assignment)
-                        evidence = {_evidence_id(index): item for index, item in enumerate(stored, start=1)}
-                        projected = await _project_window(stored, self._sources)
-                        proposals, candidates = (
-                            await self._generate(assignment.scope_id, projected) if projected else ((), {})
-                        )
+        try:
+            with nullcontext() if self._vector_readiness is None else self._vector_readiness.capture():
+                return await self._process_window(assignment, budget, commit_hook)
+        except DependencyInterrupted as error:
+            if budget.started:
+                error.attempt_id = budget.attempt_id
+            raise
+        except ArtifactProcessingClaimLostError:
+            return ArtifactProcessingWorkerCompletion(ArtifactProcessingWorkerOutcome.LEADERSHIP_LOST)
+        except GenerationConflictError:
+            return ArtifactProcessingWorkerCompletion(ArtifactProcessingWorkerOutcome.CURSOR_CONFLICT)
+        except RevisionConflictError:
+            # Not raised by publication, so this attempt keeps counting toward the ceiling.
+            return ArtifactProcessingWorkerCompletion(ArtifactProcessingWorkerOutcome.HEAD_CONFLICT)
+        except Exception as error:
+            if not is_database_interruption(error):
+                raise
+            interrupted = DependencyInterrupted(DependencyFailureKind.DATABASE)
+            # Even the very first reservation may have committed before the
+            # connection dropped. The supervisor settles only a matching row.
+            interrupted.attempt_id = budget.attempt_id
+            raise interrupted from error
+        finally:
+            self._document_vectors.reset(vector_token)
+            self._work_budget.reset(token)
+
+    async def _process_window(
+        self,
+        assignment: TopicMemoryWindowAssignment,
+        budget: TopicMemoryWorkBudget,
+        commit_hook: TopicMemoryCommitHook | None,
+    ) -> ArtifactProcessingWorkerCompletion:
+        try:
+            with nullcontext() if self._tracing is None else self._tracing.stage("topic_memory.prepare", attributes={}):
+                stored, hint = await self._read_window(assignment, budget)
+                evidence = {_evidence_id(index): item for index, item in enumerate(stored, start=1)}
+                projected = await _project_window(stored, self._sources)
+                operations: tuple[PreparedTopicMemoryOperation, ...] = ()
+                if projected:
+                    async with topic_window(parallel=self._concurrency > 1):
+                        await self._preflight_hint(hint, projected)
+                        proposals, candidates = await self._generate(assignment.scope_id, projected)
                         operations = await self._prepare_operations(
                             assignment.scope_id, proposals, candidates, evidence
                         )
-                    try:
-                        with (
-                            nullcontext()
-                            if self._tracing is None
-                            else self._tracing.stage("topic_memory.commit", attributes={})
-                        ):
-                            await self._publisher.publish(
-                                assignment, evidence, operations, work_budget=budget, commit_hook=commit_hook
-                            )
-                    except RevisionConflictError:
-                        # A concurrent replace or Dream moved a Topic head after this attempt read it.
-                        # Recording the cause hands the attempt back; its reservations stay charged. Only a
-                        # generated proposal can target an existing head, and every stage reserves before its
-                        # call, so each recomputation spends from the frontier's request and token ceilings.
-                        await budget.record_failure(TOPIC_MEMORY_HEAD_CONFLICT)
-                        return ArtifactProcessingWorkerCompletion(ArtifactProcessingWorkerOutcome.HEAD_CONFLICT)
-                except InferenceBudgetExceededError:
-                    await budget.record_failure("input_budget_exceeded")
-                    raise
-                except TopicMemoryGenerationError as error:
-                    if error.code in RECORDED_TOPIC_MEMORY_REJECTIONS:
-                        await budget.fail(error.code)
-                    else:
-                        await budget.record_failure(error.code)
-                    raise
-            except ArtifactProcessingClaimLostError:
-                return ArtifactProcessingWorkerCompletion(ArtifactProcessingWorkerOutcome.LEADERSHIP_LOST)
-            except GenerationConflictError:
-                return ArtifactProcessingWorkerCompletion(ArtifactProcessingWorkerOutcome.CURSOR_CONFLICT)
+            try:
+                with (
+                    nullcontext()
+                    if self._tracing is None
+                    else self._tracing.stage("topic_memory.commit", attributes={})
+                ):
+                    await self._publisher.publish(
+                        assignment,
+                        evidence,
+                        operations,
+                        work_budget=budget,
+                        commit_hook=commit_hook,
+                    )
             except RevisionConflictError:
-                # Not raised by publication, so this attempt keeps counting toward the ceiling.
+                # Recompute against the new head without refunding provider costs.
+                await budget.record_failure(TOPIC_MEMORY_HEAD_CONFLICT)
                 return ArtifactProcessingWorkerCompletion(ArtifactProcessingWorkerOutcome.HEAD_CONFLICT)
-            finally:
-                self._document_vectors.reset(vector_token)
-                self._work_budget.reset(token)
+        except (InferenceBudgetExceededError, TopicMemoryGenerationError) as error:
+            await self._record_rejection(budget, error)
+            raise
         return ArtifactProcessingWorkerCompletion()
 
-    async def _reserve_stage(self, value: BaseModel, stage: str) -> None:
+    @staticmethod
+    async def _record_rejection(
+        budget: TopicMemoryWorkBudget, error: InferenceBudgetExceededError | TopicMemoryGenerationError
+    ) -> None:
+        code = error.code if isinstance(error, TopicMemoryGenerationError) else "input_budget_exceeded"
+        try:
+            # Projection and local validation can reject before the first reservation.
+            if not budget.started:
+                await budget.begin()
+            if code in RECORDED_TOPIC_MEMORY_REJECTIONS:
+                await budget.fail(code)
+            else:
+                await budget.record_failure(code)
+        except Exception as failure:
+            if not is_database_interruption(failure):
+                raise
+            # Failure recording lost its connection after a business rejection.
+            # Keep that rejection for the supervisor to settle on reconnect.
+            raise error from None
+
+    @property
+    def _vector_pending(self) -> bool:
+        return self._vector_readiness is not None and self._vector_readiness.snapshot.topic_memory.pending
+
+    async def _preflight_hint(self, hint: str | None, projected: tuple[TopicMemoryEvidence, ...]) -> None:
+        # Only probe is unconditional. Its own guard runs before the first charge.
+        # A previously interrupted branch may now be disabled or impossible.
+        if hint is None or hint == "probe":
+            return
+        if hint in {"query_embedding", "document_embedding"}:
+            if self._embedding_model is not None and (hint != "query_embedding" or not self._vector_pending):
+                await preflight(hint, capability="embedding")
+            return
+        if hint == "reduce" and self._stages.reducer is None:
+            return
+        if hint == "global" and not self._stages.fits(TopicMemoryGlobalInput(evidence=projected, probes=()), "global"):
+            return
+        await preflight(hint)
+
+    @asynccontextmanager
+    async def _reserve_stage(self, value: BaseModel, stage: str) -> AsyncIterator[None]:
         self._used_stages.add(stage)
         if not self._stages.fits(value, stage):
             raise self._input_budget_error(value, stage, input_item_count=_topic_memory_item_count(value))
@@ -684,7 +751,14 @@ class TopicMemoryProcessor:
             reserve = max(1, self._stages.input_tokens_limit // 4)
         limit = self._stages.input_limit(stage)
         capacity = limit + reserve
-        await self._reserve(requests=self._stages.max_requests, tokens=self._stages.max_requests * capacity)
+
+        async def charge(guard: Permit) -> None:
+            await self._reserve(
+                requests=self._stages.max_requests, tokens=self._stages.max_requests * capacity, authorize=guard.reserve
+            )
+
+        async with topic_stage(stage, reserve=charge):
+            yield
 
     def _estimate_stage_input(self, value: BaseModel, stage: str) -> int:
         fixed = self._stages.fixed_prompts.get(stage, stage)
@@ -721,10 +795,12 @@ class TopicMemoryProcessor:
             ),
         )
 
-    async def _reserve(self, *, requests: int, tokens: int) -> None:
+    async def _reserve(
+        self, *, requests: int, tokens: int, authorize: Callable[[AsyncConnection], Awaitable[None]]
+    ) -> None:
         budget = self._work_budget.get()
         if budget is not None:
-            await budget.reserve(requests=requests, tokens=tokens)
+            await budget.reserve(requests=requests, tokens=tokens, authorize=authorize)
             return
         # Private stage helpers also have a finite allowance when used alone.
         # The public process entrypoint ALWAYS uses the durable reservation.
@@ -758,11 +834,18 @@ class TopicMemoryProcessor:
                 requests += len(pending)
                 tokens += max(1, sum(self._stages.estimator.estimate(text) for text in pending))
                 seen.update(pending)
+        texts = tuple(text for group in groups for text in group)
         with self._usage(purpose, embedding=True):
-            if requests:
-                await self._reserve(requests=requests, tokens=tokens)
             try:
-                result = await embed_unique(model, tuple(text for texts in groups for text in texts), cache=cache)
+                if requests:
+                    missing = tuple(dict.fromkeys(text for text in texts if cache is None or text not in cache))
+                    async with topic_stage(
+                        "document_embedding", capability="embedding", batches=self._embedding_batches(missing)
+                    ) as guard:
+                        await self._reserve(requests=requests, tokens=tokens, authorize=guard.reserve)
+                        result = await embed_unique(model, texts, cache=cache)
+                else:
+                    result = await embed_unique(model, texts, cache=cache)
             except InvalidInferenceOutputError as error:
                 attach_diagnostics(
                     error,
@@ -776,11 +859,14 @@ class TopicMemoryProcessor:
         vectors = iter(result.vectors)
         return tuple(tuple(islice(vectors, len(texts))) for texts in groups)
 
-    async def _read_window(self, assignment: TopicMemoryWindowAssignment) -> tuple[StoredSource, ...]:
+    async def _read_window(
+        self, assignment: TopicMemoryWindowAssignment, budget: TopicMemoryWorkBudget
+    ) -> tuple[tuple[StoredSource, ...], str | None]:
         if assignment.source_through - assignment.source_after > MAX_TOPIC_MEMORY_WINDOW_SOURCES:
             raise TopicMemoryGenerationError("source_complexity_limit")
         count = assignment.source_through - assignment.source_after
         async with self._database.transaction() as connection:
+            hint = await budget.inspect_window(connection)
             stored = await self._sources.list(
                 connection,
                 assignment.scope_id,
@@ -791,7 +877,7 @@ class TopicMemoryProcessor:
             range(assignment.source_after + 1, assignment.source_through + 1)
         ):
             raise TopicMemoryGenerationError("source_window_changed")
-        return stored
+        return stored, hint
 
     async def _generate(
         self,
@@ -1036,15 +1122,21 @@ class TopicMemoryProcessor:
         )
         semantic_queries = tuple(raw[:MAX_TOPIC_MEMORY_QUERY_LENGTH].strip() for raw in raw_queries if raw)
         vectors: dict[str, EmbeddingVector] = {}
-        pending = self._vector_readiness is not None and self._vector_readiness.snapshot.topic_memory.pending
+        pending = self._vector_pending
         if self._embedding_model is not None and semantic_queries and not pending:
-            with self._usage(ModelUsagePurpose.TOPIC_MEMORY_RECALL, embedding=True):
+            async with topic_stage(
+                "query_embedding",
+                capability="embedding",
+                batches=self._embedding_batches(tuple(dict.fromkeys(semantic_queries))),
+            ) as guard:
                 # Charge every probe conservatively, including duplicates and unused provider slots.
                 await self._reserve(
                     requests=len(semantic_queries),
                     tokens=sum(max(1, self._stages.estimator.estimate(query)) for query in semantic_queries),
+                    authorize=guard.reserve,
                 )
-                embedded = await embed_unique(self._embedding_model, semantic_queries, query=True)
+                with self._usage(ModelUsagePurpose.TOPIC_MEMORY_RECALL, embedding=True):
+                    embedded = await embed_unique(self._embedding_model, semantic_queries, query=True)
             vectors = dict(zip(semantic_queries, embedded.vectors, strict=True))
 
         async def search(raw: str) -> tuple[TopicMemorySearchHit, ...]:
@@ -1114,7 +1206,7 @@ class TopicMemoryProcessor:
         *,
         query_vector: EmbeddingVector | None = None,
     ) -> tuple[TopicMemorySearchHit, ...]:
-        pending = self._vector_readiness is not None and self._vector_readiness.snapshot.topic_memory.pending
+        pending = self._vector_pending
         profile = None if pending or self._embedding_model is None else self._embedding_model.profile
         async with self._database.transaction(consistent_snapshot=True) as connection:
             result = await self._topics.search(
@@ -1452,7 +1544,7 @@ class TopicMemoryProcessor:
         profile = None if self._embedding_model is None else self._embedding_model.profile
         query = signature or f"{content.title}\n{content.summary}"[:MAX_TOPIC_MEMORY_QUERY_LENGTH].strip()
         mode: TopicMemorySearchMode = "fts" if vector is None else "hybrid" if signature else "vector"
-        pending = self._vector_readiness is not None and self._vector_readiness.snapshot.topic_memory.pending
+        pending = self._vector_pending
         if pending:
             mode = "fts"
         async with self._database.transaction(consistent_snapshot=True) as connection:
@@ -2060,9 +2152,6 @@ def _topic_memory_worker_budget(inference: InferenceConfig) -> TopicMemoryStageB
     return budget
 
 
-_TOPIC_STAGES = ("probe", "global", "planner", "evolve", "temporary", "reduce", "reconcile")
-
-
 @asynccontextmanager
 async def _open_topic_memory_contexts(
     config: BuiltinConfig,
@@ -2087,7 +2176,7 @@ async def _open_topic_memory_contexts(
             _topic_memory_worker=True,
             prompt_registry=PromptRegistry(
                 builtin_prompt_definitions(config.runtime.memory_extraction_profile),
-                supported=frozenset(f"topic_memory.{stage}" for stage in _TOPIC_STAGES),
+                supported=frozenset(f"topic_memory.{stage}" for stage in TOPIC_MEMORY_STAGES),
                 system_prompts=config.system_prompts,
             ),
         ) as contexts:
@@ -2157,7 +2246,7 @@ async def _topic_memory_processor(
             stream_idle_timeout_seconds=inference.generation_stream_idle_timeout_seconds,
             protection=inference.protection,
         )
-        prompt_keys = tuple(f"topic_memory.{stage_name}" for stage_name in _TOPIC_STAGES)
+        prompt_keys = tuple(f"topic_memory.{stage_name}" for stage_name in TOPIC_MEMORY_STAGES)
         await resources.enter_async_context(contexts.prompts.snapshot(scope_id, prompt_keys))
         for key in prompt_keys:
             await resources.enter_async_context(contexts.prompts.bind(scope_id, key))
@@ -2301,6 +2390,9 @@ async def _topic_memory_processor(
             stages=stages,
             publisher=publisher,
             embedding_model=embedding,
+            embedding_batches=lambda texts: len(
+                plan_embedding_batches(inference.embedding_budget, texts, inference.embedding_batch_size)
+            ),
             vector_readiness=contexts.vector_readiness,
             # The runtime-owned recorder writes this window's usage, so the
             # worker's own deadline never covers a statistics transaction.

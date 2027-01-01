@@ -44,6 +44,7 @@ from powercontext.builtin.artifacts.profile.models import (
     SourceWindow,
     normalize_profile_markdown,
 )
+from powercontext.builtin.inference.recovery import fitting_window, processing_calls
 from powercontext.builtin.persistence.artifacts import ArtifactRepository, with_artifact_content
 from powercontext.builtin.persistence.candidates import CandidateRepository
 from powercontext.builtin.persistence.cursors import SourceCursorRepository
@@ -106,7 +107,7 @@ async def _generate_within_budget(
     timeout = getattr(generator, "timeout_seconds", None)
     deadline = asyncio.timeout(timeout)
     try:
-        async with deadline:
+        async with deadline, fitting_window("profile.generate"):
             return await _generate_profile_prefix(generator, window, previous_content)
     except TimeoutError as error:
         if not deadline.expired():
@@ -264,7 +265,7 @@ class RelationalProfileService:
         processing: ScopeInvocation | None = None,
         authorize_commit: Callable[[AsyncConnection, Profile | None], Awaitable[None]] | None = None,
     ) -> ProfileFlushResult:
-        async with self.operation_context():
+        async with self.operation_context(), processing_calls(self.database):
             if self._prompt_service is None:
                 return await self._flush(
                     scope_id,

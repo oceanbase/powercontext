@@ -364,8 +364,11 @@ def test_anthropic_environment_endpoint_preserves_api_key_authentication(
 def test_generation_embedding_and_llm_rerank_models_receive_their_own_settings(
     tmp_path: Path,
     caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     caplog.set_level(logging.DEBUG, logger="openai._base_client")
+    monkeypatch.setenv("OPENAI_ORG_ID", "shared-organization")
+    monkeypatch.setenv("OPENAI_PROJECT_ID", "shared-project")
 
     async def scenario() -> None:
         with (
@@ -379,11 +382,17 @@ def test_generation_embedding_and_llm_rerank_models_receive_their_own_settings(
                 inference=InferenceConfig(
                     generation_model="openai-chat:tiny-generator",
                     generation_base_url=AnyHttpUrl(generation_url),
-                    generation_headers={"X-Workload": SecretStr("generation-secret")},
+                    generation_headers={
+                        "X-Workload": SecretStr("generation-secret"),
+                        "openai-project": SecretStr("generation-project"),
+                    },
                     generation_model_settings={"top_p": 0.5, "extra_body": {"route": "generation"}},
                     embedding_model="openai:tiny-embedding",
                     embedding_base_url=AnyHttpUrl(embedding_url),
-                    embedding_headers={"X-Workload": SecretStr("embedding-secret")},
+                    embedding_headers={
+                        "X-Workload": SecretStr("embedding-secret"),
+                        "OpenAi-Organization": SecretStr("embedding-organization"),
+                    },
                     embedding_model_settings={"dimensions": 3, "extra_body": {"route": "embedding"}},
                     embedding_profile_id="tiny-embedding-v1",
                     embedding_dimension=3,
@@ -424,6 +433,8 @@ def test_generation_embedding_and_llm_rerank_models_receive_their_own_settings(
             for generation_request in generation_server.requests:
                 assert generation_request["path"] == "/v1/chat/completions"
                 assert generation_request["headers"]["x-workload"] == "generation-secret"
+                assert generation_request["headers"]["openai-project"] == "generation-project"
+                assert generation_request["headers"]["openai-organization"] == "shared-organization"
                 assert generation_request["body"]["model"] == "tiny-generator"
                 assert generation_request["body"]["top_p"] == 0.5
                 assert generation_request["body"]["route"] == "generation"
@@ -432,6 +443,8 @@ def test_generation_embedding_and_llm_rerank_models_receive_their_own_settings(
             for embedding_request in embedding_server.requests:
                 assert embedding_request["path"] == "/v1/embeddings"
                 assert embedding_request["headers"]["x-workload"] == "embedding-secret"
+                assert embedding_request["headers"]["openai-project"] == "shared-project"
+                assert embedding_request["headers"]["openai-organization"] == "embedding-organization"
                 assert embedding_request["body"]["model"] == "tiny-embedding"
                 assert embedding_request["body"]["dimensions"] == 3
                 assert embedding_request["body"]["route"] == "embedding"

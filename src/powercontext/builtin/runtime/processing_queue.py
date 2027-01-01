@@ -21,12 +21,16 @@ Scope again on a later scan.
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import ClassVar
 
 from typing_extensions import override
+
+# Held Scopes map to whether a healthy peer can serve them. The cutoff is in
+# database time, the same clock that stamped the enqueued messages.
+HoldCheck = Callable[[Sequence[str]], Awaitable[tuple[dict[str, bool], datetime | None]]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -57,6 +61,14 @@ class ArtifactProcessingQueue(ABC):
     @abstractmethod
     async def pop(self, binding_name: str, limit: int) -> tuple[QueuedScope, ...]:
         """Remove and return up to ``limit`` of the oldest messages without waiting."""
+
+    async def pop_during_pause(self, binding_name: str, limit: int, check: HoldCheck) -> tuple[QueuedScope, ...]:
+        """Shared queues can inspect the head before removing fresh work a peer can serve."""
+        items = await self.pop(binding_name, limit)
+        if not items:
+            return ()
+        held, _ = await check([item.scope_id for item in items])
+        return tuple(item for item in items if item.scope_id not in held)
 
     @abstractmethod
     async def size(self, binding_name: str) -> int:

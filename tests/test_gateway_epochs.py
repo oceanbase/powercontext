@@ -26,7 +26,8 @@ from pydantic import SecretStr
 from sqlalchemy import Column, MetaData, String, Table, insert, select, update
 from sqlalchemy.exc import IntegrityError, OperationalError
 
-from powercontext.builtin.persistence.migrations.deployment import deployment_runner
+from powercontext.builtin.persistence.migrations import SQLiteMigrationRunner
+from powercontext.builtin.persistence.migrations.deployment import deployment_runner, server_bundle
 from powercontext.builtin.persistence.migrations.models import MigrationError
 from powercontext.builtin.persistence.seekdb import SeekDBConfig, SeekDBProfile
 from powercontext.builtin.persistence.sqlite import SQLiteConfig, SQLiteProfile
@@ -42,6 +43,8 @@ from powercontext.server.gateway_epochs import (
 )
 from powercontext.server.metrics import ServerMetrics
 from powercontext.server.settings import AccessControlConfig, BearerAuthConfig, HttpConfig, McpConfig, ServerSettings
+from tests.builtin.persistence.test_portable_storage_migration import apply, configuration, previous_bundle
+from tests.e2e.atomic_memory_migration_backend import migration_profile
 
 SESSION = Session("deployment", "service:host", "scope", "powercontext:chat")
 SPEC = EpochSpec(establishment_reference="first", expires_at=2000, compatibility="chat-v1")
@@ -72,6 +75,33 @@ def test_managed_epoch_storage_requires_explicit_selection(tmp_path, enabled) ->
             assert await store.open(SESSION, SPEC) == await store.resolve(SESSION)
 
     asyncio.run(scenario())
+
+
+def test_lease_upgrade_preserves_the_gateway_session_from_1_6_5(tmp_path) -> None:
+    path = tmp_path / "gateway.db"
+    config = SQLiteConfig(url=f"sqlite+aiosqlite:///{path}")
+    settings = {**configuration(None), "gateway_state": True}
+    previous = previous_bundle(tmp_path / "previous", None, through="v1_6_5", gateway_state=True)
+    assert apply(SQLiteMigrationRunner(path, previous, configuration=settings)).revision == "v1_6_5"
+
+    async def open_legacy_session():
+        # The current Server correctly rejects a pre-upgrade schema during business startup.
+        async with migration_profile(config) as profile:
+            store = EpochStore(profile.database, clock=lambda: 1000)
+            await store.initialize()
+            return await store.open(SESSION, SPEC)
+
+    async def resolve_session():
+        async with SQLiteProfile.open(config, tables=()) as profile:
+            store = EpochStore(profile.database, clock=lambda: 1000)
+            await store.initialize()
+            return await store.resolve(SESSION)
+
+    original = asyncio.run(open_legacy_session())
+    runner = SQLiteMigrationRunner(path, server_bundle(gateway_state=True), configuration=settings)
+    assert apply(runner).changed
+    assert runner.verify().state == "ready"
+    assert asyncio.run(resolve_session()) == original
 
 
 def test_enabling_epoch_storage_rejects_database_migrated_without_it(tmp_path) -> None:

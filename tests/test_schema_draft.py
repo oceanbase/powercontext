@@ -25,7 +25,11 @@ from tests.builtin.persistence.test_release140_server_migrations import _source
 def test_registered_source_replays_complete_cumulative_draft(tmp_path, release, vectors):
     _settings, _embedding, runner = _source(tmp_path, release=release, vectors=vectors)
     engine = create_engine(_settings.database.url.replace("sqlite+aiosqlite:", "sqlite:"))
-    with engine.connect() as connection:
+    with engine.begin() as connection:
+        connection.exec_driver_sql(
+            "INSERT INTO pc_artifact_processing_leases "
+            "(supervisor_group, holder_id, supervisor_generation, lease_expires_at) VALUES ('global', 'legacy', 7, NULL)"
+        )
         retained_runs = connection.exec_driver_sql("SELECT scope_id, run_id, payload FROM pc_dream_runs").all()
     plan = runner.plan(backup_policy="skip")
     result = runner.apply(
@@ -46,6 +50,12 @@ def test_registered_source_replays_complete_cumulative_draft(tmp_path, release, 
             ).first()
             is None
         )
+        assert connection.exec_driver_sql(
+            "SELECT type, `notnull` FROM pragma_table_info('pc_artifact_processing_leases') WHERE name='recovery_state'"
+        ).one() == ("TEXT", 0)
+        assert connection.exec_driver_sql(
+            "SELECT recovery_state FROM pc_artifact_processing_leases WHERE supervisor_group='global'"
+        ).one() == (None,)
         assert [row[2] for row in connection.exec_driver_sql("PRAGMA index_info(ix_pc_dream_operation_list)")] == [
             "scope_id",
             "operation",

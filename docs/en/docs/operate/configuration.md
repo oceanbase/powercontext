@@ -737,9 +737,13 @@ one process at a time.
   it at once.
 - **Database or Redis.** The database table needs no other service. A pop reads the oldest rows and then deletes them,
   so processes that pop at the same moment compete for the same rows, and one of them can come away empty and pop
-  again at its next interval. Redis takes the queue traffic off the database, and a pop is one atomic command, so
-  processes never compete for a message. In Redis, a Scope whose processing state changes while it waits can be queued
-  twice; the older message is discarded when a process claims it.
+  again at its next interval. Redis normally pops messages with one atomic `ZPOPMIN`. During dependency backoff,
+  the affected process checks a bounded batch against the deferred records in the database. For a local pause, it
+  leaves fresh messages available to healthy peers for one polling interval. After checking the database, it uses
+  `WATCH` to monitor the queue, `ZRANGE` to recheck the head and `ZREM` in a `MULTI`/`EXEC` transaction to remove
+  selected messages. If the head changed, the process releases the watch with `UNWATCH`. Redis ACLs must allow
+  these commands. A Scope whose processing state changes while it waits can be queued twice. The older message
+  is discarded at claim time.
 
 The Redis queue:
 

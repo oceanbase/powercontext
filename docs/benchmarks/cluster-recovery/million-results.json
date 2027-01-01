@@ -1,0 +1,535 @@
+{
+  "measured_on": "2026-12-25",
+  "before_commit": "3373706fd6203b109f7070bfa363ad9b39f62dfa",
+  "after_commit": "bbe3c1d94ea55ff0f5b38ad48e9f7cef664ba354",
+  "notes": "Separate experiments on a shared host. Each SQLite run starts with 1,000,000 pending Topic intents. Counts of SQL statements do not measure lock wait time.",
+  "sqlite_pending_per_run": 1000000,
+  "hot": {
+    "setup": "SQLite, one slot, queue capacity and page size 100. Controlled worker outcomes with real claims and commits. Scopes 1 to 1100 defer. Continue in process or restart on a snapshot.",
+    "pause": "Hold the shared dependency until 160 ordinary commits. Both database restart snapshots contain 99 ordinary messages. Marker checks and repeat starts refer to this window.",
+    "recovery": "Deferred commits occupy odd positions after release. Times are relative to release.",
+    "validated_per_run": {
+      "ordinary_commits_while_paused": 160,
+      "deferred_commits_after_release": 1100,
+      "ordinary_commits_after_release": 1300,
+      "last_deferred_position": 2199,
+      "duplicate_commits": 0,
+      "remaining_claims": 0,
+      "failure_reports": 0
+    },
+    "totals": "SQL includes SELECT, INSERT, UPDATE and DELETE. Process totals include initial deferrals only for continuation runs. CPU excludes the snapshot copy.",
+    "memory_restart": {
+      "before": {
+        "repeat_starts": 1100,
+        "repeated_scopes": 1100,
+        "ordinary_first_s": 43.379,
+        "ordinary_101_s": 47.559,
+        "ordinary_160_s": 50.496,
+        "pause_cpu_s": 20.631,
+        "pause_sql": 13719,
+        "pause_reads": 6313,
+        "pause_writes": 7406,
+        "deferred_intent_updates": 4400,
+        "marker_writes": 2200,
+        "marker_checks_before_enqueue": 0,
+        "checks_covering_deferred_scopes": 0,
+        "marker_checks_before_claim": 0,
+        "first_resumed_ms": 34.87,
+        "last_resumed_s": 68.074,
+        "recovery_s": 74.204,
+        "recovery_cpu_s": 39.712,
+        "recovery_sql": 29061,
+        "total_cpu_s": 60.343,
+        "total_sql": 42780
+      },
+      "after": {
+        "repeat_starts": 0,
+        "repeated_scopes": 0,
+        "ordinary_first_s": 0.804,
+        "ordinary_101_s": 4.608,
+        "ordinary_160_s": 6.752,
+        "pause_cpu_s": 3.296,
+        "pause_sql": 2288,
+        "pause_reads": 1482,
+        "pause_writes": 806,
+        "deferred_intent_updates": 0,
+        "marker_writes": 0,
+        "marker_checks_before_enqueue": 171,
+        "checks_covering_deferred_scopes": 11,
+        "marker_checks_before_claim": 0,
+        "first_resumed_ms": 22.01,
+        "last_resumed_s": 76.895,
+        "recovery_s": 84.793,
+        "recovery_cpu_s": 38.405,
+        "recovery_sql": 29061,
+        "total_cpu_s": 41.701,
+        "total_sql": 31349
+      }
+    },
+    "memory_continue": {
+      "before": {
+        "repeat_starts": 0,
+        "repeated_scopes": 0,
+        "ordinary_first_s": 0.136,
+        "ordinary_101_s": 2.599,
+        "ordinary_160_s": 4.108,
+        "pause_cpu_s": 2.857,
+        "pause_sql": 2082,
+        "pause_reads": 1282,
+        "pause_writes": 800,
+        "deferred_intent_updates": 0,
+        "marker_writes": 0,
+        "marker_checks_before_enqueue": 0,
+        "checks_covering_deferred_scopes": 0,
+        "marker_checks_before_claim": 0,
+        "first_resumed_ms": 51.49,
+        "last_resumed_s": 82.926,
+        "recovery_s": 91.738,
+        "recovery_cpu_s": 41.326,
+        "recovery_sql": 29063,
+        "total_cpu_s": 60.138,
+        "total_sql": 42893
+      },
+      "after": {
+        "repeat_starts": 0,
+        "repeated_scopes": 0,
+        "ordinary_first_s": 0.032,
+        "ordinary_101_s": 4.923,
+        "ordinary_160_s": 6.937,
+        "pause_cpu_s": 3.088,
+        "pause_sql": 2243,
+        "pause_reads": 1443,
+        "pause_writes": 800,
+        "deferred_intent_updates": 0,
+        "marker_writes": 0,
+        "marker_checks_before_enqueue": 161,
+        "checks_covering_deferred_scopes": 0,
+        "marker_checks_before_claim": 0,
+        "first_resumed_ms": 38.6,
+        "last_resumed_s": 80.843,
+        "recovery_s": 89.128,
+        "recovery_cpu_s": 41.018,
+        "recovery_sql": 29061,
+        "total_cpu_s": 61.395,
+        "total_sql": 43935
+      }
+    },
+    "database_restart": {
+      "before": {
+        "repeat_starts": 1100,
+        "repeated_scopes": 1100,
+        "ordinary_first_s": 0.393,
+        "ordinary_101_s": 60.767,
+        "ordinary_160_s": 64.947,
+        "pause_cpu_s": 31.427,
+        "pause_sql": 19745,
+        "pause_reads": 10043,
+        "pause_writes": 9702,
+        "deferred_intent_updates": 4400,
+        "marker_writes": 2200,
+        "marker_checks_before_enqueue": 0,
+        "checks_covering_deferred_scopes": 0,
+        "marker_checks_before_claim": 0,
+        "ordinary_99_to_100_gap_s": 54.312,
+        "first_resumed_ms": 55.67,
+        "last_resumed_s": 79.459,
+        "recovery_s": 88.119,
+        "recovery_cpu_s": 53.189,
+        "recovery_sql": 37088,
+        "total_cpu_s": 84.616,
+        "total_sql": 56833
+      },
+      "after": {
+        "repeat_starts": 0,
+        "repeated_scopes": 0,
+        "ordinary_first_s": 0.336,
+        "ordinary_101_s": 8.287,
+        "ordinary_160_s": 12.508,
+        "pause_cpu_s": 5.5,
+        "pause_sql": 3373,
+        "pause_reads": 2246,
+        "pause_writes": 1127,
+        "deferred_intent_updates": 0,
+        "marker_writes": 0,
+        "marker_checks_before_enqueue": 174,
+        "checks_covering_deferred_scopes": 11,
+        "marker_checks_before_claim": 160,
+        "ordinary_99_to_100_gap_s": 0.046,
+        "first_resumed_ms": 46.86,
+        "last_resumed_s": 97.646,
+        "recovery_s": 107.773,
+        "recovery_cpu_s": 55.381,
+        "recovery_sql": 37327,
+        "total_cpu_s": 60.881,
+        "total_sql": 40700
+      }
+    },
+    "database_continue": {
+      "before": {
+        "repeat_starts": 0,
+        "repeated_scopes": 0,
+        "ordinary_first_s": 0.564,
+        "ordinary_101_s": 8.855,
+        "ordinary_160_s": 11.922,
+        "pause_cpu_s": 5.106,
+        "pause_sql": 2998,
+        "pause_reads": 1877,
+        "pause_writes": 1121,
+        "deferred_intent_updates": 0,
+        "marker_writes": 0,
+        "marker_checks_before_enqueue": 0,
+        "checks_covering_deferred_scopes": 0,
+        "marker_checks_before_claim": 0,
+        "first_resumed_ms": 39.02,
+        "last_resumed_s": 93.383,
+        "recovery_s": 101.518,
+        "recovery_cpu_s": 55.065,
+        "recovery_sql": 37269,
+        "total_cpu_s": 85.875,
+        "total_sql": 57057
+      },
+      "after": {
+        "repeat_starts": 0,
+        "repeated_scopes": 0,
+        "ordinary_first_s": 0.462,
+        "ordinary_101_s": 9.215,
+        "ordinary_160_s": 13.429,
+        "pause_cpu_s": 5.403,
+        "pause_sql": 3330,
+        "pause_reads": 2209,
+        "pause_writes": 1121,
+        "deferred_intent_updates": 0,
+        "marker_writes": 0,
+        "marker_checks_before_enqueue": 161,
+        "checks_covering_deferred_scopes": 0,
+        "marker_checks_before_claim": 160,
+        "first_resumed_ms": 74.79,
+        "last_resumed_s": 96.008,
+        "recovery_s": 105.797,
+        "recovery_cpu_s": 54.155,
+        "recovery_sql": 37293,
+        "total_cpu_s": 87.845,
+        "total_sql": 59462
+      }
+    }
+  },
+  "scan": {
+    "setup": "Healthy SQLite discovery with an in-memory queue, no worker. Concurrent pairs reverse launch order. SQL includes warmup, timings exclude warmup.",
+    "validated_per_run": {
+      "pages": 10000,
+      "page_size": 100,
+      "ordered_scopes": 1000000,
+      "repeated_queries": 0,
+      "worker_starts": 0
+    },
+    "before_started_first": {
+      "before": {
+        "cpu_s": 56.243,
+        "wall_s": 83.868,
+        "selects": 20012,
+        "lease_operations": 7
+      },
+      "after": {
+        "cpu_s": 56.332,
+        "wall_s": 83.267,
+        "selects": 20014,
+        "lease_operations": 8
+      }
+    },
+    "after_started_first": {
+      "before": {
+        "cpu_s": 56.685,
+        "wall_s": 87.269,
+        "selects": 20012,
+        "lease_operations": 7
+      },
+      "after": {
+        "cpu_s": 57.16,
+        "wall_s": 86.908,
+        "selects": 20014,
+        "lease_operations": 8
+      }
+    }
+  },
+  "topic": {
+    "setup": "Core and one Topic worker slot using the OpenAI SDK and a controlled loopback HTTP endpoint. Before restart, scopes 1, 2, 1 receive 503. SDK retries are zero.",
+    "windows": "Count arrivals after restart up to the original deadline and up to the next cooldown. Then switch the endpoint to 200. Runs end at different times. An offline recheck retires stale markers without dispatch.",
+    "validated_per_run": {
+      "before_restart_503_scope_sequence": [
+        1,
+        2,
+        1
+      ],
+      "sdk_retries": 0,
+      "original_scopes_completed": 2,
+      "markers_after_recheck": 0
+    },
+    "cluster": "A second node failure report is injected before restart to confirm the shared outage.",
+    "local": "Only the restarting node reported failures. No peer evidence is injected.",
+    "shared_cooldown": {
+      "before": {
+        "old_scope_starts_before_deadline": 2,
+        "http_before_deadline": 0,
+        "http_503_until_next_cooldown": 1,
+        "old_scope_http_503": 0,
+        "http_503_scope_sequence": [
+          3
+        ],
+        "next_cooldown_s": 30,
+        "paused_without_http": 5,
+        "first_success_after_switch_s": 34.54,
+        "both_old_scopes_done_after_switch_s": 40.211,
+        "completed": 12,
+        "stale_markers_at_shutdown": 5
+      },
+      "after": {
+        "old_scope_starts_before_deadline": 0,
+        "http_before_deadline": 0,
+        "http_503_until_next_cooldown": 1,
+        "old_scope_http_503": 0,
+        "http_503_scope_sequence": [
+          5
+        ],
+        "next_cooldown_s": 30,
+        "paused_without_http": 5,
+        "first_success_after_switch_s": 38.015,
+        "both_old_scopes_done_after_switch_s": 41.945,
+        "completed": 16,
+        "stale_markers_at_shutdown": 8
+      }
+    },
+    "local_observation": {
+      "before": {
+        "old_scope_starts_before_deadline": 1,
+        "http_before_deadline": 1,
+        "http_503_until_next_cooldown": 3,
+        "old_scope_http_503": 3,
+        "http_503_scope_sequence": [
+          2,
+          1,
+          2
+        ],
+        "next_cooldown_s": 30,
+        "paused_without_http": 3,
+        "first_success_after_switch_s": 38.269,
+        "both_old_scopes_done_after_switch_s": 42.193,
+        "completed": 10,
+        "stale_markers_at_shutdown": 5
+      },
+      "after": {
+        "old_scope_starts_before_deadline": 0,
+        "http_before_deadline": 0,
+        "http_503_until_next_cooldown": 1,
+        "old_scope_http_503": 0,
+        "http_503_scope_sequence": [
+          5
+        ],
+        "next_cooldown_s": 60,
+        "paused_without_http": 9,
+        "first_success_after_switch_s": 63.033,
+        "both_old_scopes_done_after_switch_s": 66.648,
+        "completed": 24,
+        "stale_markers_at_shutdown": 12
+      }
+    }
+  },
+  "server": {
+    "setup": "SeekDB 1.4.0.0, 128 deferred scopes, database queue and four slots per process. Controlled worker and gate. The database stays online.",
+    "windows": "Count blocked dispatches and SQL during an 18 s pause. Observe 13 s more in two-process runs. SQL uses the first sample after release except for the reverse pair, which uses individual statement start times.",
+    "timing": "The first shared pair starts with the baseline. The reverse pair starts with the change. Commit times are relative to release except for the leader-only fault, timed from startup.",
+    "validated_per_two_process_run": {
+      "unique_commits": 128,
+      "duplicate_commits": 0,
+      "pending_at_exit": 0,
+      "active_claims_at_exit": 0,
+      "failure_reports": 0
+    },
+    "solo": {
+      "before": {
+        "blocked_starts": 128,
+        "intent_lock_reads": 256,
+        "intent_updates": 256,
+        "lease_lock_reads": 6,
+        "queue_insert_batches": 19,
+        "queue_delete_attempts": 128,
+        "marker_reads": 5
+      },
+      "after": {
+        "blocked_starts": 0,
+        "intent_lock_reads": 0,
+        "intent_updates": 0,
+        "lease_lock_reads": 6,
+        "queue_insert_batches": 0,
+        "queue_delete_attempts": 0,
+        "marker_reads": 8
+      }
+    },
+    "shared_before_first": {
+      "before": {
+        "blocked_starts": 200,
+        "blocked_scopes": 128,
+        "leader_blocked_starts": 128,
+        "standby_blocked_starts": 72,
+        "standby_acks_before_release": 0,
+        "intent_lock_reads": 400,
+        "intent_updates": 400,
+        "lease_lock_reads": 22,
+        "queue_insert_batches": 30,
+        "queue_delete_attempts": 552,
+        "marker_reads": 5,
+        "first_ack_s": 0.1012,
+        "last_ack_s": 3.5338,
+        "post_release_intent_lock_reads": 491
+      },
+      "after": {
+        "blocked_starts": 0,
+        "blocked_scopes": 0,
+        "leader_blocked_starts": 0,
+        "standby_blocked_starts": 0,
+        "standby_acks_before_release": 0,
+        "intent_lock_reads": 0,
+        "intent_updates": 0,
+        "lease_lock_reads": 23,
+        "queue_insert_batches": 0,
+        "queue_delete_attempts": 0,
+        "marker_reads": 8,
+        "first_ack_s": 0.1303,
+        "last_ack_s": 7.1933,
+        "post_release_intent_lock_reads": 460
+      }
+    },
+    "shared_after_first": {
+      "before": {
+        "blocked_starts": 196,
+        "blocked_scopes": 128,
+        "leader_blocked_starts": 128,
+        "standby_blocked_starts": 68,
+        "standby_acks_before_release": 0,
+        "intent_lock_reads": 392,
+        "intent_updates": 392,
+        "lease_lock_reads": 23,
+        "queue_insert_batches": 26,
+        "queue_delete_attempts": 516,
+        "marker_reads": 5,
+        "first_ack_s": 0.1065,
+        "last_ack_s": 3.5986,
+        "post_release_intent_lock_reads": 490,
+        "ack_p95_s": 3.311,
+        "intent_lock_reads_after_last_ack": 50,
+        "intent_updates_after_last_ack": 0
+      },
+      "after": {
+        "blocked_starts": 0,
+        "blocked_scopes": 0,
+        "leader_blocked_starts": 0,
+        "standby_blocked_starts": 0,
+        "standby_acks_before_release": 0,
+        "intent_lock_reads": 0,
+        "intent_updates": 0,
+        "lease_lock_reads": 23,
+        "queue_insert_batches": 0,
+        "queue_delete_attempts": 0,
+        "marker_reads": 8,
+        "first_ack_s": 0.1039,
+        "last_ack_s": 2.7851,
+        "post_release_intent_lock_reads": 465,
+        "ack_p95_s": 2.576,
+        "intent_lock_reads_after_last_ack": 55,
+        "intent_updates_after_last_ack": 0
+      }
+    },
+    "shared_with_64_residual_messages": {
+      "before": {
+        "blocked_starts": 200,
+        "blocked_scopes": 128,
+        "leader_blocked_starts": 128,
+        "standby_blocked_starts": 72,
+        "standby_acks_before_release": 0,
+        "intent_lock_reads": 400,
+        "intent_updates": 400,
+        "lease_lock_reads": 23,
+        "queue_insert_batches": 29,
+        "queue_delete_attempts": 548,
+        "marker_reads": 5,
+        "first_ack_s": 0.1351,
+        "last_ack_s": 6.4553,
+        "post_release_intent_lock_reads": 495
+      },
+      "after": {
+        "blocked_starts": 0,
+        "blocked_scopes": 0,
+        "leader_blocked_starts": 0,
+        "standby_blocked_starts": 0,
+        "standby_acks_before_release": 0,
+        "intent_lock_reads": 0,
+        "intent_updates": 0,
+        "lease_lock_reads": 23,
+        "queue_insert_batches": 0,
+        "queue_delete_attempts": 80,
+        "marker_reads": 18,
+        "first_ack_s": 0.2539,
+        "last_ack_s": 4.8557,
+        "post_release_intent_lock_reads": 463
+      }
+    },
+    "local_leader_only": {
+      "before": {
+        "blocked_starts": 52,
+        "blocked_scopes": 52,
+        "leader_blocked_starts": 52,
+        "standby_blocked_starts": 0,
+        "standby_acks_before_release": 128,
+        "intent_lock_reads": 502,
+        "intent_updates": 360,
+        "lease_lock_reads": 22,
+        "queue_insert_batches": 20,
+        "queue_delete_attempts": 431,
+        "marker_reads": 5,
+        "first_ack_s": 0.6298,
+        "last_ack_s": 9.5011,
+        "post_release_intent_lock_reads": 0
+      },
+      "after": {
+        "blocked_starts": 0,
+        "blocked_scopes": 0,
+        "leader_blocked_starts": 0,
+        "standby_blocked_starts": 0,
+        "standby_acks_before_release": 128,
+        "intent_lock_reads": 390,
+        "intent_updates": 256,
+        "lease_lock_reads": 23,
+        "queue_insert_batches": 22,
+        "queue_delete_attempts": 529,
+        "marker_reads": 56,
+        "first_ack_s": 0.3632,
+        "last_ack_s": 6.4018,
+        "post_release_intent_lock_reads": 0
+      }
+    },
+    "lookup": {
+      "setup": "Independent probe with 10,000 markers. Ten repetitions per 100-scope page. A batch is limited to 400 gate and scope pairs.",
+      "unbatched_8_gates_63_scopes": "TABLE GET",
+      "unbatched_8_gates_64_scopes": "TABLE RANGE SCAN",
+      "unbatched_8_gates": {
+        "statements": 1,
+        "access": "TABLE RANGE SCAN",
+        "median_ms": 15.708
+      },
+      "batched_1_gate": {
+        "statements": 1,
+        "access": "TABLE GET",
+        "median_ms": 3.954
+      },
+      "batched_8_gates": {
+        "statements": 2,
+        "access": "TABLE GET",
+        "median_ms": 18.831
+      },
+      "batched_11_gates": {
+        "statements": 3,
+        "access": "TABLE GET",
+        "median_ms": 22.051
+      }
+    }
+  }
+}

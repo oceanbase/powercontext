@@ -32,7 +32,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
 )
-from sqlalchemy.dialects.mysql import BINARY, DATETIME, MEDIUMBLOB, MEDIUMTEXT, VARCHAR
+from sqlalchemy.dialects.mysql import BINARY, DATETIME, MEDIUMBLOB, MEDIUMTEXT, TEXT, VARCHAR
 
 from powercontext.limits import (
     MAX_ARTIFACT_FAMILY_LENGTH,
@@ -580,6 +580,7 @@ ARTIFACT_PROCESSING_LEASES_TABLE = Table(
     Column("holder_id", identity_string(36), nullable=False),
     Column("supervisor_generation", BigInteger, nullable=False),
     Column("lease_expires_at", DateTime(timezone=False)),
+    Column("recovery_state", Text().with_variant(TEXT(charset="utf8mb4", collation="utf8mb4_bin"), "mysql")),
     CheckConstraint(
         "supervisor_generation > 0",
         name="ck_pc_artifact_processing_leases_generation_positive",

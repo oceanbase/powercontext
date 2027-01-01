@@ -59,6 +59,15 @@ def switched(settings):
 
 def test_registered_mode_switch_backs_up_preserves_revision_and_fences_old_worker(managed):
     path, settings = managed
+    dependency = (
+        "dep:v1:" + "a" * 52,
+        "a22db12c-0a79-4fb5-bdaa-13848f7279c8",
+        5,
+        None,
+        '{"v":1,"phase":"healthy","updated_at":"2026-01-01T00:00:00"}',
+    )
+    with closing(sqlite3.connect(path)) as connection, connection:
+        connection.execute("INSERT INTO pc_artifact_processing_leases VALUES (?, ?, ?, ?, ?)", dependency)
     runner = deployment_runner(switched(settings), bundle="processing")
     plan = runner.plan()
     assert plan.state == "migration_required"
@@ -82,7 +91,18 @@ def test_registered_mode_switch_backs_up_preserves_revision_and_fences_old_worke
             ]
             == "dedicated"
         )
-        assert connection.execute("SELECT supervisor_generation FROM pc_artifact_processing_leases").fetchone()[0] > 7
+        assert (
+            connection.execute(
+                "SELECT supervisor_generation FROM pc_artifact_processing_leases WHERE supervisor_group='global'"
+            ).fetchone()[0]
+            > 7
+        )
+        assert (
+            connection.execute(
+                "SELECT * FROM pc_artifact_processing_leases WHERE supervisor_group=?", (dependency[0],)
+            ).fetchone()
+            == dependency
+        )
         after = tuple(connection.iterdump())
     with closing(sqlite3.connect(result.backup_ref)) as connection:
         assert (

@@ -165,6 +165,7 @@ def test_description_upgrade_preserves_registered_owner_recovery_and_evidence(tm
         "plugin_artifacts",
         "source_collection",
         "vector_backfill",
+        "processing_lease_namespaces",
     )
     assert upgraded.evidence_path.read_bytes() == original_evidence_bytes
     assert (

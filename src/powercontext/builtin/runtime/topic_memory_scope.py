@@ -25,7 +25,11 @@ from powercontext.builtin.artifacts.topic_memory import TOPIC_MEMORY_SOURCE_WIND
 from powercontext.builtin.artifacts.topic_memory.generation import TopicMemoryGenerationError
 from powercontext.builtin.persistence.cursors import SourceCursorRepository
 from powercontext.builtin.persistence.database import AsyncDatabase
-from powercontext.builtin.persistence.errors import ArtifactProcessingClaimLostError, GenerationConflictError
+from powercontext.builtin.persistence.errors import (
+    ArtifactProcessingClaimLostError,
+    GenerationConflictError,
+    is_database_interruption,
+)
 from powercontext.builtin.persistence.processing import ArtifactProcessingPendingRepository, lock_source_head
 from powercontext.builtin.persistence.processing_intents import ArtifactProcessingIntentRepository
 from powercontext.builtin.persistence.tables import SOURCE_JOURNAL_HEADS_TABLE, TOPIC_MEMORY_PROCESSING_TARGETS_TABLE
@@ -167,6 +171,12 @@ class TopicMemoryScopeProcessor:
                 await self._require_claim(connection, assignment)
         except ArtifactProcessingClaimLostError:
             return ArtifactProcessingWorkerCompletion(ArtifactProcessingWorkerOutcome.LEADERSHIP_LOST)
+        except Exception as failure:
+            if not is_database_interruption(failure):
+                raise
+            # The window already failed for a business reason. Its diagnosis
+            # must survive a separate loss of connectivity during observation.
+            raise error from None
         if block is not None and block.error_code == error.code:
             blocked = ArtifactProcessingBlockedError(block)
             attach_diagnostics(
