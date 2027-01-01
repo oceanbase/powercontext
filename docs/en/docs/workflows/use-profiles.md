@@ -82,6 +82,11 @@ Policy/Cursor/Head checks permit only one committed result.
 
 For a Scope with shared references, a default window processes new inputs from one originating Scope. Direct writes form one origin. Processing two groups can take two cron runs even when all messages fit the size limit. Adjust the schedule for the desired freshness. An unchanged Profile can return `noop` with a positive `processed_source_count`. A batch can finish while `current_cursor` waits at an earlier gap. Check for pending review before requesting more work.
 
+When messages can arrive out of order, use `review_required`. A free-form Profile can combine
+several facts. If it paraphrases a delivery preference, the generator may be unable to tell which
+message established it. A late message saying “deliver to my home” could then replace a newer
+office address. Check the evidence before approving the change.
+
 ## Review and manual editing
 
 review_required creates an existing Candidate without changing the committed Profile; pending review blocks later

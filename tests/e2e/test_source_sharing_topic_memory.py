@@ -253,6 +253,51 @@ def test_undated_backfill_cannot_reopen_a_topic_completed_later_in_the_same_orig
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("purge_supplement", [False, True])
+def test_undated_backfills_extend_topic_history_without_resetting_the_newer_fact(purge_supplement):
+    async def run():
+        async with open_builtin_contexts(BuiltinConfig(database=SQLiteConfig())) as ctx:
+            origin, user = await _scopes(ctx)
+            details = ("The index uses the order key.", "The index is awaiting verification.")
+            supplements = (*details, details[0])
+            earlier = [await ctx.records.create_source(origin, "content", text) for text in supplements]
+            pending = await ctx.records.create_source(origin, "content", "The Orders database index is pending.")
+
+            async def publish(summary, detail, *, initial=False):
+                update = TopicMemoryProposal(
+                    content=TopicMemoryContent(title="Database index", summary=summary, detail=detail),
+                    candidate_id=None if initial else "candidate-0001",
+                    evidence_ids=("evidence-0001",),
+                )
+                probe = _stages(probe=_probe("evidence-0001"), global_output=None).probe
+                await _invoke(ctx, user, probe, output=TopicMemoryGlobalOutput(proposals=(update,)))
+                async with ctx.database.transaction() as connection:
+                    topics = ctx.repositories.topic_memories
+                    (head,) = await topics.browse_current(connection, user, limit=10)
+                    return (await topics.get_exact(connection, user, head.artifact_ref)).topic
+
+            await _deliver(ctx, origin, user, _DONE)
+            topic = await publish(_DONE, _DONE, initial=True)
+            for row, text in zip(earlier, supplements, strict=True):
+                await ctx.source_sharing.subscribe(origin, [{"scope_id": user}], source_id=row.source_id)
+                topic = await publish(f"{_DONE} {text}", f"{topic.content.detail}\n{text}")
+                assert topic.content.summary == _DONE
+                assert topic.content.detail.startswith(_DONE)
+                assert topic.content.detail.count(text) == 1
+                assert text in topic.content.detail.partition("[Earlier context]")[2]
+            assert topic.revision == 3
+            assert all(text in topic.content.detail for text in details)
+
+            if purge_supplement:
+                await ctx.source_sharing.purge(origin, "content", earlier[1].source_id)
+            # The pending message is newer than both supplements, but predates completion.
+            await ctx.source_sharing.subscribe(origin, [{"scope_id": user}], source_id=pending.source_id)
+            assert await publish(_PLAN, _PLAN) == topic
+            assert await _state(ctx, user) == (5, {_DONE: (3, 1)})
+
+    asyncio.run(run())
+
+
 async def _invoke(ctx, user, probe, *, enabled=True, request=True, output=None, probe_limit=None):
     db, sources, topics = ctx.database, ctx.repositories.sources, ctx.repositories.topic_memories
     binding = TOPIC_MEMORY_SOURCE_WINDOW_BINDING

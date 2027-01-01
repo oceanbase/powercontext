@@ -54,7 +54,7 @@ group = create_scope("Team", False)
 personal = create_scope("Lin", True)
 ```
 
-`processing_enabled` defaults to `true`. The team Scope stores and distributes messages while processing is off.
+`processing_enabled` defaults to `true`. Scope responses omit this default and return `false` when paused. The team Scope stores and distributes messages while processing is off.
 Source-driven generation and flush cannot advance its processing cursor. Existing Artifacts remain readable
 and manual writes still work. To change the setting, send the current Scope fields and `expected_version`
 to `PUT /v1/scopes/{scope_id}`. Omitting the flag preserves it. Re-enabling resumes from the saved cursor,
@@ -193,7 +193,8 @@ reports that the index is ready.
   same origin. The orders task stays open. The recipient's private material counts as one origin.
 - Topic Memory can combine origins. An update must cite at least one item from an origin supporting the
   existing topic. Inventory feedback alone cannot revise an orders-only topic. Within an origin the
-  model still needs to identify the specific matter.
+  model still needs to identify the specific matter. A late message can supply the index key as earlier context
+  in the detail while the current title and summary still show that the task is complete.
 - Profile can combine current facts and enduring traits clearly attributed to the same person across
   sources. For example, “Your adapter is at reception” can establish ownership. Omit the temporary
   location. A single assignment does not establish a profession, skill or preference.

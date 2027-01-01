@@ -43,6 +43,7 @@ from powercontext.builtin.artifacts.generation import (
 )
 from powercontext.builtin.artifacts.prompt.service import current_prompt
 from powercontext.builtin.artifacts.topic_memory import (
+    MAX_TOPIC_MEMORY_DETAIL_LENGTH,
     MAX_TOPIC_MEMORY_QUERY_LENGTH,
     TOPIC_MEMORY_SOURCE_WINDOW_BINDING,
     PublishedTopicMemory,
@@ -577,6 +578,59 @@ def _only_older_evidence(incoming: tuple[StoredSource, ...], previous: tuple[Sto
         ):
             return False
     return True
+
+
+def _topic_comparison_refs(topic: TopicMemory) -> tuple[ArtifactRef, ...]:
+    """Check at most one previous revision, even after a run of supplements."""
+    current = topic.as_ref()
+    earlier = (
+        ref
+        for ref in topic.lineage.artifacts
+        if ref.family == current.family and ref.artifact_id == current.artifact_id and ref.revision < current.revision
+    )
+    prior = min(earlier, key=lambda ref: ref.revision, default=None)
+    return (current,) if prior is None else (current, prior)
+
+
+def _newer_topic_revision(
+    cited: tuple[StoredSource, ...],
+    refs: tuple[ArtifactRef, ...],
+    history: Mapping[tuple[str, str, int], tuple[StoredSource, ...]],
+) -> ArtifactRef | None:
+    # An earlier supplement cites older material directly. Keep comparing against the newer fact
+    # so a message recorded between the two cannot replace that fact on its next delivery.
+    current = refs[0]
+    previous = history.get((current.family, current.artifact_id, current.revision), ())
+    if len(refs) > 1:
+        prior = refs[1]
+        earlier = history.get((prior.family, prior.artifact_id, prior.revision), ())
+        # A purged supplement can lose its direct timing while the protected evidence is still readable.
+        if not previous or _only_older_evidence(previous, earlier):
+            current, previous = prior, earlier
+    return current if _only_older_evidence(cited, previous) else None
+
+
+def _topic_supplement(previous: TopicMemoryContent, proposed: TopicMemoryContent) -> TopicMemoryContent | None:
+    """Treat only literal extensions as earlier context. Never promote them to the current summary."""
+    if proposed.title != previous.title:
+        return None
+    additions = []
+    for current, updated in ((previous.detail, proposed.detail), (previous.summary, proposed.summary)):
+        if not updated.startswith(current):
+            return None
+        suffix = updated[len(current) :]
+        if suffix and current[-1].isalnum() and suffix[0].isalnum():
+            # Extending a word or a number can change the fact itself.
+            return None
+        extra = suffix.strip()
+        if extra and extra not in previous.detail and extra not in previous.summary and extra not in additions:
+            additions.append(extra)
+    if not additions:
+        return None
+    detail = previous.detail + "\n\n[Earlier context]\n" + "\n".join(additions)
+    if len(detail) > MAX_TOPIC_MEMORY_DETAIL_LENGTH:
+        return None
+    return TopicMemoryContent(title=previous.title, summary=previous.summary, detail=detail)
 
 
 class TopicMemoryProcessor:
@@ -1698,17 +1752,16 @@ class TopicMemoryProcessor:
         evidence: Mapping[str, StoredSource],
     ) -> tuple[PreparedTopicMemoryOperation, ...]:
         # Only resolve timing for actual shared updates, never for every retrieval hit.
-        updates = tuple(
-            candidates[item.candidate_id].topic.as_ref()
+        updates = {
+            item.candidate_id: _topic_comparison_refs(candidates[item.candidate_id].topic)
             for item in proposals
             if item.candidate_id is not None and all(evidence[i].origin_ref is not None for i in item.evidence_ids)
-        )
+        }
         history = {}
         if updates:
+            refs = tuple(ref for lineage in updates.values() for ref in lineage)
             async with self._database.transaction(consistent_snapshot=True) as connection:
-                _, history = await self._sources.comparison_lineage(
-                    connection, scope_id, updates, include_chronology=True
-                )
+                _, history = await self._sources.comparison_lineage(connection, scope_id, refs, include_chronology=True)
         drafts: list[tuple[str, str, TopicMemory | None, TopicMemoryDraft]] = []
         used_targets: set[str] = set()
         for proposal in proposals:
@@ -1716,6 +1769,7 @@ class TopicMemoryProcessor:
             if proposal_id is None:
                 raise TopicMemoryGenerationError("invalid_proposal")
             cited = tuple(evidence[i] for i in proposal.evidence_ids)
+            content = TopicMemoryContent.model_validate(proposal.content.model_dump())
             current = None
             artifact_id = ""
             artifact_lineage: tuple[ArtifactRef, ...] = ()
@@ -1727,13 +1781,18 @@ class TopicMemoryProcessor:
                 current = published.topic
                 artifact_id = current.artifact_id
                 ref = current.as_ref()
-                if _only_older_evidence(cited, history.get((ref.family, ref.artifact_id, ref.revision), ())):
-                    continue
                 artifact_lineage = (ref,)
+                anchor = _newer_topic_revision(cited, updates.get(proposal.candidate_id, (ref,)), history)
+                if anchor is not None:
+                    extended = _topic_supplement(current.content, content)
+                    if extended is None:
+                        continue
+                    content = extended
+                    if anchor != ref:
+                        artifact_lineage = (ref, anchor)
             else:
                 artifact_id = self._id_factory()
             source_refs = tuple(item.ref for item in cited)
-            content = TopicMemoryContent.model_validate(proposal.content.model_dump())
             draft = TopicMemoryDraft(
                 content=content,
                 sources=source_refs,

@@ -61,6 +61,8 @@ export POWERCONTEXT_SERVER_RUNTIME_PROFILE_MAX_SOURCES_PER_WINDOW=32
 
 收到过共享引用的 Scope 默认每个窗口只处理一个来源的新材料。直接写入的材料归为一组。即使总条数未超限，两个群也可能需要两次定时调度。请根据所需的更新频率调整调度。画像内容没有变化时，`noop` 也可能带有正的 `processed_source_count`。本批已经完成时，`current_cursor` 仍可能停在前面的缺口。再次发起加工前先检查是否有待审候选。
 
+消息可能乱序到达时，建议使用 `review_required`。一份自由文本画像可以包含多条事实。模型改写配送偏好后，后续加工可能无法确定这条偏好来自哪条原文。晚到的旧消息“送到家里”就可能覆盖较新的办公地址。批准变更前请核对证据。
+
 ## 审核、修改与回退
 
 `review_required` 模式下生成标准 Candidate，正式画像不变，待审期间暂停该 Scope 的后续自动窗口。使用既有 Candidate 接口处理：
