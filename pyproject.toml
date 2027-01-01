@@ -145,6 +145,7 @@ knowledge-base-formats = [
 [project.scripts]
 powercontext = "powercontext.cli.app:main"
 powercontext-ops = "powercontext.ops.__main__:main"
+pc = "powercontext.cli.pc.app:main"
 
 [project.entry-points."powercontext.cli"]
 code = "powercontext.cli.code:app"
