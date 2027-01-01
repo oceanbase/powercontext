@@ -639,3 +639,29 @@ def test_late_worker_failure_does_not_rewrite_frozen_block():
             await manager.__aexit__(None, None, None)
 
     asyncio.run(scenario())
+
+
+def test_topic_status_does_not_request_the_sqlite_writer_while_generation_is_running(tmp_path):
+    from powercontext.builtin.persistence.processing import lock_source_head
+
+    async def scenario():
+        config = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'topic-poll.db'}", busy_timeout_ms=200)
+        manager, profile, sources, topics = await _repositories(config)
+        try:
+            await _capture(profile, sources, 1)
+            worker = await _assignment(profile)
+            service = TopicMemoryRecoveryService(profile.database)
+
+            async def during_generation(_count):
+                async with profile.database.transaction() as writer:
+                    await lock_source_head(writer, "scope-a")
+                    status = await service.status("scope-a")
+                    assert (status.state, status.source_cursor, status.source_head) == ("pending", 0, 1)
+
+            result = await _processor(profile, sources, topics, _Probe(during_generation)).process(worker)
+            assert result.outcome.value == "succeeded"
+            assert (await service.status("scope-a")).state == "idle"
+        finally:
+            await manager.__aexit__(None, None, None)
+
+    asyncio.run(scenario())

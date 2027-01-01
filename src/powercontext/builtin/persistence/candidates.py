@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping, Sequence
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, RootModel
 from sqlalchemy import case, insert, select, update
@@ -29,6 +29,7 @@ from powercontext.artifacts import ArtifactRef
 from powercontext.builtin.evidence.models import content_digest
 from powercontext.builtin.persistence.codec import dump_model, load_model, stored_bytes
 from powercontext.builtin.persistence.errors import InvalidRepositoryArgumentError, InvalidStoredPayloadError
+from powercontext.builtin.persistence.sources import SourceRepository
 from powercontext.builtin.persistence.tables import (
     CANDIDATE_HEADS_TABLE,
     CANDIDATE_VERSIONS_TABLE,
@@ -49,6 +50,10 @@ from powercontext.builtin.review.models import (
 )
 from powercontext.limits import MAX_SCOPE_ID_LENGTH
 from powercontext.sources import SourceRef
+
+if TYPE_CHECKING:
+    from powercontext.builtin.catalog_changes.models import CatalogChangeCandidate
+    from powercontext.builtin.dream.models import DreamCandidateRef
 
 
 class _SourceRefs(RootModel[tuple[SourceRef, ...]]):
@@ -138,6 +143,75 @@ class CandidateRepository:
                     raise CandidateConflictError(candidate.candidate_id, 1, int(existing["version"])) from None
             raise
         return tuple(candidates)
+
+    @staticmethod
+    def _version_identity(scope_id: str, candidate: Candidate[Any] | DreamCandidateRef | CatalogChangeCandidate):
+        columns = CANDIDATE_VERSIONS_TABLE.c
+        return (
+            columns.scope_id == scope_id,
+            columns.candidate_id == candidate.candidate_id,
+            columns.version == candidate.version,
+        )
+
+    @classmethod
+    async def bind_inputs(
+        cls,
+        connection: AsyncConnection,
+        scope_id: str,
+        candidates: Sequence[Candidate[Any] | DreamCandidateRef],
+        sources: SourceRepository,
+        refs: Sequence[SourceRef],
+    ) -> None:
+        """Bind all model inputs to just-created versions within their creating transaction."""
+        if not candidates or not refs:
+            return
+        dependencies = await sources.input_dependencies(connection, scope_id, refs)
+        if not dependencies:
+            raise InvalidStoredPayloadError("candidate", "input_sources", "missing generation inputs")
+        payload = json.dumps(dependencies, ensure_ascii=False, separators=(",", ":")).encode()
+        table = CANDIDATE_VERSIONS_TABLE
+        for candidate in candidates:
+            bound = await connection.execute(
+                update(table)
+                .where(*cls._version_identity(scope_id, candidate), table.c.input_sources.is_(None))
+                .values(input_sources=payload)
+            )
+            if bound.rowcount != 1:
+                raise InvalidStoredPayloadError("candidate", "input_sources", "candidate inputs already bound")
+
+    @classmethod
+    async def stored_inputs(
+        cls, connection: AsyncConnection, scope_id: str, candidate: Candidate[Any] | CatalogChangeCandidate
+    ) -> bytes | None:
+        table = CANDIDATE_VERSIONS_TABLE
+        return await connection.scalar(select(table.c.input_sources).where(*cls._version_identity(scope_id, candidate)))
+
+    @classmethod
+    async def inputs_available(
+        cls,
+        connection: AsyncConnection,
+        scope_id: str,
+        candidate: Candidate[Any] | CatalogChangeCandidate,
+        sources: SourceRepository,
+    ) -> bool:
+        """Lock and verify model evidence before a publication decision. Legacy versions lack this record."""
+        payload = await cls.stored_inputs(connection, scope_id, candidate)
+        if payload is None:
+            return True
+        try:
+            dependencies = json.loads(stored_bytes(payload, column="input_sources"))
+            refs = tuple(SourceRef.model_validate(item["ref"]) for item in dependencies)
+        except (KeyError, TypeError, ValueError) as error:
+            raise InvalidStoredPayloadError("candidate", "input_sources", "invalid generation inputs") from error
+        if not refs or not isinstance(dependencies, list):
+            raise InvalidStoredPayloadError("candidate", "input_sources", "empty generation inputs")
+        # A manual approval is not a new generation. Callers that consume a Source
+        # window also check the processing switch before they advance the cursor.
+        if not await sources.check_inputs(connection, scope_id, refs, for_update=True):
+            return False
+        if await sources.input_dependencies(connection, scope_id, refs) != dependencies:
+            raise InvalidStoredPayloadError("candidate", "input_sources", "generation inputs changed")
+        return True
 
     async def get(
         self,
@@ -251,7 +325,10 @@ class CandidateRepository:
                 }
             ),
         )
-        await self._insert_version(connection, scope_id, revised)
+        inputs = await self.stored_inputs(connection, scope_id, current)
+        await connection.execute(
+            insert(CANDIDATE_VERSIONS_TABLE).values(**self._version_row(scope_id, revised), input_sources=inputs)
+        )
         advanced = await connection.execute(
             update(CANDIDATE_HEADS_TABLE)
             .where(
@@ -353,14 +430,6 @@ class CandidateRepository:
             current = await self.get(connection, scope_id, candidate_id)
             self._raise_stale_or_terminal(current, expected_version)
         return await self.get(connection, scope_id, candidate_id)
-
-    async def _insert_version(
-        self,
-        connection: AsyncConnection,
-        scope_id: str,
-        candidate: Candidate[Any],
-    ) -> None:
-        await connection.execute(insert(CANDIDATE_VERSIONS_TABLE).values(**self._version_row(scope_id, candidate)))
 
     @staticmethod
     def _version_row(scope_id: str, candidate: Candidate[Any]) -> dict[str, Any]:

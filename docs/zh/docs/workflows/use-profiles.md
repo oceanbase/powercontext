@@ -57,7 +57,11 @@ export POWERCONTEXT_SERVER_RUNTIME_PROFILE_MAX_SOURCES_PER_WINDOW=32
 调用 `POST /v1/profile/flush`（请求体 `{"scope_id":"S_GROUP"}`）可立即处理一个窗口（调度关闭时也可用，按调用方权限校验）：
 
 - **返回与容错**：返回 `updated`、`noop`、`review_pending`、`disabled` 或 `conflict`。模型调用遵守 generation timeout 与请求上限；失败不推进窗口，`lineage_only` Source 自动过滤，正文无变化时仅推进 Cursor 不新建 Revision。
-- **窗口与并发**：每窗上限 32 条原始 journal 记录（引用旧画像时上限 31 条），剩余工作保留待后续 cron 处理。多实例并发调用模型时，Policy/Cursor/Head 校验保证仅提交一个结果；无新 Source 不重算。
+- **窗口与并发**：每窗上限 32 条原始 journal 记录（引用旧画像时上限 31 条），本页之外的普通工作留到后续 cron 处理。多实例并发调用模型时，Policy/Cursor/Head 校验保证仅提交一个结果；无新 Source 不重算。
+
+收到过共享引用的 Scope 默认每个窗口只处理一个来源的新材料。直接写入的材料归为一组。同一页登记的两个群可以在一次 cron 触发后依次处理。出现待审候选时暂停。重试时间和手动恢复见[共享 Source](./share-sources.md)。画像内容没有变化时，`noop` 也可能带有正的 `processed_source_count`。本批已经完成时，`current_cursor` 仍可能停在前面的缺口。再次发起加工前先检查是否有待审候选。
+
+消息可能乱序到达时，建议使用 `review_required`。一份自由文本画像可以包含多条事实。模型改写配送偏好后，后续加工可能无法确定这条偏好来自哪条原文。晚到的旧消息“送到家里”就可能覆盖较新的办公地址。批准变更前请核对证据。
 
 ## 审核、修改与回退
 

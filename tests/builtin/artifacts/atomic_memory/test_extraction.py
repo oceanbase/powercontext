@@ -46,6 +46,32 @@ def test_sole_source_recovery_still_requires_its_time_qualifier(citations):
     assert recovered.evidence_ids == ("source:7",)
 
 
+def test_a_single_shared_reference_does_not_resolve_an_omitted_citation_in_a_mixed_window():
+    note = AtomicMemoryEvidence(
+        evidence_id="source:7",
+        source_ref=SourceRef(source_type="content", source_id="note"),
+        journal_position=7,
+        content="Cedar uses gzip.",
+        source_metadata={},
+    )
+    shared = AtomicMemoryEvidence(
+        evidence_id="source:8",
+        source_ref=SourceRef(source_type="content", source_id="delivery"),
+        journal_position=8,
+        content="Cedar uses gzip.",
+        source_metadata={"scope_reference": {"origin_scope_id": "team", "origin_source_id": "message"}},
+        is_reference=True,
+    )
+    output = {"candidates": [{"kind": "fact", "text": "Cedar uses gzip.", "description": "Cedar compression"}]}
+    (candidate,) = validated_candidates(AtomicMemoryExtractionInput(evidence=(shared,)), output)
+    assert candidate.evidence_ids == ("source:8",)
+
+    mixed = AtomicMemoryExtractionInput(evidence=(note, shared))
+    assert mixed.shared_sources is not None and mixed.shared_sources.ids == ("source:8",)
+    with pytest.raises(InvalidInferenceOutputError, match="evidence_ids"):
+        validated_candidates(mixed, output)
+
+
 @pytest.mark.parametrize("creation", [None, {"input_artifact_ids": ["art_existing_a", "art_existing_b"]}])
 def test_extraction_rejects_model_supplied_creation(creation):
     with pytest.raises(ValidationError, match="extra_forbidden"):

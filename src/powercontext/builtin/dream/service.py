@@ -24,7 +24,7 @@ from datetime import datetime
 from typing import Any, Literal
 from uuid import uuid4
 
-from sqlalchemy import update
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from powercontext._logging import log_safely
@@ -80,12 +80,15 @@ from powercontext.builtin.inference.errors import (
 )
 from powercontext.builtin.inference.models import InferenceUsage
 from powercontext.builtin.persistence.artifacts import ArtifactRepository
-from powercontext.builtin.persistence.candidates import attach_candidate_audit, proposal_digest
+from powercontext.builtin.persistence.candidates import CandidateRepository, attach_candidate_audit, proposal_digest
+from powercontext.builtin.persistence.cursors import SourceCursorRepository
 from powercontext.builtin.persistence.database import AsyncDatabase
 from powercontext.builtin.persistence.dream import DreamRepository, database_now
 from powercontext.builtin.persistence.errors import ArtifactProcessingClaimLostError
+from powercontext.builtin.persistence.generation_sources import guard_generation, require_processing_enabled
 from powercontext.builtin.persistence.processing_intents import ArtifactProcessingIntentRepository
 from powercontext.builtin.persistence.profile import ProfilePolicyRepository
+from powercontext.builtin.persistence.sources import SourceRepository
 from powercontext.builtin.persistence.tables import CANDIDATE_HEADS_TABLE, SCOPES_TABLE
 from powercontext.builtin.processing_diagnostics import (
     ProcessingDiagnostics,
@@ -100,9 +103,11 @@ from powercontext.builtin.review.errors import ArtifactTargetConflictError, Inva
 from powercontext.builtin.review.generation import SkillGenerationOrigin, validate_skill_lineage
 from powercontext.builtin.review.models import Candidate, CandidateStatus
 from powercontext.builtin.review.service import ReviewService
+from powercontext.builtin.runtime.errors import InvalidRuntimeRequestError
 from powercontext.builtin.runtime.processing_contracts import processing_error_code
 from powercontext.builtin.runtime.processing_execution import InvocationAlreadyHandled, ScopeInvocation
 from powercontext.builtin.tags import TagPreconditionError
+from powercontext.sources import SourceRef
 
 DreamPermission = Literal["read", "contribute", "write", "write_tags"]
 DreamAuthorizer = Callable[[str, str, DreamPermission, EvidenceReference | None], Awaitable[None]]
@@ -286,11 +291,30 @@ class DreamService:
             if record is None:
                 return False
             intent = await self.processing.guard(connection)
+            uses_sources = record.request is not None and bool(record.request.sources)
+            shares_source_queue = work.artifact_family not in {"skill", "handoff", "prompt"}
             yield_to_sources = (
-                intent.consecutive_dream_attempts >= 4
+                shares_source_queue
+                and intent.consecutive_dream_attempts >= 4
                 and intent.dirty_generation > intent.clean_generation
-                and work.artifact_family not in {"skill", "handoff", "prompt"}
             )
+            scope_version = None
+            if uses_sources or yield_to_sources:
+                # A pause can win after dispatch, including on Dream-only bindings.
+                scope = (
+                    await connection.execute(
+                        select(SCOPES_TABLE.c.processing_enabled, SCOPES_TABLE.c.version)
+                        .where(SCOPES_TABLE.c.scope_id == work.scope_id)
+                        .with_for_update()
+                    )
+                ).first()
+                if uses_sources:
+                    scope_version = 0 if scope is None else scope.version
+                if scope is not None and not scope.processing_enabled:
+                    if uses_sources:
+                        await self._complete_invocation(connection)
+                        return True
+                    yield_to_sources = False
             if yield_to_sources and work.artifact_family == "topic-memory":
                 from powercontext.builtin.runtime.topic_memory_scope import topic_memory_processing_block
 
@@ -316,9 +340,12 @@ class DreamService:
                 remaining = _remaining_seconds(record, await database_now(connection))
             deadline = asyncio.timeout(max(remaining, 0))
             async with deadline:
-                await self._execute(record)
+                await self._execute(record, scope_version)
         except (ArtifactProcessingClaimLostError, InvocationAlreadyHandled):
             raise
+        except InvalidRuntimeRequestError as error:
+            changed = error.code in {"scope_processing_disabled", "scope_processing_changed"}
+            await self._fail_or_retry(record, "generation_failed" if changed else "evidence_unavailable", retry=changed)
         except (InferenceTimeoutError, InferenceUnavailableError) as error:
             self._log_attempt_failure(record, error)
             await self._fail_or_retry(record, _error_code(error), retry=True)
@@ -380,12 +407,27 @@ class DreamService:
             operations_for_binding(work.binding_name),
             binding=work.binding_name,
         )
-        if remaining is not None and current.requested_generation == work.claimed_request_generation:
-            await self.intents.request(connection, work.scope_id, work.binding_name)
+        cursor = None
+        if current.requested_generation == work.claimed_request_generation:
+            if remaining is not None:
+                await self.intents.request(connection, work.scope_id, work.binding_name)
+            elif (
+                work.artifact_family in {"memory", "experience", "profile"}
+                and current.dirty_generation > current.clean_generation
+            ):
+                # The last Dream can acknowledge a coalesced continuation. Keep
+                # the registered page runnable without admitting a manual-only Scope.
+                stored = await SourceCursorRepository().load(connection, work.scope_id, work.binding_name)
+                if stored is not None and stored.cursor.progress is not None and stored.cursor.progress.background:
+                    cursor = stored.cursor
+                    if work.artifact_family == "profile":
+                        policy = await ProfilePolicyRepository().get(connection, work.scope_id)
+                        if policy is None or not policy.generation_enabled or policy.pending_candidate_id is not None:
+                            cursor = None
         # Dream never consumes or clears the Family's ordinary Source progress.
-        await self.processing.complete(connection, remaining_work=True, dream=True)
+        await self.processing.complete(connection, remaining_work=True, dream=True, cursor=cursor)
 
-    async def _execute(self, record: DreamRecord) -> None:  # noqa: C901 - bounded execution and audit checks
+    async def _execute(self, record: DreamRecord, scope_version: int | None) -> None:  # noqa: C901 - bounded execution and audit checks
         run = record.run
         if record.request is None:
             raise DreamError("dream_request_unavailable")
@@ -426,18 +468,23 @@ class DreamService:
             await self.repository.checkpoint(connection, record)
         if record.request is None:
             raise DreamError("dream_request_unavailable")
-        generated = await self.generator.generate(
-            DreamGenerationInput(
-                operation=run.operation,
-                prompt_version=run.prompt_version,
-                target_evidence_id=_target_evidence_id(record.request),
-                evidence=resolved.projection,
-                profile_policy=record.profile_policy,
-                prompt_definition=prompt_definition,
-                tag_target=record.request.tag_target,
-                before_tags=before_tags,
+        # Bind every projected Source, including those reached through Artifacts.
+        # The model's selected citations are a separate subset.
+        inputs = tuple(ref for group in resolved.projection.root_groups for ref in group.sources)
+        sources = self._resolver(run.scope_id, record.principal_id).sources
+        async with guard_generation(self.database, run.scope_id, sources, inputs, scope_version):
+            generated = await self.generator.generate(
+                DreamGenerationInput(
+                    operation=run.operation,
+                    prompt_version=run.prompt_version,
+                    target_evidence_id=_target_evidence_id(record.request),
+                    evidence=resolved.projection,
+                    profile_policy=record.profile_policy,
+                    prompt_definition=prompt_definition,
+                    tag_target=record.request.tag_target,
+                    before_tags=before_tags,
+                )
             )
-        )
         record = record.model_copy(
             update={
                 "run": record.run.model_copy(
@@ -489,7 +536,7 @@ class DreamService:
             else:
                 prepared = await self.review(run.scope_id, None).prepare_skill(plan.proposal)
             plan = plan.model_copy(update={"proposal": prepared})
-        await self._commit(record, plan)
+        await self._commit(record, plan, sources, inputs, scope_version)
 
     async def _preflight_target(self, record: DreamRecord) -> None:
         run = record.run
@@ -530,9 +577,25 @@ class DreamService:
                 expose_catalog_target=request.operation == "revise_tags",
             )
 
-    async def _commit(self, record: DreamRecord, plan: DreamPlan) -> None:
+    async def _commit(
+        self,
+        record: DreamRecord,
+        plan: DreamPlan,
+        sources: SourceRepository,
+        inputs: tuple[SourceRef, ...],
+        scope_version: int | None,
+    ) -> None:
         run = record.run
-        async with self._transaction() as connection:
+        async with self.authorization_context(), self.database.transaction() as connection:
+            # Purge takes original locks before marking the consumer intent dirty.
+            if inputs and not await sources.check_inputs(connection, run.scope_id, inputs, for_update=True):
+                raise DreamError("evidence_unavailable")
+            if self.processing is not None:
+                await self.processing.guard(connection)
+            if scope_version is not None:
+                await require_processing_enabled(
+                    connection, run.scope_id, expected_version=scope_version, for_update=True
+                )
             await self.repository.lock_owned(connection, record)
             await self._authorize(run.scope_id, record.principal_id, "contribute")
             if run.operation == "revise_profile":
@@ -553,6 +616,7 @@ class DreamService:
                     }[run.operation]
                     await self.attest_candidate(connection, record, _candidate_id(record), family)
                 candidate = await self._propose(connection, record, plan, resolved)
+                await CandidateRepository.bind_inputs(connection, run.scope_id, (candidate,), sources, inputs)
             completed = run.model_copy(
                 update={
                     "status": "succeeded",

@@ -5024,12 +5024,30 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "responses": {
                     "426": {"$ref": "#/components/responses/ClientUpgradeRequired"},
                     "200": {
-                        "description": "The approved Candidate and exact result Artifact.",
+                        "description": "The approved "
+                        "Candidate and "
+                        "exact result "
+                        "Artifact, or "
+                        "a rejected "
+                        "Candidate "
+                        "without an "
+                        "Artifact if a "
+                        "required "
+                        "Source was "
+                        "purged before "
+                        "approval. "
+                        "Check the "
+                        "returned "
+                        "status.",
                         "headers": {"X-PowerContext-Request-ID": {"$ref": "#/components/headers/RequestId"}},
                         "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Candidate"}}},
                     },
                     "404": {"$ref": "#/components/responses/NotFound"},
                     "409": {"$ref": "#/components/responses/Conflict"},
+                    "410": {
+                        "description": "A cited Source was purged and the Candidate has no recorded generation inputs.",
+                        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorResponse"}}},
+                    },
                     "401": {"$ref": "#/components/responses/Unauthorized"},
                     "403": {"$ref": "#/components/responses/Forbidden"},
                     "422": {"$ref": "#/components/responses/InvalidRequest"},
@@ -5398,9 +5416,289 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "401": {"$ref": "#/components/responses/Unauthorized"},
                     "403": {"$ref": "#/components/responses/Forbidden"},
                     "404": {"$ref": "#/components/responses/NotFound"},
+                    "410": {
+                        "description": "The original Source or the original behind the reference was purged.",
+                        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorResponse"}}},
+                    },
                     "422": {"$ref": "#/components/responses/InvalidRequest"},
                     "503": {"$ref": "#/components/responses/Unavailable"},
                     "500": {"$ref": "#/components/responses/InternalError"},
+                },
+            }
+        },
+        "/v1/source-subscriptions": {
+            "post": {
+                "tags": ["sources"],
+                "summary": "Deliver one Source or subscribe to future Sources",
+                "description": "Provide source_id to deliver one "
+                "original content Source "
+                "immediately without creating or "
+                "changing a subscription. Omit "
+                "source_id to subscribe each "
+                "target after the current origin "
+                "journal head. Only eligible "
+                "originals marked "
+                "publish_to_subscribers are "
+                "distributed. First subscriptions "
+                "default to all and "
+                "expected_revision 0. To revise or "
+                "resume, supply the current "
+                "revision and the complete desired "
+                "rule and context. Requires admin "
+                "and read on the origin and "
+                "contribute on each target. "
+                "Revoking the delivery grant stops "
+                "pending and future deliveries "
+                "under that grant. Delivered "
+                "references follow the receiving "
+                "Scope's permissions and remain "
+                "available until the original is "
+                "purged. Targets commit "
+                "independently. Inspect every "
+                "result, including "
+                "revision_conflict, and retry with "
+                "the original parameters after a "
+                "lost response.",
+                "operationId": "subscribe_sources",
+                "requestBody": {
+                    "content": {
+                        "application/json": {"schema": {"$ref": "#/components/schemas/SubscribeSourcesRequest"}}
+                    },
+                    "required": True,
+                },
+                "responses": {
+                    "200": {
+                        "description": "Operation completed.",
+                        "headers": {"X-PowerContext-Request-ID": {"$ref": "#/components/headers/RequestId"}},
+                        "content": {
+                            "application/json": {"schema": {"$ref": "#/components/schemas/SubscribeSourcesResponse"}}
+                        },
+                    },
+                    "400": {"$ref": "#/components/responses/BadRequest"},
+                    "401": {"$ref": "#/components/responses/Unauthorized"},
+                    "403": {"$ref": "#/components/responses/Forbidden"},
+                    "404": {"$ref": "#/components/responses/NotFound"},
+                    "409": {"$ref": "#/components/responses/Conflict"},
+                    "422": {"$ref": "#/components/responses/InvalidRequest"},
+                    "500": {"$ref": "#/components/responses/InternalError"},
+                    "503": {"$ref": "#/components/responses/Unavailable"},
+                },
+                "x-powercontext-access": {"resolver": "subscribe_sources_access"},
+            }
+        },
+        "/v1/scopes/{scope_id}/sources/{source_type}/{source_id}/purge": {
+            "post": {
+                "tags": ["sources"],
+                "summary": "Purge an original Source body",
+                "description": "An "
+                "administrator "
+                "of "
+                "the "
+                "originating "
+                "Scope "
+                "may "
+                "clear "
+                "an "
+                "eligible "
+                "original. "
+                "Repeated "
+                "calls "
+                "are "
+                "idempotent. "
+                "The "
+                "tombstone "
+                "retains "
+                "the "
+                "identity "
+                "and "
+                "prevents "
+                "reading "
+                "any "
+                "dependent "
+                "reference.",
+                "operationId": "purge_source",
+                "x-powercontext-access": {"resolver": "path_scope_admin_access"},
+                "parameters": [
+                    {
+                        "name": "scope_id",
+                        "in": "path",
+                        "required": True,
+                        "schema": {"type": "string", "minLength": 1, "maxLength": 256, "pattern": ".*\\S.*"},
+                    },
+                    {
+                        "name": "source_type",
+                        "in": "path",
+                        "required": True,
+                        "schema": {"type": "string", "minLength": 1, "maxLength": 128, "pattern": ".*\\S.*"},
+                    },
+                    {
+                        "name": "source_id",
+                        "in": "path",
+                        "required": True,
+                        "schema": {"type": "string", "minLength": 1, "maxLength": 256, "pattern": ".*\\S.*"},
+                    },
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Operation completed.",
+                        "headers": {"X-PowerContext-Request-ID": {"$ref": "#/components/headers/RequestId"}},
+                        "content": {
+                            "application/json": {"schema": {"$ref": "#/components/schemas/PurgeSourceResponse"}}
+                        },
+                    },
+                    "400": {"$ref": "#/components/responses/BadRequest"},
+                    "401": {"$ref": "#/components/responses/Unauthorized"},
+                    "403": {"$ref": "#/components/responses/Forbidden"},
+                    "404": {"$ref": "#/components/responses/NotFound"},
+                    "409": {"$ref": "#/components/responses/Conflict"},
+                    "422": {"$ref": "#/components/responses/InvalidRequest"},
+                    "500": {"$ref": "#/components/responses/InternalError"},
+                    "503": {"$ref": "#/components/responses/Unavailable"},
+                },
+            }
+        },
+        "/v1/scopes/{scope_id}/source-subscriptions/{source_scope_id}": {
+            "get": {
+                "tags": ["sources"],
+                "summary": "List revisions for a pair of Scopes",
+                "description": "Returns "
+                "revisions "
+                "in "
+                "descending "
+                "order. "
+                "The "
+                "distribution "
+                "watermark "
+                "counts "
+                "examined "
+                "origin "
+                "positions, "
+                "independent "
+                "of "
+                "processing "
+                "progress "
+                "in "
+                "the "
+                "consuming "
+                "Scope.",
+                "operationId": "list_source_subscriptions",
+                "x-powercontext-access": {"resolver": "path_scope_read_access"},
+                "parameters": [
+                    {
+                        "name": "scope_id",
+                        "in": "path",
+                        "required": True,
+                        "schema": {"type": "string", "minLength": 1, "maxLength": 256, "pattern": ".*\\S.*"},
+                    },
+                    {
+                        "name": "source_scope_id",
+                        "in": "path",
+                        "required": True,
+                        "schema": {"type": "string", "minLength": 1, "maxLength": 256, "pattern": ".*\\S.*"},
+                    },
+                    {"name": "before_revision", "in": "query", "schema": {"type": "integer", "minimum": 1}},
+                    {
+                        "name": "limit",
+                        "in": "query",
+                        "schema": {"type": "integer", "minimum": 1, "maximum": 100, "default": 50},
+                    },
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Operation completed.",
+                        "headers": {"X-PowerContext-Request-ID": {"$ref": "#/components/headers/RequestId"}},
+                        "content": {
+                            "application/json": {"schema": {"$ref": "#/components/schemas/SourceSubscriptionPage"}}
+                        },
+                    },
+                    "400": {"$ref": "#/components/responses/BadRequest"},
+                    "401": {"$ref": "#/components/responses/Unauthorized"},
+                    "403": {"$ref": "#/components/responses/Forbidden"},
+                    "404": {"$ref": "#/components/responses/NotFound"},
+                    "422": {"$ref": "#/components/responses/InvalidRequest"},
+                    "500": {"$ref": "#/components/responses/InternalError"},
+                    "503": {"$ref": "#/components/responses/Unavailable"},
+                },
+            }
+        },
+        "/v1/scopes/{scope_id}/source-subscriptions/{source_scope_id}/stop": {
+            "post": {
+                "tags": ["sources"],
+                "summary": "Stop a Source subscription",
+                "description": "An "
+                "administrator "
+                "of "
+                "either "
+                "Scope "
+                "may "
+                "stop "
+                "delivery "
+                "after "
+                "the "
+                "current "
+                "origin "
+                "journal "
+                "head. "
+                "Authorized "
+                "pending "
+                "deliveries "
+                "through "
+                "that "
+                "boundary "
+                "continue. "
+                "Existing "
+                "references "
+                "are "
+                "retained. "
+                "A "
+                "missing "
+                "pair "
+                "or "
+                "a "
+                "stale "
+                "revision "
+                "returns "
+                "the "
+                "same "
+                "revision "
+                "conflict.",
+                "operationId": "stop_source_subscription",
+                "x-powercontext-access": {"resolver": "stop_source_subscription_access"},
+                "parameters": [
+                    {
+                        "name": "scope_id",
+                        "in": "path",
+                        "required": True,
+                        "schema": {"type": "string", "minLength": 1, "maxLength": 256, "pattern": ".*\\S.*"},
+                    },
+                    {
+                        "name": "source_scope_id",
+                        "in": "path",
+                        "required": True,
+                        "schema": {"type": "string", "minLength": 1, "maxLength": 256, "pattern": ".*\\S.*"},
+                    },
+                ],
+                "requestBody": {
+                    "required": True,
+                    "content": {
+                        "application/json": {"schema": {"$ref": "#/components/schemas/StopSourceSubscriptionRequest"}}
+                    },
+                },
+                "responses": {
+                    "200": {
+                        "description": "Operation completed.",
+                        "headers": {"X-PowerContext-Request-ID": {"$ref": "#/components/headers/RequestId"}},
+                        "content": {
+                            "application/json": {"schema": {"$ref": "#/components/schemas/SourceSubscriptionRevision"}}
+                        },
+                    },
+                    "400": {"$ref": "#/components/responses/BadRequest"},
+                    "401": {"$ref": "#/components/responses/Unauthorized"},
+                    "403": {"$ref": "#/components/responses/Forbidden"},
+                    "409": {"$ref": "#/components/responses/Conflict"},
+                    "422": {"$ref": "#/components/responses/InvalidRequest"},
+                    "500": {"$ref": "#/components/responses/InternalError"},
+                    "503": {"$ref": "#/components/responses/Unavailable"},
                 },
             }
         },
@@ -8332,6 +8630,20 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
             },
             "ScopeDescriptor": {
                 "properties": {
+                    "processing_enabled": {
+                        "type": "boolean",
+                        "description": "Allow "
+                        "Source-driven "
+                        "Artifact "
+                        "processing, "
+                        "subject "
+                        "to "
+                        "the "
+                        "configured "
+                        "family "
+                        "policies.",
+                        "default": True,
+                    },
                     "scope_id": {"type": "string", "maxLength": 256, "minLength": 1, "pattern": ".*\\S.*"},
                     "title": {"type": "string", "maxLength": 256, "minLength": 1, "pattern": ".*\\S.*"},
                     "summary": {"type": "string", "maxLength": 2000, "minLength": 1, "pattern": ".*\\S.*"},
@@ -8373,6 +8685,20 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
             },
             "CreateScopeRequest": {
                 "properties": {
+                    "processing_enabled": {
+                        "type": "boolean",
+                        "description": "Allow "
+                        "Source-driven "
+                        "Artifact "
+                        "processing, "
+                        "subject "
+                        "to "
+                        "the "
+                        "configured "
+                        "family "
+                        "policies.",
+                        "default": True,
+                    },
                     "title": {"type": "string", "maxLength": 256, "minLength": 1, "pattern": ".*\\S.*"},
                     "summary": {"type": "string", "maxLength": 2000, "minLength": 1, "pattern": ".*\\S.*"},
                     "parent_scope_id": {
@@ -8402,6 +8728,10 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
             },
             "UpdateScopeRequest": {
                 "properties": {
+                    "processing_enabled": {
+                        "type": "boolean",
+                        "description": "Omit to preserve the current processing setting.",
+                    },
                     "expected_version": {"type": "integer", "minimum": 1.0},
                     "title": {"type": "string", "maxLength": 256, "minLength": 1, "pattern": ".*\\S.*"},
                     "summary": {"type": "string", "maxLength": 2000, "minLength": 1, "pattern": ".*\\S.*"},
@@ -10387,18 +10717,31 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                         "description": "Known "
                         "failure "
                         "category "
-                        "of "
+                        "from "
                         "the "
-                        "failure "
-                        "report "
-                        "stored "
-                        "on "
-                        "this "
-                        "Scope "
-                        "and "
-                        "binding's "
                         "processing "
-                        "intent.",
+                        "intent "
+                        "or, "
+                        "if "
+                        "it "
+                        "has "
+                        "no "
+                        "failure, "
+                        "the "
+                        "origin "
+                        "due "
+                        "to "
+                        "retry "
+                        "first. "
+                        "An "
+                        "origin "
+                        "failure "
+                        "remains "
+                        "visible "
+                        "while "
+                        "other "
+                        "origins "
+                        "run.",
                         "nullable": True,
                     },
                     "last_error_stage": {
@@ -10412,19 +10755,18 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                         "description": "Database "
                         "time "
                         "of "
-                        "that "
-                        "failed "
-                        "attempt. "
-                        "Kept "
-                        "while "
                         "the "
-                        "Scope "
-                        "is "
-                        "blocked; "
-                        "absent "
-                        "once "
-                        "it "
-                        "succeeds.",
+                        "reported "
+                        "failure, "
+                        "when "
+                        "available. "
+                        "An "
+                        "origin "
+                        "retry "
+                        "records "
+                        "whole "
+                        "UTC "
+                        "seconds.",
                         "nullable": True,
                     },
                 },
@@ -10704,42 +11046,37 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                         "description": "Content-free "
                         "failure "
                         "category "
-                        "of "
+                        "from "
                         "the "
-                        "failure "
-                        "report "
-                        "stored "
-                        "on "
-                        "this "
-                        "Scope "
-                        "and "
-                        "binding's "
                         "processing "
-                        "intent. "
-                        "Survives "
+                        "intent "
+                        "or, "
+                        "if "
+                        "it "
+                        "has "
+                        "no "
+                        "failure, "
+                        "the "
+                        "origin "
+                        "due "
+                        "to "
+                        "retry "
+                        "first. "
+                        "The "
+                        "failure "
+                        "survives "
                         "restarts "
                         "and "
                         "leadership "
-                        "changes, "
-                        "and "
-                        "is "
-                        "kept "
-                        "while "
-                        "the "
-                        "Scope "
-                        "is "
-                        "blocked. "
-                        "Absent "
-                        "when "
-                        "the "
-                        "Scope "
-                        "has "
+                        "changes. "
+                        "Success "
+                        "for "
+                        "another "
+                        "origin "
+                        "does "
                         "not "
-                        "failed "
-                        "or "
-                        "after "
-                        "it "
-                        "succeeds. "
+                        "clear "
+                        "it. "
                         "Never "
                         "an "
                         "exception "
@@ -10780,15 +11117,14 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                         "failure "
                         "was "
                         "reported, "
-                        "not "
-                        "the "
-                        "child "
-                        "event "
-                        "time "
-                        "or "
-                        "a "
-                        "durable "
-                        "history.",
+                        "when "
+                        "available. "
+                        "An "
+                        "origin "
+                        "retry "
+                        "records "
+                        "whole "
+                        "seconds.",
                         "nullable": True,
                     },
                     "last_error_worker_id": {
@@ -13780,7 +14116,37 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "properties": {
                     "status": {"$ref": "#/components/schemas/FlushStatus"},
                     "previous_cursor": {"type": "integer", "minimum": 0.0},
-                    "current_cursor": {"type": "integer", "minimum": 0.0},
+                    "current_cursor": {
+                        "type": "integer",
+                        "minimum": 0.0,
+                        "description": "Last "
+                        "contiguous "
+                        "position "
+                        "consumed. "
+                        "With "
+                        "independent "
+                        "origin "
+                        "cursors "
+                        "a "
+                        "completed "
+                        "window "
+                        "can "
+                        "leave "
+                        "this "
+                        "position "
+                        "unchanged "
+                        "or "
+                        "close "
+                        "an "
+                        "earlier "
+                        "gap. "
+                        "Use "
+                        "remaining_work "
+                        "to "
+                        "check "
+                        "for "
+                        "backlog.",
+                    },
                     "high_watermark": {"type": "integer", "minimum": 0.0},
                     "processed_source_count": {"type": "integer", "minimum": 0.0},
                     "memory": {"$ref": "#/components/schemas/ArtifactReference", "nullable": True},
@@ -13815,25 +14181,17 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                         "the "
                         "window "
                         "contains. "
-                        "A "
+                        "The "
+                        "Runtime "
+                        "consumes "
+                        "a "
                         "held "
                         "window "
-                        "is "
-                        "consumed: "
-                        "current_cursor "
-                        "advances "
-                        "past "
-                        "those "
-                        "Sources "
-                        "and "
-                        "the "
-                        "Runtime "
-                        "does "
-                        "not "
-                        "retry "
-                        "them, "
-                        "so "
-                        "a "
+                        "without "
+                        "retrying "
+                        "its "
+                        "Sources. "
+                        "A "
                         "caller "
                         "that "
                         "needs "
@@ -16483,8 +16841,242 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "type": "object",
                 "required": ["content"],
             },
+            "SourceSubscriptionStatus": {"type": "string", "enum": ["delivered", "existing", "subscribed", "failed"]},
+            "SourceSubscriptionRule": {
+                "type": "string",
+                "enum": ["all", "related"],
+                "description": "Only for ongoing "
+                "subscriptions. Defaults to "
+                "all on first creation. "
+                "Related requires subject_id "
+                "and matches the original's "
+                "related_subject_ids "
+                "metadata.",
+            },
+            "SourceSubscriptionRevisionRule": {"type": "string", "enum": ["all", "related", "stopped"]},
+            "SourceSubscriptionTarget": {
+                "properties": {
+                    "scope_id": {"type": "string", "maxLength": 256, "minLength": 1, "pattern": ".*\\S.*"},
+                    "subject_id": {
+                        "type": "string",
+                        "maxLength": 256,
+                        "minLength": 1,
+                        "pattern": ".*\\S.*",
+                        "nullable": True,
+                    },
+                    "purpose": {
+                        "type": "string",
+                        "maxLength": 512,
+                        "minLength": 1,
+                        "pattern": ".*\\S.*",
+                        "nullable": True,
+                    },
+                    "rule": {"$ref": "#/components/schemas/SourceSubscriptionRule"},
+                    "expected_revision": {
+                        "type": "integer",
+                        "minimum": 0.0,
+                        "description": "Only "
+                        "for "
+                        "ongoing "
+                        "subscriptions. "
+                        "Omit "
+                        "or "
+                        "use "
+                        "zero "
+                        "to "
+                        "create. "
+                        "Revising "
+                        "or "
+                        "resuming "
+                        "requires "
+                        "the "
+                        "current "
+                        "positive "
+                        "revision "
+                        "and "
+                        "an "
+                        "explicit "
+                        "rule.",
+                    },
+                },
+                "additionalProperties": False,
+                "type": "object",
+                "required": ["scope_id"],
+            },
+            "SubscribeSourcesRequest": {
+                "properties": {
+                    "source_scope_id": {"type": "string", "maxLength": 256, "minLength": 1, "pattern": ".*\\S.*"},
+                    "source_id": {
+                        "type": "string",
+                        "maxLength": 256,
+                        "minLength": 1,
+                        "pattern": ".*\\S.*",
+                        "description": "Original "
+                        "content "
+                        "Source "
+                        "ID "
+                        "for "
+                        "one "
+                        "delivery. "
+                        "Do "
+                        "not "
+                        "include "
+                        "rule "
+                        "or "
+                        "expected_revision "
+                        "on "
+                        "any "
+                        "target. "
+                        "Omit "
+                        "this "
+                        "field "
+                        "entirely "
+                        "for "
+                        "ongoing "
+                        "subscriptions. "
+                        "Null "
+                        "is "
+                        "invalid.",
+                    },
+                    "targets": {
+                        "items": {"$ref": "#/components/schemas/SourceSubscriptionTarget"},
+                        "type": "array",
+                        "maxItems": 100,
+                        "minItems": 1,
+                        "description": "Supply each target Scope once. Invalid request fields reject the whole batch.",
+                    },
+                },
+                "additionalProperties": False,
+                "type": "object",
+                "required": ["source_scope_id", "targets"],
+            },
+            "SourceSubscriptionResult": {
+                "properties": {
+                    "scope_id": {"type": "string"},
+                    "status": {"$ref": "#/components/schemas/SourceSubscriptionStatus"},
+                    "subscription": {"$ref": "#/components/schemas/SourceSubscriptionRevision", "nullable": True},
+                    "source_ref": {"$ref": "#/components/schemas/SourceTypeReference", "nullable": True},
+                    "journal_position": {"type": "integer", "minimum": 1.0, "nullable": True},
+                    "reason": {
+                        "type": "string",
+                        "description": "Stable "
+                        "reason "
+                        "for "
+                        "a "
+                        "failed "
+                        "target, "
+                        "including "
+                        "revision_conflict "
+                        "and "
+                        "access_denied.",
+                        "nullable": True,
+                    },
+                },
+                "type": "object",
+                "required": ["scope_id", "status"],
+                "description": "delivered and existing "
+                "return source_ref and "
+                "journal_position. "
+                "subscribed returns the "
+                "accepted or replayed "
+                "subscription revision. "
+                "failed returns reason.",
+            },
+            "SubscribeSourcesResponse": {
+                "properties": {
+                    "results": {"items": {"$ref": "#/components/schemas/SourceSubscriptionResult"}, "type": "array"}
+                },
+                "type": "object",
+                "required": ["results"],
+            },
+            "PurgeSourceResponse": {
+                "properties": {"source_state": {"type": "string", "enum": ["purged"]}},
+                "type": "object",
+                "required": ["source_state"],
+            },
+            "StopSourceSubscriptionRequest": {
+                "properties": {"expected_revision": {"type": "integer", "minimum": 1.0}},
+                "additionalProperties": False,
+                "type": "object",
+                "required": ["expected_revision"],
+            },
+            "ListSourceSubscriptionsRequest": {
+                "properties": {
+                    "before_revision": {"type": "integer", "minimum": 1.0},
+                    "limit": {"type": "integer", "maximum": 100.0, "minimum": 1.0, "default": 50},
+                },
+                "additionalProperties": False,
+                "type": "object",
+            },
+            "SourceSubscriptionRevision": {
+                "properties": {
+                    "target_scope_id": {"type": "string"},
+                    "source_scope_id": {"type": "string"},
+                    "revision": {"type": "integer", "minimum": 1.0},
+                    "rule": {"$ref": "#/components/schemas/SourceSubscriptionRevisionRule"},
+                    "subject_id": {"type": "string", "nullable": True},
+                    "purpose": {"type": "string", "nullable": True},
+                    "start_after": {"type": "integer", "minimum": 0.0},
+                    "stop_after": {"type": "integer", "minimum": 0.0, "nullable": True},
+                    "distribution_watermark": {"type": "integer", "minimum": 0.0},
+                    "blocked_position": {"type": "integer", "minimum": 0.0, "nullable": True},
+                    "blocked_reason": {"type": "string", "nullable": True},
+                    "conflict_count": {"type": "integer", "minimum": 0.0},
+                    "last_conflict_position": {"type": "integer", "minimum": 1.0, "nullable": True},
+                    "last_conflict_reason": {"type": "string", "nullable": True},
+                },
+                "type": "object",
+                "required": [
+                    "target_scope_id",
+                    "source_scope_id",
+                    "revision",
+                    "rule",
+                    "start_after",
+                    "distribution_watermark",
+                    "conflict_count",
+                ],
+            },
+            "SourceSubscriptionPage": {
+                "properties": {
+                    "items": {"items": {"$ref": "#/components/schemas/SourceSubscriptionRevision"}, "type": "array"},
+                    "next_before_revision": {"type": "integer", "minimum": 1.0, "nullable": True},
+                },
+                "type": "object",
+                "required": ["items"],
+            },
             "SourceRecord": {
                 "properties": {
+                    "storage_kind": {
+                        "type": "string",
+                        "enum": ["inline", "scope_reference"],
+                        "description": "References resolve their original without storing another copy of its body.",
+                        "default": "inline",
+                    },
+                    "origin_scope_id": {
+                        "type": "string",
+                        "description": "Scope owning the original, only present for references.",
+                        "nullable": True,
+                    },
+                    "origin_ref": {"$ref": "#/components/schemas/SourceTypeReference", "nullable": True},
+                    "reference_state": {
+                        "type": "string",
+                        "enum": ["active"],
+                        "description": "Resolved "
+                        "state "
+                        "of "
+                        "a "
+                        "readable "
+                        "reference. "
+                        "Unavailable "
+                        "references "
+                        "have "
+                        "no "
+                        "public "
+                        "body.",
+                        "nullable": True,
+                    },
+                    "subject_id": {"type": "string", "nullable": True},
+                    "purpose": {"type": "string", "nullable": True},
                     "receipt_identity": {
                         "$ref": "#/components/schemas/HandoffReceiptIdentity",
                         "description": "Server-owned "

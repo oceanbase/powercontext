@@ -293,7 +293,11 @@ atomic_memory_input_tokens?: number,
  */
 capture_batch_sources?: number, };
 export type ContractVersion = { major: number, minor: number, };
-export type CreateScopeRequest = { title: string, summary: string, parent_scope_id?: string | null, context_references?: Array<string>, external_references?: Array<ScopeExternalReference>, idempotency_key: string, };
+export type CreateScopeRequest = {
+/**
+ * Allow Source-driven Artifact processing, subject to the configured family policies.
+ */
+processing_enabled?: boolean, title: string, summary: string, parent_scope_id?: string | null, context_references?: Array<string>, external_references?: Array<ScopeExternalReference>, idempotency_key: string, };
 export type DreamOperation = "refine_experience" | "derive_skill" | "revise_skill" | "revise_profile" | "revise_memory" | "revise_topic_memory" | "refresh_handoff" | "revise_prompt" | "revise_tags";
 export type EditStatus = "unchanged" | "edited";
 export type Effect = "review_then_publish" | "review_then_publish_configuration" | "review_then_replace_tags";
@@ -499,7 +503,11 @@ export type ReplaceTopicMemoryArtifactRequest = { content: TopicMemoryWriteConte
 export type ResolvedUsagePeriod = { preset: StatsPeriod, start_date: string, end_date: string, timezone: Timezone, };
 export type Role = "leader" | "standby";
 export type SchemaVersion = "powercontext.prompt.v1";
-export type ScopeDescriptor = { scope_id: string, title: string, summary: string, parent_scope_id?: string | null, context_references: Array<string>, external_references: Array<ScopeExternalReference>, version: number, };
+export type ScopeDescriptor = {
+/**
+ * Allow Source-driven Artifact processing, subject to the configured family policies.
+ */
+processing_enabled?: boolean, scope_id: string, title: string, summary: string, parent_scope_id?: string | null, context_references: Array<string>, external_references: Array<ScopeExternalReference>, version: number, };
 export type ScopeExternalReference = { kind: string, value: string, };
 export type ScopePage = { items: Array<ScopeDescriptor>, next_cursor?: string | null, };
 export type ScopeQueryField = "scope_id" | "title" | "summary" | "external_reference_value" | "binding_external_id";
@@ -569,5 +577,9 @@ export type Timezone = "UTC";
 export type TokenEstimatorProfile = { estimator_id: string, version: string, };
 export type TopicMemoryWriteContent = { title: string, summary: string, detail: string, };
 export type Type = "user" | "service";
-export type UpdateScopeRequest = { expected_version: number, title: string, summary: string, parent_scope_id?: string | null, context_references?: Array<string>, external_references?: Array<ScopeExternalReference>, };
+export type UpdateScopeRequest = {
+/**
+ * Omit to preserve the current processing setting.
+ */
+processing_enabled?: boolean, expected_version: number, title: string, summary: string, parent_scope_id?: string | null, context_references?: Array<string>, external_references?: Array<ScopeExternalReference>, };
 export type UsageStatistics = { period: ResolvedUsagePeriod, totals: ModelUsageStatistics, by_purpose: Array<ModelUsagePurposeBreakdown>, daily: Array<ModelUsageDay>, };

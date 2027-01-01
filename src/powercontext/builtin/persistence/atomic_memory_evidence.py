@@ -315,7 +315,7 @@ class AtomicMemoryEvidenceRepository:
         for batch in self._revision_batches(revisions):
             references = tuple(self._reference(scope_id, ref) for ref, _ in batch)
             materials = await repository.historical_evidence(
-                connection, scope_id, tuple(source for _, refs in batch for source in refs)
+                connection, scope_id, tuple(source for _, refs in batch for source in refs), verify_history=True
             )
             by_source = {(item.source_ref.source_type, item.source_ref.source_id): item for item in materials}
             payloads = await self._payloads(connection, scope_id, references)
@@ -355,10 +355,14 @@ class AtomicMemoryEvidenceRepository:
                 and accepted.manifest_fingerprint == material.manifest_fingerprint
                 and accepted.declaration == material.declaration
             ):
-                verified.append(accepted)
+                verified.append(accepted.model_copy(update={"verification": material.verification}))
                 continue
             log_evidence_neutralized("evidence_mismatch", unit="source", level=logging.WARNING)
-            verified.append(accepted.model_copy(update={"declaration": MemoryEvidenceDeclaration()}))
+            verified.append(
+                accepted.model_copy(
+                    update={"declaration": MemoryEvidenceDeclaration(), "verification": material.verification}
+                )
+            )
         return annotation.model_copy(update={"sources": tuple(verified)})
 
     @staticmethod

@@ -33,7 +33,12 @@ from powercontext.builtin.artifacts.atomic_memory.prefixed_extraction import (
 )
 from powercontext.builtin.artifacts.atomic_memory.summary import DESCRIPTION_RULES
 from powercontext.builtin.artifacts.atomic_memory.temporal import preserves_time_literals, source_time_literals
-from powercontext.builtin.artifacts.generation import require_candidate_citations
+from powercontext.builtin.artifacts.generation import (
+    SourceGuide,
+    require_candidate_citations,
+    shared_evidence_guide,
+    source_chronology,
+)
 from powercontext.builtin.artifacts.memory.prompts import MemoryExtractionProfile
 from powercontext.builtin.inference import InvalidInferenceOutputError, StructuredGenerator, TokenEstimator
 from powercontext.builtin.inference.budget import EffectiveRequestBudget
@@ -143,13 +148,67 @@ class AtomicMemoryEvidence(BaseModel):
     content: JsonValue
     source_metadata: JsonValue
     via_artifact: ArtifactRef | None = None
+    is_reference: SkipJsonSchema[bool] = Field(default=False, exclude=True)
+    recording: SkipJsonSchema[dict[str, str | int | None] | None] = Field(default=None, exclude=True)
+
+    @property
+    def origin_scope_id(self) -> str | None:
+        origin = self.recording and self.recording.get("origin_scope_id")
+        return origin if isinstance(origin, str) else None
+
+
+def atomic_origin_rule(data: dict[str, Any]) -> str | None:
+    if not data.get("shared_sources"):
+        return None
+    return (
+        "Separate independent commitments by origin, even for the same people and similar tasks. "
+        "Use scope_reference.origin_scope_id only for matching. Never put internal IDs in text or descriptions. "
+        "Cite one origin per fact. Keep the project name, responsible person, action and deadline together. "
+        "Keep explicit progress or completion reports that may update a commitment. Carry forward the project "
+        "name from a uniquely matching task in that origin. If the actor, task or project is ambiguous, "
+        "leave existing plans open and report only what the evidence supports. "
+        "Other origins in read_only_context are background only. Never cite them or transfer their facts."
+    )
 
 
 class AtomicMemoryExtractionInput(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     evidence: tuple[AtomicMemoryEvidence, ...]
+    shared_sources: SourceGuide = Field(default_factory=shared_evidence_guide)
+    origin_rule: SkipJsonSchema[str | None] = Field(default_factory=atomic_origin_rule, exclude_if=lambda v: v is None)
     # Routing metadata for the Gateway callback, excluded from model input and its schema.
     scope_id: SkipJsonSchema[str | None] = Field(default=None, exclude=True)
+
+    def with_reply_labels(self, primary_count: int) -> AtomicMemoryExtractionInput:
+        """Appended predecessors are earlier evidence, even without speaker or subject metadata."""
+        earlier = [item.evidence_id for item in self.evidence[primary_count:] if item.is_reference]
+        if not self.origin_rule or not earlier:
+            return self
+        current = [item.evidence_id for item in self.evidence[:primary_count] if item.is_reference]
+        rule = self.origin_rule + (
+            f" Current shared messages by evidence ID: {', '.join(current)}. Earlier context: {', '.join(earlier)}."
+            " Use each reply's linked message to identify the project. Check each current reply for a distinct"
+            " update to the speaker's own commitment. Record each completion separately with its project, speaker"
+            " and action. Preserve earlier speakers' results even if a later reply confirms the outcome."
+            " Do not extract the original request again."
+        )
+        return self.model_copy(update={"origin_rule": rule})
+
+
+def with_shared_context(
+    request: AtomicMemoryExtractionInput, views: dict[int, dict[str, JsonValue]]
+) -> AtomicMemoryExtractionInput:
+    """Enrich only the model-facing copy, keeping citable evidence and write-gate inputs intact."""
+    evidence = list(request.evidence)
+    for i, item in enumerate(evidence):
+        view = views.get(item.journal_position)
+        if view is None or not isinstance(item.content, dict):
+            continue
+        metadata = item.content.get("metadata")
+        if isinstance(metadata, dict):
+            content = {**item.content, "metadata": {**metadata, "scope_reference": view}}
+            evidence[i] = item.model_copy(update={"content": content})
+    return request.model_copy(update={"evidence": tuple(evidence)})
 
 
 class AtomicMemoryCandidate(BaseModel):
@@ -271,6 +330,17 @@ def validated_candidates(value: AtomicMemoryExtractionInput, raw: object) -> tup
             raise attach_diagnostics(
                 InvalidInferenceOutputError(
                     "atomic-memory-extract", "each candidate must cite evidence_ids from the supplied Sources"
+                ),
+                ProcessingDiagnostics(
+                    stage=ProcessingStage.BUSINESS_VALIDATION,
+                    reason=ProcessingFailureReason.INVALID_OUTPUT,
+                    failure_location="atomic-memory-extract",
+                ),
+            )
+        if len({supplied[identifier].origin_scope_id for identifier in candidate.evidence_ids}) > 1:
+            raise attach_diagnostics(
+                InvalidInferenceOutputError(
+                    "atomic-memory-extract", "split candidates by origin and cite each separately"
                 ),
                 ProcessingDiagnostics(
                     stage=ProcessingStage.BUSINESS_VALIDATION,
@@ -421,6 +491,8 @@ async def project_atomic_memory_evidence(
         content=body,
         source_metadata=_compact_source_metadata(value, body=body, body_from_text_projection=body_from_text_projection),
         via_artifact=via_artifact,
+        is_reference=stored.origin_ref is not None,
+        recording=source_chronology(stored) if stored.origin_ref is not None else None,
     )
 
 

@@ -647,6 +647,12 @@ def test_source_create_persists_json_without_public_internal_fields() -> None:
                 "content",
                 "metadata",
                 "position",
+                "storage_kind",
+                "origin_scope_id",
+                "origin_ref",
+                "reference_state",
+                "subject_id",
+                "purpose",
                 "content_digest",
             }
             with pytest.raises(InvalidBaseAccessRequestError):

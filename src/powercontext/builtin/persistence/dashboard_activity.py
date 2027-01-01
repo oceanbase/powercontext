@@ -87,10 +87,12 @@ async def candidate_titles(connection, scope_id, identities):
 
 
 async def work_records(connection, scope_id, handoff, *, limit=20):
-    content = json_text(connection, SOURCES.c.payload, "$.value.content")
+    # Tombstones contain no JSON. Guard the expression itself since SQL predicates can be reordered.
+    payload = case((SOURCES.c.source_state == "active", SOURCES.c.payload))
+    content = json_text(connection, payload, "$.value.content")
     # Arbitrary captured text is not necessarily JSON, even when its metadata claims a Work kind.
     safe = case((func.json_valid(content) == 1, content), else_="{}")
-    kind = json_text(connection, SOURCES.c.payload, "$.value.metadata.kind")
+    kind = json_text(connection, payload, "$.value.metadata.kind")
     receipt = (
         select(SOURCES)
         .where(

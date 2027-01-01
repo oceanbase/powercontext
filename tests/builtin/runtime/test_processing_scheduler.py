@@ -35,7 +35,6 @@ from powercontext.builtin.persistence.supervision import (
     ArtifactProcessingBindingStateRepository,
     ArtifactProcessingLeaseRepository,
 )
-from powercontext.builtin.persistence.tables import SHARED_TABLES
 from powercontext.builtin.processing_diagnostics import (
     ProcessingDiagnostics,
     ProcessingFailureReason,
@@ -52,7 +51,7 @@ from powercontext.builtin.runtime.processing_contracts import (
     ArtifactProcessingWorkerOutcome,
 )
 from powercontext.server.tracing import ServerTracing
-from tests.processing_claims import age_report
+from tests.processing_claims import SUPERVISOR_TABLES, age_report
 
 
 async def _wait(predicate, timeout_seconds=5):
@@ -259,7 +258,7 @@ class _CycleSupervisor(ArtifactProcessingSupervisor):
 
 def _profile(tmp_path, name):
     return SQLiteProfile.open(
-        SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / (name + '.db')}"), tables=SHARED_TABLES
+        SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / (name + '.db')}"), tables=SUPERVISOR_TABLES
     )
 
 
@@ -374,7 +373,7 @@ def test_acknowledgement_lock_conflict_has_matching_spans_and_metric(tmp_path):
     tracing = ServerTracing(provider)
 
     async def scenario():
-        async with SQLiteProfile.open(config, tables=SHARED_TABLES) as profile:
+        async with SQLiteProfile.open(config, tables=SUPERVISOR_TABLES) as profile:
             await _request(profile.database, "memory-binding", "scope")
             with closing(sqlite3.connect(path)) as locker:
 

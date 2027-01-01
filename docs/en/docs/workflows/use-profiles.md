@@ -77,8 +77,15 @@ Failures retain the cursor; lineage-only Sources are filtered. Unchanged Markdow
 creating an automatic Revision. No new Source means no regeneration.
 
 Windows contain at most 32 raw journal records, or 31 when the previous Profile is also evidence.
-Each admitted Scope invocation processes one finite window; remaining ordinary work stays dirty for the next cron opportunity. Multiple instances may duplicate model calls, but
+Each worker invocation processes one finite window. Ordinary work beyond the admitted page waits for the next cron run. Multiple instances may duplicate model calls, but
 Policy/Cursor/Head checks permit only one committed result.
+
+For a Scope with shared references, a default window processes new inputs from one originating Scope. Direct writes form one origin. Two groups registered on the same page can run in sequence after one cron trigger. A pending candidate pauses this sequence. See [Source sharing](./share-sources.md) for retry timing and manual recovery. An unchanged Profile can return `noop` with a positive `processed_source_count`. A batch can finish while `current_cursor` waits at an earlier gap. Check for pending review before requesting more work.
+
+When messages can arrive out of order, use `review_required`. A free-form Profile can combine
+several facts. If it paraphrases a delivery preference, the generator may be unable to tell which
+message established it. A late message saying “deliver to my home” could then replace a newer
+office address. Check the evidence before approving the change.
 
 ## Review and manual editing
 

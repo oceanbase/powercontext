@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import AsyncExitStack
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -35,6 +34,7 @@ from powercontext.builtin.artifacts.memory import MemoryHit
 from powercontext.builtin.artifacts.profile.service import _generate_within_budget
 from powercontext.builtin.inference import InferenceBudgetExceededError
 from powercontext.builtin.inference.budget import RequestEstimate, admit_request
+from powercontext.builtin.persistence.sources import StoredSource
 from powercontext.builtin.runtime import composition
 from powercontext.builtin.runtime.config import (
     GenerationOperationBudgetConfig,
@@ -43,7 +43,8 @@ from powercontext.builtin.runtime.config import (
     RuntimeConfig,
 )
 from powercontext.builtin.sources import BUILTIN_SOURCE_REGISTRY
-from powercontext.sources import SourceRef
+from powercontext.builtin.sources.content import ContentSource
+from powercontext.sources import SourceMaterialization, SourceRef
 
 
 def _value() -> AtomicMemoryExtractionInput:
@@ -131,11 +132,14 @@ def rejected_profile_request() -> InferenceBudgetExceededError:
     return InferenceBudgetExceededError(admit_request(budget, estimate, operation="profile.generate"))
 
 
-def _window(count: int) -> tuple[Any, ...]:
+def _window(count: int) -> tuple[StoredSource, ...]:
     return tuple(
-        SimpleNamespace(
+        StoredSource(
+            ref=SourceRef(source_type="content", source_id=f"turn-{index}"),
             journal_position=index + 1,
-            value=SimpleNamespace(model_dump_json=lambda index=index: '{"content":"evidence"}'),
+            value=ContentSource(
+                name=f"turn-{index}", materialization=SourceMaterialization.CAPTURED, content="evidence"
+            ),
         )
         for index in range(count)
     )

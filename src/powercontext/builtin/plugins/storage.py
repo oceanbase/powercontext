@@ -17,8 +17,8 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Mapping, Sequence
-from contextlib import AsyncExitStack
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
+from contextlib import AsyncExitStack, asynccontextmanager
 from pathlib import Path
 from typing import Any, Literal, cast
 
@@ -131,6 +131,7 @@ class ServerModels:
         self._embedding = embedding
         self._generation = generation
         self._inference = inference
+        self.before_request: Callable[[], Awaitable[None]] | None = None
 
     @property
     def embedding_available(self) -> bool:
@@ -144,10 +145,22 @@ class ServerModels:
     def generation_available(self) -> bool:
         return self._generation is not None
 
+    @asynccontextmanager
+    async def _guard_inputs(self) -> AsyncIterator[None]:
+        if self.before_request is None:
+            yield
+            return
+        from powercontext.builtin.inference.input_guard import recheck_model_retries
+
+        await self.before_request()
+        with recheck_model_retries(self.before_request):
+            yield
+
     async def embed(self, texts: Sequence[str], /) -> tuple[tuple[float, ...], ...]:
         if self._embedding is None:
             raise ModelUnavailable("the Server has no embedding model")  # noqa: TRY003
-        result = await self._embedding.embed(tuple(texts))
+        async with self._guard_inputs():
+            result = await self._embedding.embed(tuple(texts))
         return tuple(tuple(float(value) for value in vector) for vector in result.vectors)
 
     async def generate(self, messages: Sequence[ChatMessage], /, *, max_tokens: int | None = None) -> str:
@@ -181,7 +194,7 @@ class ServerModels:
         settings: dict[str, Any] = dict(self._inference.generation_model_settings)
         if max_tokens is not None:
             settings["max_tokens"] = max_tokens
-        async with asyncio.timeout(self._inference.generation_timeout_seconds):
+        async with self._guard_inputs(), asyncio.timeout(self._inference.generation_timeout_seconds):
             response = await model_request(self._generation, history, model_settings=cast(Any, settings))
         return "".join(part.content for part in response.parts if isinstance(part, TextPart))
 
@@ -193,10 +206,12 @@ async def plugin_models(inference: Any, resources: AsyncExitStack) -> ServerMode
 
     embedding = None
     if inference.embedding_model is not None:
-        embedding, _ = await _embedding_models(inference, resources, None)
+        embedding, _ = await _embedding_models(inference, resources, None, guard_inputs=True)
     generation = None
     if inference.generation_model is not None:
-        _, generation = await _open_pydantic_ai_model(
+        from powercontext.builtin.inference.request_accounting import check_http_inputs, install_request_hook
+
+        provider_model, generation = await _open_pydantic_ai_model(
             inference.generation_model,
             base_url=inference.generation_base_url,
             headers=inference.generation_headers,
@@ -205,6 +220,7 @@ async def plugin_models(inference: Any, resources: AsyncExitStack) -> ServerMode
             streaming=inference.generation_streaming,
             stream_idle_timeout_seconds=inference.generation_stream_idle_timeout_seconds,
         )
+        install_request_hook(provider_model.provider, check_http_inputs)
     return ServerModels(embedding, generation, inference)
 
 

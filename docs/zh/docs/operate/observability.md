@@ -356,7 +356,7 @@ Processing 看板顶部展示正在执行、排队等待、并发上限、结果
 
 1. 在“被规则阻止”面板读取 `scope`、`source_after`、`source_through`、`attempts`、`requests` 与 `tokens`，展开查看 `last_error_code`、`last_error_stage`、`last_error_worker_id` 与 `last_error_trace_id`（该组字段保存在该 Scope 的处理 intent 上，保持至确认完成，重启和更换 Leader 后仍在）。
 2. 用同一 Scope 筛选日志中的 `artifact_processing.failed` 或 `artifact_processing.worker.failed`，对照下表中的错误码和类别定位根因。
-3. 修正源数据或配额边界后，等待约 5 分钟 metadata recheck、下轮自动准入或执行显式 flush 即可恢复（重复 flush 与重启不会自动重置额度）。统计接口的逐 Scope 重试诊断读取自该 Scope 的处理 intent，只保留最近一次失败，参见[Scope 与业务看板](reference-observability-stack.md#scope-与业务看板)。
+3. 修正源数据或配额边界后，等待约 5 分钟 metadata recheck、下轮自动准入或执行显式 flush 即可恢复（重复 flush 与重启不会自动重置额度）。统计接口的逐 Scope 重试诊断优先展示处理 intent 上的失败。若 intent 没有失败，原子记忆、画像和 Experience 展示 Source 游标中最早到期的来源重试。游标不携带 Worker 或 trace ID。参见[Scope 与业务看板](reference-observability-stack.md#scope-与业务看板)。
 
 Worker 将以下访问和数据库错误码传给 Supervisor，不携带 Principal、绑定、异常消息或凭据。
 未分类的失败记为 `processing_failed`。

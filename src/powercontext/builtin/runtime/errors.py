@@ -23,6 +23,9 @@ class InvalidRuntimeRequestError(PowerContextError, ValueError):
     def __init__(self, code: str) -> None:
         self.code = code
         messages = {
+            "scope_processing_disabled": "Source processing is disabled for this Scope",
+            "scope_processing_changed": "The Scope changed while processing Sources",
+            "source_input_unavailable": "A generation input is no longer available",
             "since-revision": "since_revision is newer than the current Memory Revision",
             "working-note-expiry-timezone": "expires_at must include a time zone",
             "working-note-expiry-past": "expires_at must be in the future",

@@ -63,7 +63,7 @@ not replace those schemas or enforce their constraints. It contains no scenario 
 ## mcp__powercontext__create_scope
 
 - Required: `idempotency_key: string`, `summary: string`, `title: string`.
-- Optional: `context_references: array<string> = []`, `external_references: array<ScopeExternalReference> = []`, `parent_scope_id: string | null`.
+- Optional: `context_references: array<string> = []`, `external_references: array<ScopeExternalReference> = []`, `parent_scope_id: string | null`, `processing_enabled: boolean = true`.
 
 ## mcp__powercontext__create_work_contract
 

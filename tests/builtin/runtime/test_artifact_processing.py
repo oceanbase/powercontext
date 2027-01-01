@@ -41,7 +41,6 @@ from powercontext.builtin.persistence.errors import (
 from powercontext.builtin.persistence.processing_intents import ArtifactProcessingIntentRepository
 from powercontext.builtin.persistence.sqlite import SQLiteConfig, SQLiteProfile
 from powercontext.builtin.persistence.supervision import ArtifactProcessingLeaseRepository
-from powercontext.builtin.persistence.tables import SHARED_TABLES
 from powercontext.builtin.runtime import artifact_processing as artifact_processing_module
 from powercontext.builtin.runtime.artifact_processing import (
     ArtifactProcessingBinding,
@@ -52,6 +51,7 @@ from powercontext.builtin.runtime.artifact_processing import (
     SpawnArtifactProcessingWorkerLauncher,
 )
 from powercontext.builtin.runtime.processing_contracts import WorkerEntrypoint
+from tests.processing_claims import SUPERVISOR_TABLES
 
 BINDING = "topic-memory-source-window"
 SPAWN_STARTUP_TIMEOUT_SECONDS = 60.0
@@ -498,7 +498,7 @@ def test_supervisor_reaps_crashed_worker_and_releases_slot(tmp_path, monkeypatch
             monkeypatch.setattr(loop, "sock_recv", recv_with_reset)
 
         config = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'spawn-crash.db'}")
-        async with SQLiteProfile.open(config, tables=SHARED_TABLES) as profile:
+        async with SQLiteProfile.open(config, tables=SUPERVISOR_TABLES) as profile:
             await _request(profile.database, "scope-a")
             launcher = _CapturingSpawnLauncher(_spawn_crash, reuse=reuse)
             async with ArtifactProcessingSupervisor(
@@ -594,7 +594,7 @@ def test_supervisor_close_kills_spawned_worker_and_releases_its_claim(tmp_path, 
     async def scenario() -> None:
         ready = tmp_path / "worker-ready"
         config = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'spawn-close.db'}")
-        async with SQLiteProfile.open(config, tables=SHARED_TABLES) as profile:
+        async with SQLiteProfile.open(config, tables=SUPERVISOR_TABLES) as profile:
             await _request(profile.database, str(ready))
             launcher = _CapturingSpawnLauncher(reuse=reuse)
             supervisor = ArtifactProcessingSupervisor(
@@ -661,7 +661,7 @@ def test_supervisor_close_waits_for_active_sql_before_releasing_database(tmp_pat
                     await driver_connection.create_function("wait_for_release", 0, wait_for_release)
                     await connection.exec_driver_sql("SELECT wait_for_release()")
 
-        async with SQLiteProfile.open(config, tables=SHARED_TABLES) as profile:
+        async with SQLiteProfile.open(config, tables=SUPERVISOR_TABLES) as profile:
             supervisor = _SqlBlockingSupervisor(
                 database=profile.database,
                 bindings=(),
@@ -705,7 +705,7 @@ def test_supervisor_close_owns_cancelled_post_spawn_cleanup(tmp_path, monkeypatc
             release_start.wait(timeout=5)
 
         monkeypatch.setattr(artifact_processing_module._OwnedSpawnPopen, _SPAWN_LAUNCH_SEAM, stalled_launch)
-        async with SQLiteProfile.open(config, tables=SHARED_TABLES) as profile:
+        async with SQLiteProfile.open(config, tables=SUPERVISOR_TABLES) as profile:
             await _request(profile.database, str(tmp_path / "worker-ready"))
             supervisor = ArtifactProcessingSupervisor(
                 database=profile.database,
@@ -780,7 +780,7 @@ def test_supervisor_close_waits_for_cleanup_after_worker_start_timeout(tmp_path,
 
         monkeypatch.setattr(socket, "socketpair", tracking_socketpair)
         monkeypatch.setattr(artifact_processing_module._OwnedSpawnPopen, _SPAWN_LAUNCH_SEAM, stalled_launch)
-        async with SQLiteProfile.open(config, tables=SHARED_TABLES) as profile:
+        async with SQLiteProfile.open(config, tables=SUPERVISOR_TABLES) as profile:
             await _request(profile.database, str(ready))
             supervisor = ArtifactProcessingSupervisor(
                 database=profile.database,
@@ -1108,7 +1108,7 @@ def test_reuse_preserves_assignment_identity_and_reaps_idle_children() -> None:
 def test_failed_acknowledgement_reaps_reused_worker(tmp_path, fault, expected_error) -> None:
     async def scenario() -> None:
         config = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'ack.db'}")
-        async with SQLiteProfile.open(config, tables=SHARED_TABLES) as profile:
+        async with SQLiteProfile.open(config, tables=SUPERVISOR_TABLES) as profile:
             marker = tmp_path / "flushed"
             await _request(profile.database, str(marker))
             launcher = _CapturingSpawnLauncher(_flush_on_exit, reuse=True)

@@ -17,6 +17,7 @@
 import asyncio
 import json
 from contextlib import asynccontextmanager
+from types import SimpleNamespace
 
 import pytest
 from pydantic import SecretStr
@@ -139,7 +140,7 @@ def test_background_cli_preserves_deployment_identity_when_building_the_worker_s
         async def runtime(_config, **kwargs):
             observed["runtime"] = kwargs
             stop_callbacks[0]()
-            yield None
+            yield SimpleNamespace(source_sharing=None)
 
         monkeypatch.setattr("powercontext.server.cli.open_builtin_access_control", access_control)
         monkeypatch.setattr("powercontext.server.cli.open_builtin_runtime", runtime)

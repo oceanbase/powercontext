@@ -43,7 +43,6 @@ from powercontext.builtin.persistence.atomic_memory_index import (
     atomic_memory_embedding_input_hash,
     atomic_memory_profile_fingerprint,
 )
-from powercontext.builtin.persistence.candidates import CandidateRepository
 from powercontext.builtin.persistence.dream import DreamRepository
 from powercontext.builtin.persistence.migrations.deployment import deployment_runner, server_bundle
 from powercontext.builtin.persistence.migrations.models import MigrationError
@@ -106,16 +105,23 @@ def _source(tmp_path, *, release="1.4.0", vectors=False, code=False):
                     "INSERT INTO pc_artifacts (scope_id,family,artifact_id,revision,content) VALUES ('scope','experience','evidence',1,?)",
                     (proposal.model_dump_json().encode(),),
                 )
-                repository = CandidateRepository({"experience": ExperienceContent})
-                options = {
-                    "sources": (),
-                    "artifacts": (ArtifactRef(family="experience", artifact_id="evidence", revision=1),),
-                    "target": None,
-                    "reason": "Original",
-                }
-                finish(repository.create(pinned(connection), "scope", "candidate", "experience", proposal, **options))
-                finish(repository.revise(pinned(connection), "scope", "candidate", 1, proposal, **options))
-                finish(repository.reject(pinned(connection), "scope", "candidate", 2, "Historical decision"))
+                # Seed the released encoding without asking today's repository for newer columns.
+                for version in (1, 2):
+                    connection.exec_driver_sql(
+                        "INSERT INTO pc_candidate_versions "
+                        "(scope_id, candidate_id, version, family, proposal, source_refs, artifact_refs, reason) "
+                        "VALUES ('scope', 'candidate', ?, 'experience', ?, ?, ?, 'Original')",
+                        (
+                            version,
+                            proposal.model_dump_json().encode(),
+                            b"[]",
+                            b'[{"family":"experience","artifact_id":"evidence","revision":1}]',
+                        ),
+                    )
+                connection.exec_driver_sql(
+                    "INSERT INTO pc_candidate_heads (scope_id, candidate_id, family, version, status, decision_reason) "
+                    "VALUES ('scope', 'candidate', 'experience', 2, 'rejected', 'Historical decision')"
+                )
             connection.commit()
     finally:
         engine.dispose()
@@ -154,6 +160,7 @@ def test_release140_four_sqlite_configurations_preserve_candidates_and_serve(tmp
     settings, embedding, runner = _source(tmp_path, vectors=vectors, code=code)
     before = _candidate_rows(runner.database)
     assert len(before["pc_candidate_versions"]) == 2
+    before["pc_candidate_versions"] = [(*row, None) for row in before["pc_candidate_versions"]]
     _apply(runner)
     assert _candidate_rows(runner.database) == before
     reopened = deployment_runner(settings, embedding_profile=embedding)

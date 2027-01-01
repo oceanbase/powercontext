@@ -1355,6 +1355,10 @@ impl ContractVersion {
 #[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[serde(deny_unknown_fields)]
 pub struct CreateScopeRequest {
+    /// Allow Source-driven Artifact processing, subject to the configured family policies.
+    #[ts(optional)]
+    #[serde(rename = "processing_enabled", skip_serializing_if = "Option::is_none")]
+    pub processing_enabled: Option<bool>,
     #[serde(rename = "title")]
     pub title: String,
     #[serde(rename = "summary")]
@@ -1385,6 +1389,7 @@ impl CreateScopeRequest {
     #[allow(clippy::too_many_arguments)]
     pub fn new(title: String, summary: String, idempotency_key: String) -> CreateScopeRequest {
         CreateScopeRequest {
+            processing_enabled: None,
             title,
             summary,
             parent_scope_id: None,
@@ -2641,7 +2646,7 @@ pub struct ProcessingObservation {
         skip_serializing_if = "Option::is_none"
     )]
     pub block_code: Option<Option<String>>,
-    /// Content-free failure category of the failure report stored on this Scope and binding's processing intent. Survives restarts and leadership changes, and is kept while the Scope is blocked. Absent when the Scope has not failed or after it succeeds. Never an exception message.
+    /// Content-free failure category from the processing intent or, if it has no failure, the origin due to retry first. The failure survives restarts and leadership changes. Success for another origin does not clear it. Never an exception message.
     #[ts(optional)]
     #[ts(type = "string | null")]
     #[serde(
@@ -2661,7 +2666,7 @@ pub struct ProcessingObservation {
         skip_serializing_if = "Option::is_none"
     )]
     pub last_error_stage: Option<Option<String>>,
-    /// UTC database time at which the failure was reported, not the child event time or a durable history.
+    /// UTC database time at which the failure was reported, when available. An origin retry records whole seconds.
     #[ts(optional)]
     #[ts(type = "string | null")]
     #[serde(
@@ -3675,6 +3680,10 @@ pub enum Timezone {
 #[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[serde(deny_unknown_fields)]
 pub struct ScopeDescriptor {
+    /// Allow Source-driven Artifact processing, subject to the configured family policies.
+    #[ts(optional)]
+    #[serde(rename = "processing_enabled", skip_serializing_if = "Option::is_none")]
+    pub processing_enabled: Option<bool>,
     #[serde(rename = "scope_id")]
     pub scope_id: String,
     #[serde(rename = "title")]
@@ -3709,6 +3718,7 @@ impl ScopeDescriptor {
         version: i64,
     ) -> ScopeDescriptor {
         ScopeDescriptor {
+            processing_enabled: None,
             scope_id,
             title,
             summary,
@@ -4395,6 +4405,10 @@ impl TopicMemoryWriteContent {
 #[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[serde(deny_unknown_fields)]
 pub struct UpdateScopeRequest {
+    /// Omit to preserve the current processing setting.
+    #[ts(optional)]
+    #[serde(rename = "processing_enabled", skip_serializing_if = "Option::is_none")]
+    pub processing_enabled: Option<bool>,
     #[serde(rename = "expected_version")]
     pub expected_version: i64,
     #[serde(rename = "title")]
@@ -4425,6 +4439,7 @@ impl UpdateScopeRequest {
     #[allow(clippy::too_many_arguments)]
     pub fn new(expected_version: i64, title: String, summary: String) -> UpdateScopeRequest {
         UpdateScopeRequest {
+            processing_enabled: None,
             expected_version,
             title,
             summary,

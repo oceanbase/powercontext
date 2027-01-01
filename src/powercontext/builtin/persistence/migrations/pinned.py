@@ -23,7 +23,7 @@ from collections.abc import Coroutine
 from contextlib import asynccontextmanager
 from typing import Any, cast
 
-from sqlalchemy import Connection
+from sqlalchemy import Connection, Table, inspect
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 
@@ -67,6 +67,13 @@ class _PinnedStream:
 
 def pinned(connection: Connection) -> AsyncConnection:
     return cast(AsyncConnection, _PinnedConnection(connection))
+
+
+def pinned_columns(connection: AsyncConnection, table: Table) -> set[str] | None:
+    """Inspect only the intermediate schema seen by a migration domain."""
+    if not isinstance(connection, _PinnedConnection):
+        return None
+    return {column["name"] for column in inspect(connection.connection).get_columns(table.name)}
 
 
 def finish(coroutine: Coroutine[Any, Any, Any]) -> Any:

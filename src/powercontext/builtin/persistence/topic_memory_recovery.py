@@ -26,7 +26,7 @@ from powercontext.builtin.artifacts.topic_memory.processing import (
     TopicMemoryProcessingStatus,
     TopicMemoryWorkBlock,
 )
-from powercontext.builtin.persistence.cursors import SourceCursorRepository
+from powercontext.builtin.persistence.cursors import SourceCursorRepository, StoredSourceCursor
 from powercontext.builtin.persistence.processing import ArtifactProcessingPendingRepository, lock_source_head
 from powercontext.builtin.persistence.processing_intents import ArtifactProcessingIntentRepository
 from powercontext.builtin.persistence.supervision import database_utc_now
@@ -46,12 +46,22 @@ from powercontext.builtin.persistence.tables import (
     TOPIC_MEMORY_WORK_BUDGETS_TABLE as BUDGETS,
 )
 from powercontext.builtin.persistence.topic_memory_budget import (
+    active_topic_memory_frontier,
     exhausted_reason,
     load_topic_memory_work_budget,
 )
 
 
-async def read_topic_memory_processing_status(connection: AsyncConnection, scope_id: str, binding_name: str):
+def has_fresh_topic_work(cursor: StoredSourceCursor | None) -> bool:
+    """An exhausted origin cannot block other untried origins in this target."""
+    if cursor is None or cursor.cursor.progress is None:
+        return False
+    return any(
+        not row.attempts and row.first > cursor.cursor.sequence + 1 for row in cursor.cursor.progress.pending.values()
+    )
+
+
+async def topic_memory_status_snapshot(connection: AsyncConnection, scope_id: str, binding_name: str):
     """Project existing evidence from one snapshot without observing or repairing it.
 
     A spent allowance alone cannot attest that its final Worker stopped. Only a
@@ -63,10 +73,20 @@ async def read_topic_memory_processing_status(connection: AsyncConnection, scope
     target = await connection.scalar(
         select(TARGETS.c.source_through).where(TARGETS.c.scope_id == scope_id, TARGETS.c.binding_name == binding_name)
     )
-    budget = await load_topic_memory_work_budget(connection, scope_id, binding_name, after)
+    active = None
+    if cursor is not None and cursor.cursor.progress:
+        active = await active_topic_memory_frontier(connection, scope_id, binding_name)
+    budget = await load_topic_memory_work_budget(
+        connection, scope_id, binding_name, after if active is None else active
+    )
     block = None
     through = head if target is None else target
-    if budget is not None and through > after and (reason := exhausted_reason(budget)):
+    if (
+        budget is not None
+        and through > after
+        and (reason := exhausted_reason(budget))
+        and not has_fresh_topic_work(cursor)
+    ):
         row = (
             (
                 await connection.execute(
@@ -92,6 +112,11 @@ async def read_topic_memory_processing_status(connection: AsyncConnection, scope
         target_source_through=target,
         block=block,
     )
+    return status, budget
+
+
+async def read_topic_memory_processing_status(connection: AsyncConnection, scope_id: str, binding_name: str):
+    status, budget = await topic_memory_status_snapshot(connection, scope_id, binding_name)
     return {
         **status.model_dump(mode="json"),
         "budget": None
@@ -117,13 +142,15 @@ async def observe_topic_memory_block(
     row = await load_topic_memory_work_budget(connection, scope_id, binding_name, after)
     if row is None or not exhausted_reason(row):
         return None
+    if has_fresh_topic_work(cursor):
+        return None
     observed_attempt = row
     # Serialize observation with capture, begin, publication and explicit retry.
     await lock_source_head(connection, scope_id)
     cursor = await SourceCursorRepository().load(connection, scope_id, binding_name, for_update=True)
     after = 0 if cursor is None else cursor.cursor.sequence
     row = await load_topic_memory_work_budget(connection, scope_id, binding_name, after, for_update=True)
-    if row is None or not (reason := exhausted_reason(row)):
+    if row is None or not (reason := exhausted_reason(row)) or has_fresh_topic_work(cursor):
         return None
     target = await connection.scalar(
         select(TARGETS.c.source_through)

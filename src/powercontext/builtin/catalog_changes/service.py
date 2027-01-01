@@ -34,7 +34,7 @@ from powercontext.builtin.catalog_changes.models import (
 from powercontext.builtin.evidence.models import EvidenceResolutionError
 from powercontext.builtin.evidence.resolver import AuthorizationContext, EvidenceAuthorizer, EvidenceResolver
 from powercontext.builtin.persistence.artifacts import ArtifactRepository
-from powercontext.builtin.persistence.candidates import proposal_digest
+from powercontext.builtin.persistence.candidates import CandidateRepository, proposal_digest
 from powercontext.builtin.persistence.catalog_changes import CatalogCandidateRepository
 from powercontext.builtin.persistence.database import AsyncDatabase
 from powercontext.builtin.persistence.tables import ARTIFACT_HEADS_TABLE
@@ -46,7 +46,7 @@ from powercontext.builtin.review.errors import (
     CandidateTerminalError,
     InvalidCandidateError,
 )
-from powercontext.builtin.review.models import CandidateAudit
+from powercontext.builtin.review.models import CandidateAudit, CandidateStatus
 from powercontext.builtin.tags import ArtifactTagSet, TagPreconditionError
 from powercontext.limits import MAX_TARGET_TAGS
 from powercontext.sources import SourceRef
@@ -327,6 +327,19 @@ class CatalogChangeService:
                 if preview.version != expected_version:
                     raise CandidateConflictError(candidate_id, expected_version, preview.version)
                 return preview
+            if preview.origin == "dream" and not await CandidateRepository.inputs_available(
+                connection, self._scope_id, preview, self._evidence.sources
+            ):
+                await self._authorize_target(preview.proposal)
+                current = await self._repository.lock_pending(
+                    connection, self._scope_id, candidate_id, expected_version
+                )
+                if current != preview:
+                    raise CandidateConflictError(candidate_id, expected_version, current.version)
+                rejected = current.model_copy(
+                    update={"status": CandidateStatus.REJECTED, "decision_reason": "source_input_unavailable"}
+                )
+                return await self._repository.save(connection, self._scope_id, current, rejected)
             await self._evidence_and_lock(connection, preview)
             current = await self._repository.lock_pending(connection, self._scope_id, candidate_id, expected_version)
             if current != preview:

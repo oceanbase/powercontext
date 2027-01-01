@@ -61,7 +61,10 @@ from powercontext.builtin.persistence.atomic_memory_readiness import (
     assert_atomic_memory_migration_ready,
     ensure_supported_atomic_memory_schema,
 )
+from powercontext.builtin.persistence.codec import stored_bytes
+from powercontext.builtin.persistence.cursors import decode_source_cursor
 from powercontext.builtin.persistence.database import AsyncDatabase
+from powercontext.builtin.persistence.errors import InvalidStoredPayloadError
 from powercontext.builtin.persistence.experience_index import ensure_artifact_head_searchable_text
 from powercontext.builtin.persistence.migrations.atomic_memory_archive import (
     ARCHIVE_TABLE_NAME,
@@ -614,11 +617,12 @@ async def _hash_processing_table(
                 errors.append(f"{name}: unsupported persisted task columns; complete processing schema migration first")
             if name == "pc_source_cursors":
                 try:
-                    cursor = _decode(values["cursor"])
-                    if set(cursor) != {"sequence"} or type(cursor["sequence"]) is not int or cursor["sequence"] < 0:
-                        errors.append(
-                            f"{name}: unsupported cursor format at {values['scope_id']}/{values['binding_name']}"
-                        )
+                    # Validate both cursor formats, but hash the original column without re-encoding it.
+                    raw = values["cursor"]
+                    payload = raw.encode() if isinstance(raw, str) else stored_bytes(raw, column="cursor")
+                    decode_source_cursor(payload, values["binding_name"])
+                except InvalidStoredPayloadError:
+                    errors.append(f"{name}: unsupported cursor format at {values['scope_id']}/{values['binding_name']}")
                 except (TypeError, ValueError, KeyError):
                     errors.append(f"{name}: undecodable cursor")
             if (

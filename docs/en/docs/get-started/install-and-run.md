@@ -355,6 +355,12 @@ release or Git ref before resuming capability reads. This endpoint does not nego
 disabling protection does not restore compatibility. This client requirement is additional to the database upgrade
 gates above.
 
+Scope responses omit `processing_enabled` when it is `true`. HTTP clients should apply this default.
+The 1.6.4 Python SDK can still create, list, read, update and resolve enabled Scopes. A paused Scope
+returns `processing_enabled` set to `false`. Even one paused Scope in a list causes this SDK to raise
+`InvalidResponseError`. Desktop 1.6.4 also rejects unknown Scope fields. Upgrade the SDK, adapters
+and Desktop before pausing processing or reading Source responses with new storage fields.
+
 By default, `POST /v1/atomic-memory/search` keeps the response shape that the 1.6.4 Python SDK
 expects. To request `fusion`, `reranked`, and `hits[].scores`, use a Server and SDK that support
 `include_scores` and set it to `true`. When connecting to a 1.6.4 Server, omit both `include_scores`

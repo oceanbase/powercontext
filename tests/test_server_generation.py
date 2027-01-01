@@ -151,3 +151,10 @@ def test_gateway_server_respects_serialized_runtime_memory_mode(gateway_memory_e
     assert settings.runtime.atomic_memory_processing_mode == expected
     restored = ServerSettings(runtime=settings.runtime.model_dump())
     assert restored.runtime.atomic_memory_processing_mode == expected
+
+
+@pytest.mark.parametrize("name", ["SOURCE_INDEPENDENT_CURSORS", "ATOMIC_MEMORY_INDEPENDENT_CURSORS"])
+def test_server_can_drain_split_source_windows_via_environment(monkeypatch, name):
+    assert RuntimeConfig().source_independent_cursors
+    monkeypatch.setenv(f"POWERCONTEXT_SERVER_RUNTIME_{name}", "false")
+    assert not ServerSettings().runtime.source_independent_cursors

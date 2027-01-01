@@ -427,7 +427,9 @@ from powercontext.builtin.scope import (
     ScopeSelection as DomainScopeSelection,
 )
 from powercontext.builtin.scope.models import PLUGIN_SCOPE_REFERENCE_KIND
+from powercontext.builtin.sharing_errors import SourceSharingError
 from powercontext.builtin.source_eligibility import SourceNotEligibleError
+from powercontext.builtin.source_sharing_authority import DeliveryPolicy, capture_authority, stop_checks
 from powercontext.builtin.sources import (
     ObservedInvocation,
     ObservedOutcome,
@@ -634,6 +636,7 @@ from powercontext.http import (
     ProposeSkillRequest,
     PublishArtifactRequest,
     PublishRemoteSkillRequest,
+    PurgeSourceResponse,
     PutProfilePolicyRequest,
     ReadinessResponse,
     ReadinessStatus,
@@ -703,13 +706,18 @@ from powercontext.http import (
     SourceRunnerSyncRequest,
     SourceRunnerSyncResult,
     SourceRunnerUpdateRequest,
+    SourceSubscriptionPage,
+    SourceSubscriptionRevision,
     SourceTarget,
     SourceTargetCreateRequest,
     SourceTargetPage,
     SourceTargetTransferRequest,
     SourceTargetUpdateRequest,
     SourceType,
+    StopSourceSubscriptionRequest,
     SubmitSourceObservationRequest,
+    SubscribeSourcesRequest,
+    SubscribeSourcesResponse,
     TopicMemoryArtifact,
     UnpublishRemoteSkillRequest,
     UpdateScopeRequest,
@@ -901,6 +909,7 @@ from powercontext.http._generated.operations import (
     LIST_PLUGINS,
     LIST_REMOTE_SKILL_TARGETS,
     LIST_SCOPES,
+    LIST_SOURCE_SUBSCRIPTIONS,
     LIST_SOURCES,
     MERGE_ARTIFACTS,
     OPENAPI_VERSION,
@@ -920,6 +929,7 @@ from powercontext.http._generated.operations import (
     PROPOSE_SKILL_PACKAGE,
     PUBLISH_ARTIFACT,
     PUBLISH_REMOTE_SKILL,
+    PURGE_SOURCE,
     PUT_PROFILE_POLICY,
     QUERY_ARTIFACT_TAGS,
     QUERY_CODE,
@@ -955,7 +965,9 @@ from powercontext.http._generated.operations import (
     SET_DEFAULT_SCOPE,
     SET_DEPLOYMENT_PROMPT_ASSIGNMENT,
     SET_SCOPE_BINDING,
+    STOP_SOURCE_SUBSCRIPTION,
     SUBMIT_SOURCE_OBSERVATION,
+    SUBSCRIBE_SOURCES,
     SYNC_SOURCE_RUNNER,
     UNPUBLISH_REMOTE_SKILL,
     UPDATE_SCOPE,
@@ -1008,6 +1020,7 @@ from powercontext.sources import SourceRef
 if TYPE_CHECKING:
     from starlette.datastructures import State
 
+    from powercontext.builtin.source_sharing import SourceSharingService
     from powercontext.server.metrics import ServerMetrics
     from powercontext.server.tracing import ServerTracing
 
@@ -1467,6 +1480,7 @@ class ServerApplication(Protocol):
     prompts: PromptApplication
     profiles: Any
     subject_sources: Any
+    source_sharing: SourceSharingService | None
 
     catalog_changes: Any
     dream: DreamApplication
@@ -1560,6 +1574,14 @@ def create_app(
         ("disabled" if access_control is None else access_control.mode) if access_mode is None else access_mode
     )
     _bind_evidence_access(application, app.state.access_control, app.state.access_mode)
+    # An injected Runtime serves HTTP without the Server lifespan that starts the delivery worker.
+    if (
+        app.state.access_mode == "enforced"
+        and isinstance(application, BuiltinRuntime)
+        and application.source_sharing is not None
+    ):
+        sharing = application.source_sharing
+        sharing.delivery_policy = DeliveryPolicy(access=access_control, worker=sharing.delivery_policy.worker)
     app.state.metrics = metrics
     app.state.tracing = tracing
     app.state.allow_insecure_remote_http = allow_insecure_remote_http
@@ -1608,6 +1630,7 @@ def create_app(
 
     @app.exception_handler(_RuntimeNotReadyError)
     @app.exception_handler(_PreconditionRequiredError)
+    @app.exception_handler(SourceSharingError)
     @app.exception_handler(BaseAccessError)
     @app.exception_handler(PromptError)
     @app.exception_handler(SourceNotEligibleError)
@@ -1658,14 +1681,14 @@ def create_app(
     _add_route(app, MERGE_ARTIFACTS, merge_artifacts)
     _add_route(app, FORGET_ARTIFACT, forget_artifact)
     _add_route(app, RESTORE_ARTIFACT, restore_artifact)
-    _add_route(app, LIST_SCOPES, list_scopes)
-    _add_route(app, CREATE_SCOPE, create_scope)
-    _add_route(app, GET_DEFAULT_SCOPE, get_default_scope)
-    _add_route(app, SET_DEFAULT_SCOPE, set_default_scope)
-    _add_route(app, GET_SCOPE, get_scope)
-    _add_route(app, UPDATE_SCOPE, update_scope)
-    _add_route(app, RESOLVE_SCOPE_SELECTION, resolve_scope_selection)
-    _add_route(app, RESOLVE_SCOPE_BINDING, resolve_scope_binding)
+    _add_route(app, LIST_SCOPES, list_scopes, response_model_exclude_unset=True)
+    _add_route(app, CREATE_SCOPE, create_scope, response_model_exclude_unset=True)
+    _add_route(app, GET_DEFAULT_SCOPE, get_default_scope, response_model_exclude_unset=True)
+    _add_route(app, SET_DEFAULT_SCOPE, set_default_scope, response_model_exclude_unset=True)
+    _add_route(app, GET_SCOPE, get_scope, response_model_exclude_unset=True)
+    _add_route(app, UPDATE_SCOPE, update_scope, response_model_exclude_unset=True)
+    _add_route(app, RESOLVE_SCOPE_SELECTION, resolve_scope_selection, response_model_exclude_unset=True)
+    _add_route(app, RESOLVE_SCOPE_BINDING, resolve_scope_binding, response_model_exclude_unset=True)
     _add_route(app, SET_SCOPE_BINDING, set_scope_binding)
     _add_route(app, CLEAR_SCOPE_BINDING, clear_scope_binding)
     _add_route(app, PUBLISH_ARTIFACT, publish_artifact)
@@ -1691,6 +1714,10 @@ def create_app(
     _add_route(app, PUT_PROFILE_POLICY, put_profile_policy)
     _add_route(app, FLUSH_PROFILE, flush_profile)
     _add_route(app, GET_SOURCE, get_source)
+    _add_route(app, SUBSCRIBE_SOURCES, subscribe_sources, response_model_exclude_unset=True)
+    _add_route(app, PURGE_SOURCE, purge_source)
+    _add_route(app, LIST_SOURCE_SUBSCRIPTIONS, list_source_subscriptions)
+    _add_route(app, STOP_SOURCE_SUBSCRIPTION, stop_source_subscription)
     _add_route(app, CREATE_ARTIFACT, create_artifact)
     _add_route(app, BIND_ARTIFACT_HANDLE, bind_artifact_handle)
     _add_route(app, RESOLVE_ARTIFACT_HANDLE, resolve_artifact_handle)
@@ -2679,7 +2706,7 @@ async def list_scopes(
     hidden = None if request.external_reference_kind == PLUGIN_SCOPE_REFERENCE_KIND else PLUGIN_SCOPE_REFERENCE_KIND
     if not pagination_requested:
         listed = await scopes.list(exclude_external_reference_kind=hidden)
-        return ScopePage(items=[_scope_descriptor_response(scope) for scope in listed])
+        return ScopePage(items=[_scope_descriptor_response(scope) for scope in listed], next_cursor=None)
 
     principal = current_principal()
     caller = "anonymous" if principal is None else f"{principal.type}:{principal.id}"
@@ -2711,6 +2738,7 @@ async def create_scope(
     created = await scopes.create(
         ScopeDraft(
             title=request.title,
+            processing_enabled=request.processing_enabled,
             summary=request.summary,
             parent_scope_id=request.parent_scope_id,
             context_references=tuple(reference.root for reference in request.context_references),
@@ -2746,6 +2774,7 @@ async def update_scope(
         ScopeMutation(
             expected_version=request.expected_version,
             title=request.title,
+            processing_enabled=request.processing_enabled,
             summary=request.summary,
             parent_scope_id=request.parent_scope_id,
             context_references=tuple(reference.root for reference in request.context_references),
@@ -2779,7 +2808,10 @@ async def resolve_scope_selection(
     scopes: Annotated[ScopeApplication, Depends(_require_scope_application)],
 ) -> ScopePage:
     selection = _domain_scope_selection(request.selection)
-    return ScopePage(items=[_scope_descriptor_response(scope) for scope in await scopes.resolve_selection(selection)])
+    return ScopePage(
+        items=[_scope_descriptor_response(scope) for scope in await scopes.resolve_selection(selection)],
+        next_cursor=None,
+    )
 
 
 async def resolve_scope_binding(
@@ -3050,6 +3082,99 @@ async def _create_plugin_source(
     result = await application.records.for_scope(scope_id).get_source(ref["source_type"], ref["source_id"])
     response.headers["Location"] = _source_location(result)
     return _source_record_response(result)
+
+
+def _sharing_authorizer(request: Request, operation: Operation[Any, Any]):
+    access = access_control_for_mode(request.app.state.access_control, mode=request.app.state.access_mode)
+    if access is None:
+        return None
+    return partial(
+        capture_authority,
+        access=access,
+        principal=_require_principal(),
+        context=_access_audit_context(operation.operation_id),
+        administrative=operation is STOP_SOURCE_SUBSCRIPTION or operation is PURGE_SOURCE,
+    )
+
+
+def _require_source_sharing(request: Request) -> SourceSharingService:
+    service = _application_from_state(request).source_sharing
+    if service is None:
+        raise _RuntimeNotReadyError
+    return service
+
+
+async def subscribe_sources(request: SubscribeSourcesRequest, http_request: Request) -> SubscribeSourcesResponse:
+    # Ignoring a source_id outside the body would turn a delivery into an ongoing subscription.
+    if http_request.query_params:
+        raise SourceSharingError(422, "unexpected_query_parameters")
+    if "source_id" in request.model_fields_set and request.source_id is None:
+        raise SourceSharingError(422, "invalid_source_id")
+    access = access_control_for_mode(http_request.app.state.access_control, mode=http_request.app.state.access_mode)
+
+    async def check_target(target: str) -> None:
+        # Apply the normal static preset and persist denials outside the delivery transaction.
+        # The transaction itself must still capture and verify the exact grants.
+        if access is not None:
+            await _authorize_checks(
+                http_request,
+                access,
+                ((AccessAction.SCOPE_CONTRIBUTE, ResourceRef.scope(target)),),
+                operation=SUBSCRIBE_SOURCES.operation_id,
+            )
+
+    result = await _require_source_sharing(http_request).subscribe(
+        request.source_scope_id,
+        [target.model_dump(mode="json", exclude_unset=True) for target in request.targets],
+        source_id=request.source_id,
+        check_target=check_target if access is not None else None,
+        authorize=_sharing_authorizer(http_request, SUBSCRIBE_SOURCES),
+    )
+    return SubscribeSourcesResponse.model_validate(result)
+
+
+async def purge_source(
+    scope_id: _ScopePathId,
+    source_type: Annotated[str, Path(min_length=1, max_length=128, pattern=r".*\S.*")],
+    source_id: Annotated[str, Path(min_length=1, max_length=256, pattern=r".*\S.*")],
+    http_request: Request,
+) -> PurgeSourceResponse:
+    result = await _require_source_sharing(http_request).purge(
+        scope_id, source_type, source_id, authorize=_sharing_authorizer(http_request, PURGE_SOURCE)
+    )
+    return PurgeSourceResponse.model_validate(result)
+
+
+async def list_source_subscriptions(
+    scope_id: _ScopePathId,
+    source_scope_id: _ScopePathId,
+    http_request: Request,
+    before_revision: Annotated[int | None, Query(ge=1)] = None,
+    limit: Annotated[int, Query(ge=1, le=100)] = 50,
+) -> SourceSubscriptionPage:
+    if set(http_request.query_params) - {"limit", "before_revision"}:
+        raise InvalidBaseAccessRequestError("query", "contains unknown parameters")
+    if any(len(http_request.query_params.getlist(name)) > 1 for name in ("limit", "before_revision")):
+        raise InvalidBaseAccessRequestError("query", "parameters must be provided at most once")
+    result = await _require_source_sharing(http_request).list_subscriptions(
+        scope_id, source_scope_id, before_revision=before_revision, limit=limit
+    )
+    return SourceSubscriptionPage.model_validate(result)
+
+
+async def stop_source_subscription(
+    scope_id: _ScopePathId,
+    source_scope_id: _ScopePathId,
+    request: StopSourceSubscriptionRequest,
+    http_request: Request,
+) -> SourceSubscriptionRevision:
+    result = await _require_source_sharing(http_request).stop_subscription(
+        scope_id,
+        source_scope_id,
+        expected_revision=request.expected_revision,
+        authorize=_sharing_authorizer(http_request, STOP_SOURCE_SUBSCRIPTION),
+    )
+    return SourceSubscriptionRevision.model_validate(result)
 
 
 async def create_subject_source(
@@ -4040,15 +4165,7 @@ async def get_artifact_revision(
 
 
 def _source_record_response(value: RuntimeSourceRecord) -> SourceRecord:
-    return SourceRecord(
-        scope_id=value.scope_id,
-        source_type=value.source_type,
-        source_id=value.source_id,
-        content=value.content,
-        metadata=value.metadata,
-        position=value.position,
-        content_digest=value.content_digest,
-    )
+    return SourceRecord.model_validate(value.model_dump(mode="json"))
 
 
 def _transport_actor(actor: ArtifactRevisionActor | None) -> TransportAccessPrincipal | None:
@@ -6227,7 +6344,13 @@ async def approve_candidate(
         if current.status.value != "approved" or current.version != request.expected_version:
             raise
         result = current
-    if access is not None and attestation is not None and attestation.target is None:
+    # Review can reject a candidate when an input was purged. No Artifact was created in that case.
+    if (
+        result.status.value == "approved"
+        and access is not None
+        and attestation is not None
+        and attestation.target is None
+    ):
         artifact = result.result_artifact
         if artifact is None:
             raise AccessUnavailableError("artifact_owner_pending")
@@ -6561,7 +6684,9 @@ def _binding_administrative_check(
 
 
 def _scope_descriptor_response(value: DomainScopeDescriptor) -> ScopeDescriptor:
-    return ScopeDescriptor.model_validate(value.model_dump(mode="json"))
+    # Keep ordinary Scope responses readable by strict clients released before the pause switch.
+    exclude = {"processing_enabled"} if value.processing_enabled else None
+    return ScopeDescriptor.model_validate(value.model_dump(mode="json", exclude=exclude))
 
 
 def _domain_binding_key(value: ScopeBindingKey) -> DomainScopeBindingKey:
@@ -6670,7 +6795,12 @@ def _authorization_dependency(
         if access is not None:
             payload = await _authorization_payload(request, operation)
             checks = _resolve_access_requirements(requirement, payload, deployment_id=access.deployment_id)
-            await _authorize_checks(request, access, checks, operation=operation.operation_id)
+            if operation is STOP_SOURCE_SUBSCRIPTION:
+                await access.require_any(
+                    _require_principal(), checks, context=_access_audit_context(operation.operation_id)
+                )
+            else:
+                await _authorize_checks(request, access, checks, operation=operation.operation_id)
 
     return authorize
 
@@ -6943,6 +7073,16 @@ def _path_scope_access(
     return ((action, ResourceRef.scope(_nested_request_value(payload, "scope_id"))),)
 
 
+def _subscribe_sources_access(payload: Mapping[str, Any], _deployment_id: str):
+    # Check contribution per target so one denied Scope does not reject the entire request.
+    origin = ResourceRef.scope(_nested_request_value(payload, "source_scope_id"))
+    return ((AccessAction.SCOPE_ADMIN, origin), (AccessAction.SCOPE_READ, origin))
+
+
+def _stop_source_subscription_access(payload: Mapping[str, Any], _deployment_id: str):
+    return stop_checks(_nested_request_value(payload, "source_scope_id"), _nested_request_value(payload, "scope_id"))
+
+
 def _path_scope_read_access(
     payload: Mapping[str, Any],
     _deployment_id: str,
@@ -7209,6 +7349,8 @@ _NAMED_ACCESS_RESOLVERS: dict[
     "exact_experience_access": _exact_experience_access,
     "exact_memory_access": _exact_memory_access,
     "exact_skill_access": _exact_skill_access,
+    "subscribe_sources_access": _subscribe_sources_access,
+    "stop_source_subscription_access": _stop_source_subscription_access,
     "path_scope_admin_access": _path_scope_admin_access,
     "path_scope_read_access": _path_scope_read_access,
     "path_artifact_read_access": _path_artifact_read_access,
@@ -7649,6 +7791,8 @@ def _map_error(error: Exception) -> tuple[int, str, str, dict[str, Any] | None]:
 
 
 def _map_service_error(error: Exception) -> tuple[int, str, str, dict[str, Any] | None] | None:  # noqa: C901
+    if isinstance(error, SourceSharingError):
+        return error.status_code, error.code, "The requested Source operation could not be completed.", None
     if isinstance(error, BaseOperationNotSupportedError):
         if error.kind == "artifact_family" and error.name == "memory":
             alternatives, instruction = {

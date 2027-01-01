@@ -31,6 +31,7 @@ from powercontext.builtin.persistence.processing import lock_source_head
 from powercontext.builtin.persistence.processing_intents import ArtifactProcessingIntentRepository
 from powercontext.builtin.persistence.supervision import database_utc_now
 from powercontext.builtin.persistence.tables import (
+    ARTIFACT_PROCESSING_INTENTS_TABLE,
     TOPIC_MEMORY_WORK_BLOCKS_TABLE,
     TOPIC_MEMORY_WORK_BUDGETS_TABLE,
 )
@@ -109,6 +110,25 @@ async def load_topic_memory_work_budget(
     return (await connection.execute(statement)).mappings().one_or_none()
 
 
+async def active_topic_memory_frontier(connection: AsyncConnection, scope_id: str, binding_name: str) -> int | None:
+    """A claim runs one attempt at a time. It need not be at the first gap."""
+    intents = ARTIFACT_PROCESSING_INTENTS_TABLE.c
+    claim = (
+        select(intents.claim_token)
+        .where(intents.scope_id == scope_id, intents.binding_name == binding_name)
+        .scalar_subquery()
+    )
+    budget = TOPIC_MEMORY_WORK_BUDGETS_TABLE.c
+    return await connection.scalar(
+        select(budget.source_after).where(
+            budget.scope_id == scope_id,
+            budget.binding_name == binding_name,
+            budget.holder_id == claim,
+            budget.finished_at.is_(None),
+        )
+    )
+
+
 def _ceiling_dimension(requests: int, tokens: int) -> bool | None:
     """Infer a limiting dimension only when committed charges establish it.
 
@@ -167,14 +187,25 @@ async def require_topic_memory_work_available(
 
 
 async def record_topic_memory_work_failure(
-    connection: AsyncConnection, scope_id: str, binding_name: str, error_code: str, *, attempt_id: str | None = None
+    connection: AsyncConnection,
+    scope_id: str,
+    binding_name: str,
+    error_code: str,
+    *,
+    attempt_id: str | None = None,
+    source_after: int | None = None,
 ) -> None:
     """Settle a failed attempt after Worker exit without changing its allowance."""
     await lock_source_head(connection, scope_id)
     cursor = await SourceCursorRepository().load(connection, scope_id, binding_name, for_update=True)
-    row = await load_topic_memory_work_budget(
-        connection, scope_id, binding_name, 0 if cursor is None else cursor.cursor.sequence, for_update=True
-    )
+    if source_after is None:
+        if cursor is not None and cursor.cursor.progress:
+            source_after = await active_topic_memory_frontier(connection, scope_id, binding_name)
+            if source_after is None:
+                return
+        else:
+            source_after = 0 if cursor is None else cursor.cursor.sequence
+    row = await load_topic_memory_work_budget(connection, scope_id, binding_name, source_after, for_update=True)
     if row is None or (attempt_id is not None and row["attempt_id"] != attempt_id):
         return
     blocks = TOPIC_MEMORY_WORK_BLOCKS_TABLE
@@ -221,11 +252,13 @@ class TopicMemoryWorkBudget:
         source_through: int,
         cursor_generation: int | None,
         claim_token: str,
+        cursor_position: int | None = None,
     ) -> None:
         self.database = database
         self.scope_id = scope_id
         self.binding_name = binding_name
         self.source_after = source_after
+        self.cursor_position = source_after if cursor_position is None else cursor_position
         self.source_through = source_through
         self.cursor_generation = cursor_generation
         self.claim_token = claim_token
@@ -243,7 +276,7 @@ class TopicMemoryWorkBudget:
         # Same lock order as publication. This also starts SQLite's write txn.
         await lock_source_head(connection, self.scope_id)
         cursor = await SourceCursorRepository().load(connection, self.scope_id, self.binding_name, for_update=True)
-        if (0 if cursor is None else cursor.cursor.sequence) != self.source_after or (
+        if (0 if cursor is None else cursor.cursor.sequence) != self.cursor_position or (
             None if cursor is None else cursor.generation
         ) != self.cursor_generation:
             raise GenerationConflictError(
@@ -375,7 +408,12 @@ class TopicMemoryWorkBudget:
                 )
             )
             await record_topic_memory_work_failure(
-                connection, self.scope_id, self.binding_name, reason, attempt_id=self.attempt_id
+                connection,
+                self.scope_id,
+                self.binding_name,
+                reason,
+                attempt_id=self.attempt_id,
+                source_after=self.source_after,
             )
 
     async def record_failure(self, code: str) -> None:
@@ -383,7 +421,12 @@ class TopicMemoryWorkBudget:
         async with self.database.transaction() as connection:
             await self._lock(connection)
             await record_topic_memory_work_failure(
-                connection, self.scope_id, self.binding_name, code, attempt_id=self.attempt_id
+                connection,
+                self.scope_id,
+                self.binding_name,
+                code,
+                attempt_id=self.attempt_id,
+                source_after=self.source_after,
             )
 
     async def complete(self, connection: AsyncConnection) -> None:

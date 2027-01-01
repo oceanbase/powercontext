@@ -20,6 +20,7 @@ from sqlalchemy import insert, select, update
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from powercontext.builtin.catalog_changes.models import CatalogChangeCandidate
+from powercontext.builtin.persistence.candidates import CandidateRepository
 from powercontext.builtin.persistence.tables import CANDIDATE_HEADS_TABLE, CANDIDATE_VERSIONS_TABLE
 from powercontext.builtin.review.errors import CandidateConflictError, CandidateNotFoundError, CandidateTerminalError
 from powercontext.builtin.tags import ArtifactTagSet
@@ -100,7 +101,8 @@ class CatalogCandidateRepository:
         candidate: CatalogChangeCandidate,
     ) -> CatalogChangeCandidate:
         if candidate.version != current.version:
-            await self._version(connection, scope_id, candidate)
+            inputs = await CandidateRepository.stored_inputs(connection, scope_id, current)
+            await self._version(connection, scope_id, candidate, inputs=inputs)
         table = CANDIDATE_HEADS_TABLE
         changed = await connection.execute(
             update(table)
@@ -122,8 +124,14 @@ class CatalogCandidateRepository:
             raise CandidateConflictError(current.candidate_id, current.version, current.version)
         return candidate
 
-    async def _version(self, connection: AsyncConnection, scope_id: str, candidate: CatalogChangeCandidate) -> None:
-
+    async def _version(
+        self,
+        connection: AsyncConnection,
+        scope_id: str,
+        candidate: CatalogChangeCandidate,
+        *,
+        inputs: bytes | None = None,
+    ) -> None:
         await connection.execute(
             insert(CANDIDATE_VERSIONS_TABLE).values(
                 scope_id=scope_id,
@@ -131,6 +139,7 @@ class CatalogCandidateRepository:
                 version=candidate.version,
                 family=candidate.proposal.target.family,
                 proposal=candidate.model_dump_json().encode(),
+                input_sources=inputs,
                 source_refs=json.dumps([ref.model_dump(mode="json") for ref in candidate.sources]).encode(),
                 artifact_refs=json.dumps([ref.model_dump(mode="json") for ref in candidate.artifacts]).encode(),
                 reason=candidate.reason,

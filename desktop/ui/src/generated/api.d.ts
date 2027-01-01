@@ -2296,6 +2296,86 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/source-subscriptions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Deliver one Source or subscribe to future Sources
+         * @description Provide source_id to deliver one original content Source immediately without creating or changing a subscription. Omit source_id to subscribe each target after the current origin journal head. Only eligible originals marked publish_to_subscribers are distributed. First subscriptions default to all and expected_revision 0. To revise or resume, supply the current revision and the complete desired rule and context. Requires admin and read on the origin and contribute on each target. Revoking the delivery grant stops pending and future deliveries under that grant. Delivered references follow the receiving Scope's permissions and remain available until the original is purged. Targets commit independently. Inspect every result, including revision_conflict, and retry with the original parameters after a lost response.
+         */
+        post: operations["subscribe_sources"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/scopes/{scope_id}/sources/{source_type}/{source_id}/purge": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Purge an original Source body
+         * @description An administrator of the originating Scope may clear an eligible original. Repeated calls are idempotent. The tombstone retains the identity and prevents reading any dependent reference.
+         */
+        post: operations["purge_source"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/scopes/{scope_id}/source-subscriptions/{source_scope_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List revisions for a pair of Scopes
+         * @description Returns revisions in descending order. The distribution watermark counts examined origin positions, independent of processing progress in the consuming Scope.
+         */
+        get: operations["list_source_subscriptions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/scopes/{scope_id}/source-subscriptions/{source_scope_id}/stop": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Stop a Source subscription
+         * @description An administrator of either Scope may stop delivery after the current origin journal head. Authorized pending deliveries through that boundary continue. Existing references are retained. A missing pair or a stale revision returns the same revision conflict.
+         */
+        post: operations["stop_source_subscription"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/scopes/{scope_id}/artifacts": {
         parameters: {
             query?: never;
@@ -3240,6 +3320,11 @@ export interface components {
             value: string;
         };
         ScopeDescriptor: {
+            /**
+             * @description Allow Source-driven Artifact processing, subject to the configured family policies.
+             * @default true
+             */
+            processing_enabled: boolean;
             scope_id: string;
             title: string;
             summary: string;
@@ -3255,6 +3340,11 @@ export interface components {
         /** @enum {string} */
         ScopeQueryField: "scope_id" | "title" | "summary" | "external_reference_value" | "binding_external_id";
         CreateScopeRequest: {
+            /**
+             * @description Allow Source-driven Artifact processing, subject to the configured family policies.
+             * @default true
+             */
+            processing_enabled: boolean;
             title: string;
             summary: string;
             parent_scope_id?: string | null;
@@ -3265,6 +3355,8 @@ export interface components {
             idempotency_key: string;
         };
         UpdateScopeRequest: {
+            /** @description Omit to preserve the current processing setting. */
+            processing_enabled?: boolean;
             expected_version: number;
             title: string;
             summary: string;
@@ -4060,13 +4152,13 @@ export interface components {
             running_seconds: number | null;
             next_check_seconds: number | null;
             retry_failures: number | null;
-            /** @description Known failure category of the failure report stored on this Scope and binding's processing intent. */
+            /** @description Known failure category from the processing intent or, if it has no failure, the origin due to retry first. An origin failure remains visible while other origins run. */
             last_error_code?: string | null;
             /** @description Safe observation boundary of that failure, when known. */
             last_error_stage?: string | null;
             /**
              * Format: date-time
-             * @description Database time of that failed attempt. Kept while the Scope is blocked; absent once it succeeds.
+             * @description Database time of the reported failure, when available. An origin retry records whole UTC seconds.
              */
             last_error_at?: string | null;
         };
@@ -4184,13 +4276,13 @@ export interface components {
             attempt_generation?: number | null;
             retry_failures?: number | null;
             block_code?: string | null;
-            /** @description Content-free failure category of the failure report stored on this Scope and binding's processing intent. Survives restarts and leadership changes, and is kept while the Scope is blocked. Absent when the Scope has not failed or after it succeeds. Never an exception message. */
+            /** @description Content-free failure category from the processing intent or, if it has no failure, the origin due to retry first. The failure survives restarts and leadership changes. Success for another origin does not clear it. Never an exception message. */
             last_error_code?: string | null;
             /** @description Owning observation boundary such as authorization, inference, worker, work_admission, or completion. Does not locate an internal domain operation. */
             last_error_stage?: string | null;
             /**
              * Format: date-time
-             * @description UTC database time at which the failure was reported, not the child event time or a durable history.
+             * @description UTC database time at which the failure was reported, when available. An origin retry records whole seconds.
              */
             last_error_at?: string | null;
             /** @description Existing execution identity of the invocation that reported the failure. Not a metric label. */
@@ -5279,6 +5371,7 @@ export interface components {
         FlushMemoryResponse: {
             status: components["schemas"]["FlushStatus"];
             previous_cursor: number;
+            /** @description Last contiguous position consumed. With independent origin cursors a completed window can leave this position unchanged or close an earlier gap. Use remaining_work to check for backlog. */
             current_cursor: number;
             high_watermark: number;
             processed_source_count: number;
@@ -5289,7 +5382,7 @@ export interface components {
              */
             remaining_work: boolean;
             /**
-             * @description Indicator that the write gate held this window: 0 for no HOLD, 1 for HOLD, regardless of how many Sources the window contains. A held window is consumed: current_cursor advances past those Sources and the Runtime does not retry them, so a caller that needs the content re-captures it.
+             * @description Indicator that the write gate held this window: 0 for no HOLD, 1 for HOLD, regardless of how many Sources the window contains. The Runtime consumes a held window without retrying its Sources. A caller that needs the content re-captures it.
              * @default 0
              */
             held_count: number;
@@ -6255,7 +6348,92 @@ export interface components {
             restored_from_revision?: number | null;
             reason?: string | null;
         };
+        /** @enum {string} */
+        SourceSubscriptionStatus: "delivered" | "existing" | "subscribed" | "failed";
+        /**
+         * @description Only for ongoing subscriptions. Defaults to all on first creation. Related requires subject_id and matches the original's related_subject_ids metadata.
+         * @enum {string}
+         */
+        SourceSubscriptionRule: "all" | "related";
+        /** @enum {string} */
+        SourceSubscriptionRevisionRule: "all" | "related" | "stopped";
+        SourceSubscriptionTarget: {
+            scope_id: string;
+            subject_id?: string | null;
+            purpose?: string | null;
+            rule?: components["schemas"]["SourceSubscriptionRule"];
+            /** @description Only for ongoing subscriptions. Omit or use zero to create. Revising or resuming requires the current positive revision and an explicit rule. */
+            expected_revision?: number;
+        };
+        SubscribeSourcesRequest: {
+            source_scope_id: string;
+            /** @description Original content Source ID for one delivery. Do not include rule or expected_revision on any target. Omit this field entirely for ongoing subscriptions. Null is invalid. */
+            source_id?: string;
+            /** @description Supply each target Scope once. Invalid request fields reject the whole batch. */
+            targets: components["schemas"]["SourceSubscriptionTarget"][];
+        };
+        /** @description delivered and existing return source_ref and journal_position. subscribed returns the accepted or replayed subscription revision. failed returns reason. */
+        SourceSubscriptionResult: {
+            scope_id: string;
+            status: components["schemas"]["SourceSubscriptionStatus"];
+            subscription?: components["schemas"]["SourceSubscriptionRevision"];
+            source_ref?: components["schemas"]["SourceTypeReference"];
+            journal_position?: number | null;
+            /** @description Stable reason for a failed target, including revision_conflict and access_denied. */
+            reason?: string | null;
+        };
+        SubscribeSourcesResponse: {
+            results: components["schemas"]["SourceSubscriptionResult"][];
+        };
+        PurgeSourceResponse: {
+            /** @enum {string} */
+            source_state: "purged";
+        };
+        StopSourceSubscriptionRequest: {
+            expected_revision: number;
+        };
+        ListSourceSubscriptionsRequest: {
+            before_revision?: number;
+            /** @default 50 */
+            limit: number;
+        };
+        SourceSubscriptionRevision: {
+            target_scope_id: string;
+            source_scope_id: string;
+            revision: number;
+            rule: components["schemas"]["SourceSubscriptionRevisionRule"];
+            subject_id?: string | null;
+            purpose?: string | null;
+            start_after: number;
+            stop_after?: number | null;
+            distribution_watermark: number;
+            blocked_position?: number | null;
+            blocked_reason?: string | null;
+            conflict_count: number;
+            last_conflict_position?: number | null;
+            last_conflict_reason?: string | null;
+        };
+        SourceSubscriptionPage: {
+            items: components["schemas"]["SourceSubscriptionRevision"][];
+            next_before_revision?: number | null;
+        };
         SourceRecord: {
+            /**
+             * @description References resolve their original without storing another copy of its body.
+             * @default inline
+             * @enum {string}
+             */
+            storage_kind: "inline" | "scope_reference";
+            /** @description Scope owning the original, only present for references. */
+            origin_scope_id?: string | null;
+            origin_ref?: components["schemas"]["SourceTypeReference"];
+            /**
+             * @description Resolved state of a readable reference. Unavailable references have no public body.
+             * @enum {string|null}
+             */
+            reference_state?: "active" | null;
+            subject_id?: string | null;
+            purpose?: string | null;
             /** @description Server-owned identity attestation when this Source contains an enforced-mode Handoff Receipt. */
             receipt_identity?: components["schemas"]["HandoffReceiptIdentity"];
             scope_id: string;
@@ -10480,7 +10658,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description The approved Candidate and exact result Artifact. */
+            /** @description The approved Candidate and exact result Artifact, or a rejected Candidate without an Artifact if a required Source was purged before approval. Check the returned status. */
             200: {
                 headers: {
                     "X-PowerContext-Request-ID": components["headers"]["RequestId"];
@@ -10494,6 +10672,15 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
+            /** @description A cited Source was purged and the Candidate has no recorded generation inputs. */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             422: components["responses"]["InvalidRequest"];
             426: components["responses"]["ClientUpgradeRequired"];
             500: components["responses"]["InternalError"];
@@ -10765,6 +10952,150 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
+            /** @description The original Source or the original behind the reference was purged. */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            422: components["responses"]["InvalidRequest"];
+            500: components["responses"]["InternalError"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    subscribe_sources: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SubscribeSourcesRequest"];
+            };
+        };
+        responses: {
+            /** @description Operation completed. */
+            200: {
+                headers: {
+                    "X-PowerContext-Request-ID": components["headers"]["RequestId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SubscribeSourcesResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["InvalidRequest"];
+            500: components["responses"]["InternalError"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    purge_source: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                scope_id: string;
+                source_type: string;
+                source_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Operation completed. */
+            200: {
+                headers: {
+                    "X-PowerContext-Request-ID": components["headers"]["RequestId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PurgeSourceResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["InvalidRequest"];
+            500: components["responses"]["InternalError"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    list_source_subscriptions: {
+        parameters: {
+            query?: {
+                before_revision?: number;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                scope_id: string;
+                source_scope_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Operation completed. */
+            200: {
+                headers: {
+                    "X-PowerContext-Request-ID": components["headers"]["RequestId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SourceSubscriptionPage"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            422: components["responses"]["InvalidRequest"];
+            500: components["responses"]["InternalError"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    stop_source_subscription: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                scope_id: string;
+                source_scope_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StopSourceSubscriptionRequest"];
+            };
+        };
+        responses: {
+            /** @description Operation completed. */
+            200: {
+                headers: {
+                    "X-PowerContext-Request-ID": components["headers"]["RequestId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SourceSubscriptionRevision"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            409: components["responses"]["Conflict"];
             422: components["responses"]["InvalidRequest"];
             500: components["responses"]["InternalError"];
             503: components["responses"]["Unavailable"];

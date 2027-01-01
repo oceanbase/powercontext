@@ -142,7 +142,10 @@ from powercontext.builtin.runtime.processing_contracts import (
     WorkerInitializerPreparation,
 )
 from powercontext.builtin.runtime.processing_database_queue import DatabaseArtifactProcessingQueue
-from powercontext.builtin.runtime.processing_discovery import SourceProcessingPendingProvider, enabled_profile_scopes
+from powercontext.builtin.runtime.processing_discovery import (
+    SourceProcessingPendingProvider,
+    runnable_source_scopes,
+)
 from powercontext.builtin.runtime.processing_queue import ArtifactProcessingQueue, InMemoryArtifactProcessingQueue
 from powercontext.builtin.runtime.processing_registry import (
     canonical_processing_manifest,
@@ -906,6 +909,7 @@ async def open_builtin_runtime(  # noqa: C901
                 catalog_change_service=contexts.catalog_changes,
                 profiles=contexts.profiles,
                 subject_sources=contexts.subject_sources,
+                source_sharing=contexts.source_sharing,
                 generation_service=contexts.generation,
                 dream_service=contexts.dream(
                     dream_generator,
@@ -1130,6 +1134,13 @@ def _artifact_processing_bindings(  # noqa: C901 - validate and assemble one reg
                 contexts.unsecured_experience_worker_auto_approval = True
         interval = None if family == "profile" else automatic[family]
         binding = canonical[family]
+        automatic_filter = None
+        if family in {"memory", "profile", "experience", "topic-memory"}:
+            automatic_filter = partial(
+                runnable_source_scopes,
+                binding=binding,
+                enabled=config.runtime.source_independent_cursors,
+            )
         configured.append(
             ArtifactProcessingBinding(
                 binding_name=binding,
@@ -1151,8 +1162,10 @@ def _artifact_processing_bindings(  # noqa: C901 - validate and assemble one reg
                 timezone=config.runtime.profile_timezone if family == "profile" else "Asia/Shanghai",
                 pending_provider=None
                 if family in {"skill", "handoff", "prompt"}
-                else SourceProcessingPendingProvider(contexts.database, binding, family),
-                automatic_scope_filter=enabled_profile_scopes if family == "profile" else None,
+                else SourceProcessingPendingProvider(
+                    contexts.database, binding, family, independent_cursors=config.runtime.source_independent_cursors
+                ),
+                automatic_scope_filter=automatic_filter,
                 work_block=partial(topic_memory_processing_block, dream_enabled=config.runtime.dream_enabled)
                 if family == "topic-memory"
                 else None,
@@ -1386,6 +1399,7 @@ async def open_builtin_contexts(
                         recovery=_archive_recovery,
                     )
             contexts = RelationalContexts(
+                source_independent_cursors=config.runtime.source_independent_cursors,
                 model_usage_observer=model_usage_observer,
                 database=profile.database,
                 topic_memory_index=topic_index,
@@ -1479,6 +1493,7 @@ async def open_builtin_contexts(
                     recovery=_archive_recovery,
                 )
         contexts = RelationalContexts(
+            source_independent_cursors=config.runtime.source_independent_cursors,
             model_usage_observer=model_usage_observer,
             database=profile.database,
             topic_memory_index=topic_index,
@@ -2916,6 +2931,7 @@ async def _embedding_models(
     instrumentation: InstrumentationSettings | None,
     *,
     disable_provider_retries: bool = False,
+    guard_inputs: bool = False,
 ) -> tuple[EmbeddingModel | None, EmbeddingModel | None]:
     if settings.embedding_model is None:
         return None, None
@@ -2951,6 +2967,10 @@ async def _embedding_models(
     model = infer_embedding_model(settings.embedding_model, provider_factory=provider_factory)
     for provider in providers:
         await resources.enter_async_context(provider)
+        if guard_inputs:
+            from powercontext.builtin.inference.request_accounting import check_http_inputs, install_request_hook
+
+            install_request_hook(provider, check_http_inputs)
     profile = _required(_configured_embedding_profile(settings))
     limits = InferenceLimits(timeout_seconds=settings.embedding_timeout_seconds)
     embedding_settings = cast(

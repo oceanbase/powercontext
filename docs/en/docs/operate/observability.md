@@ -714,9 +714,9 @@ For the Memory family, `GET /v1/capabilities` reports the latest observed failur
 Use `stage` to distinguish worker execution, supervision, lease renewal and Scope discovery.
 A later success does not clear this historical observation.
 
-Per-Scope retry diagnostics in the statistics API are read from the Scope's processing intent, which keeps the latest
-failure only; they are not an audit history;
-see [Scope and business dashboards](reference-observability-stack.md#scope-and-business-dashboards).
+Per-Scope retry diagnostics in the statistics API give priority to a failure on the processing intent.
+Otherwise Atomic Memory, Profile and Experience show the earliest pending origin retry from the Source cursor.
+The cursor carries no Worker or trace ID. See [Scope and business dashboards](reference-observability-stack.md#scope-and-business-dashboards).
 
 `last_error_worker_id` identifies the failed execution. Optional `last_error_trace_id` reuses that execution's existing
 trace ID when the tracing adapter exposes one. They are stored with the failure on the Scope's processing intent, so

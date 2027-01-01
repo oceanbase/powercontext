@@ -943,6 +943,29 @@ def test_profile_evidence_authentication_recovers_exact_revision(dashboard):
     assert second_source["source_id"] not in next_url
 
 
+def test_dashboard_handoff_receipt_survives_unrelated_purge(dashboard):
+    scope = create_scope(dashboard, "Release review")["scope_id"]
+    ref = commit_handoff(dashboard, scope)
+    receipt = {
+        "scope_id": scope,
+        "source_id": "ack",
+        "receiver": "Lin",
+        "status": "declined",
+        "selection": "exact",
+        "revision": ref,
+        "message": "Pending review by another team.",
+    }
+    acknowledged = dashboard.post("/v1/work/handoffs/acknowledge", json=receipt)
+    assert acknowledged.status_code == 200, acknowledged.text
+    unrelated = {"scope_id": scope, "source_id": "other", "content": "Unrelated note"}
+    assert dashboard.post("/v1/sources/content", json=unrelated).status_code == 202
+    assert dashboard.post(f"/v1/scopes/{scope}/sources/content/other/purge").status_code == 200
+    query = {"scope": scope, "artifact": ref["artifact_id"], "revision": ref["revision"], "lang": "en"}
+    detail = dashboard.get("/dashboard/handoff-detail", params=query)
+    assert detail.status_code == 200
+    assert receipt["message"] in detail.text
+
+
 def test_handoff_download_stays_exact_and_retains_all_citations(dashboard):
     scope = create_scope(dashboard, "Exact downloads")["scope_id"]
     ref = commit_handoff(dashboard, scope)

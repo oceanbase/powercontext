@@ -43,6 +43,7 @@ from powercontext.builtin.inference.errors import (
     InferenceUnavailableError,
     InvalidInferenceOutputError,
 )
+from powercontext.builtin.inference.input_guard import check_retry_inputs
 from powercontext.builtin.inference.models import EmbeddingResult, InferenceUsage, combine_inference_usage
 from powercontext.builtin.inference.observability import (
     ProviderObservationSource,
@@ -157,6 +158,8 @@ class MiniMaxEmbeddingModel:
         requests = 0
         input_tokens: int | None = 0
         for batch in batches:
+            if requests:
+                await check_retry_inputs()
             try:
                 rows, tokens = await asyncio.wait_for(
                     self._embed_one(batch, embedding_type=embedding_type), timeout=self._timeout

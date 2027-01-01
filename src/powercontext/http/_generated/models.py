@@ -413,6 +413,10 @@ class ScopeDescriptor(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
     )
+    processing_enabled: Annotated[
+        StrictBool,
+        Field(description="Allow Source-driven Artifact processing, subject to the configured family policies."),
+    ] = True
     scope_id: Annotated[StrictStr, Field(max_length=256, min_length=1, pattern=".*\\S.*")]
     title: Annotated[StrictStr, Field(max_length=256, min_length=1, pattern=".*\\S.*")]
     summary: Annotated[StrictStr, Field(max_length=2000, min_length=1, pattern=".*\\S.*")]
@@ -442,6 +446,10 @@ class CreateScopeRequest(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
     )
+    processing_enabled: Annotated[
+        StrictBool,
+        Field(description="Allow Source-driven Artifact processing, subject to the configured family policies."),
+    ] = True
     title: Annotated[StrictStr, Field(max_length=256, min_length=1, pattern=".*\\S.*")]
     summary: Annotated[StrictStr, Field(max_length=2000, min_length=1, pattern=".*\\S.*")]
     parent_scope_id: Annotated[StrictStr | None, Field(max_length=256, min_length=1, pattern=".*\\S.*")] = None
@@ -454,6 +462,9 @@ class UpdateScopeRequest(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
     )
+    processing_enabled: Annotated[
+        StrictBool | None, Field(description="Omit to preserve the current processing setting.")
+    ] = None
     expected_version: Annotated[StrictInt, Field(ge=1)]
     title: Annotated[StrictStr, Field(max_length=256, min_length=1, pattern=".*\\S.*")]
     summary: Annotated[StrictStr, Field(max_length=2000, min_length=1, pattern=".*\\S.*")]
@@ -1520,7 +1531,7 @@ class ProcessingObservation(BaseModel):
     last_error_code: Annotated[
         StrictStr | None,
         Field(
-            description="Content-free failure category of the failure report stored on this Scope and binding's processing intent. Survives restarts and leadership changes, and is kept while the Scope is blocked. Absent when the Scope has not failed or after it succeeds. Never an exception message."
+            description="Content-free failure category from the processing intent or, if it has no failure, the origin due to retry first. The failure survives restarts and leadership changes. Success for another origin does not clear it. Never an exception message."
         ),
     ] = None
     last_error_stage: Annotated[
@@ -1532,7 +1543,7 @@ class ProcessingObservation(BaseModel):
     last_error_at: Annotated[
         AwareDatetime | None,
         Field(
-            description="UTC database time at which the failure was reported, not the child event time or a durable history."
+            description="UTC database time at which the failure was reported, when available. An origin retry records whole seconds."
         ),
     ] = None
     last_error_worker_id: Annotated[
@@ -4131,6 +4142,119 @@ class ReplaceMemoryArtifactEntry(BaseModel):
     text: Annotated[StrictStr, Field(max_length=8192, min_length=1, pattern=".*\\S.*")]
 
 
+class SourceSubscriptionStatus(StrEnum):
+    DELIVERED = "delivered"
+    EXISTING = "existing"
+    SUBSCRIBED = "subscribed"
+    FAILED = "failed"
+
+
+class SourceSubscriptionRule(StrEnum):
+    ALL = "all"
+    RELATED = "related"
+
+
+class SourceSubscriptionRevisionRule(StrEnum):
+    ALL = "all"
+    RELATED = "related"
+    STOPPED = "stopped"
+
+
+class SourceSubscriptionTarget(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    scope_id: Annotated[StrictStr, Field(max_length=256, min_length=1, pattern=".*\\S.*")]
+    subject_id: Annotated[StrictStr | None, Field(max_length=256, min_length=1, pattern=".*\\S.*")] = None
+    purpose: Annotated[StrictStr | None, Field(max_length=512, min_length=1, pattern=".*\\S.*")] = None
+    rule: SourceSubscriptionRule | None = None
+    expected_revision: Annotated[
+        StrictInt | None,
+        Field(
+            description="Only for ongoing subscriptions. Omit or use zero to create. Revising or resuming requires the current positive revision and an explicit rule.",
+            ge=0,
+        ),
+    ] = None
+
+
+class SubscribeSourcesRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    source_scope_id: Annotated[StrictStr, Field(max_length=256, min_length=1, pattern=".*\\S.*")]
+    source_id: Annotated[
+        StrictStr | None,
+        Field(
+            description="Original content Source ID for one delivery. Do not include rule or expected_revision on any target. Omit this field entirely for ongoing subscriptions. Null is invalid.",
+            max_length=256,
+            min_length=1,
+            pattern=".*\\S.*",
+        ),
+    ] = None
+    targets: Annotated[
+        list[SourceSubscriptionTarget],
+        Field(
+            description="Supply each target Scope once. Invalid request fields reject the whole batch.",
+            max_length=100,
+            min_length=1,
+        ),
+    ]
+
+
+class SourceState(StrEnum):
+    PURGED = "purged"
+
+
+class PurgeSourceResponse(BaseModel):
+    source_state: SourceState
+
+
+class StopSourceSubscriptionRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    expected_revision: Annotated[StrictInt, Field(ge=1)]
+
+
+class ListSourceSubscriptionsRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    before_revision: Annotated[StrictInt | None, Field(ge=1)] = None
+    limit: Annotated[StrictInt, Field(ge=1, le=100)] = 50
+
+
+class SourceSubscriptionRevision(BaseModel):
+    target_scope_id: StrictStr
+    source_scope_id: StrictStr
+    revision: Annotated[StrictInt, Field(ge=1)]
+    rule: SourceSubscriptionRevisionRule
+    subject_id: StrictStr | None = None
+    purpose: StrictStr | None = None
+    start_after: Annotated[StrictInt, Field(ge=0)]
+    stop_after: Annotated[StrictInt | None, Field(ge=0)] = None
+    distribution_watermark: Annotated[StrictInt, Field(ge=0)]
+    blocked_position: Annotated[StrictInt | None, Field(ge=0)] = None
+    blocked_reason: StrictStr | None = None
+    conflict_count: Annotated[StrictInt, Field(ge=0)]
+    last_conflict_position: Annotated[StrictInt | None, Field(ge=1)] = None
+    last_conflict_reason: StrictStr | None = None
+
+
+class SourceSubscriptionPage(BaseModel):
+    items: list[SourceSubscriptionRevision]
+    next_before_revision: Annotated[StrictInt | None, Field(ge=1)] = None
+
+
+class StorageKind(StrEnum):
+    INLINE = "inline"
+    SCOPE_REFERENCE = "scope_reference"
+
+
+class ReferenceState(StrEnum):
+    ACTIVE = "active"
+
+
 class Kind10(StrEnum):
     SEQUENCE = "sequence"
 
@@ -5515,7 +5639,7 @@ class ArtifactProcessingExecutor(BaseModel):
     last_error_code: Annotated[
         StrictStr | None,
         Field(
-            description="Known failure category of the failure report stored on this Scope and binding's processing intent."
+            description="Known failure category from the processing intent or, if it has no failure, the origin due to retry first. An origin failure remains visible while other origins run."
         ),
     ] = None
     last_error_stage: Annotated[
@@ -5524,7 +5648,7 @@ class ArtifactProcessingExecutor(BaseModel):
     last_error_at: Annotated[
         AwareDatetime | None,
         Field(
-            description="Database time of that failed attempt. Kept while the Scope is blocked; absent once it succeeds."
+            description="Database time of the reported failure, when available. An origin retry records whole UTC seconds."
         ),
     ] = None
 
@@ -5908,7 +6032,13 @@ class FlushMemoryResponse(BaseModel):
     )
     status: FlushStatus
     previous_cursor: Annotated[StrictInt, Field(ge=0)]
-    current_cursor: Annotated[StrictInt, Field(ge=0)]
+    current_cursor: Annotated[
+        StrictInt,
+        Field(
+            description="Last contiguous position consumed. With independent origin cursors a completed window can leave this position unchanged or close an earlier gap. Use remaining_work to check for backlog.",
+            ge=0,
+        ),
+    ]
     high_watermark: Annotated[StrictInt, Field(ge=0)]
     processed_source_count: Annotated[StrictInt, Field(ge=0)]
     memory: ArtifactReference | None = None
@@ -5918,7 +6048,7 @@ class FlushMemoryResponse(BaseModel):
     held_count: Annotated[
         StrictInt,
         Field(
-            description="Indicator that the write gate held this window: 0 for no HOLD, 1 for HOLD, regardless of how many Sources the window contains. A held window is consumed: current_cursor advances past those Sources and the Runtime does not retry them, so a caller that needs the content re-captures it.",
+            description="Indicator that the write gate held this window: 0 for no HOLD, 1 for HOLD, regardless of how many Sources the window contains. The Runtime consumes a held window without retrying its Sources. A caller that needs the content re-captures it.",
             ge=0,
         ),
     ] = 0
@@ -6304,7 +6434,36 @@ class ReplaceSkillArtifactRequest(BaseModel):
     reason: Annotated[StrictStr | None, Field(max_length=1024, min_length=1, pattern=".*\\S.*")] = None
 
 
+class SourceSubscriptionResult(BaseModel):
+    scope_id: StrictStr
+    status: SourceSubscriptionStatus
+    subscription: SourceSubscriptionRevision | None = None
+    source_ref: SourceTypeReference | None = None
+    journal_position: Annotated[StrictInt | None, Field(ge=1)] = None
+    reason: Annotated[
+        StrictStr | None,
+        Field(description="Stable reason for a failed target, including revision_conflict and access_denied."),
+    ] = None
+
+
+class SubscribeSourcesResponse(BaseModel):
+    results: list[SourceSubscriptionResult]
+
+
 class SourceRecord(BaseModel):
+    storage_kind: Annotated[
+        StorageKind, Field(description="References resolve their original without storing another copy of its body.")
+    ] = StorageKind.INLINE
+    origin_scope_id: Annotated[
+        StrictStr | None, Field(description="Scope owning the original, only present for references.")
+    ] = None
+    origin_ref: SourceTypeReference | None = None
+    reference_state: Annotated[
+        ReferenceState | None,
+        Field(description="Resolved state of a readable reference. Unavailable references have no public body."),
+    ] = None
+    subject_id: StrictStr | None = None
+    purpose: StrictStr | None = None
     receipt_identity: Annotated[
         HandoffReceiptIdentity | None,
         Field(

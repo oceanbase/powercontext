@@ -157,6 +157,7 @@ def test_background_composition_retains_worker_reports_and_both_attempt_observat
 
         runtime = SimpleNamespace(
             readiness=readiness,
+            source_sharing=None,
             readiness_snapshot=lambda: RuntimeReadinessSnapshot("ready", 100, ()),
             artifact_processing_supervisor=SimpleNamespace(
                 family_status={"memory": {"completed": 1}},

@@ -21,11 +21,19 @@ from collections.abc import Sequence
 from sqlalchemy import Connection, MetaData, Table, inspect, text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncConnection
-from sqlalchemy.schema import CreateTable, sort_tables
+from sqlalchemy.schema import CreateColumn, CreateTable, sort_tables
 
 from powercontext.builtin.persistence.atomic_memory_evidence_schema import ATOMIC_MEMORY_EVIDENCE_TABLES
 from powercontext.builtin.persistence.bootstrap import mysql_error_code
 from powercontext.builtin.persistence.migrations.atomic_memory_evidence import apply_atomic_memory_evidence_migration
+from powercontext.builtin.persistence.migrations.models import MigrationError
+from powercontext.builtin.persistence.tables import (
+    CANDIDATE_VERSIONS_TABLE,
+    SCOPES_TABLE,
+    SOURCE_SHARING_COLUMNS,
+    SOURCE_SUBSCRIPTIONS_TABLE,
+    SOURCES_TABLE,
+)
 
 
 async def create_tables(connection: AsyncConnection, tables: Sequence[Table], /) -> None:
@@ -34,8 +42,6 @@ async def create_tables(connection: AsyncConnection, tables: Sequence[Table], /)
     names = await connection.run_sync(lambda sync: set(inspect(sync).get_table_names()))
     if "pc_schema_revision" in names:
         if not {table.name for table in tables} <= names:
-            from powercontext.builtin.persistence.migrations.models import MigrationError
-
             raise MigrationError(
                 "unsupported_configuration", "The versioned database does not cover the requested feature tables."
             )
@@ -43,6 +49,8 @@ async def create_tables(connection: AsyncConnection, tables: Sequence[Table], /)
     evidence_names = {table.name for table in ATOMIC_MEMORY_EVIDENCE_TABLES}
     if any(table.name in evidence_names or table.name == "pc_sources" for table in tables):
         await apply_atomic_memory_evidence_migration(connection)
+    if any(table.name in names and table in _SHARING_COLUMNS for table in tables):
+        await connection.run_sync(lambda sync: _upgrade_source_sharing(sync, tables, names))
     if connection.dialect.name == "mysql":
         await connection.run_sync(lambda sync: _create_mysql_tables(sync, tables))
         return
@@ -61,6 +69,58 @@ async def create_tables(connection: AsyncConnection, tables: Sequence[Table], /)
         )
 
 
+_SHARING_COLUMNS = {
+    SCOPES_TABLE: ("processing_enabled",),
+    SOURCES_TABLE: SOURCE_SHARING_COLUMNS,
+    CANDIDATE_VERSIONS_TABLE: ("input_sources",),
+    SOURCE_SUBSCRIPTIONS_TABLE: ("needs_scan",),
+}
+
+
+def _upgrade_source_sharing(connection: Connection, tables: Sequence[Table], names: set[str]) -> None:
+    """Extend pre-sharing SDK tables, including interrupted native DDL, without rewriting payloads."""
+    for table, columns in _SHARING_COLUMNS.items():
+        if table not in tables or table.name not in names:
+            continue
+        existing = {column["name"] for column in inspect(connection).get_columns(table.name)}
+        for name in columns:
+            if name in existing:
+                continue
+            declaration = CreateColumn(table.c[name]).compile(dialect=connection.dialect)
+            try:
+                connection.exec_driver_sql(f"ALTER TABLE {table.name} ADD COLUMN {declaration}")
+            except DBAPIError as error:
+                if mysql_error_code(error) != 1060 or name not in {
+                    column["name"] for column in inspect(connection).get_columns(table.name)
+                }:
+                    raise
+        if table in (SOURCES_TABLE, SOURCE_SUBSCRIPTIONS_TABLE):
+            _ensure_indexes(connection, table)
+
+
+def _ensure_indexes(connection: Connection, table: Table) -> None:
+    """Recover partial index creation and accept a native creation race only for identical keys."""
+    if not table.indexes:
+        return
+    indexes = {index["name"]: index for index in inspect(connection).get_indexes(table.name)}
+    for index in sorted(table.indexes, key=lambda item: str(item.name)):
+        if index.name not in indexes:
+            try:
+                index.create(connection)
+                continue
+            except DBAPIError as error:
+                if mysql_error_code(error) != 1061:
+                    raise
+                indexes = {item["name"]: item for item in inspect(connection).get_indexes(table.name)}
+        actual = indexes.get(index.name)
+        if (
+            actual is None
+            or actual["column_names"] != [column.name for column in index.columns]
+            or bool(actual["unique"]) != bool(index.unique)
+        ):
+            raise MigrationError("incompatible_schema", "A required database index has an incompatible definition.")
+
+
 def _create_mysql_tables(connection: Connection, tables: Sequence[Table]) -> None:
     """Use atomic table creation and normalize only verified index-name races.
 
@@ -75,20 +135,7 @@ def _create_mysql_tables(connection: Connection, tables: Sequence[Table]) -> Non
             if inspect(connection).has_table(table.name, schema=table.schema):
                 continue
             connection.execute(CreateTable(table, if_not_exists=True))
-            for index in sorted(table.indexes, key=lambda item: str(item.name)):
-                try:
-                    index.create(connection, checkfirst=True)
-                except DBAPIError as error:
-                    if mysql_error_code(error) != 1061:
-                        raise
-                    actual = inspect(connection).get_indexes(table.name, schema=table.schema)
-                    if not any(
-                        item["name"] == index.name
-                        and item["column_names"] == [column.name for column in index.columns]
-                        and bool(item["unique"]) == bool(index.unique)
-                        for item in actual
-                    ):
-                        raise
+            _ensure_indexes(connection, table)
 
 
 async def ensure_portable_timestamp_precision(connection: AsyncConnection, tables: Sequence[Table]) -> None:

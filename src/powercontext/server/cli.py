@@ -999,7 +999,7 @@ def _run_background(settings: ServerSettings, tracing: Any) -> None:
 
 async def _run_background_async(settings: ServerSettings, tracing: Any) -> None:
     from powercontext.server.background_metrics import serve_background_metrics
-    from powercontext.server.factory import _ServerReadinessProbe, create_background_metrics_app
+    from powercontext.server.factory import _ServerReadinessProbe, _start_sharing, create_background_metrics_app
     from powercontext.server.logging import worker_logging
     from powercontext.server.metrics import ServerMetrics
     from powercontext.server.processing_security import build_worker_security
@@ -1066,6 +1066,7 @@ async def _run_background_async(settings: ServerSettings, tracing: Any) -> None:
                         ).wrap,
                     )
                 )
+            await _start_sharing(resources, runtime, settings, access, principal)
             if metrics is None or stopped.is_set():
                 await stopped.wait()
             else:

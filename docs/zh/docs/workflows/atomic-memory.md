@@ -247,7 +247,7 @@ outcome = await runtime.artifact_merge.for_scope("S", "atomic-memory").restorati
 | `entries/list` | 返回 Scope 下的 `entries: AtomicMemoryRecord[]` 与 `next_cursor`；`include_inactive=true` 包含四态 |
 | `search` | `fts` 按 `text` 模式执行，`auto/vector/hybrid` 与 `tag_filter` 保留；每个 hit 的 `memory` 是 `AtomicMemoryRecord` |
 | `remember` 不传或传 null `expected_revision` | 创建独立记忆；返回 `changed`、`records: AtomicMemoryRecord[]` |
-| `flush` | 运行 Atomic Source 处理，`memory` 为 null。写入闸门返回 HOLD 时不写入 Memory，但仍推进游标；`held_count` 为 0 或 1，`hold_codes` 返回拒绝码，被拒窗口不自动重试 |
+| `flush` | 运行 Atomic Source 处理，`memory` 为 null。写入闸门返回 HOLD 时会消费当前窗口，不写入 Memory，也不自动重试。按来源分批时，前面有未完成的消息，`current_cursor` 就可能保持不变。`held_count` 为 0 或 1，`hold_codes` 返回拒绝码 |
 
 ### 已移除的旧操作
 

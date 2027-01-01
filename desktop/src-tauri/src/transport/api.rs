@@ -561,6 +561,7 @@ impl ServerApi {
             validate_context_references(references)?;
         }
         let request = CreateScopeRequest {
+            processing_enabled: None,
             title: title.to_owned(),
             summary: summary.to_owned(),
             parent_scope_id: parent_scope_id.map(|id| Some(id.to_owned())),
@@ -603,6 +604,7 @@ impl ServerApi {
             validate_external_references(external)?;
         }
         let request = UpdateScopeRequest {
+            processing_enabled: None,
             expected_version,
             title: title.to_owned(),
             summary: summary.to_owned(),

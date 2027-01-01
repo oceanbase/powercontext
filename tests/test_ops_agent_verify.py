@@ -358,6 +358,9 @@ def test_minimax_checks_actual_access_even_when_snapshot_and_service_are_healthy
 def test_minimax_wal_preserves_private_mcp_and_checks_anonymous_access(home, npm):
     with _service() as (endpoint, requests):
         root = _installed_minimax(home, endpoint)
+        # Discovery already bound both paths. Unrelated saved client settings cannot invalidate this probe.
+        unrelated = home / "other-clients.json"
+        _write(unrelated, {"version": 2})
         _snapshot_launcher(home, root, npm=npm)
         db = root / "v2/sqlite/runtime-state.sqlite"
         db.parent.mkdir(parents=True)
@@ -369,7 +372,9 @@ def test_minimax_wal_preserves_private_mcp_and_checks_anonymous_access(home, npm
             before = {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
             status = agents.discover(["minimax"])["hosts"][0]
             assert status["plugin_enabled"] is None and status["configured_endpoint"] == endpoint
-            result = _launch(home, protocol.canonical(_verify_request("minimax")))
+            result = _launch(
+                home, protocol.canonical(_verify_request("minimax")), POWERCONTEXT_CLIENT_CONFIG_FILE=str(unrelated)
+            )
             assert result["verification_status"] == "verified"
             assert {"id": "native_snapshot", "code": "snapshot_verified", "status": "ok"} in result["checks"]
             assert result["checks"][-1]["code"] == "mcp_anonymous"

@@ -8,6 +8,8 @@ description: Capture evidence, inspect Source records, and configure processing.
 Sources preserve evidence before it becomes selected knowledge. A Content Source stores captured text; other Source
 types can refer to material supplied by a connector. Work Contracts and Task Outcomes also preserve Source evidence.
 
+To distribute a message to other Scopes without copying its text, see [Share Sources across Scopes](share-sources.md).
+
 ## Capture and inspect
 
 1. Choose an existing Scope. The [API Quick Start](../develop/api-quickstart.md) demonstrates content capture through
@@ -17,11 +19,11 @@ types can refer to material supplied by a connector. Work Contracts and Task Out
 3. To process eligible evidence into Memory, configure a generation model and either scheduled processing or an
    explicit Memory flush. See [Enable extraction and vector search](../get-started/configure-models.md).
 
-Both Source reads return the `metadata` captured with a Content Source, unchanged: the detail response carries it on
-the record and the list response carries it on every item. Sources without caller metadata, including records written
-before that field existed, return `{}`. A client talking to a Server that predates the field sees it as absent (`null`),
-which is not proof that the Source has no metadata; only an explicit `{}` means the Source carries no caller metadata.
-Metadata does not participate in `content_digest`, Source identity, or journal position.
+For an original Content Source, both detail and list responses return the captured `metadata` unchanged.
+Originals without caller metadata, including older records, return `{}`. A missing field or `null` from an older
+Server leaves the metadata unknown. Metadata does not participate in `content_digest`, Source identity, or journal
+position. For a delivered reference, the Server sets `metadata.scope_reference` with the origin and receiving
+perspective. Use the top-level `storage_kind` to distinguish references from originals.
 
 A successful capture means evidence was stored; it does not mean extraction succeeded or that the result was worth
 keeping. Use Source references to trace a generated result back to its input. Do not retry a capture with changed

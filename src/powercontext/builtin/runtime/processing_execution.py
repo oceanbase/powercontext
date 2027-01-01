@@ -32,6 +32,7 @@ from powercontext.builtin.persistence.processing_intents import (
     StoredArtifactProcessingIntent,
 )
 from powercontext.builtin.runtime.processing_contracts import ArtifactProcessingWorkAssignment
+from powercontext.builtin.sources.journal import SourceCursor
 
 _T = TypeVar("_T")
 _R = TypeVar("_R")
@@ -100,7 +101,14 @@ class ScopeInvocation:
         intent = await self.guard(connection)
         self.dirty_generation = intent.dirty_generation
 
-    async def complete(self, connection: AsyncConnection, *, remaining_work: bool, dream: bool = False) -> None:
+    async def complete(
+        self,
+        connection: AsyncConnection,
+        *,
+        remaining_work: bool,
+        dream: bool = False,
+        cursor: SourceCursor | None = None,
+    ) -> None:
         await self.guard(connection)
         work = self.assignment
         await self.intents.acknowledge(
@@ -110,6 +118,7 @@ class ScopeInvocation:
             work.claimed_request_generation,
             clean_generation=None if remaining_work else self.dirty_generation,
             dream=dream,
+            request_next=cursor is not None and cursor.progress is not None,
             # Success ends the claim and the stored report in the statement that acknowledges.
             claim_token=work.worker_id,
         )

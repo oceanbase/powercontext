@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import socket
 from contextlib import asynccontextmanager
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -189,7 +190,7 @@ def test_background_runner_closes_runtime_and_removes_signal_handlers(monkeypatc
             if outcome == "disabled":
                 signals[0][1]()
             try:
-                yield None
+                yield SimpleNamespace(source_sharing=None)
             finally:
                 events.append("runtime-closed")
 

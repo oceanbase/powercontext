@@ -140,6 +140,25 @@ def test_two_source_adapters_share_one_repository_and_journal() -> None:
     asyncio.run(scenario())
 
 
+def test_batch_lookups_keep_source_types_paired_with_their_own_ids() -> None:
+    async def scenario() -> None:
+        async with repository_profile() as (profile, repositories), profile.database.transaction() as connection:
+            commit = CommitSource(name="shared", materialization=SourceMaterialization.REFERENCED, revision="abc123")
+            note = NoteSource(name="shared", materialization=SourceMaterialization.CAPTURED, body="Notes")
+            sources = (commit, note, note.model_copy(update={"name": "other"}))
+            rows = await repositories.sources.add_many_with_status(connection, "project", sources)
+            first, second, third = (row for row, _ in rows)
+            for batch in ((third, second), (first, third), (second, first)):
+                refs = tuple(item.ref for item in batch)
+                assert await repositories.sources.get_many(connection, "project", refs) == batch
+                keys = tuple((ref.source_type, ref.source_id) for ref in refs)
+                bindings = await repositories.sources.bindings(connection, "project", keys)
+                assert set(bindings) == set(keys)
+                assert all(binding["definition_name"] == key[0] for key, binding in bindings.items())
+
+    asyncio.run(scenario())
+
+
 def test_source_batch_upgrades_receipt_without_new_journal_position() -> None:
     async def scenario() -> None:
         source = await CONTENT_SOURCE_ADAPTER.resolve(

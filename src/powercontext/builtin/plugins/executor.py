@@ -30,12 +30,17 @@ from typing import Any
 
 from powercontext._logging import log_safely
 from powercontext.builtin.persistence.cursors import SourceCursorRepository
-from powercontext.builtin.persistence.generation_sources import GenerationSourceAccess
+from powercontext.builtin.persistence.generation_sources import (
+    GenerationSourceAccess,
+    check_processing_inputs,
+    require_processing_enabled,
+)
 from powercontext.builtin.persistence.sources import SourceRepository
 from powercontext.builtin.plugins.families import register_plugin_family, revision_metadata
 from powercontext.builtin.plugins.manifest import PluginManifest, load_plugin
 from powercontext.builtin.plugins.writer import PluginArtifactWriter, PluginWriteError
 from powercontext.builtin.runtime.config import DatabaseConfig
+from powercontext.builtin.runtime.errors import InvalidRuntimeRequestError
 from powercontext.builtin.runtime.processing_contracts import (
     ArtifactProcessingWorkAssignment,
     ArtifactProcessingWorkerCompletion,
@@ -128,6 +133,7 @@ async def execute_plugin(  # noqa: C901 - one window from selection through ackn
         invocation = ScopeInvocation(assignment, authorize_transaction=authorize)
         inputs = generate.inputs
         try:
+            version = None
             async with database.transaction() as connection:
                 await invocation.start(connection)
                 cursor = await cursors.load(connection, scope_id, binding)
@@ -135,8 +141,10 @@ async def execute_plugin(  # noqa: C901 - one window from selection through ackn
                 through = after
                 rows = ()
                 if inputs is not None:
+                    version = await require_processing_enabled(connection, scope_id)
                     high = await sources.journal_position(connection, scope_id)
                     through = min(high, after + inputs.max_sources)
+                    # Plugins treat every entry as new work. Keep older context out of this incremental batch.
                     rows = await GenerationSourceAccess(sources).list_window_for_generation(
                         connection, scope_id, after=after, through=through
                     )
@@ -157,10 +165,16 @@ async def execute_plugin(  # noqa: C901 - one window from selection through ackn
                 )
 
             async def begin(connection) -> None:
+                # Purge and publication take the original rows before the intent and Scope.
+                refs = tuple(item.ref for item in window)
+                if refs and not await sources.check_inputs(connection, scope_id, refs, for_update=True):
+                    raise InvalidRuntimeRequestError("source_input_unavailable")
                 await invocation.guard(connection)
+                if inputs is not None:
+                    await require_processing_enabled(connection, scope_id, expected_version=version, for_update=True)
 
             async def complete(connection) -> None:
-                await invocation.guard(connection)
+                await begin(connection)
                 if through > after:
                     await cursors.save(
                         connection,
@@ -203,6 +217,21 @@ async def execute_plugin(  # noqa: C901 - one window from selection through ackn
                         plugin_resources,
                         connection_options=connection_options,
                     )
+
+                    async def check_model_input() -> None:
+                        if writer.opened and not writer.committed:
+                            raise PluginWriteError("model calls must precede the write transaction")  # noqa: TRY003
+                        async with database.transaction() as connection:
+                            await check_processing_inputs(
+                                connection,
+                                scope_id,
+                                sources,
+                                tuple(item.ref for item in window),
+                                expected_version=version,
+                            )
+
+                    if inputs is not None and models is not None:
+                        models.before_request = check_model_input
                     context = PluginContext(
                         name=manifest.name,
                         scope_id=scope_id,
@@ -217,6 +246,8 @@ async def execute_plugin(  # noqa: C901 - one window from selection through ackn
                     )
                     try:
                         plugin = await declaration.setup(context)
+                        if inputs is not None:
+                            await check_model_input()
                         await plugin.generate(request, writer)
                     except Exception as error:
                         if not writer.committed:

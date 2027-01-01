@@ -36,6 +36,7 @@ from pydantic import (
 )
 from pydantic.json_schema import SkipJsonSchema
 
+from powercontext.builtin.artifacts.generation import SourceGuide, shared_evidence_guide
 from powercontext.builtin.artifacts.topic_memory.models import TopicMemoryContent
 from powercontext.builtin.inference import (
     GenerationResult,
@@ -300,6 +301,12 @@ class TopicMemoryEvidence(_TopicMemoryStageModel):
     source_type: str = Field(min_length=1, max_length=128)
     content: str = Field(min_length=1)
     metadata: dict[str, JsonValue] = Field(default_factory=dict)
+    # A complete Source carries this in its content. A fragment can split it across requests.
+    scope_reference: SkipJsonSchema[JsonValue] = Field(default=None, exclude=True)
+
+    @property
+    def is_reference(self) -> bool:
+        return self.scope_reference is not None
 
 
 class TopicMemoryProbe(_TopicMemoryStageModel):
@@ -317,6 +324,7 @@ class TopicMemoryProbe(_TopicMemoryStageModel):
 
 class TopicMemoryProbeInput(_TopicMemoryStageModel):
     evidence: tuple[TopicMemoryEvidence, ...] = Field(min_length=1)
+    shared_sources: SourceGuide = Field(default_factory=shared_evidence_guide)
 
 
 class TopicMemoryProbeOutput(_TopicMemoryStageModel):
@@ -330,6 +338,7 @@ class TopicMemoryHistoricalSlot(_TopicMemoryStageModel):
     title: str
     summary: str
     detail: str
+    update_requires_any_of: SkipJsonSchema[tuple[str, ...]] = Field(default=(), exclude_if=lambda ids: not ids)
 
 
 class TopicMemoryHistoricalPreview(_TopicMemoryStageModel):
@@ -339,6 +348,7 @@ class TopicMemoryHistoricalPreview(_TopicMemoryStageModel):
     title: str
     summary: str
     snippet: str | None = None
+    update_requires_any_of: SkipJsonSchema[tuple[str, ...]] = Field(default=(), exclude_if=lambda ids: not ids)
 
 
 class TopicMemoryProbeCandidates(_TopicMemoryStageModel):
@@ -384,6 +394,7 @@ def bind_evidence(item: _Grounded, eligible: set[str]) -> _Grounded:
 
 class TopicMemoryGlobalInput(_TopicMemoryStageModel):
     evidence: tuple[TopicMemoryEvidence, ...] = Field(min_length=1)
+    shared_sources: SourceGuide = Field(default_factory=shared_evidence_guide)
     probes: tuple[TopicMemoryProbeCandidates, ...] = Field(max_length=MAX_TOPIC_MEMORY_STAGE_ITEMS)
     historical: tuple[TopicMemoryHistoricalSlot, ...] = Field(default=(), max_length=MAX_TOPIC_MEMORY_STAGE_ITEMS)
 
@@ -500,6 +511,7 @@ class TopicMemoryPlannerOutput(_TopicMemoryStageModel):
 class TopicMemoryEvolveInput(_TopicMemoryStageModel):
     work_id: str = Field(min_length=1, max_length=64)
     evidence: tuple[TopicMemoryEvidence, ...] = ()
+    shared_sources: SourceGuide = Field(default_factory=shared_evidence_guide)
     temporary: tuple[TopicMemoryProposal, ...] = Field(default=(), max_length=MAX_TOPIC_MEMORY_STAGE_ITEMS)
     historical: TopicMemoryHistoricalSlot | None = None
     focus: tuple[str, ...] = Field(default=(), max_length=MAX_TOPIC_MEMORY_STAGE_ITEMS, exclude_if=lambda v: not v)
@@ -540,6 +552,7 @@ class TopicMemoryEvolveOutput(_TopicMemoryStageModel):
 class TopicMemoryTemporaryInput(_TopicMemoryStageModel):
     work_id: str = Field(min_length=1, max_length=64)
     evidence: tuple[TopicMemoryEvidence, ...] = Field(min_length=1)
+    shared_sources: SourceGuide = Field(default_factory=shared_evidence_guide)
 
 
 class TopicMemoryTemporaryOutput(_TopicMemoryStageModel):

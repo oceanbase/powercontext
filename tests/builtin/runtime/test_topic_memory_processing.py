@@ -2678,6 +2678,60 @@ def test_selector_closes_read_transaction_and_runs_estimator_off_loop() -> None:
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("working_note", [False, True])
+def test_only_eligible_replies_can_bring_predecessors_into_topic_generation(working_note: bool) -> None:
+    from dataclasses import replace
+
+    async def scenario() -> None:
+        manager, profile, _, topics = await _repositories()
+        sources = SourceRepository((CONTENT_SOURCE_ADAPTER,))
+        cursors = SourceCursorRepository()
+        assignment = _assignment(through=2)
+        try:
+            async with profile.database.transaction() as connection:
+                for name, content in (("Q", "Ship on Friday?"), ("R", "Yes.")):
+                    await sources.add(
+                        connection,
+                        assignment.scope_id,
+                        ContentSource(
+                            name=name,
+                            materialization=SourceMaterialization.CAPTURED,
+                            content=content,
+                            working_note=working_note and name == "R",
+                            metadata={"context_ref": {"source_type": "content", "source_id": "Q"}}
+                            if name == "R"
+                            else {},
+                        ),
+                    )
+                await hold_claim(connection, assignment.scope_id, assignment.binding_name, assignment.worker_id)
+                cursor = await cursors.save(
+                    connection,
+                    assignment.scope_id,
+                    assignment.binding_name,
+                    SourceCursor(sequence=1),
+                    expected_generation=None,
+                )
+            stages = _stages(probe=TopicMemoryProbeOutput(), global_output=TopicMemoryGlobalOutput())
+            processor = TopicMemoryProcessor(
+                database=profile.database,
+                sources=sources,
+                topics=topics,
+                stages=stages,
+                publisher=TopicMemoryAtomicPublisher(profile.database, sources, topics),
+            )
+            result = await processor.process(replace(assignment, source_after=1, cursor_generation=cursor.generation))
+            assert result.outcome.value == "succeeded"
+            observed = [json.loads(e.content)["content"] for request in stages.probe.inputs for e in request.evidence]
+            assert observed == ([] if working_note else ["Yes.", "Ship on Friday?"])
+            async with profile.database.transaction() as connection:
+                committed = await cursors.load(connection, assignment.scope_id, assignment.binding_name)
+                assert committed is not None and committed.cursor.sequence == 2
+        finally:
+            await manager.__aexit__(None, None, None)
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("only_lineage", [False, True])
 def test_topic_windows_exclude_lineage_only_sources_and_advance_the_full_journal(only_lineage: bool) -> None:
     async def scenario() -> None:

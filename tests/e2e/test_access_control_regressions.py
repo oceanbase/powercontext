@@ -20,6 +20,7 @@ import asyncio
 import json
 import sqlite3
 from contextlib import asynccontextmanager, contextmanager
+from dataclasses import replace
 from pathlib import Path
 from typing import cast
 
@@ -29,9 +30,11 @@ import pytest
 from powercontext.builtin.authz import (
     AccessAction,
     AccessAuditContext,
+    AccessControlService,
     AccessDecision,
     AccessUnavailableError,
     BuiltinAuthorizationProvider,
+    GroupRef,
     PrincipalRef,
     ResourceRef,
     bounded_idempotency_key,
@@ -64,16 +67,23 @@ def _reject_owner_insert(path: Path):
 
 
 class _Authentication:
+    def __init__(self, group: GroupRef | None = None):
+        self.groups = () if group is None else (group,)
+
     async def authenticate(self, request):
         identity = request.headers.get("authorization", "Bearer admin").removeprefix("Bearer ")
-        return AuthenticationResult(subject=ADMIN if identity == "admin" else PrincipalRef(type="user", id=identity))
+        if identity == "admin":
+            return AuthenticationResult(subject=ADMIN)
+        return AuthenticationResult(subject=PrincipalRef(type="user", id=identity), subject_groups=self.groups)
 
     async def readiness(self):
         return ProviderReadiness(ready=True)
 
 
 @asynccontextmanager
-async def _server(tmp_path: Path, backend="builtin", *, inference: InferenceConfig | None = None):
+async def _server(
+    tmp_path: Path, backend="builtin", *, inference: InferenceConfig | None = None, group: GroupRef | None = None
+):
     database = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'regressions.db'}")
     settings = ServerSettings(
         database=database,
@@ -86,9 +96,18 @@ async def _server(tmp_path: Path, backend="builtin", *, inference: InferenceConf
     await asyncio.to_thread(prepare_server_database, settings)
     opener = open_builtin_access_control if backend == "builtin" else open_casbin_access_control
     async with opener(database, bootstrap_administrators=(ADMIN,), deployment_id="regressions") as access:
+        if group is not None:
+            access = AccessControlService(
+                access.provider,
+                relationships=access.relationships,
+                audit=access.audit,
+                deployment_id=access.deployment_id,
+                provider_capabilities=replace(access.provider_capabilities, group_subjects=True),
+                static_scope_principal=ADMIN,
+            )
         app = create_server_app(
             settings=settings,
-            authentication_provider=_Authentication(),
+            authentication_provider=_Authentication(group),
             access_control=access,
         )
         async with (
@@ -205,6 +224,193 @@ def test_stable_handle_binding_requires_scope_admin(tmp_path: Path, backend: str
 
             bound = await client.put(path, json=payload)
             assert bound.status_code == 200, bound.text
+
+    asyncio.run(scenario())
+
+
+def test_injected_runtime_accepts_authorized_source_delivery_and_subscription(tmp_path):
+    from starlette.middleware import Middleware
+
+    from powercontext.builtin.runtime import BuiltinConfig, open_builtin_runtime
+    from powercontext.server.app import ServerApplication, create_app
+    from powercontext.server.middleware import AuthenticationMiddleware
+
+    async def scenario():
+        database = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'sharing.db'}")
+        config = BuiltinConfig(database=database, runtime=RuntimeConfig(artifact_processing_families=()))
+        async with (
+            open_builtin_access_control(database, bootstrap_administrators=(ADMIN,)) as access,
+            open_builtin_runtime(config) as runtime,
+        ):
+            provider = _Authentication()
+            app = create_app(
+                application=cast(ServerApplication, runtime),
+                access_control=access,
+                access_mode="enforced",
+                authentication_provider=provider,
+                middleware=[Middleware(AuthenticationMiddleware, provider=provider)],
+            )
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+                origin = await _scope(client)
+                target = await client.post(
+                    "/v1/scopes", json={"title": "Inbox", "summary": "Tasks", "idempotency_key": "inbox"}
+                )
+                source = await client.post(f"/v1/scopes/{origin}/sources", json={"content": "Team decision"})
+                request = {"source_scope_id": origin, "targets": [{"scope_id": target.json()["scope_id"]}]}
+                for extra, expected in (({"source_id": source.json()["source_id"]}, "delivered"), ({}, "subscribed")):
+                    response = await client.post("/v1/source-subscriptions", json={**request, **extra})
+                    assert response.json()["results"][0]["status"] == expected, response.text
+
+    asyncio.run(scenario())
+
+
+def test_sharing_requires_recheckable_grants_before_acceptance(tmp_path):
+    async def scenario():
+        async with _server(tmp_path, "casbin") as (_, client, _):
+            origin = await _scope(client)
+            created = await client.post(
+                "/v1/scopes", json={"title": "Inbox", "summary": "Tasks", "idempotency_key": "inbox"}
+            )
+            target = created.json()["scope_id"]
+            source = await client.post(f"/v1/scopes/{origin}/sources", json={"content": "Team decision"})
+            subscription = f"/v1/scopes/{target}/source-subscriptions/{origin}"
+            request = {"source_scope_id": origin, "targets": [{"scope_id": target}]}
+            for payload in (request, {**request, "source_id": source.json()["source_id"]}):
+                response = await client.post("/v1/source-subscriptions", json=payload)
+                assert response.status_code == 200, response.text
+                (result,) = response.json()["results"]
+                assert result["status"] == "failed" and result["reason"] == "delivery_unavailable"
+            assert (await client.get(subscription)).json()["items"] == []
+            assert (await client.get(f"/v1/scopes/{target}/sources")).json()["items"] == []
+
+    asyncio.run(scenario())
+
+
+def test_subscription_checks_cold_targets_independently_and_audits_denials(tmp_path):
+    from powercontext.builtin.scope import ScopeDraft
+
+    async def scenario():
+        async with _server(tmp_path) as (app, client, access):
+            origin = await _scope(client)
+            # Existing Scopes created through the SDK have no Server preset bindings yet.
+            targets = [
+                (
+                    await app.state.application.scopes.create(
+                        ScopeDraft(title=name, summary="Inbox", idempotency_key=name)
+                    )
+                ).scope_id
+                for name in ("Lin", "Chen")
+            ]
+            await _grant(client, origin, "publisher", "scope.admin")
+            await _grant(client, origin, "publisher", "scope.viewer")
+            await _grant(client, targets[1], "publisher", "scope.contributor")
+            request = {"source_scope_id": origin, "targets": [{"scope_id": target} for target in targets]}
+            response = await client.post(
+                "/v1/source-subscriptions", headers={"Authorization": "Bearer publisher"}, json=request
+            )
+            denied, allowed = response.json()["results"]
+            assert denied["reason"] == "access_denied" and allowed["status"] == "subscribed"
+            events = await access.audit.list_audit(resource=ResourceRef.scope(targets[0]), limit=100)
+            assert any(e.operation == "subscribe_sources" and e.allowed is False for e in events)
+
+            first = {**request, "targets": request["targets"][:1]}
+            (subscribed,) = (await client.post("/v1/source-subscriptions", json=first)).json()["results"]
+            assert subscribed["status"] == "subscribed" and subscribed["subscription"]["revision"] == 1
+
+    asyncio.run(scenario())
+
+
+def test_stop_subscription_accepts_direct_recipient_admin_despite_group_admin_on_origin(tmp_path):
+    async def scenario():
+        group = GroupRef(type="group", id="team")
+        async with _server(tmp_path, group=group) as (_, client, _):
+            origin = await _scope(client)
+            target = (await client.get("/v1/scopes/default")).json()["scope_id"]
+            request = {"source_scope_id": origin, "targets": [{"scope_id": target}]}
+            result = await client.post("/v1/source-subscriptions", json=request)
+            assert result.json()["results"][0]["status"] == "subscribed", result.text
+
+            granted = await client.post(
+                "/v1/access/bindings/create",
+                json={
+                    "subject": {"type": "group", "id": group.id},
+                    "resource": {"type": "scope", "scope_id": origin},
+                    "role": "scope.admin",
+                    "idempotency_key": "group-origin-admin",
+                },
+            )
+            assert granted.status_code == 201, granted.text
+            path = f"/v1/scopes/{target}/source-subscriptions/{origin}/stop"
+            recipient = {"Authorization": "Bearer recipient"}
+            stop = {"expected_revision": 1}
+            assert (await client.post(path, headers=recipient, json=stop)).status_code == 403
+
+            await _grant(client, target, "recipient", "scope.admin")
+            stopped = await client.post(path, headers=recipient, json=stop)
+            assert stopped.status_code == 200, stopped.text
+            assert stopped.json()["revision"] == 2
+            assert (await client.post(path, headers=recipient, json=stop)).json() == stopped.json()
+
+    asyncio.run(scenario())
+
+
+def test_sharing_separates_origin_read_delivery_and_administration(tmp_path):
+    async def scenario():
+        async with _server(tmp_path) as (_, client, _):
+            origin = await _scope(client)
+            created = await client.post(
+                "/v1/scopes", json={"title": "Inbox", "summary": "Tasks", "idempotency_key": "inbox"}
+            )
+            target = created.json()["scope_id"]
+            source = await client.post(f"/v1/scopes/{origin}/sources", json={"content": "Team decision"})
+            original = f"/v1/scopes/{origin}/sources/content/{source.json()['source_id']}"
+            subscription = f"/v1/scopes/{target}/source-subscriptions/{origin}"
+            request = {"source_scope_id": origin, "targets": [{"scope_id": target}]}
+            share = {**request, "source_id": source.json()["source_id"]}
+            publisher = {"Authorization": "Bearer publisher"}
+            recipient = {"Authorization": "Bearer recipient"}
+            await _grant(client, origin, "publisher", "scope.admin")
+            await _grant(client, target, "publisher", "scope.contributor")
+            reader = await _grant(client, target, "recipient", "scope.viewer")
+            for payload in (request, share):
+                denied = await client.post("/v1/source-subscriptions", headers=publisher, json=payload)
+                assert denied.status_code == 403
+
+            publisher_read = await _grant(client, origin, "publisher", "scope.viewer")
+            delivery = await client.post("/v1/source-subscriptions", headers=publisher, json=share)
+            reference = delivery.json()["results"][0]["source_ref"]
+            local = f"/v1/scopes/{target}/sources/content/{reference['source_id']}"
+            assert (await client.get(original, headers=recipient)).status_code == 403
+            assert (await client.get(local, headers=recipient)).json()["content"] == "Team decision"
+            result = await client.post("/v1/source-subscriptions", headers=publisher, json=request)
+            assert result.json()["results"][0]["status"] == "subscribed"
+            assert (await client.get(subscription, headers=recipient)).status_code == 200
+            stop = {"expected_revision": 1}
+            assert (await client.post(subscription + "/stop", headers=recipient, json=stop)).status_code == 403
+
+            await _grant(client, target, "recipient", "scope.admin")
+            assert (await client.post(subscription + "/stop", headers=recipient, json=stop)).status_code == 200
+
+            async def revoke(binding):
+                response = await client.post(
+                    "/v1/access/bindings/revoke",
+                    json={
+                        "binding_id": binding["binding_id"],
+                        "expected_version": binding["version"],
+                        "idempotency_key": "revoke-" + binding["binding_id"],
+                    },
+                )
+                assert response.status_code == 200, response.text
+
+            await revoke(publisher_read)
+            assert (await client.get(original, headers=publisher)).status_code == 403
+            assert (await client.get(local, headers=recipient)).json()["content"] == "Team decision"
+            await revoke(reader)
+            assert (await client.get(local, headers=recipient)).status_code == 403
+            assert (await client.get(f"/v1/scopes/{target}/sources", headers=recipient)).status_code == 403
+            assert (await client.post(original + "/purge", headers=recipient)).status_code == 403
+            assert (await client.post(original + "/purge", headers=publisher)).status_code == 200
+            assert (await client.get(local)).status_code == 410
 
     asyncio.run(scenario())
 
@@ -1360,6 +1566,31 @@ def test_candidate_permissions_preserve_proposer_restriction(tmp_path):
                 "/v1/candidates/revise", headers={"Authorization": "Bearer alice"}, json=revision
             )
             assert revised.status_code == 200, revised.text
+
+    asyncio.run(scenario())
+
+
+def test_sharing_cannot_distinguish_hidden_from_missing_scope(tmp_path):
+    async def scenario():
+        async with _server(tmp_path) as (_, client, _access):
+            visible = await _scope(client)
+            hidden = (await client.get("/v1/scopes/default")).json()["scope_id"]
+            for role in ("scope.admin", "scope.viewer"):
+                await _grant(client, visible, "bob", role)
+            bob = {"Authorization": "Bearer bob"}
+            source = {"scope_id": visible, "source_id": "note", "content": "Team update"}
+            assert (await client.post("/v1/sources/content", json=source)).status_code == 202
+            for other in (hidden, "unknown-scope"):
+                assert (await client.get(f"/v1/scopes/{other}", headers=bob)).status_code == 403
+                subscription = {"source_scope_id": visible, "targets": [{"scope_id": other}]}
+                for payload in (subscription, {**subscription, "source_id": "note"}):
+                    result = await client.post("/v1/source-subscriptions", headers=bob, json=payload)
+                    assert result.json()["results"][0]["reason"] == "access_denied", result.text
+                for origin, target in ((other, visible), (visible, other)):
+                    stop = f"/v1/scopes/{target}/source-subscriptions/{origin}/stop"
+                    response = await client.post(stop, headers=bob, json={"expected_revision": 1})
+                    assert response.status_code == 409, response.text
+                    assert response.json()["error"]["code"] == "revision_conflict"
 
     asyncio.run(scenario())
 

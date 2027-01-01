@@ -103,6 +103,7 @@ from powercontext.builtin.runtime.processing_contracts import (
     WorkerInitializerPreparation,
     processing_error_code,
 )
+from powercontext.builtin.runtime.processing_discovery import SourceProcessingPendingProvider, enabled_processing_scopes
 from powercontext.builtin.runtime.processing_queue import (
     ArtifactProcessingQueue,
     InMemoryArtifactProcessingQueue,
@@ -187,6 +188,20 @@ class ArtifactProcessingBinding:
     worker_model_usage_observer: Callable[[ArtifactProcessingModelUsageDelta | None], None] | None = None
     work_failure: Callable[[AsyncConnection, str, str, str], Awaitable[None]] | None = None
     worker_provider_observer: Callable[[ProviderObservationReport | None], None] | None = None
+
+    async def enabled_requests(self, connection: AsyncConnection, scopes: tuple[str, ...]) -> frozenset[str]:
+        """Apply the Source pause at both dispatch and claim, before taking the intent lock."""
+        from powercontext.builtin.dream.bindings import DREAM_BINDINGS
+
+        # Dedicated Dream queues have no journal scanner but may select Sources explicitly.
+        if not isinstance(self.pending_provider, SourceProcessingPendingProvider) and (
+            self.binding_name not in DREAM_BINDINGS.values()
+        ):
+            return frozenset(scopes)
+        enabled = await enabled_processing_scopes(connection, scopes, requested_binding=self.binding_name)
+        if isinstance(self.pending_provider, SourceProcessingPendingProvider):
+            return await self.pending_provider.ready_requests(connection, enabled)
+        return enabled
 
     def __post_init__(self) -> None:
         if not self.binding_name or self.binding_name != self.binding_name.strip():
@@ -1542,18 +1557,9 @@ class ArtifactProcessingSupervisor:
                 limit=limit,
                 upper_sequence=upper,
             )
-        ready: list[QueuedScope] = []
-        for row in rows:
-            state.requested_after = row.pending_sequence
-            self._observe_pending(state, row.scope_id, row.requested_generation)
-            if self._claim_in_flight(state, row, now):
-                state.round_counts["claimed"] = state.round_counts.get("claimed", 0) + 1
-                continue
-            if row.report is not None and self._next_attempt_at(row) > now:
-                category = "blocked" if row.report.category == "blocked" else "retry_wait"
-                state.round_counts[category] = state.round_counts.get(category, 0) + 1
-                continue
-            ready.append(QueuedScope(row.scope_id, row.report_generation))
+            # Keep paused requests durable without filling the queue on every scan.
+            enabled = await binding.enabled_requests(connection, tuple(row.scope_id for row in rows))
+        ready = self._ready_requests(state, rows, enabled, now)
         if ready:
             # A term lost mid-scan must not start a new put. Already published messages are hints, and
             # a consumer still has to claim the intent row under its current report generation.
@@ -1582,6 +1588,25 @@ class ArtifactProcessingSupervisor:
             state.next_discovery_at = loop.time() + self._discovery_page_delay_seconds
             if not self._queue.shared:
                 self._wake.set()
+
+    def _ready_requests(
+        self, state: _FamilyState, rows: Sequence[StoredProcessingSchedule], enabled: frozenset[str], now: datetime
+    ) -> list[QueuedScope]:
+        ready: list[QueuedScope] = []
+        for row in rows:
+            state.requested_after = row.pending_sequence
+            if row.scope_id not in enabled:
+                continue
+            self._observe_pending(state, row.scope_id, row.requested_generation)
+            if self._claim_in_flight(state, row, now):
+                state.round_counts["claimed"] = state.round_counts.get("claimed", 0) + 1
+                continue
+            if row.report is not None and self._next_attempt_at(row) > now:
+                category = "blocked" if row.report.category == "blocked" else "retry_wait"
+                state.round_counts[category] = state.round_counts.get(category, 0) + 1
+                continue
+            ready.append(QueuedScope(row.scope_id, row.report_generation))
+        return ready
 
     def _claim_in_flight(self, state: _FamilyState, row: StoredProcessingSchedule, now: datetime) -> bool:
         if row.claim_token is not None and row.claim_expires_at is not None and row.claim_expires_at > now:
@@ -1675,6 +1700,9 @@ class ArtifactProcessingSupervisor:
                         if row.scope_id not in state.running
                         and row.last_auto_scan_generation != persisted.scan_generation
                     )
+                    if candidates and isinstance(binding.pending_provider, SourceProcessingPendingProvider):
+                        enabled = await enabled_processing_scopes(connection, candidates)
+                        candidates = tuple(scope for scope in candidates if scope in enabled)
                     if candidates and binding.automatic_scope_filter is not None:
                         eligible = await binding.automatic_scope_filter(connection, candidates)
                         candidates = tuple(scope for scope in candidates if scope in eligible)
@@ -1775,6 +1803,9 @@ class ArtifactProcessingSupervisor:
         try:
             async with self._database.transaction() as connection:
                 # Domain rows first, the intent row last, as content writes lock them.
+                # A Scope can be paused after the message was put.
+                if scope not in await binding.enabled_requests(connection, (scope,)):
+                    return None
                 allowed = binding.invocation_scope_filter
                 if allowed is not None and scope not in await allowed(connection, (scope,)):
                     return None

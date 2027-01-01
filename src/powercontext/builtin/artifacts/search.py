@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import math
 import re
@@ -298,6 +299,14 @@ class AdmissionCounts:
     retrieved: int = 0
     admitted: int = 0
     rejected: int | None = None
+
+
+async def prepare_lexical_search(queries: tuple[str, ...]) -> None:
+    """Load the Chinese dictionary before the first hybrid query starts accounting I/O."""
+    if any(re.search(rf"[{_HAN_RANGES}]", query) for query in queries):
+        tokenizer = _tokenizer()
+        if not tokenizer.initialized:
+            await asyncio.to_thread(tokenizer.initialize)
 
 
 def analyze_text(value: str) -> str:
