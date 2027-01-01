@@ -81,6 +81,7 @@ PAGES = {
     "observability",
     "context-diagnostics",
     "context-diagnostic-detail",
+    "context-preview",
     "entry",
     *RECORDS,
 }
@@ -379,6 +380,7 @@ def initial_context(request: Request, page: str) -> dict[str, Any]:
         "processing_show_topic_status": False,
         "automatic_status": [],
         "context_diagnostic": None,
+        "context_preview": None,
         "runtime_health": {},
         "runtime_configuration": None,
         "runtime_checked_at": None,
@@ -783,6 +785,23 @@ async def profile_generation(request: Request) -> Response:
         await api.client.aclose()
 
 
+@router.post("/context-preview")
+async def context_preview(request: Request) -> Response:
+    from powercontext.server.dashboard.context_preview import submit_preview
+
+    ctx = initial_context(request, "context-preview")
+    api = DashboardAPI(request)
+    try:
+        await submit_preview(api, request, ctx)
+    except ReadError as error:
+        if error.status == 401:
+            return login_response(request=request)
+        ctx.update(page_error=error, status=error.status)
+    finally:
+        await api.client.aclose()
+    return render(request, ctx, "components/context-preview-result.html", "components/context-preview-result.html")
+
+
 @router.post("/methods/dream")
 async def method_dream_generation(request: Request) -> Response:
     from powercontext.server.dashboard.generation import submit_dream_generation
@@ -1023,6 +1042,10 @@ async def screen(request: Request, page: str) -> HTMLResponse:  # noqa: C901 -- 
                 await load_history(api, request, ctx)
             else:
                 await load_detail(api, request, ctx)
+        if page == "context-preview":
+            from powercontext.server.dashboard.context_preview import MAX_QUERY_CHARACTERS, SECTION_LIMITS
+
+            ctx.update(preview_limits=SECTION_LIMITS, preview_question_limit=MAX_QUERY_CHARACTERS)
         if page in {"notes", "profile", "methods", "experience"}:
             from powercontext.server.dashboard.processing import load_source_consumption
 

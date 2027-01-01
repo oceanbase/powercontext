@@ -143,7 +143,7 @@ def reading_return(raw: str | None) -> str | None:
         return None
     try:
         path, params = _parameters(raw, 16384)
-        if path == "/dashboard/home":
+        if path in {"/dashboard/home", "/dashboard/context-preview"}:
             if params.keys() - COMMON:
                 return None
             return path + "?" + urlencode(params)

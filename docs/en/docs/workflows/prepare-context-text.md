@@ -252,3 +252,24 @@ Hermes applies the configured assembly to automatic recall, the `powercontext_pr
 
 LangGraph and Hermes include assembly settings and the byte budget in cache identity. Changing the policy cannot
 reuse a prepared result from a different selection or budget. The feature adds no database table or HTTP endpoint.
+
+## Preview context in the Dashboard
+
+With the [Dashboard enabled](../get-started/install-and-run.md), open **Observation > Context preview** to see the text
+prepared for a question in the current Scope.
+
+1. Enter a question, choose any combination of Atomic Memory, Experience, Profile and Topic Memory, and set a byte
+   budget from 512 to 32,768.
+2. Select **Preview context**. Opening the page and editing the form run nothing. Each submission makes one real
+   preparation request, which may run retrieval, incur model usage and create diagnostic records.
+3. Read the returned text, its UTF-8 byte count and the budget. **Copy text** copies exactly what the service returned.
+4. Check which items were selected, their exact revisions and whether they were shortened. The omissions list shows the
+   reasons and counts from the receipt. Without a receipt, the page shows the text and leaves omissions unknown.
+
+The preview requests up to three Atomic Memories, two Experiences, one Profile snapshot and two Topic Memories. It does
+not generate an answer, deliver context to a session or change defaults.
+
+To see what a budget changes, save release steps as a long memory and a rollback convention as a short one. Ask “How do
+we release this project?” with 4,096 bytes, then with 512 bytes. The larger budget can return both. At 512 bytes, the
+Server can omit whole items or return nothing. An empty result that reports `no_fitting_truncation` means content was
+found but did not fit; it does not mean nothing matched.
