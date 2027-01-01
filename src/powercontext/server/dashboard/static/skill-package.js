@@ -15,6 +15,10 @@ limitations under the License.
 */
 (() => {
   const instances = new Map();
+  const supersededXhrs = new WeakSet();
+  let activeHistoryXhr = null;
+  let activeHistoryPath = null;
+  let activeNavigationXhr = null;
   const SHA256_K = new Uint32Array([
     0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
     0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
@@ -153,6 +157,24 @@ limitations under the License.
 
   function currentPageUrl() {
     return location.pathname + location.search;
+  }
+
+  function matchesCurrentUrl(root) {
+    const url = new URL(location.href);
+    if (url.pathname !== '/dashboard/skill') return false;
+    if (url.searchParams.has('scope') && url.searchParams.get('scope') !== root.dataset.scope) return false;
+    return (
+      url.searchParams.get('artifact') === root.dataset.artifact &&
+      url.searchParams.get('revision') === root.dataset.revision
+    );
+  }
+
+  function cancelSupersededXhr(xhr) {
+    if (!xhr || supersededXhrs.has(xhr)) return;
+    supersededXhrs.add(xhr);
+    if (xhr.readyState !== XMLHttpRequest.DONE) {
+      xhr.abort();
+    }
   }
 
   function abortRequests(state) {
@@ -421,7 +443,7 @@ limitations under the License.
 
   async function loadManifest(root, state) {
     if (root.dataset.packageKind !== 'standard') return;
-    if (!root.isConnected || state.suspended || state.historyFailed) return;
+    if (!root.isConnected || state.suspended || state.historyFailed || !matchesCurrentUrl(root)) return;
     abortRequests(state);
     const token = state.requestToken;
     const controller = new AbortController();
@@ -441,7 +463,7 @@ limitations under the License.
         return;
       }
       const payload = await response.json();
-      if (!root.isConnected || state.requestToken !== token || state.suspended || state.historyFailed) return;
+      if (!root.isConnected || state.requestToken !== token || state.suspended || state.historyFailed || !matchesCurrentUrl(root)) return;
       if (!validManifestPayload(root, payload)) {
         clearPackageData(root, state);
         showHttpFailure(root, state, 502);
@@ -465,7 +487,9 @@ limitations under the License.
   }
 
   async function downloadPackage(root, state) {
-    if (!root.isConnected || state.suspended || state.historyFailed || !state.manifest) return;
+    if (!root.isConnected || state.suspended || state.historyFailed || !state.manifest || !matchesCurrentUrl(root)) {
+      return;
+    }
     const manifest = state.manifest;
     state.downloadController?.abort();
     const controller = new AbortController();
@@ -510,7 +534,15 @@ limitations under the License.
         return;
       }
       const bytes = new Uint8Array(await response.arrayBuffer());
-      if (!root.isConnected || state.downloadToken !== token || state.suspended || state.historyFailed) return;
+      if (
+        !root.isConnected ||
+        state.downloadToken !== token ||
+        state.suspended ||
+        state.historyFailed ||
+        !matchesCurrentUrl(root)
+      ) {
+        return;
+      }
       if (
         bytes.byteLength === 0 ||
         bytes.byteLength !== manifest.package.archive_size ||
@@ -584,13 +616,34 @@ limitations under the License.
         historyFailed: false,
       };
       instances.set(root, state);
-      if (root.dataset.packageKind === 'standard') void loadManifest(root, state);
+      if (root.dataset.packageKind === 'standard' && matchesCurrentUrl(root)) void loadManifest(root, state);
     });
   }
 
   document.addEventListener('htmx:beforeRequest', event => {
     const path = event.detail.pathInfo?.finalRequestPath || event.detail.pathInfo?.requestPath;
     if (!path) return;
+    const xhr = event.detail.xhr || null;
+    if (event.detail.target?.id === 'workspace') {
+      if (activeHistoryXhr && activeHistoryXhr !== xhr) {
+        cancelSupersededXhr(activeHistoryXhr);
+        activeHistoryXhr = null;
+        activeHistoryPath = null;
+      }
+      if (activeNavigationXhr && activeNavigationXhr !== xhr) {
+        cancelSupersededXhr(activeNavigationXhr);
+      }
+      activeNavigationXhr = xhr;
+      if (xhr) {
+        xhr.addEventListener(
+          'loadend',
+          () => {
+            if (activeNavigationXhr === xhr) activeNavigationXhr = null;
+          },
+          { once: true },
+        );
+      }
+    }
     const url = new URL(path, location.href);
     for (const [root, state] of instances) {
       if (!event.detail.target?.contains(root)) continue;
@@ -600,14 +653,26 @@ limitations under the License.
       const revisionChanged =
         url.pathname === '/dashboard/skill' && url.searchParams.get('revision') !== root.dataset.revision;
       if (url.pathname !== location.pathname || scopeChanged || artifactChanged || revisionChanged) {
-        suspendAndClear(root, state, event.detail.xhr || null);
+        suspendAndClear(root, state, xhr);
       }
+    }
+  });
+
+  document.addEventListener('htmx:beforeSwap', event => {
+    const xhr = event.detail?.xhr || null;
+    if (xhr && supersededXhrs.has(xhr)) {
+      event.detail.shouldSwap = false;
+      return;
+    }
+    if (event.detail?.target?.id === 'workspace' && activeHistoryXhr && xhr && xhr !== activeHistoryXhr) {
+      event.detail.shouldSwap = false;
     }
   });
 
   for (const name of ['htmx:responseError', 'htmx:sendError', 'htmx:timeout']) {
     document.addEventListener(name, event => {
       const xhr = event.detail?.xhr || null;
+      if (xhr && supersededXhrs.has(xhr)) return;
       const targetUrl =
         event.detail?.pathInfo?.finalRequestPath || event.detail?.pathInfo?.requestPath || currentPageUrl();
       failSuspendedInstances(xhr?.status || 0, xhr, targetUrl);
@@ -616,19 +681,50 @@ limitations under the License.
 
   document.addEventListener('htmx:historyCacheMiss', event => {
     const xhr = event.detail?.xhr || null;
+    if (activeHistoryXhr && activeHistoryXhr !== xhr) {
+      cancelSupersededXhr(activeHistoryXhr);
+    }
+    if (activeNavigationXhr && activeNavigationXhr !== xhr) {
+      cancelSupersededXhr(activeNavigationXhr);
+      activeNavigationXhr = null;
+    }
+    activeHistoryXhr = xhr;
+    activeHistoryPath = currentPageUrl();
     for (const [root, state] of instances) {
       if (!root.isConnected) continue;
       suspendAndClear(root, state, xhr);
     }
     if (xhr) {
-      const onNetworkFailure = () => failSuspendedInstances(xhr.status || 0, xhr, currentPageUrl());
+      xhr.addEventListener(
+        'loadend',
+        () => {
+          if (activeHistoryXhr === xhr) {
+            activeHistoryXhr = null;
+            activeHistoryPath = null;
+          }
+        },
+        { once: true },
+      );
+      const onNetworkFailure = () => {
+        if (supersededXhrs.has(xhr)) return;
+        failSuspendedInstances(xhr.status || 0, xhr, currentPageUrl());
+      };
       xhr.addEventListener('error', onNetworkFailure, { once: true });
       xhr.addEventListener('abort', onNetworkFailure, { once: true });
     }
   });
 
+  window.addEventListener('popstate', () => {
+    if (activeHistoryXhr && activeHistoryPath !== currentPageUrl()) {
+      cancelSupersededXhr(activeHistoryXhr);
+      activeHistoryXhr = null;
+      activeHistoryPath = null;
+    }
+  });
+
   document.addEventListener('htmx:historyCacheMissLoadError', event => {
     const xhr = event.detail?.xhr || null;
+    if (xhr && supersededXhrs.has(xhr)) return;
     failSuspendedInstances(xhr?.status || 0, xhr, currentPageUrl());
   });
 

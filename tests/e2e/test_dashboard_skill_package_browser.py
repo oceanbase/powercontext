@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import io
 import json
@@ -25,11 +26,12 @@ import sqlite3
 import threading
 import time
 import zipfile
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from secrets import token_urlsafe
 from typing import Any, cast
+from urllib.parse import parse_qs, urlsplit
 
 import httpx
 import pytest
@@ -54,7 +56,12 @@ from tests.test_dashboard_skill_package import build_skill_zip, publish_skill_pa
 
 
 @contextmanager
-def _live_enforced_dashboard(tmp_path: Path, token: str) -> Iterator[tuple[str, httpx.Client]]:
+def _live_enforced_dashboard(
+    tmp_path: Path,
+    token: str,
+    *,
+    wrap_app: Callable[[Any], Any] | None = None,
+) -> Iterator[tuple[str, httpx.Client]]:
     """Run an enforced Dashboard server on localhost so real HttpOnly cookies and history back/forward work."""
 
     app = create_server_app(
@@ -66,11 +73,12 @@ def _live_enforced_dashboard(tmp_path: Path, token: str) -> Iterator[tuple[str, 
             auth=BearerAuthConfig(token=SecretStr(token)),
         )
     )
+    asgi_app = wrap_app(app) if wrap_app is not None else app
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     sock.bind(("127.0.0.1", 0))
     port = sock.getsockname()[1]
     sock.listen(64)
-    config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error")
+    config = uvicorn.Config(asgi_app, host="127.0.0.1", port=port, log_level="error")
     server = uvicorn.Server(config)
     thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
     thread.start()
@@ -455,4 +463,127 @@ def test_browser_history_back_failure_401_and_503_clears_old_revision_and_downlo
 
                 assert errors == []
             finally:
+                browser.close()
+
+
+def test_out_of_order_history_back_then_forward_cannot_overwrite_revision_or_download(tmp_path: Path) -> None:
+    """Cancelling a held Back history restore prevents late r2 HTML from overwriting Forward's r1 view & ZIP."""
+
+    playwright = pytest.importorskip("playwright.sync_api")
+    token = token_urlsafe(24)
+    hold_r2_history = threading.Event()
+    r2_history_arrived = threading.Event()
+    release_r2_history = threading.Event()
+
+    def wrap_with_history_gate(inner: Any) -> Any:
+        async def gated_asgi(scope: dict[str, Any], receive: Any, send: Any) -> None:
+            if scope["type"] == "http" and scope.get("path") == "/dashboard/skill" and hold_r2_history.is_set():
+                headers = dict(scope.get("headers") or ())
+                query = parse_qs(scope.get("query_string", b"").decode("utf-8"))
+                if headers.get(b"hx-history-restore-request") == b"true" and query.get("revision") == ["2"]:
+                    r2_history_arrived.set()
+                    await asyncio.to_thread(release_r2_history.wait)
+            await inner(scope, receive, send)
+
+        return gated_asgi
+
+    with _live_enforced_dashboard(tmp_path, token, wrap_app=wrap_with_history_gate) as (base_url, api_client):
+        scope = api_client.post(
+            "/v1/scopes",
+            json={"title": "Out of Order History", "summary": "Back/Forward race", "idempotency_key": "oof-hist"},
+        ).json()["scope_id"]
+        r1 = publish_skill_package(
+            api_client,
+            scope,
+            build_skill_zip(
+                name="release-check",
+                instructions="Revision 1 instructions.",
+                extra_files={"references/runbook.md": (b"R1 runbook\n", 0o100644)},
+            ),
+            reason="Initial r1 package (2 files)",
+        )
+        r2 = publish_skill_package(
+            api_client,
+            scope,
+            build_skill_zip(
+                name="release-check",
+                instructions="Revision 2 instructions with new script.",
+                extra_files={
+                    "references/runbook.md": (b"R2 runbook\n", 0o100644),
+                    "references/checklist.md": (b"R2 checklist\n", 0o100644),
+                    "scripts/deploy-new.sh": (b"#!/bin/sh\necho r2-new-script\n", 0o100755),
+                },
+            ),
+            target=r1,
+            reason="Updated r2 package (4 files with script)",
+        )
+        expected_r1_manifest = api_client.get(
+            "/dashboard/skill-package/manifest",
+            params={"scope": scope, "artifact": r1["artifact_id"], "revision": "1"},
+        ).json()
+        r2_url = f"{base_url}/dashboard/skill?scope={scope}&artifact={r2['artifact_id']}&revision=2&lang=en"
+
+        with playwright.sync_playwright() as runtime:
+            browser = _launch_playwright_browser(playwright, runtime)
+            try:
+                context = browser.new_context(viewport={"width": 1280, "height": 900}, accept_downloads=True)
+                page = context.new_page()
+                errors: list[Any] = []
+                page.on("pageerror", lambda error: errors.append(error))
+
+                # Sign in and open r2 (4 files including scripts/deploy-new.sh).
+                page.goto(r2_url)
+                page.locator('input[name="token"]').fill(token)
+                page.locator('button[type="submit"]').click()
+                page.wait_for_url("**/dashboard/skill?**revision=2**")
+                playwright.expect(page.locator('[data-skill-package-metric="file-count"]')).to_contain_text("4")
+                playwright.expect(page.locator('tr[data-file-path="scripts/deploy-new.sh"]')).to_be_visible()
+
+                # Select r1 (2 files).
+                page.locator("#revision-history a.btn", has_text="Revision 1").first.click()
+                page.wait_for_url("**/dashboard/skill?**revision=1**")
+                playwright.expect(page.locator('[data-skill-package-metric="revision"]')).to_contain_text("Revision 1")
+                playwright.expect(page.locator('[data-skill-package-metric="file-count"]')).to_contain_text("2")
+
+                # Press Back while holding the /dashboard/skill history response for r2.
+                hold_r2_history.set()
+                page.go_back()
+                page.wait_for_url("**/dashboard/skill?**revision=2**")
+                assert r2_history_arrived.wait(timeout=5.0), "Back history restore request for r2 did not arrive"
+
+                # Press Forward to r1 and wait for r1's 2-file manifest to render.
+                page.go_forward()
+                page.wait_for_url("**/dashboard/skill?**revision=1**")
+                playwright.expect(page.locator('[data-skill-package-metric="revision"]')).to_contain_text("Revision 1")
+                playwright.expect(page.locator('[data-skill-package-metric="file-count"]')).to_contain_text("2")
+                playwright.expect(page.locator('tr[data-file-path="references/runbook.md"]')).to_be_visible()
+
+                # Release the delayed r2 response and allow any late response handling to settle.
+                release_r2_history.set()
+                page.wait_for_timeout(400)
+
+                # URL, manifest card, and file list must ALL still belong to r1 (never overwritten by r2).
+                assert parse_qs(urlsplit(page.url).query)["revision"] == ["1"]
+                playwright.expect(page.locator('[data-skill-package-metric="revision"]')).to_contain_text("Revision 1")
+                playwright.expect(page.locator('[data-skill-package-metric="file-count"]')).to_contain_text("2")
+                playwright.expect(page.locator('tr[data-file-path="scripts/deploy-new.sh"]')).to_have_count(0)
+                playwright.expect(page.locator("[data-skill-package-download]")).to_contain_text(
+                    "revision 1", ignore_case=True
+                )
+
+                # Clicking Download must save release-check-r1.zip with exact r1 bytes and contents (no r2 script).
+                with page.expect_download() as download_info:
+                    page.locator("[data-skill-package-download]").click()
+                download = download_info.value
+                assert download.suggested_filename == "release-check-r1.zip"
+                downloaded_bytes = Path(download.path()).read_bytes()
+                assert len(downloaded_bytes) == expected_r1_manifest["package"]["archive_size"]
+                assert hashlib.sha256(downloaded_bytes).hexdigest() == expected_r1_manifest["package"]["archive_digest"]
+                with zipfile.ZipFile(io.BytesIO(downloaded_bytes), "r") as zf:
+                    assert set(zf.namelist()) == {"SKILL.md", "references/runbook.md"}
+                    assert "scripts/deploy-new.sh" not in zf.namelist()
+
+                assert errors == []
+            finally:
+                release_r2_history.set()
                 browser.close()
