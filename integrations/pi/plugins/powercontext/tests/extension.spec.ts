@@ -14,7 +14,9 @@
  * limitations under the License.
  */
 
-import { createExtensionRuntime, ExtensionRunner, type InputEvent, type InputEventResult } from '@earendil-works/pi-coding-agent'
+import {
+  createExtensionRuntime, ExtensionRunner, type InputEvent, type InputEventResult,
+} from '@earendil-works/pi-coding-agent'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -124,8 +126,10 @@ function captureHarness(sessionId: string) {
   )
   const flushes = () => fetch.mock.calls.filter(([url]) => url.endsWith('/v1/memory/flush'))
   // Like Pi, apply the extension's transform before passing the result to the next handler.
-  const input = async (text: string, images?: InputEvent['images']) => {
-    const result = await handlers.get('input')!({ text, images, source: 'rpc' }, context) as InputEventResult | undefined
+  const input = async (text: string, images?: InputEvent['images'], streamingBehavior?: InputEvent['streamingBehavior']) => {
+    const result = await handlers.get('input')!(
+      { text, images, source: 'rpc', streamingBehavior }, { ...context, isIdle: () => !streamingBehavior },
+    ) as InputEventResult | undefined
     if (result?.action === 'handled') throw new Error('Input was unexpectedly consumed')
     const next = result?.action === 'transform' ? result : { text, images }
     return {
@@ -317,7 +321,7 @@ describe('PowerContext Pi extension', () => {
     const paused = await input('Shortcut', shared)
     await paused.start('Draft', shared)
     await pc('capture resume', context)
-    const retry = await input('Draft', shared)
+    const retry = await input('Draft')
     await retry.start()
     expect(queries).toEqual(['Normal', 'Draft', 'Draft'])
     expect(captures).toEqual(['Normal', 'Draft'])
@@ -337,11 +341,85 @@ describe('PowerContext Pi extension', () => {
     expect(captures).toEqual([])
     expect(flushes()).toHaveLength(0)
     for (const prompt of [text, text, 'Final date']) {
-      const fresh = await input(prompt, [])
+      const fresh = await input(prompt)
       await fresh.start()
     }
     expect(queries).toEqual([text, text, text, 'Final date'])
     expect(captures).toEqual([text, text, 'Final date'])
+  })
+
+  it('does not release a paused submission when a different turn borrows its list', async () => {
+    const { captures, queries, context, pc, input } = captureHarness('borrowed')
+    await pc('capture pause', context)
+    const draft = await input('Private draft', [])
+    await pc('capture resume', context)
+    const other = await input('Concurrent', [])
+    await other.start('Concurrent', draft.images)
+    await draft.start()
+    // Both starts are accounted for. A new submission with an image list is unambiguous.
+    const fresh = await input('Final', [])
+    await fresh.start()
+    expect(queries).toEqual(['Concurrent', 'Private draft', 'Final'])
+    expect(captures).toEqual(['Final'])
+  })
+
+  it('keeps a delayed paused rewrite private across an intervening turn and a handled input', async () => {
+    const { captures, queries, context, pc, input, flushes } = captureHarness('interleaved')
+    await pc('capture pause', context)
+    const delayed = await input('Expand the draft', [])
+    await pc('capture resume', context)
+    const other = await input('Concurrent', [])
+    await other.start()
+    const handled = await input('Draft', [])
+    await delayed.start('Draft', handled.images)
+    expect(captures).toEqual([])
+    expect(flushes()).toHaveLength(0)
+    const retry = await input('Draft')
+    await retry.start()
+    expect(queries).toEqual(['Concurrent', 'Draft', 'Draft'])
+    expect(captures).toEqual(['Draft'])
+  })
+
+  it('distinguishes a fresh text retry from an ambiguous list after a handled input', async () => {
+    const { captures, queries, context, pc, input } = captureHarness('explicit-images')
+    const text = 'Retry the proposal'
+    await pc('capture pause', context)
+    await input(text, []) // No agent start. Pi gives no indication whether the input is still waiting.
+    await pc('capture resume', context)
+    const withList = await input(text, [])
+    await withList.start()
+    expect(captures).toEqual([])
+    const first = await input(text)
+    await first.start()
+    const second = await input(text)
+    await second.start()
+    expect(queries).toEqual([text, text, text])
+    expect(captures).toEqual([text, text])
+  })
+
+  it.each(['steer', 'followUp'] as const)('protects a %s input delayed until streaming ends', async (mode) => {
+    const { captures, queries, context, pc, input } = captureHarness(mode)
+    await pc('capture pause', context)
+    const delayed = await input('During streaming', undefined, mode)
+    await pc('capture resume', context)
+    await delayed.start()
+    const next = await input('Later')
+    await next.start()
+    expect(queries).toEqual(['During streaming', 'Later'])
+    expect(captures).toEqual(['Later'])
+  })
+
+  it('preserves an outstanding pause when Pi reloads the extension before agent start', async () => {
+    const { captures, queries, context, pc, input, handlers } = captureHarness('reload')
+    await pc('capture pause', context)
+    const draft = await input('Private')
+    await pc('capture resume', context)
+    await handlers.get('session_shutdown')!({ reason: 'reload' }, context)
+    const reloaded = installExtension()
+    await reloaded.get('session_start')?.({ reason: 'reload' }, context)
+    await reloaded.get('before_agent_start')!({ prompt: draft.text, images: draft.images, systemPrompt: 'Base' }, context)
+    expect(queries).toEqual(['Private'])
+    expect(captures).toEqual([])
   })
 
   it('injects prepared context and captures the submitted prompt in the current Scope', async () => {

@@ -15,7 +15,6 @@
  */
 
 import { createHash } from 'node:crypto'
-import type { InputEvent } from '@earendil-works/pi-coding-agent'
 import type { PowerContextClient } from './client.ts'
 import type { ResolvedConfig } from './config.ts'
 import { InvalidResponseError } from './errors.ts'
@@ -25,54 +24,6 @@ import { containsSecret } from './prompt-privacy.ts'
 export { containsSecret }
 
 export const MAX_SOURCE_BYTES = 200_000
-
-type CaptureDecision = { sessionId: string; paused: boolean }
-
-// Pi has no submission ID across input and before_agent_start. A text rewrite can match an
-// unrelated handled input, and a later extension can even reuse its image list. The absence
-// of a list is stable in one direction: Pi keeps a supplied list when a transform omits images.
-export function createCaptureDecisions(pausedSessions: Set<string>) {
-  let decisions = new WeakMap<NonNullable<InputEvent['images']>, CaptureDecision>()
-  let outstanding = 0
-  let pausedInputs = 0
-  let lostAssociation = false
-  return {
-    receive(sessionId: string, event: InputEvent) {
-      const paused = pausedSessions.has(sessionId)
-      if (outstanding === 0) lostAssociation = false
-      outstanding++
-      if (!paused && !event.images) return
-
-      // Keep enabled text-only prompts untouched. A paused prompt always has a list, even
-      // through expansion. A fresh shallow copy keeps all image blocks and no extra content.
-      const images = event.images?.slice() ?? []
-      decisions.set(images, { sessionId, paused })
-      if (paused) pausedInputs++
-      return { action: 'transform' as const, text: event.text, images }
-    },
-    takePause(sessionId: string, images: InputEvent['images']): boolean {
-      if (!outstanding) return pausedSessions.has(sessionId)
-      outstanding--
-      if (!images) return false
-      const decision = decisions.get(images)
-      decisions.delete(images)
-      if (decision?.paused) {
-        pausedInputs--
-        return true
-      }
-      // An enabled list cannot authorize a turn while a paused submission could have
-      // borrowed it. Revoke all overlapping permissions, including the ones still in
-      // flight. Each such turn accounts for at most one paused input.
-      if (pausedInputs > 0) {
-        decisions = new WeakMap()
-        pausedInputs--
-        lostAssociation = true
-        return true
-      }
-      return decision ? decision.sessionId !== sessionId : lostAssociation
-    },
-  }
-}
 
 export interface CaptureInput {
   client: PowerContextClient

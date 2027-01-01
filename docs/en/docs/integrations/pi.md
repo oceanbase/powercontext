@@ -99,14 +99,17 @@ can still finish and flush. Resuming during compaction or recall never backfills
 
 For Pi RPC, wait for each command or prompt response before sending the next item. A preceding extension
 can delay delivery of a prompt to PowerContext while an independent `resume` command runs. The pause applies
-when PowerContext receives the input. A prompt consumed by another extension does not decide whether a later
-prompt with the same text is saved, even if that text comes from a template or a rewrite.
+when PowerContext receives the input. Expanding a template or rewriting a prompt to match an earlier
+input cannot transfer permission to save it.
 
-Pi 0.82.1 has no shared submission ID for `input` and `before_agent_start`. While capture is paused,
-later extensions see an empty image list on text-only prompts. PowerContext leaves the text and image
-blocks unchanged. When a later extension handles an input or reuses an image list, the plugin may be
-unable to tell which of several submissions was paused. It skips automatic capture for those ambiguous
-turns, even if an eligible submission is among them. Recall continues as configured.
+For text-only RPC prompts, omit `images` when you have no attachments. Pi 0.82.1 gives `input` and
+`before_agent_start` no shared submission ID. During a pause, later extensions see an empty image list
+on text-only prompts. PowerContext leaves the text and image blocks unchanged.
+
+If a paused input might still be waiting to start, the plugin skips capture for prompts with an image
+list, including an explicit `[]`. Pi can queue, reject or let another extension consume an input without
+reporting a corresponding start. In that case the ambiguity can last for the rest of the session, even
+after resume. New prompts without an image list remain eligible after resume. Recall follows its own setting.
 
 Repeating `pause` or `resume` leaves the setting unchanged. `/pc capture status` works even when the Server is
 offline. A new session starts with the configured default. Switching back to a paused session in the same Pi
