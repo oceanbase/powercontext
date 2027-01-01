@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-import { Failure, isScopeId, loadSettings, profileTools, request, resolveScope, workspaceKeys } from '../shared/runtime.mjs'
+import { Failure, INSECURE_HTTP_RECOVERY, isScopeId, loadSettings, profileTools, request, resolveScope, workspaceKeys } from '../shared/runtime.mjs'
 import { discoverTools } from '../shared/mcp.mjs'
 import { parseArgs } from 'node:util'
 import { queryObservations } from '../shared/observations.mjs'
@@ -26,7 +26,8 @@ const checks = {}
 let settings
 function result(error) {
   const failure = error instanceof Failure ? error : new Failure('invalid_response')
-  return { status: 'failed', detail: failure.code }
+  return { status: 'failed', detail: failure.code === 'insecure_http_not_allowed' ?
+    `${failure.code}: use HTTPS or an SSH tunnel, or allow this Server with ${INSECURE_HTTP_RECOVERY}` : failure.code }
 }
 try { settings = loadSettings() }
 catch (error) { checks[['authentication_failed', 'invalid_credentials'].includes(error.code) ? 'credentials' : 'settings'] = result(error) }
@@ -81,8 +82,8 @@ if (values.runtime) {
   try {
     runtime = await queryObservations(input, loadSettings({ credentials: false }))
   } catch (error) {
-    runtime = { status: 'failed', code: ['invalid_state', 'runtime_capacity_exceeded', 'invalid_settings', 'invalid_session']
-      .includes(error.code ?? error.message) ? error.code ?? error.message : 'runtime_unavailable' }
+    runtime = { status: 'failed', code: ['invalid_state', 'runtime_capacity_exceeded', 'invalid_settings', 'insecure_http_not_allowed',
+      'invalid_session'].includes(error.code ?? error.message) ? error.code ?? error.message : 'runtime_unavailable' }
   }
 }
 process.stdout.write(JSON.stringify({ schema: 'powercontext.kimi-code.diagnostics.v2', checks,

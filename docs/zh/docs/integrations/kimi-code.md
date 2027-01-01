@@ -35,7 +35,7 @@ kimi
 - `--source` 仅支持本地源码根目录或未配置的插件目录，不可将受管理安装目录作为更新源。
 - `KIMI_CODE_HOME` 用于指定宿主目录（默认 `~/.kimi-code`）；`kimi` 与 `node` 须位于 `PATH` 中，也可通过 `KIMI_CLI_BIN` 指定 Kimi 二进制或构建后的 `main.mjs`。
 - 安装器会将受管理副本写入 `<Kimi home>/plugins/managed/powercontext` 并注册到 `plugins/installed.json`，同时保留模型配置、其他插件与既有禁用状态。若发布失败会自动回滚原插件与注册记录（回滚受阻时会输出备份路径以便手动恢复）。
-- 重复执行 `setup` 可升级插件并保留未指定的参数；修改本地源码后须重新运行 `setup` 更新受管理副本。安装或变更配置后请开启**新会话**使新 Skill 与 MCP 配置生效（插件对当前用户全局生效，支持 HTTPS 与环回 HTTP）。
+- 重复执行 `setup` 可升级插件并保留未指定的参数；修改本地源码后须重新运行 `setup` 更新受管理副本。安装或变更配置后请开启**新会话**使新 Skill 与 MCP 配置生效（插件对当前用户全局生效，支持 HTTPS 与环回 HTTP；其他地址的明文 HTTP 须[在 setup 时明确允许](#通过明文-http-连接远程-server)）。
 
 ## 鉴权与使用
 
@@ -61,6 +61,23 @@ Bash 使用 `export POWERCONTEXT_KIMI_TOKEN='<原始 Server token>'`。
 
 - Hook 总预算为 4 秒（处于 Kimi 的 5 秒 Hook 超时以内）：各请求共用前 3.7 秒，单次请求上限 3 秒。按时准备好的上下文会通过 Kimi 的 `message` 字段注入（附带本轮 binding 元数据及 Server 信任声明），即使后续采集耗尽剩余预算也不影响注入；请求失败时正常放行对话并向 `stderr` 输出脱敏诊断。已发送采集请求但丢失响应时记录 `unknown` 且不自动重试；每次独立提交均分配独立的 Source ID。
 - 显式 Memory 读写不依赖 Generation 模型；自动从 Source 提取 Memory 须在 Server 侧单独配置 Generation 模型与后台处理（Kimi 登录凭据仅用于 Kimi 自身，不作为 Server 模型凭据）。
+
+## 通过明文 HTTP 连接远程 Server
+
+请优先使用 HTTPS 或 SSH 隧道。走明文 HTTP 时，Server token、提示词和召回的记忆都可能在传输途中被读取或篡改。如果你接受某个 Server 的这一风险，请在传入它的地址时加上 `--allow-insecure-http`：
+
+```bash
+powercontext setup kimi-code --source /path/to/powercontext --server-url http://192.0.2.10:8000 --scope-id <已有 Scope ID> --allow-insecure-http
+```
+
+不加该选项时，setup 在交互终端中会询问是否允许，其他情况下直接报错，不做任何修改。运行 setup 时设置 `POWERCONTEXT_CLIENT_ALLOW_INSECURE_HTTP=true` 效果相同。setup 把这次同意与 Server 地址一起存入插件的 `powercontext.json`；Hook、插件脚本和 doctor 只读取这里保存的同意，在启动 Kimi 的环境中设置该变量不起作用。
+
+- **只对一个 Server 有效**：对同一地址重复运行 setup 会保留同意；换成另一个明文地址，或换走之后再换回来，都要重新加上该选项。移除插件会一并删除同意。
+- **旧版本安装的插件**：会拒绝这类地址。请运行 `powercontext setup kimi-code`，不要用 `powercontext config agent kimi-code`，因为只有 setup 会更新已安装的插件。
+- **doctor**：连接可用时仍报告 `transport: degraded` 并以非零状态码退出，提醒流量没有加密。setup 结束时的状态相同，输出中的 `setup complete` 表示安装已完成。
+- **没有同意时**：Hook 不发送任何请求，Kimi 的对话照常继续；Hook、插件脚本和 doctor 的 `settings` 检查都报告 `insecure_http_not_allowed`。
+
+MCP 连接由 Kimi 自己建立，仍受 Kimi 自身的网络规则约束。这项同意不会关闭 HTTPS 证书校验，也不会改变 Server 鉴权；远程 Server 请保持鉴权开启。详见[连接远程 Server](../operate/connect-remote-server.md)。
 
 ## 工作区 Scope 绑定
 

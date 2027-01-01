@@ -110,6 +110,7 @@ def test_cli_installs_repeatably_and_preserves_configuration(kimi_home, installe
     settings = json.loads((installed / "powercontext.json").read_text(encoding="utf-8"))
     assert settings == {
         "server_url": "https://memory.example.test",
+        "allow_insecure_http": False,
         "scope_id": "scope-中文",
         "capture_prompts": False,
         "use_token": False,
@@ -128,6 +129,95 @@ def test_install_rejects_unsupported_transport_before_writing(kimi_home, url):
     with pytest.raises((SetupError, ValueError)):
         install(server_url=url)
     assert not (kimi_home / "plugins/installed.json").exists()
+
+
+REMOTE = "http://192.0.2.10:8000"
+
+
+def _agent(*arguments):
+    result = CliRunner().invoke(create_cli(), [*arguments, "--json"])
+    return result.exit_code, json.loads(result.stdout)["hosts"]["kimi-code"]
+
+
+def _setup(*arguments):
+    return _agent("setup", "kimi-code", "--source", str(REPOSITORY), *arguments)
+
+
+def _installed_connection(kimi_home):
+    plugin = kimi_home / "plugins/managed/powercontext"
+    settings = json.loads((plugin / "powercontext.json").read_text(encoding="utf-8"))
+    manifest = json.loads((plugin / "kimi.plugin.json").read_text(encoding="utf-8"))
+    url = manifest["mcpServers"]["powercontext"]["url"]
+    assert url == settings["server_url"] + "/mcp"
+    return settings["server_url"], settings["allow_insecure_http"]
+
+
+def test_setup_saves_plaintext_consent_for_one_server_only(kimi_home, installed_agent_checks):
+    code, row = _setup("--scope-id", "scope-1", "--server-url", REMOTE)
+    assert code == 1
+    assert "--allow-insecure-http" in row["error"]
+    assert not (kimi_home / "plugins").exists()
+
+    code, row = _setup("--scope-id", "scope-1", "--server-url", REMOTE, "--allow-insecure-http")
+    assert code == 0, row
+    assert _installed_connection(kimi_home) == (REMOTE, True)
+
+    # Later runs for the same Server keep the consent.
+    assert _setup()[0] == 0
+    assert _agent("config", "agent", "kimi-code", "--scope-id", "scope-2")[0] == 0
+    assert _installed_connection(kimi_home) == (REMOTE, True)
+
+    # Another plaintext Server, or a withdrawn consent, is refused without touching the working connection.
+    for arguments in (["--server-url", "http://192.0.2.11:8000"], ["--no-allow-insecure-http"]):
+        code, row = _setup(*arguments)
+        assert code == 1
+        assert "--allow-insecure-http" in row["error"]
+        assert _installed_connection(kimi_home) == (REMOTE, True)
+
+    # Moving to HTTPS drops the consent, so returning to the first Server asks again.
+    assert _setup("--server-url", "https://memory.example.test")[0] == 0
+    assert _installed_connection(kimi_home) == ("https://memory.example.test", False)
+    assert _setup("--server-url", REMOTE)[0] == 1
+
+    assert _setup("--server-url", REMOTE, "--allow-insecure-http")[0] == 0
+    assert _agent("setup", "kimi-code", "--remove")[0] == 0
+    assert _setup("--scope-id", "scope-1", "--server-url", REMOTE)[0] == 1
+    assert not (kimi_home / "plugins/managed/powercontext").exists()
+
+
+def test_config_requires_a_plugin_that_understands_plaintext_consent(kimi_home):
+    install()
+    plugin = kimi_home / "plugins/managed/powercontext"
+    before = (plugin / "powercontext.json").read_bytes()
+    runtime = plugin / "shared/runtime.mjs"
+    runtime.write_text(runtime.read_text(encoding="utf-8").replace("allow_insecure_http", "older"), encoding="utf-8")
+
+    code, row = _agent("config", "agent", "kimi-code", "--server-url", REMOTE, "--allow-insecure-http")
+
+    assert code == 1
+    assert "powercontext setup kimi-code" in row["error"]
+    assert (plugin / "powercontext.json").read_bytes() == before
+
+
+@pytest.mark.parametrize("consent", [None, False, "true"], ids=["legacy", "declined", "not-boolean"])
+def test_doctor_refuses_plaintext_without_saved_consent(kimi_home, monkeypatch, consent):
+    install(server_url=REMOTE, allow_insecure_http=True)
+    path = kimi_home / "plugins/managed/powercontext/powercontext.json"
+    settings = json.loads(path.read_text(encoding="utf-8"))
+    settings.pop("allow_insecure_http")
+    path.write_text(json.dumps(settings if consent is None else {**settings, "allow_insecure_http": consent}))
+    # The Hook never reads this variable, so doctor must not report the connection as allowed because of it.
+    monkeypatch.setenv("POWERCONTEXT_CLIENT_ALLOW_INSECURE_HTTP", "true")
+
+    code, row = _agent("doctor", "kimi-code")
+
+    assert code == 1
+    checks = row["checks"]
+    assert checks["plugin"]["status"] == checks["mcp"]["status"] == "ok"
+    assert checks["settings"]["status"] == "failed"
+    if consent != "true":
+        assert "--allow-insecure-http" in checks["settings"]["detail"]
+    assert "Insecure HTTP explicitly enabled" not in json.dumps(checks)
 
 
 def test_install_requires_explicit_scope_and_preserves_unowned_directory(kimi_home):
@@ -288,6 +378,45 @@ def test_setup_replaces_legacy_guidance_before_reconfiguration(kimi_home):
     tools = json.loads((installed / "kimi.plugin.json").read_text())["mcpServers"]["powercontext"]["enabledTools"]
     assert "handoff_current_work" in tools
     assert "approve_candidate" in tools
+
+
+def test_doctor_reports_consented_plaintext_as_degraded(kimi_home):
+    class Handler(BaseHTTPRequestHandler):
+        def respond(self, value):
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps(value).encode())
+
+        def do_GET(self):
+            self.respond({"status": "ready", "checks": {}})
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers.get("Content-Length", "0")))
+            self.respond({"scope_id": "scope-中文"})
+
+        def log_message(self, format: str, *args: object) -> None:  # noqa: A002 - stdlib override.
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        # The transport policy treats an IPv4-mapped address as remote, while the local Server still answers on it.
+        install(server_url=f"http://[::ffff:127.0.0.1]:{server.server_port}", allow_insecure_http=True)
+        code, row = _agent("doctor", "kimi-code")
+    finally:
+        server.shutdown()
+        thread.join(timeout=5)
+        server.server_close()
+
+    checks = row["checks"]
+    assert {name: checks[name]["status"] for name in ("mcp", "settings", "server", "scope")} == dict.fromkeys(
+        ("mcp", "settings", "server", "scope"), "ok"
+    )
+    # Connect to a remote Server documents this: working plaintext is degraded, never silently healthy.
+    assert checks["transport"]["status"] == "degraded"
+    assert code == 1
 
 
 @pytest.mark.parametrize(

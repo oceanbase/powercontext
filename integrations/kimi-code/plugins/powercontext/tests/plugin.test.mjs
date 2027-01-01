@@ -77,7 +77,7 @@ test('the recall query keeps the end of a long prompt', async t => {
     })
   }
 })
-async function fixture(t, overrides = {}, settings = {}, listenHost = '127.0.0.1') {
+async function fixture(t, overrides = {}, settings = {}, listenHost = '127.0.0.1', urlHost = listenHost) {
   const root = await mkdtemp(join(tmpdir(), 'pc-kimi-'))
   const installed = join(root, 'plugin')
   const home = join(root, 'home')
@@ -107,7 +107,7 @@ async function fixture(t, overrides = {}, settings = {}, listenHost = '127.0.0.1
   })
   await new Promise(resolve => server.listen(0, listenHost, resolve))
   await writeFile(join(installed, 'powercontext.json'), JSON.stringify({
-    server_url: 'http://' + listenHost + ':' + server.address().port, scope_id: 'scope-test', capture_prompts: true, use_token: false, ...settings,
+    server_url: 'http://' + urlHost + ':' + server.address().port, scope_id: 'scope-test', capture_prompts: true, use_token: false, ...settings,
   }))
   t.after(async () => { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); await rm(root, { recursive: true, force: true }) })
   async function invoke(input = { hook_event_name: 'UserPromptSubmit', session_id: 'session-test', cwd: workspace, prompt },
@@ -425,12 +425,53 @@ test('loopback aliases support automatic context and Source capture', async t =>
   assert.equal(f.captures[0].scope_id, 'scope-test')
 })
 
-test('non-loopback plaintext settings are rejected before sending requests', async t => {
-  const f = await fixture(t, {}, { server_url: 'http://127.0.0.1.example.test:8000' })
-  const { output, stderr } = await f.invoke()
-  assert.deepEqual(output, {})
-  assert.match(stderr, /invalid_settings/)
-  assert.deepEqual(f.requests, [])
+// The shared transport policy does not treat an IPv4-mapped address as loopback, yet the fixture Server answers on it.
+const REMOTE_HOST = '[::ffff:127.0.0.1]'
+
+test('non-loopback plaintext without saved consent sends nothing and names the setup option', async t => {
+  for (const settings of [{}, { allow_insecure_http: false }]) {
+    const f = await fixture(t, {}, { use_token: true, ...settings }, '127.0.0.1', REMOTE_HOST)
+    const token = { POWERCONTEXT_KIMI_TOKEN: 'synthetic-server-token' }
+    // Kimi reads only the consent that setup saved with this URL.
+    const { output, stderr } = await f.invoke(undefined, { ...token, POWERCONTEXT_CLIENT_ALLOW_INSECURE_HTTP: 'true' })
+    assert.deepEqual(output, {})
+    assert.equal(JSON.parse(stderr).outcome, 'insecure_http_not_allowed')
+    assert.match(JSON.parse(stderr).recovery, /^powercontext setup kimi-code .*--allow-insecure-http$/)
+    const report = await f.doctor(undefined, true, token, true)
+    assert.equal(report.checks.settings.status, 'failed')
+    assert.match(report.checks.settings.detail, /--allow-insecure-http/)
+    assert.equal(report.runtime.code, 'insecure_http_not_allowed')
+    assert.equal((await f.status()).code, 'insecure_http_not_allowed')
+    assert.equal((await f.scope('resolve')).code, 'insecure_http_not_allowed')
+    assert.deepEqual(f.requests, [])
+  }
+})
+
+test('saved consent allows recall, capture and doctor over non-loopback plaintext', async t => {
+  const f = await fixture(t, {}, { use_token: true, allow_insecure_http: true }, '127.0.0.1', REMOTE_HOST)
+  const token = { POWERCONTEXT_KIMI_TOKEN: 'synthetic-server-token' }
+  const { output, stderr } = await f.invoke(undefined, token)
+  assert.match(output.message, /Historical context: use uv/)
+  assert.equal(stderr, '')
+  assert.equal(f.captures[0].content, prompt)
+  assert.ok(f.requests.every(item => item.authorization === 'Bearer synthetic-server-token'))
+  const { checks } = await f.doctor(undefined, false, token)
+  assert.deepEqual([checks.settings.status, checks.server.status, checks.scope.status], ['ok', 'ok', 'ok'])
+})
+
+test('saved consent permits plaintext only and must be a boolean', async t => {
+  for (const settings of [
+    { allow_insecure_http: 'true' },
+    { allow_insecure_http: true, server_url: 'http://user:secret@memory.example.test' },
+    { allow_insecure_http: true, server_url: 'http://memory.example.test/path' },
+    { allow_insecure_http: true, server_url: 'ftp://memory.example.test' },
+  ]) {
+    const f = await fixture(t, {}, settings)
+    const { output, stderr } = await f.invoke()
+    assert.deepEqual(output, {})
+    assert.equal(JSON.parse(stderr).outcome, 'invalid_settings')
+    assert.deepEqual(f.requests, [])
+  }
 })
 
 test('runtime history records stages, stays private and queries without credentials or network', async t => {

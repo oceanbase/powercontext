@@ -47,8 +47,8 @@ KIMI_HOME = '"${KIMI_CODE_HOME:-$HOME/.kimi-code}"'
 # between the steps of a trial. A new session needs only the configuration and the installed plugin.
 KIMI_HOME_KEPT = ("config.toml", "plugins")
 OWNER_MARKER = ".powercontext-owned"
-# The plugin accepts plain HTTP only on loopback, so the ON arm reaches a plain-HTTP Server through a relay that listens
-# here. The port is one a workload is unlikely to use, as the relay holds it in the ON arm only.
+# Without saved consent the plugin accepts plain HTTP only on loopback, so the ON arm reaches a plain-HTTP Server through
+# a relay that listens here. The port is one a workload is unlikely to use, as the relay holds it in the ON arm only.
 RELAY_PORT = 47731
 # Where Harbor keeps the agent's logs for each step in the container, and what the agent writes there.
 AGENT_LOGS = EnvironmentPaths.agent_dir.as_posix()
@@ -70,7 +70,8 @@ const [home, plugin, source, serverUrl, scopeId, useToken] = process.argv.slice(
 const write = (file, value) => fs.writeFileSync(file, JSON.stringify(value, null, 2) + '\\n')
 const useTokenValue = useToken === 'true'
 write(path.join(plugin, 'powercontext.json'), {{
-  server_url: serverUrl, scope_id: scopeId, capture_prompts: true, use_token: useTokenValue, profile: 'minimal',
+  server_url: serverUrl, allow_insecure_http: false, scope_id: scopeId, capture_prompts: true,
+  use_token: useTokenValue, profile: 'minimal',
 }})
 const manifestPath = path.join(plugin, 'kimi.plugin.json')
 const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'))

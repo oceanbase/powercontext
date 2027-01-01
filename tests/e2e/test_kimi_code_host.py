@@ -246,11 +246,11 @@ class ModelHandler(BaseHTTPRequestHandler):
 
 
 @contextmanager
-def serving(app, *, startup_diagnostic: Path | None = None):
+def serving(app, *, host: str = "127.0.0.1", startup_diagnostic: Path | None = None):
     listener = socket.socket()
-    listener.bind(("127.0.0.1", 0))
+    listener.bind((host, 0))
     port = listener.getsockname()[1]
-    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error"))
+    server = uvicorn.Server(uvicorn.Config(app, host=host, port=port, log_level="error"))
     thread = threading.Thread(target=server.run, kwargs={"sockets": [listener]}, daemon=True)
     thread.start()
     failure = None
@@ -279,7 +279,7 @@ def serving(app, *, startup_diagnostic: Path | None = None):
             if startup_diagnostic is not None:
                 startup_diagnostic.write_text(json.dumps(failure, indent=2) + "\n", encoding="utf-8")
             assert server.started, json.dumps(failure)
-        yield server, f"http://127.0.0.1:{port}", thread
+        yield server, f"http://{host}:{port}", thread
     finally:
         server.should_exit = True
         thread.join(timeout=10)
@@ -663,3 +663,89 @@ def test_real_kimi_memory_capture_recall_and_fail_open(tmp_path: Path, monkeypat
             ),
             encoding="utf-8",
         )
+
+
+@pytest.mark.skipif(
+    not os.environ.get("KIMI_CLI_BIN"), reason="Set KIMI_CLI_BIN to a real Kimi binary or built main.mjs"
+)
+def test_real_kimi_reaches_a_plaintext_server_after_setup_consent(tmp_path: Path, monkeypatch, model_gateway) -> None:
+    """The Hook and Kimi's own MCP client must both accept the non-loopback URL that setup saves."""
+    cli = Path(os.environ["KIMI_CLI_BIN"])
+    node = shutil.which("node")
+    assert node, "Node is required by the plugin"
+    command = [node, str(cli)] if cli.suffix in {".mjs", ".js", ".cjs"} else [str(cli)]
+    home, workspace = tmp_path / "kimi home", tmp_path / "workspace"
+    home.mkdir()
+    workspace.mkdir()
+    token = "kimi-synthetic-server-token"  # noqa: S105 - disposable fixture credential.
+    monkeypatch.setenv("KIMI_CODE_HOME", str(home))
+    monkeypatch.setenv("POWERCONTEXT_KIMI_TOKEN", token)
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+        probe.connect(("192.0.2.1", 9))  # Selects this machine's outbound address without sending anything.
+        address = probe.getsockname()[0]
+    # Like the loopback fixtures, this Server must not be reached through a proxy.
+    for name in ("NO_PROXY", "no_proxy"):
+        monkeypatch.setenv(name, ",".join(filter(None, (os.environ.get(name), address))))
+    app = create_server_app(
+        settings=ServerSettings(
+            database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'remote.db'}"),
+            auth=BearerAuthConfig(enabled=True, token=SecretStr(token)),
+        )
+    )
+    with (
+        serving(app, host=address, startup_diagnostic=tmp_path / "server-startup.json") as (_, endpoint, _),
+        httpx.Client(base_url=endpoint, headers={"Authorization": f"Bearer {token}"}, timeout=10) as client,
+    ):
+        scope = client.post("/v1/scopes", json={"title": "Remote", "summary": "Plain", "idempotency_key": "remote"})
+        scope.raise_for_status()
+        scope_id = scope.json()["scope_id"]
+        steps = [
+            ("remember_memory", {"kind": "fact", "text": EXPLICIT}),
+            ("search_memory", {"query": "amber", "mode": "fts"}),
+        ]
+        model_gateway.choose_tool = lambda body, _scope, messages: (
+            (steps[len(messages)][0], {"scope_id": scope_id, **steps[len(messages)][1]})
+            if len(messages) < len(steps)
+            else (None, None)
+        )
+        (home / "config.toml").write_text(
+            'default_model = "fixture"\ntelemetry = false\nauto_session_title = false\n'
+            'builtin_product_skills = false\n[providers.fixture]\ntype = "openai"\napi_key = "synthetic"\n'
+            f'base_url = "http://127.0.0.1:{model_gateway.server_port}/v1"\n'
+            '[models.fixture]\nprovider = "fixture"\nmodel = "kimi-fixture"\nmax_context_size = 131072\n'
+            'capabilities = ["tool_use"]\n'
+            '[[permission.rules]]\ndecision = "allow"\npattern = "mcp__plugin-powercontext_powercontext__*"\n',
+            encoding="utf-8",
+        )
+        install_plugin(
+            "kimi-code", source=str(REPOSITORY), server_url=endpoint, scope_id=scope_id, allow_insecure_http=True
+        )
+        diagnostics = KimiInstaller().verify(mcp=True, cwd=workspace)
+        assert all(check.ok for check in diagnostics.values()), diagnostics
+
+        def invoke(prompt):
+            start = len(model_gateway.requests)
+            result = subprocess.run(
+                [*command, "-p", prompt, "--output-format", "stream-json"],
+                cwd=workspace,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=60,
+                check=False,
+            )
+            assert result.returncode == 0, result.stdout[-5000:] + result.stderr[-5000:]
+            return [message for request in model_gateway.requests[start:] for message in request["messages"]]
+
+        messages = invoke("Save the deployment code, then search for it.")
+        assert any(
+            message.get("tool_call_id") == "call-search_memory" and EXPLICIT in json.dumps(message)
+            for message in messages
+        ), messages
+
+        model_gateway.choose_tool = None
+        messages = invoke("What is the amber deployment code?")
+        assert EXPLICIT in json.dumps([message for message in messages if message["role"] != "tool"])
+        sources = client.get(f"/v1/scopes/{scope_id}/sources")
+        sources.raise_for_status()
+        assert any(item["source_id"].startswith("kimi-user-prompt:") for item in sources.json()["items"])

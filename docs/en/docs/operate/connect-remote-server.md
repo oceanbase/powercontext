@@ -28,7 +28,7 @@ For automation, `--json` and non-TTY input never prompt. Supply an explicit deci
 powercontext setup claude-code --server-url http://192.0.2.10:8000 --allow-insecure-http --json
 ```
 
-Replace `claude-code` with `codex`, `dsh`, `openclaw`, `opencode`, `pi`, `hermes`, or `workbuddy`.
+Replace `claude-code` with `codex`, `dsh`, `kimi-code`, `openclaw`, `opencode`, `pi`, `hermes`, or `workbuddy`.
 The same options work with `setup codex dsh` for multiple agents and `config agent codex dsh` for installed connections.
 A declined or missing consent fails before installation starts. A warning is written to stderr, leaving JSON stdout
 parseable. Successful installation saves the endpoint and consent for new sessions; it does not save credentials.
@@ -68,6 +68,10 @@ healthy. This warning alone does not mean installation or connectivity failed.
 Setup configures both the native MCP URL and hook endpoint for Codex, Claude Code, and WorkBuddy.
 Codex hooks intentionally use the installed plugin's `.mcp.json`; rerun setup after a plugin update that replaces
 that file. Do not change only a hook URL environment variable and assume the native MCP URL changed too.
+
+Setup also configures both URLs for Kimi Code. Its Hook reads the consent only from the installed plugin, where setup
+saves it, so `POWERCONTEXT_CLIENT_ALLOW_INSECURE_HTTP` takes effect when setup runs, not when Kimi runs. See
+[Kimi Code](../integrations/kimi-code.md#connect-to-a-remote-server-over-plaintext-http).
 
 DSH setup preserves existing UI, model, and other unrelated `cordis.patch.yml` customizations. It uses the
 installed DSH's native parser and patch composition to check PowerContext's `baseUrl` and `allowInsecureHttp`,
