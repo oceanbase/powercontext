@@ -35,6 +35,7 @@ from typing_extensions import override
 
 from powercontext.artifacts import ArtifactRef
 from powercontext.builtin.artifacts.prompt.service import current_prompt
+from powercontext.builtin.artifacts.search import lexical_terms
 from powercontext.builtin.artifacts.topic_memory import (
     MAX_TOPIC_MEMORY_QUERY_LENGTH,
     TOPIC_MEMORY_SOURCE_WINDOW_BINDING,
@@ -816,7 +817,14 @@ class TopicMemoryProcessor:
                 eligible = {item.evidence_id for item in evidence}
                 drafts = tuple(bind_evidence(item, eligible) for item in global_output.proposals)
                 proposals = self._validate_proposals(drafts, evidence, candidates, internal_ids=internal_ids)
-                return await self._coordinate(scope_id, proposals, candidates, evidence, internal_ids=internal_ids)
+                return await self._coordinate(
+                    scope_id,
+                    proposals,
+                    candidates,
+                    evidence,
+                    internal_ids=internal_ids,
+                    from_global=True,
+                )
         proposals, initial_hits, coverage = await self._plan(
             probe_candidates, planner_history, evidence, candidates, internal_ids=internal_ids
         )
@@ -1278,6 +1286,7 @@ class TopicMemoryProcessor:
         candidates: dict[str, PublishedTopicMemory],
         evidence: tuple[TopicMemoryEvidence, ...],
         *,
+        from_global: bool = False,
         initial_hits: tuple[frozenset[str], ...] = (),
         coverage: _FallbackCoverage | None = None,
         internal_ids: Iterable[str] = (),
@@ -1380,6 +1389,17 @@ class TopicMemoryProcessor:
                 related_candidates,
                 key=lambda candidate_id: (-related_scores.get(candidate_id, 0.0), candidate_id),
             )[: MAX_TOPIC_MEMORY_STAGE_ITEMS - len(bound_candidates)]
+            # A new Topic or revision in the second search needs the full comparison.
+            # Only Global has already seen all the exact revisions for a single CREATE.
+            if from_global and len(proposals) == 1 and not added:
+                ranked_candidates = _budget_repeated_history(
+                    ranked_candidates,
+                    candidates,
+                    proposals[0].content,
+                    evidence,
+                    related_scores,
+                    self._stages.estimator,
+                )
             history_ids = sorted(bound_candidates | set(ranked_candidates))
             if not creates or (len(component) == 1 and not history_ids):
                 work.append(members)
@@ -1740,6 +1760,65 @@ def _opaque_ordinal(value: str) -> int:
         return int(value.rsplit("-", maxsplit=1)[1])
     except (IndexError, ValueError):
         raise TopicMemoryGenerationError("invalid_evidence") from None
+
+
+def _can_budget_repeated_history(
+    draft: TopicMemoryContent,
+    history: Sequence[TopicMemoryContent],
+    evidence: Sequence[TopicMemoryEvidence],
+) -> bool:
+    """Require parallel titles with distinct labels and no evidence favoring any one hit."""
+    titles = [set(lexical_terms(item.title)) for item in (draft, *history)]
+    common = set.intersection(*titles)
+    labels = [title - common for title in titles]
+    if not common or any(len(label) != 1 for label in labels) or len(set.union(*labels)) != len(labels):
+        return False
+
+    summary = set(lexical_terms(draft.summary))
+    detail = set(lexical_terms(draft.detail))
+    if not labels[0] <= summary & detail:
+        return False
+    # Even when repeated in the summary, a new detail can paraphrase a fact in just one old revision.
+    context = detail - titles[0]
+    incoming = titles[0] | summary | detail
+    for source in evidence:
+        incoming.update(lexical_terms(source.content))
+
+    shared = None
+    for item, title, label in zip(history, titles[1:], labels[1:], strict=True):
+        summary = set(lexical_terms(item.summary))
+        detail = set(lexical_terms(item.detail))
+        if not label <= summary & detail:
+            return False
+        matched = incoming & (title | summary | detail)
+        if not context <= matched or (shared is not None and shared != matched):
+            return False
+        shared = matched
+    return True
+
+
+def _budget_repeated_history(
+    ranked: list[str],
+    candidates: Mapping[str, PublishedTopicMemory],
+    draft: TopicMemoryContent,
+    evidence: Sequence[TopicMemoryEvidence],
+    scores: Mapping[str, float],
+    estimator: TokenEstimator,
+) -> list[str]:
+    """Target half the repeated detail cost, keeping the strongest hit and complete revisions."""
+    history = [candidates[key].topic.content for key in ranked]
+    if len(history) < 2 or not _can_budget_repeated_history(draft, history, evidence):
+        return ranked
+    costs = [estimator.estimate(item.detail) for item in history]
+    remaining = sum(costs) // 2 - costs[0]
+    for index, cost in enumerate(costs[1:], start=1):
+        if cost > remaining:
+            # An opaque candidate ID must never break a tie at the budget boundary.
+            if scores[ranked[index - 1]] == scores[ranked[index]]:
+                return ranked
+            return ranked[:index]
+        remaining -= cost
+    return ranked
 
 
 def _historical_slot(candidate_id: str, published: PublishedTopicMemory) -> TopicMemoryHistoricalSlot:
