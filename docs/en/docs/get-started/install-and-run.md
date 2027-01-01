@@ -184,7 +184,7 @@ For a source installation of a pinned release, for example PowerContext 1.6.5:
 uv tool install --force "powercontext[cli,server] @ git+https://github.com/oceanbase/powercontext.git@powercontext-v1.6.5"
 ```
 
-For a machine that only connects to a remote Server, the `cli` extra includes `setup`, `doctor`, and remote content commands. Add `server` to run a local Server or use the `service` commands. If a command provider has a missing dependency, the CLI reports the provider and missing module so the installation can be repaired.
+For a machine that only connects to a remote Server, the `cli` extra includes `setup`, `doctor`, and remote content commands. Add `server` to run a local Server or use the `service` commands. With only built-in providers installed, remote content commands can run without loading unrelated command providers. Run `powercontext --help` to load all available providers. The CLI reports missing modules when it loads a provider. Installations with third-party providers still load all providers at startup to check for command name conflicts.
 
 The Git command does not leave a repository checkout for you to manage. Git uses its normal credential configuration, including credential helpers and SSH settings. For an SSH-based install, replace the HTTPS URL with the Git URL approved for your environment. `--force` also refreshes an existing tool from the current commit behind the selected Git ref; without it, `uv` may report the same requirement as already installed without fetching a newer `master`.
 

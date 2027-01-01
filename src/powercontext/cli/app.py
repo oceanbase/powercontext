@@ -18,11 +18,14 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from importlib.metadata import PackageNotFoundError, entry_points, requires, version
-from typing import Annotated
+from typing import Annotated, Any
 
 import typer
 from packaging.requirements import Requirement
 from packaging.utils import canonicalize_name
+from typer.core import TyperGroup
+from typer.main import get_group
+from typing_extensions import override
 
 from powercontext.client.cli import configure_client, register_commands
 
@@ -95,10 +98,9 @@ def _load_command_providers() -> list[typer.Typer]:
     return commands
 
 
-def create_cli(commands: Iterable[typer.Typer] | None = None) -> typer.Typer:
-    """Create the Server-backed CLI with optional process command providers."""
-
+def _client_cli(group: type[TyperGroup]) -> tuple[typer.Typer, set[str]]:
     cli = typer.Typer(
+        cls=group,
         context_settings={"help_option_names": HELP_OPTION_NAMES},
         epilog=f"Documentation: {DOCUMENTATION_URL}\nIssues: {ISSUES_URL}",
         no_args_is_help=True,
@@ -152,6 +154,13 @@ def create_cli(commands: Iterable[typer.Typer] | None = None) -> typer.Typer:
     cli.command(name="source-agent")(source_agent)
     registered_names.add("source-agent")
 
+    return cli, registered_names
+
+
+def create_cli(commands: Iterable[typer.Typer] | None = None) -> typer.Typer:
+    """Create the Server-backed CLI with optional process command providers."""
+
+    cli, registered_names = _client_cli(TyperGroup)
     if commands is None:
         commands = _load_command_providers()
 
@@ -170,7 +179,35 @@ def create_cli(commands: Iterable[typer.Typer] | None = None) -> typer.Typer:
     return cli
 
 
+class _ClientFirstGroup(TyperGroup):
+    """Let Typer parse root options before deciding whether providers are needed."""
+
+    _loaded = False
+
+    def _load_providers(self) -> None:
+        if not self._loaded:
+            self.commands = get_group(create_cli()).commands
+            self._loaded = True
+
+    @override
+    def get_command(self, ctx: Any, cmd_name: str) -> Any:
+        if cmd_name not in self.commands:
+            self._load_providers()
+        return super().get_command(ctx, cmd_name)
+
+    @override
+    def list_commands(self, ctx: Any) -> list[str]:
+        self._load_providers()
+        return super().list_commands(ctx)
+
+
 def main() -> None:
     """Run the PowerContext CLI."""
 
-    create_cli()()
+    # External providers may register a different name or collide with a client command.
+    for provider in entry_points(group=COMMAND_PROVIDER_GROUP):
+        if provider.dist is None or canonicalize_name(provider.dist.name) != "powercontext":
+            create_cli()()
+            return
+    cli, _ = _client_cli(_ClientFirstGroup)
+    cli()
