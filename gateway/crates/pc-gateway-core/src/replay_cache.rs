@@ -816,11 +816,17 @@ impl ReplayCache {
         expires_ms: u64,
     ) -> &'a mut Entry {
         let mut managed = None;
+        let mut recoverable = false;
         if let Some(index) = entries.iter().position(|e| e.key == *key) {
             let current = &entries[index];
             if !current.recovery_marker() && !current.needs_renewal(crate::executor::now_ms()) {
                 return &mut entries[index];
             }
+            // A renewed proof can lose its send check. Preserve the prior admission
+            // only for the same block, never for a fresh preparation after expiry.
+            recoverable = current.recoverable
+                && matches!((&current.prepared, &prepared), (Some(old), Some(new))
+                    if Arc::ptr_eq(&old.block, &new.block));
             managed = entries.remove(index).and_then(|entry| entry.managed);
         }
         let same_conversation = |entry: &Entry| {
@@ -839,7 +845,7 @@ impl ReplayCache {
             prepared,
             expires_ms,
             stored_at: Instant::now(),
-            recoverable: false,
+            recoverable,
             managed,
             pending: HashSet::new(),
             omitted_model: None,

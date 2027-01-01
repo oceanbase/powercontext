@@ -5294,6 +5294,56 @@ fn tool_response(id: &str, responses: bool) -> SendOutcome {
 }
 
 #[tokio::test(start_paused = true)]
+async fn released_tool_can_recover_after_renewal_loses_its_send_check() {
+    use pc_gateway_protocol::GatewayRenderer;
+
+    for (renderer, responses) in [
+        (GatewayRenderer::Chat(Default::default()), false),
+        (GatewayRenderer::Responses(Default::default()), true),
+    ] {
+        let mut checks = allow_runs(1);
+        checks.push(Err(GateError::GateUnavailable("offline".into())));
+        checks.extend(allow_runs(1));
+        let (executor, _, transport, gate) = harness(
+            checks,
+            vec![tool_response("call_0", responses), raw_response()],
+            2,
+        );
+        let mut fresh = reuse_result("fresh-memory");
+        if let PrepareContextResult::WithReuse { reuse, .. } = &mut fresh {
+            reuse.binding = "fresh-proof".into();
+        }
+        gate.prepare_queue.lock().unwrap().extend([
+            Ok(reuse_result("original-memory")),
+            Ok(renewed_recall("original-memory")),
+            Ok(fresh),
+        ]);
+        let run = |step| {
+            executor.run(
+                request_control(),
+                tool_loop_call("hello", step, responses),
+                &renderer,
+                &NoopEvidenceSink,
+            )
+        };
+        assert!(matches!(run(0).await, ManagedOutcome::Released { .. }));
+        tokio::time::advance(std::time::Duration::from_secs(180)).await;
+        assert!(matches!(run(1).await, ManagedOutcome::GatePaused(_)));
+        assert_eq!(sends(&gate)[1].1[0].binding, "renewed-proof");
+        assert_eq!(transport.sends.lock().unwrap().len(), 1);
+
+        // Retry the same released tool after the renewed proof has expired.
+        tokio::time::advance(std::time::Duration::from_secs(301)).await;
+        assert!(matches!(run(1).await, ManagedOutcome::Released { .. }));
+        let checked = sends(&gate);
+        let (body, contexts) = &checked[2];
+        assert!(body.contains("fresh-memory") && !body.contains("original-memory"));
+        assert_eq!(contexts[0].binding, "fresh-proof");
+        assert_eq!(transport.sends.lock().unwrap()[1], body.as_bytes());
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn released_tools_can_retry_after_failed_and_empty_expiry_recovery() {
     use pc_gateway_protocol::GatewayRenderer;
 
