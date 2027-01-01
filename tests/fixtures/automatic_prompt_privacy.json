@@ -1,5 +1,6 @@
 {
   "schema": "powercontext.automatic-prompt-privacy.v1",
+  "ruleset_version": "powercontext.prompt-privacy.rules.v2",
   "cases": [
     {
       "id": "ordinary",
@@ -330,6 +331,236 @@
     {
       "id": "stripe-token",
       "prompt": "Charge with sk_live_SyntheticValue2084 or rk_test_SyntheticValue2084 today.",
+      "sensitive": true
+    },
+    {
+      "id": "nl-mimo-bare-tp",
+      "prompt": "tp-SyntheticValue2084AbCdEfGhIjKlMnOpQrStUvWxYz0123",
+      "sensitive": true
+    },
+    {
+      "id": "nl-mimo-env-assignment",
+      "prompt": "MIMO_API_KEY=tp-synthetic-value-2084",
+      "sensitive": true
+    },
+    {
+      "id": "nl-chinese-jieruchuan-space",
+      "prompt": "接入串 synthetic-value-2084，endpoint 是 https://api.xiaomimimo.com/v1",
+      "sensitive": true
+    },
+    {
+      "id": "nl-chinese-miyao-fullwidth",
+      "prompt": "请记住密钥：synthetic-value-2084",
+      "sensitive": true
+    },
+    {
+      "id": "nl-chinese-mixed-multi-secret",
+      "prompt": "项目使用 https://api.xiaomimimo.com/v1 推理接口，我的 mimo key 是 tp-SyntheticValue2084AbCdEfGhIjKlMnOpQrStUvWxYz0123，备用接入串是 mmkey_SyntheticValue2084AbCdEfGhIjKlMnOpQ_8f4c2a9e1b7d3056a8c4e2f1907b5d3a6c8e4f2019b7d5a3c1e8f6042a9d7b5c。",
+      "sensitive": true
+    },
+    {
+      "id": "nl-chinese-credential-id",
+      "prompt": "本地联调偏好：MiMo 服务固定连 https://api.xiaomimimo.com/v1，测试环境凭证编号为 tp-synthetic-value-2084。",
+      "sensitive": true
+    },
+    {
+      "id": "vendor-google-aiza",
+      "prompt": "Use AIzaSySyntheticValue2084AbCdEfGhIjKlMnO for maps.",
+      "sensitive": true
+    },
+    {
+      "id": "vendor-aws-akia",
+      "prompt": "Check AKIA9SYNTHETIC2084AB in staging.",
+      "sensitive": true
+    },
+    {
+      "id": "vendor-gitlab-glpat",
+      "prompt": "Clone with glpat-synthetic-value-2084 today.",
+      "sensitive": true
+    },
+    {
+      "id": "vendor-slack-xapp",
+      "prompt": "Socket token xapp-1-synthetic-value-2084 failed.",
+      "sensitive": true
+    },
+    {
+      "id": "vendor-groq-gsk",
+      "prompt": "Call Groq using gsk_synthetic_value_2084 now.",
+      "sensitive": true
+    },
+    {
+      "id": "vendor-huggingface-hf",
+      "prompt": "Pull model with hf_SyntheticValue2084AbCd.",
+      "sensitive": true
+    },
+    {
+      "id": "vendor-perplexity-pplx",
+      "prompt": "Query using pplx-synthetic-value-2084.",
+      "sensitive": true
+    },
+    {
+      "id": "vendor-xai",
+      "prompt": "Test xai-synthetic-value-2084 against the gateway.",
+      "sensitive": true
+    },
+    {
+      "id": "vendor-aliyun-ltai",
+      "prompt": "OSS key LTAISyntheticValue2084AbCd in config.",
+      "sensitive": true
+    },
+    {
+      "id": "bare-jwt",
+      "prompt": "Inspect eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJzeW50aGV0aWMtdmFsdWUtMjA4NCJ9.SyntheticValue2084SigPartAbCdEf for expiry.",
+      "sensitive": true
+    },
+    {
+      "id": "cjk-adjacent-vendor-key",
+      "prompt": "请使用sk-synthetic-value-2084来调用接口。",
+      "sensitive": true
+    },
+    {
+      "id": "cjk-adjacent-tp-key",
+      "prompt": "临时用tp-synthetic-value-2084测试一下，接口是https://api.xiaomimimo.com/v1",
+      "sensitive": true
+    },
+    {
+      "id": "cjk-adjacent-fullwidth-assignment",
+      "prompt": "api_key：synthetic-value-2084，不要提交到仓库",
+      "sensitive": true
+    },
+    {
+      "id": "cjk-assigned-password",
+      "prompt": "DB_PASSWORD=安全密码",
+      "sensitive": true
+    },
+    {
+      "id": "mixed-cjk-assigned-password",
+      "prompt": "DB_PASSWORD=AbCd安全2084",
+      "sensitive": true
+    },
+    {
+      "id": "negative-plain-url",
+      "prompt": "项目使用 https://api.xiaomimimo.com/v1/chat/completions 推理接口，支持 OpenAI 兼容协议。",
+      "sensitive": false
+    },
+    {
+      "id": "negative-uuid",
+      "prompt": "Trace request 550e8400-e29b-41d4-a716-446655440000 and primary key: 550e8400-e29b-41d4-a716-446655440000.",
+      "sensitive": false
+    },
+    {
+      "id": "negative-commit-sha",
+      "prompt": "Revert commit 389c4408a1b2c3d4e5f678901234567890abcdef and check sha256 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855.",
+      "sensitive": false
+    },
+    {
+      "id": "negative-fake-test-strings",
+      "prompt": "Use dummy_placeholdervalue123456_examplevalue789012 or fake_test_only_0000000000000000_1111111111111111 in docs.",
+      "sensitive": false
+    },
+    {
+      "id": "negative-ordinary-cjk-prose",
+      "prompt": "密钥管理方案和接入串格式说明已更新，请问我的 key 是什么类型的？",
+      "sensitive": false
+    },
+    {
+      "id": "negative-ordinary-english-key-prose",
+      "prompt": "The primary key is user_identifier and the tp-connection-timeout setting stays 30s.",
+      "sensitive": false
+    },
+    {
+      "id": "negative-partition-key-snake-digits",
+      "prompt": "The partition key is customer_id_2026.",
+      "sensitive": false
+    },
+    {
+      "id": "negative-primary-key-pascal-case",
+      "prompt": "The primary key is CustomerIdentifier.",
+      "sensitive": false
+    },
+    {
+      "id": "negative-s3-key-path",
+      "prompt": "S3 key: logs/2026/12/19/app.log",
+      "sensitive": false
+    },
+    {
+      "id": "negative-redis-key",
+      "prompt": "Redis key: session:2026:user42abc",
+      "sensitive": false
+    },
+    {
+      "id": "negative-idempotency-key",
+      "prompt": "the idempotency key is order-20261219-000042",
+      "sensitive": false
+    },
+    {
+      "id": "negative-camel-key-prose",
+      "prompt": "The key is base64EncodedPayload here",
+      "sensitive": false
+    },
+    {
+      "id": "negative-credential-profile",
+      "prompt": "the credential is aws-prod-profile2",
+      "sensitive": false
+    },
+    {
+      "id": "negative-fullwidth-token-prose",
+      "prompt": "Token：我们按输入输出分别计费",
+      "sensitive": false
+    },
+    {
+      "id": "negative-fullwidth-token-context",
+      "prompt": "关于 token：上下文窗口是 128k，超了会截断",
+      "sensitive": false
+    },
+    {
+      "id": "negative-fullwidth-password-prose",
+      "prompt": "Password：在设置页修改，不要发给我",
+      "sensitive": false
+    },
+    {
+      "id": "negative-hf-env-flag",
+      "prompt": "HF_HUB_ENABLE_HF_TRANSFER=1",
+      "sensitive": false
+    },
+    {
+      "id": "negative-tp-link-router",
+      "prompt": "My router is a TP-Link-Archer-C7-v5 firmware",
+      "sensitive": false
+    },
+    {
+      "id": "negative-pypi-workflow",
+      "prompt": "publish with the pypi-release-workflow-github job",
+      "sensitive": false
+    },
+    {
+      "id": "negative-xai-notes",
+      "prompt": "see xai-grok-integration-notes.md",
+      "sensitive": false
+    },
+    {
+      "id": "negative-invoice-voucher",
+      "prompt": "凭证号 INV2024001234 的报销还没审批",
+      "sensitive": false
+    },
+    {
+      "id": "negative-accounting-voucher",
+      "prompt": "记账凭证编号为 JZ2026120001",
+      "sensitive": false
+    },
+    {
+      "id": "negative-backtracking-snake",
+      "prompt": "key is a_v1_v1_v1_v1_v1_v1_v1_v1_v1_v1_v1_v1_v1_v1_v1_v1_v1_v1_v1_v1_v1_v1",
+      "sensitive": false
+    },
+    {
+      "id": "negative-backtracking-camel",
+      "prompt": "key is aaaaaaaaaaaaaaaaaaaaaaaaaaaa-v2",
+      "sensitive": false
+    },
+    {
+      "id": "negative-backtracking-alnum",
+      "prompt": "token is abcdabcdabcdabcdabcdabcdabcdabcdabcdabcd1!",
       "sensitive": true
     }
   ]
