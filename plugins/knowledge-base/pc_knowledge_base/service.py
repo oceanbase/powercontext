@@ -1866,7 +1866,10 @@ async def setup(ctx):
     root = os.environ.get("POWERCONTEXT_KB_DATA_DIR")
     if not root:
         raise RuntimeError("Set POWERCONTEXT_KB_DATA_DIR to a shared local directory for Server and Workers")  # noqa: TRY003
-    embedding = Embedding(os.environ.get("POWERCONTEXT_KB_MODEL", "BAAI/bge-small-zh-v1.5"), str(Path(root) / "models"))
+    from pc_knowledge_base.embedding import DEFAULT_MODEL
+
+    configured_model = os.environ.get("POWERCONTEXT_KB_MODEL")
+    embedding = Embedding(DEFAULT_MODEL if configured_model is None else configured_model, str(Path(root) / "models"))
     store = Store(ctx.storage, embedding.dimension)
     await store.initialize()
     roots = os.environ.get("POWERCONTEXT_KB_IMPORT_ROOTS", "").split(os.pathsep)
