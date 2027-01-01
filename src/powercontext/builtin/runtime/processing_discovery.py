@@ -30,7 +30,6 @@ async def enabled_processing_scopes(
     connection: AsyncConnection,
     scope_ids: tuple[str, ...],
     *,
-    admit: bool = False,
     requested_binding: str | None = None,
 ) -> frozenset[str]:
     """Filter a bounded page. Only previously requested work can include explicit Dreams."""
@@ -42,8 +41,9 @@ async def enabled_processing_scopes(
         .where(table.c.scope_id.in_(scope_ids))
         .order_by(table.c.scope_id)
     )
-    # Dispatch only inspects already-admitted requests. The worker checks the switch again.
-    rows = await connection.execute(statement.with_for_update() if admit else statement)
+    # Admission precedes the Intent lock. Avoid taking the Scope lock in reverse order.
+    # Dispatch, claim and the final commit all check the processing switch again.
+    rows = await connection.execute(statement)
     paused = tuple(scope_id for scope_id, enabled in rows if not enabled)
     enabled = frozenset(scope_ids).difference(paused)
     if not paused or requested_binding is None:
@@ -61,15 +61,25 @@ async def enabled_processing_scopes(
     )
 
 
-async def runnable_memory_scopes(connection: AsyncConnection, scope_ids: tuple[str, ...]) -> frozenset[str]:
+async def runnable_source_scopes(
+    connection: AsyncConnection,
+    scope_ids: tuple[str, ...],
+    *,
+    binding: str,
+    enabled: bool,
+) -> frozenset[str]:
     """Skip automatic worker starts while all origins are backing off and there is no room for new input."""
+    from powercontext.builtin.artifacts.profile.models import PROFILE_SOURCE_WINDOW_BINDING
     from powercontext.builtin.dream.bindings import operations_for_binding
     from powercontext.builtin.persistence.dream import DreamRepository
     from powercontext.builtin.persistence.errors import InvalidStoredPayloadError
     from powercontext.builtin.runtime.processing_schedule import cursor_time
-    from powercontext.builtin.triggers import SOURCE_WINDOW_TRIGGER_NAME
 
-    binding = SOURCE_WINDOW_TRIGGER_NAME
+    if binding == PROFILE_SOURCE_WINDOW_BINDING:
+        allowed = await enabled_profile_scopes(connection, scope_ids)
+        scope_ids = tuple(scope for scope in scope_ids if scope in allowed)
+    if not scope_ids:
+        return frozenset()
     try:
         cursors = await SourceCursorRepository().load_many(connection, scope_ids, binding)
     except InvalidStoredPayloadError:
@@ -81,7 +91,9 @@ async def runnable_memory_scopes(connection: AsyncConnection, scope_ids: tuple[s
     now = await cursor_time(connection)
     heads = SOURCE_JOURNAL_HEADS_TABLE.c
     rows = await connection.execute(select(heads.scope_id, heads.position).where(heads.scope_id.in_(split.keys())))
-    waiting = tuple(scope for scope, head in rows if not split[scope].runnable(head, now))
+    waiting = tuple(
+        scope for scope, head in rows if not split[scope].runnable(head if enabled else split[scope].through, now)
+    )
     if not waiting:
         return frozenset(scope_ids)
     # Dream work shares this binding but does not depend on the Source cursor.

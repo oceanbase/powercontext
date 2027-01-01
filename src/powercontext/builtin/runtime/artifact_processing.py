@@ -1698,7 +1698,7 @@ class ArtifactProcessingSupervisor:
                         and row.last_auto_scan_generation != persisted.scan_generation
                     )
                     if candidates and isinstance(binding.pending_provider, SourceProcessingPendingProvider):
-                        enabled = await enabled_processing_scopes(connection, candidates, admit=True)
+                        enabled = await enabled_processing_scopes(connection, candidates)
                         candidates = tuple(scope for scope in candidates if scope in enabled)
                     if candidates and binding.automatic_scope_filter is not None:
                         eligible = await binding.automatic_scope_filter(connection, candidates)

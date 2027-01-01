@@ -123,6 +123,7 @@ from powercontext.builtin.evidence.resolver import AuthorizationContext, Evidenc
 from powercontext.builtin.inference import (
     EmbeddingModel,
     InferenceBudgetExceededError,
+    InferenceTimeoutError,
     InferenceUsage,
     InvalidInferenceOutputError,
     TokenEstimator,
@@ -212,6 +213,7 @@ from powercontext.builtin.runtime.atomic_memory_processing import (
     AtomicMemorySourceWindowProcessor,
 )
 from powercontext.builtin.runtime.decision_model import DecisionModel
+from powercontext.builtin.runtime.errors import InvalidRuntimeRequestError
 from powercontext.builtin.runtime.models import (
     CommitConnectorCheckpoint,
     ConnectorCheckpointState,
@@ -237,7 +239,7 @@ from powercontext.builtin.runtime.skill_search import SkillArtifactSearcher
 from powercontext.builtin.runtime.statistics import RelationalScopedStatistics
 from powercontext.builtin.scope import ScopeApplication
 from powercontext.builtin.scope.subject_sources import SubjectSourceService
-from powercontext.builtin.source_eligibility import require_source_eligible
+from powercontext.builtin.source_eligibility import is_generation_eligible, require_source_eligible
 from powercontext.builtin.source_sharing import SourceSharingService
 from powercontext.builtin.sources import (
     BUILTIN_SOURCE_REGISTRY,
@@ -258,13 +260,13 @@ from powercontext.builtin.sources.observation_validation import (
     validate_source_definition_manifest,
     validate_source_observation,
 )
+from powercontext.builtin.sources.origin_cursor import origin_retry
 from powercontext.builtin.statistics import ModelUsageOperation, ModelUsagePurpose
 from powercontext.builtin.triggers import (
     HANDOFF_BOUNDARY_TRIGGER_NAME,
     SOURCE_WINDOW_TRIGGER_NAME,
     HandoffBoundary,
     HandoffTrigger,
-    ProcessSourceWindow,
     SourceHighWatermark,
     SourceWindowTrigger,
 )
@@ -567,6 +569,7 @@ class RelationalContexts:
         atomic_memory_preview_ttl_seconds: int = 300,
         atomic_memory_restore_retry_budget: int = 3,
         atomic_memory_processing_config: AtomicMemoryProcessingConfig | None = None,
+        source_independent_cursors: bool = True,
         experience_index: ExperienceIndex | None = None,
         candidate_pipeline: CandidatePipeline | AtomicMemoryGenerationPipeline | None = None,
         experience_pipeline: ExperienceCandidatePipeline | None = None,
@@ -603,6 +606,7 @@ class RelationalContexts:
         recall_token_flush_timeout_seconds: float = 0.5,
     ) -> None:
         self.database = database
+        self.source_independent_cursors = source_independent_cursors
         self._tag_max_per_artifact = tag_max_per_artifact
         self._tag_max_query_labels = tag_max_query_labels
         self.scopes = ScopeApplication(database, cursor_secret=cursor_secret)
@@ -791,6 +795,7 @@ class RelationalContexts:
             self.repositories.candidates,
             id_factory=id_factory,
             prompt_service=self.prompts,
+            independent_cursors=source_independent_cursors,
         )
         self.subject_sources = SubjectSourceService(database, self.repositories.sources)
         self.source_sharing = SourceSharingService(database, self.repositories.sources)
@@ -1755,6 +1760,7 @@ class RelationalContexts:
             raise RuntimeError("Experience incubation pipeline is not configured")  # noqa: TRY003
         return await _RelationalExperienceIncubator(
             services=services,
+            independent_cursors=self.source_independent_cursors,
             lock=self._state_for(services.scope_id).scope_locks.setdefault("experience", asyncio.Lock()),
         ).flush(limit=limit, processing=processing, on_commit=on_commit, commit_lock=commit_lock)
 
@@ -2037,9 +2043,11 @@ class _RelationalExperienceIncubator:
         self,
         *,
         services: _ScopedServices,
+        independent_cursors: bool,
         lock: asyncio.Lock,
     ) -> None:
         self._services = services
+        self._independent_cursors = independent_cursors
         self._prompt_context = ScopedPrompts(services.prompts, services.scope_id)
         self._lock = lock
         self._trigger = SourceWindowTrigger()
@@ -2055,141 +2063,159 @@ class _RelationalExperienceIncubator:
     ) -> ExperienceIncubationResult:
         limit = min(limit, MAX_EXPERIENCE_INCUBATION_SOURCES)
         commit_lock = nullcontext() if commit_lock is None else commit_lock
+        scope_id = self._services.scope_id
+        source_repo = self._services.repositories.sources
+        cursors = self._services.repositories.cursors
+        binding = EXPERIENCE_INCUBATION_CURSOR_NAME
         async with self._lock:
             async with self._services.database.transaction() as connection:
                 if processing is not None:
                     await processing.start(connection)
-                scope_id = self._services.scope_id
-                source_repo = self._services.repositories.sources
                 version = await require_processing_enabled(connection, scope_id)
-                state_row = await self._services.repositories.cursors.load(
+                stored = await cursors.load(connection, scope_id, binding)
+                state = self._trigger.initial_state() if stored is None else stored.cursor
+                generation = None if stored is None else stored.generation
+                high = await source_repo.journal_position(connection, scope_id)
+                window = await cursors.select_window(
                     connection,
-                    self._services.scope_id,
-                    EXPERIENCE_INCUBATION_CURSOR_NAME,
-                )
-                state = self._trigger.initial_state() if state_row is None else state_row.cursor
-                high_watermark = await self._services.repositories.sources.journal_position(
-                    connection,
-                    self._services.scope_id,
-                )
-                transition = self._trigger.activate(
-                    SourceHighWatermark(
-                        sequence=high_watermark,
-                        limit=limit,
-                    ),
+                    scope_id,
                     state,
+                    sources=source_repo,
+                    binding_name=binding,
+                    head=high,
+                    limit=limit,
+                    enabled=self._independent_cursors,
                 )
-                rows = () if not transition.actions else await self._sources(connection, transition.actions[0])
+                if window is None:
+                    next_state = self._trigger.activate(SourceHighWatermark(sequence=high, limit=limit), state).state
+                    through = next_state.sequence
+                    rows = (
+                        await self._services.generation_sources().list_window_for_generation(
+                            connection, scope_id, after=state.sequence, through=through
+                        )
+                        if through > state.sequence
+                        else ()
+                    )
+                elif window.positions:
+                    selected = await window.read(connection, scope_id, source_repo)
+                    rows = tuple(row for row in selected if is_generation_eligible(row.value))
+                    through = window.positions[-1]
+                    next_state = window.consume()
+                else:
+                    rows = ()
+                    through = state.sequence
+                    next_state = window.cursor
+
                 context = ()
                 if rows and type(self._services.experience_pipeline) is not LLMExperienceCandidatePipeline:
                     expanded = await source_repo.with_predecessors(
-                        connection, scope_id, rows, through=transition.actions[0].through, limit=limit
+                        connection, scope_id, rows, through=through, limit=limit
                     )
                     context = expanded[len(rows) :]
-                if not transition.actions and processing is not None:
-                    await processing.complete(connection, remaining_work=False)
-            if not transition.actions:
-                return ExperienceIncubationResult(
-                    previous_cursor=state.sequence,
-                    high_watermark=high_watermark,
-                    current_cursor=state.sequence,
-                    source_count=0,
-                    candidate_count=0,
-                )
+                if next_state == state:
+                    if processing is not None:
+                        await processing.complete(connection, remaining_work=state.sequence < high)
+                    return self._result(state, state, high)
 
-            action = transition.actions[0]
-            if not rows:
-                async with commit_lock, self._services.database.transaction() as connection:
-                    if processing is not None:
-                        await processing.guard(connection)
-                    await require_processing_enabled(connection, scope_id, expected_version=version, for_update=True)
-                    await self._services.repositories.cursors.save(
-                        connection,
-                        self._services.scope_id,
-                        EXPERIENCE_INCUBATION_CURSOR_NAME,
-                        transition.state,
-                        expected_generation=None if state_row is None else state_row.generation,
+            plans = ()
+            input_refs = ()
+            if rows:
+                try:
+                    consumed, input_refs, plans = await _incubate_prefix(self._services, rows, context, version)
+                except (InferenceBudgetExceededError, InferenceTimeoutError, InvalidInferenceOutputError) as error:
+                    retry = origin_retry(error)
+                    if window is not None and retry is not None:
+                        async with commit_lock, self._services.database.transaction() as connection:
+                            await self._guard_commit(connection, processing, version, ())
+                            deferred = await window.defer(connection, shrink=retry == "shrink")
+                            await cursors.save(connection, scope_id, binding, deferred, expected_generation=generation)
+                            if processing is not None:
+                                await processing.complete(connection, remaining_work=True)
+                    raise
+                if len(consumed) < len(rows):
+                    # Stop before the first deferred input, settling any earlier tombstones.
+                    first_deferred = rows[len(consumed)].journal_position
+                    next_state = (
+                        SourceCursor(sequence=first_deferred - 1)
+                        if window is None
+                        else window.consume(window.positions.index(first_deferred))
                     )
-                    if processing is not None:
-                        await processing.complete(connection, remaining_work=action.through < high_watermark)
-                return ExperienceIncubationResult(
-                    previous_cursor=action.after,
-                    high_watermark=high_watermark,
-                    current_cursor=action.through,
-                    source_count=0,
-                    candidate_count=0,
-                )
-            incubated_rows, input_refs, plans = await _incubate_prefix(self._services, rows, context, version)
-            through = action.through
-            if len(incubated_rows) < len(rows):
-                through = rows[len(incubated_rows)].journal_position - 1
-            selection = current_prompt("experience.incubate")
-            prompt_refs = () if selection is None or selection.artifact is None else (selection.artifact,)
-            candidate_ids: list[str] = []
-            candidates: list[Candidate[ExperienceContent]] = []
+                rows = consumed
+
+            candidates: tuple[Candidate[ExperienceContent], ...] = ()
             async with commit_lock, self._services.database.transaction() as connection:
-                await check_processing_inputs(
-                    connection, scope_id, source_repo, input_refs, expected_version=version, for_update=True
-                )
-                if processing is not None:
-                    await processing.guard(connection)
-                review = self._services.review(connection)
-                generated = await review.propose_experience_batch(plans, artifacts=prompt_refs)
-                await self._services.repositories.candidates.bind_inputs(
-                    connection, scope_id, generated, source_repo, input_refs
-                )
-                for candidate in generated:
-                    candidate_ids.append(candidate.candidate_id)
-                    candidates.append(candidate)
-                for proposal in await self._services.recurrence_ledger().record_window(connection, incubated_rows):
-                    target_content = await self._services.repositories.artifacts.get(
-                        connection,
-                        self._services.scope_id,
-                        proposal.target,
-                    )
-                    candidate = await review.propose_experience(
-                        proposal.proposal,
-                        sources=proposal.sources,
-                        artifacts=(target_content.as_ref(),),
-                        target=proposal.target,
-                        reason=proposal.reason,
-                    )
-                    candidate_ids.append(candidate.candidate_id)
-                    candidates.append(candidate)
-                await self._services.repositories.cursors.save(
-                    connection,
-                    self._services.scope_id,
-                    EXPERIENCE_INCUBATION_CURSOR_NAME,
-                    SourceCursor(sequence=through),
-                    expected_generation=None if state_row is None else state_row.generation,
-                )
-                if on_commit is not None:
-                    await on_commit(connection, tuple(candidates))
+                await self._guard_commit(connection, processing, version, input_refs)
+                if rows:
+                    candidates = await self._propose(connection, rows, input_refs, plans)
+                await cursors.save(connection, scope_id, binding, next_state, expected_generation=generation)
+                if rows and on_commit is not None:
+                    await on_commit(connection, candidates)
                 if self._services.auto_approve_experience:
                     for candidate in candidates:
                         await self._services.approve_generated(connection, candidate)
                 if processing is not None:
-                    await processing.complete(connection, remaining_work=through < high_watermark)
-            return ExperienceIncubationResult(
-                previous_cursor=action.after,
-                high_watermark=high_watermark,
-                current_cursor=through,
-                source_count=len(incubated_rows),
-                candidate_count=len(candidate_ids),
-                candidate_ids=tuple(candidate_ids),
-            )
+                    await processing.complete(connection, remaining_work=next_state.sequence < high)
+            return self._result(state, next_state, high, len(rows), tuple(c.candidate_id for c in candidates))
 
-    async def _sources(
+    async def _guard_commit(
+        self, connection: AsyncConnection, processing: ScopeInvocation | None, version: int, refs: tuple[SourceRef, ...]
+    ) -> None:
+        # Lock the exact model inputs, then the intent, then the receiving Scope.
+        scope_id = self._services.scope_id
+        sources = self._services.repositories.sources
+        if refs and not await sources.check_inputs(connection, scope_id, refs, for_update=True):
+            raise InvalidRuntimeRequestError("source_input_unavailable")
+        if processing is not None:
+            await processing.guard(connection)
+        await require_processing_enabled(connection, scope_id, expected_version=version, for_update=True)
+
+    async def _propose(
         self,
         connection: AsyncConnection,
-        action: ProcessSourceWindow,
-    ) -> tuple[StoredSource, ...]:
-        return await self._services.generation_sources().list_window_for_generation(
-            connection,
-            self._services.scope_id,
-            after=action.after,
-            through=action.through,
+        rows: tuple[StoredSource, ...],
+        input_refs: tuple[SourceRef, ...],
+        plans: tuple[ExperienceCandidateInput, ...],
+    ) -> tuple[Candidate[ExperienceContent], ...]:
+        selection = current_prompt("experience.incubate")
+        prompt_refs = () if selection is None or selection.artifact is None else (selection.artifact,)
+        review = self._services.review(connection)
+        generated = await review.propose_experience_batch(plans, artifacts=prompt_refs)
+        await self._services.repositories.candidates.bind_inputs(
+            connection, self._services.scope_id, generated, self._services.repositories.sources, input_refs
         )
+        candidates = list(generated)
+        for proposal in await self._services.recurrence_ledger().record_window(connection, rows):
+            target_content = await self._services.repositories.artifacts.get(
+                connection, self._services.scope_id, proposal.target
+            )
+            candidate = await review.propose_experience(
+                proposal.proposal,
+                sources=proposal.sources,
+                artifacts=(target_content.as_ref(),),
+                target=proposal.target,
+                reason=proposal.reason,
+            )
+            candidates.append(candidate)
+        return tuple(candidates)
+
+    @staticmethod
+    def _result(
+        state: SourceCursor,
+        next_state: SourceCursor,
+        high: int,
+        count: int = 0,
+        candidate_ids: tuple[str, ...] = (),
+    ) -> ExperienceIncubationResult:
+        result = ExperienceIncubationResult(
+            previous_cursor=state.sequence,
+            current_cursor=next_state.sequence,
+            high_watermark=high,
+            source_count=count,
+            candidate_count=len(candidate_ids),
+            candidate_ids=candidate_ids,
+        )
+        result._settled = next_state.processed_count > state.processed_count
+        return result
 
 
 async def _incubate_prefix(

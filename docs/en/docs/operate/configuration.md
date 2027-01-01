@@ -50,7 +50,7 @@ use the same secret and key ID:
 | `POWERCONTEXT_SERVER_RUNTIME_ATOMIC_MEMORY_COMPARISON_BATCH_SIZE` | `20` | Maximum related objects per comparison call, positive integer; it is not a total candidate limit |
 | `POWERCONTEXT_SERVER_RUNTIME_ATOMIC_MEMORY_INPUT_TOKENS_LIMIT` | `64000` | Estimated tokens per extraction/comparison input, including instructions and complete input, positive integer |
 | `POWERCONTEXT_SERVER_RUNTIME_ATOMIC_MEMORY_PROCESSING_MODE` | `per_candidate` | How Atomic Memory processes a Source window. `per_candidate` extracts candidates and compares each with its related memories; `one_pass` lists the memories to write and then returns every operation in one model conversation, which costs fewer model tokens. A window whose conversation input exceeds the token limit is still processed as `per_candidate` |
-| `POWERCONTEXT_SERVER_RUNTIME_ATOMIC_MEMORY_INDEPENDENT_CURSORS` | `true` | By default, a Scope that has received shared references processes Atomic Memory by origin. Set to `false` to finish registered work and resume mixed windows. |
+| `POWERCONTEXT_SERVER_RUNTIME_SOURCE_INDEPENDENT_CURSORS` | `true` | Group new inputs by origin for Atomic Memory, Topic Memory, Profile and Experience in Scopes with shared references. Set to `false` to finish registered work before returning to mixed windows for each family. |
 
 An unset secret never generates a random process key. Changing the secret or key ID invalidates old tokens; preview
 again. A restoration with a token returns `preview_stale` on changes instead of reinterpreting the intent. The retry

@@ -45,7 +45,7 @@ def _runtime(*replies, extractor=None, independent=True):
         database=SQLiteConfig(),
         runtime=RuntimeConfig(
             atomic_memory_related_mode="fts",
-            atomic_memory_independent_cursors=independent,
+            source_independent_cursors=independent,
             atomic_memory_processing_mode="one_pass" if replies else "per_candidate",
         ),
     )

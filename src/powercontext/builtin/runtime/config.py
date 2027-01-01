@@ -128,6 +128,8 @@ class RuntimeConfig(BaseModel):
         if not isinstance(value, Mapping):
             return value
         normalized = dict(value)
+        if "atomic_memory_independent_cursors" in normalized:
+            normalized.setdefault("source_independent_cursors", normalized.pop("atomic_memory_independent_cursors"))
         for old, new in (
             ("schedule_seconds", "memory_schedule_seconds"),
             ("profile_max_concurrency", "profile_max_workers"),
@@ -169,6 +171,7 @@ class RuntimeConfig(BaseModel):
         return value
 
     scope_cache_size: int = Field(default=DEFAULT_SCOPE_CACHE_SIZE, ge=1)
+    source_independent_cursors: bool = True
     source_window_limit: int = Field(default=100, ge=1)
     context_assembly_max_entries: int = Field(default=8, ge=1)
     memory_extraction_profile: MemoryExtractionProfile = MemoryExtractionProfile.CODING
@@ -298,7 +301,6 @@ class RuntimeConfig(BaseModel):
     atomic_memory_comparison_batch_size: int = Field(default=20, ge=1)
     atomic_memory_input_tokens_limit: int = Field(default=64000, ge=1)
     atomic_memory_processing_mode: Literal["per_candidate", "one_pass"] = "per_candidate"
-    atomic_memory_independent_cursors: bool = True
     atomic_memory_restore_retry_budget: int = Field(default=3, ge=0, le=10)
     atomic_memory_preview_signing_secret: SecretStr | None = Field(default=None, repr=False, min_length=32)
     atomic_memory_preview_signing_key_id: str = Field(default="atomic-memory-v1", min_length=1, max_length=128)

@@ -200,25 +200,25 @@ reports that the index is ready.
 
 Suppose a group discusses a Friday deadline, proposes Wednesday development and Thursday testing, then says “Agreed, @Lin.” If only the last message matches `related`, Lin receives only that message. When all three messages are suitable for Lin, capture the decision as one Source and tag Lin on it. For separate messages, deliver the proposal first and link the reply to it with `context_ref`. The worker never browses the group for extra context.
 
-### Process Atomic Memory separately for each origin
+### Process one origin per batch
 
-A Scope that has received shared references tracks each origin separately by default.
-Each Atomic Memory `flush` consumes new material from one origin. Each original Scope is one origin. Direct writes to the receiving Scope form one group.
-Scopes that have never received shared references retain contiguous windows and their existing
-timeout recovery. Grouping preserves subscription delivery, memory ownership, Topic Memory and Profile behavior.
-A more diverse set of origins can increase model calls and cost.
+Once a Scope receives shared references, Atomic Memory, Topic Memory, Profile and Experience each track progress by origin. Each original Scope counts as one origin. Direct writes form one group. A batch consumes new material from one origin. Private-only Scopes keep contiguous windows. Each family advances independently of other families and subscription delivery. More origins can increase batch counts and model calls.
 
 Suppose a personal Scope receives four alternating messages from the inventory and orders groups.
-The first window can consume positions 1 and 3, leaving the contiguous cursor at 1. The next consumes
+The first Atomic Memory window can consume positions 1 and 3, leaving the contiguous cursor at 1. The next consumes
 2 and 4, moving it to 4. If generation produces invalid output for inventory, orders can proceed while
 inventory waits to retry. In that case `status` can be `processed` while `current_cursor` stays at 0.
 Use `processed_source_count` for the number of primary inputs and `remaining_work` to detect a backlog.
 When only retries remain, wait for the next scheduled run to avoid polling in a loop.
 
+- Topic Memory can process several batches per run. It catches up when every position is complete. Use the Topic Memory recovery workflow for exhausted budgets.
+- All origins update one Profile. Even an unchanged result can consume inputs. Pending review pauses later batches. Approval or explicit rejection consumes only the reviewed batch. In free-form Profiles covering multiple facts, paraphrases may lose their link to a specific original. A late message can still overwrite a newer fact. Use `review_required` when messages can arrive out of order.
+- Built-in Experience extracts candidates only from the receiving Scope’s own `task-outcome` records. Ordinary chat advances the cursor without calling the Experience model. Task Outcomes remain ineligible for sharing.
+
 A cursor tracks up to 64 unfinished origins and 256 explicit positions, subject to a serialized size
 limit. At capacity, new messages wait in the receiving journal. Upgrade all readers, writers and backup
 tools before processing shared references. To use mixed windows, set
-`RuntimeConfig(atomic_memory_independent_cursors=False)`. The updated runtime finishes registered work
+`RuntimeConfig(source_independent_cursors=False)`. The updated runtime finishes registered work
 before combining new messages. Older versions cannot read a cursor with outstanding gaps.
 
 ## Stop delivery or clear a message

@@ -130,9 +130,9 @@ from powercontext.builtin.runtime.atomic_memory import AtomicMemoryApplication, 
 from powercontext.builtin.runtime.decision_policy import emit_decision_observation
 from powercontext.builtin.runtime.models import MemoryFlushResult
 from powercontext.builtin.runtime.processing_execution import ScopeInvocation, bounded_map
-from powercontext.builtin.runtime.processing_schedule import cursor_time, retry_delay_seconds
 from powercontext.builtin.runtime.protocols import RuntimeTracing
 from powercontext.builtin.source_eligibility import is_generation_eligible
+from powercontext.builtin.sources.origin_cursor import origin_retry
 from powercontext.builtin.triggers import SOURCE_WINDOW_TRIGGER_NAME, SourceHighWatermark, SourceWindowTrigger
 from powercontext.errors import RevisionConflictError
 
@@ -184,16 +184,8 @@ class AtomicMemoryProcessingConfig:
             input_tokens_limit=runtime.atomic_memory_input_tokens_limit,
             processing_mode=runtime.atomic_memory_processing_mode,
             generation_concurrency=runtime.generation_concurrency,
-            independent_cursors=runtime.atomic_memory_independent_cursors,
+            independent_cursors=runtime.source_independent_cursors,
         )
-
-
-def _input_rejected_before_send(error: InferenceBudgetExceededError) -> bool:
-    return (
-        error.requests_sent == 0
-        and error.decision.phase in {"selection", "initial_dispatch"}
-        and error.decision.dimension in {"input_tokens", "context_tokens"}
-    )
 
 
 async def _generate_with_optional_context(generate, value, fallback):
@@ -201,7 +193,7 @@ async def _generate_with_optional_context(generate, value, fallback):
     try:
         return await generate(value)
     except InferenceBudgetExceededError as error:
-        if value is fallback or not _input_rejected_before_send(error):
+        if value is fallback or origin_retry(error) != "shrink":
             raise
     await check_retry_inputs()
     return await generate(fallback)
@@ -307,20 +299,17 @@ class AtomicMemorySourceWindowProcessor:
                 if processing is not None:
                     await processing.complete(connection, remaining_work=True)
                 return self._result(state.sequence, state.sequence, high_watermark, 0)
-            selection = None
-            # A private-only Scope keeps the ordinary contiguous window and immediate timeout recovery.
-            if state.progress is not None or (
-                self.config.independent_cursors and await self.sources.has_deliveries(connection, scope_id)
-            ):
-                # Disabling the feature drains existing gaps before returning to mixed windows.
-                selection = await self.cursors.select_origin_window(
-                    connection,
-                    scope_id,
-                    state,
-                    head=high_watermark if self.config.independent_cursors else state.through,
-                    limit=limit,
-                    now=await cursor_time(connection) if state.progress is not None else 0,
-                )
+            selection = await self.cursors.select_window(
+                connection,
+                scope_id,
+                state,
+                sources=self.sources,
+                binding_name=SOURCE_WINDOW_TRIGGER_NAME,
+                head=high_watermark,
+                limit=limit,
+                enabled=self.config.independent_cursors,
+            )
+            if selection is not None:
                 if not selection.positions:
                     if selection.cursor != state:
                         await self._checkpoint(connection, scope_id, cursor, selection.cursor, scope_version)
@@ -363,12 +352,11 @@ class AtomicMemorySourceWindowProcessor:
                     )
                 prepared, decision, observation = await self._inspect_decisions(scope_id, workset, context)
         except (InferenceTimeoutError, InvalidInferenceOutputError, InferenceBudgetExceededError) as error:
-            reducible = (isinstance(error, InferenceTimeoutError) and error.operation == "generate") or (
+            action = origin_retry(error)
+            reducible = action == "shrink" or (
                 isinstance(error, InvalidInferenceOutputError) and error.operation == "atomic-memory-input-budget"
             )
-            if isinstance(error, InferenceBudgetExceededError):
-                reducible = _input_rejected_before_send(error)
-            if selection is not None and (reducible or isinstance(error, InvalidInferenceOutputError)):
+            if selection is not None and action is not None:
                 await self._defer_origin(scope_id, processing, cursor, selection, scope_version, shrink=reducible)
             elif reducible and len(window) > 1:
                 await self._reduce_window(scope_id, processing, cursor, state, len(window), high_watermark)
@@ -408,9 +396,7 @@ class AtomicMemorySourceWindowProcessor:
 
     async def _read_window(self, connection, scope_id, state, next_state, selection):
         if selection is not None:
-            return await self.sources.list_origin_window(
-                connection, scope_id, selection.origin_scope_id, selection.positions
-            )
+            return await selection.read(connection, scope_id, self.sources)
         window = await self.sources.list_window(connection, scope_id, after=state.sequence, through=next_state.sequence)
         self._require_window(window, state.sequence, next_state.sequence)
         return window
@@ -429,9 +415,7 @@ class AtomicMemorySourceWindowProcessor:
         async with self.application.database.transaction() as connection:
             if processing is not None:
                 await processing.guard(connection)
-            delay = retry_delay_seconds(selection.origin_scope_id, selection.attempts + 1)
-            retry_at = await cursor_time(connection) + math.ceil(delay)
-            deferred = selection.park(retry_at, shrink=shrink and len(selection.positions) > 1)
+            deferred = await selection.defer(connection, shrink=shrink)
             await self._checkpoint(connection, scope_id, cursor, deferred, scope_version)
             if processing is not None:
                 # Keep the binding dirty. Its next invocation can select another origin.
@@ -681,7 +665,7 @@ class AtomicMemorySourceWindowProcessor:
                 except InferenceBudgetExceededError as error:
                     # A later turn can exceed the wire budget once the conversation includes background.
                     if (
-                        not _input_rejected_before_send(error)
+                        origin_retry(error) != "shrink"
                         or error.decision.operation not in {"atomic_memory.extract", "atomic_memory.reconcile"}
                         or (model_input is extraction_input and len(evidence) == primary_count)
                     ):
@@ -700,7 +684,7 @@ class AtomicMemorySourceWindowProcessor:
                 candidates = await _generate_with_optional_context(pipeline.extract, model_input, extraction_input)
             except InferenceBudgetExceededError as error:
                 # The wire format may not fit even after removing role hints and recent messages.
-                if len(evidence) == primary_count or not _input_rejected_before_send(error):
+                if len(evidence) == primary_count or origin_retry(error) != "shrink":
                     raise
                 evidence = evidence[:primary_count]
                 eligible = eligible[:primary_count]

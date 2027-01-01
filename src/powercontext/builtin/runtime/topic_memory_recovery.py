@@ -14,22 +14,19 @@
 
 """Scope-bound inspection and explicit retry of Topic processing frontiers."""
 
-from sqlalchemy import select
-
 from powercontext.builtin.artifacts.topic_memory import TOPIC_MEMORY_SOURCE_WINDOW_BINDING
 from powercontext.builtin.artifacts.topic_memory.processing import (
     TopicMemoryProcessingStatus,
     TopicMemoryRetryResult,
     TopicMemoryWorkBlock,
 )
-from powercontext.builtin.persistence.cursors import SourceCursorRepository
 from powercontext.builtin.persistence.database import AsyncDatabase
-from powercontext.builtin.persistence.processing import lock_source_head
-from powercontext.builtin.persistence.tables import SOURCE_JOURNAL_HEADS_TABLE, TOPIC_MEMORY_PROCESSING_TARGETS_TABLE
+from powercontext.builtin.persistence.topic_memory_budget import active_topic_memory_frontier, exhausted_reason
 from powercontext.builtin.persistence.topic_memory_recovery import (
     get_topic_memory_block,
     observe_topic_memory_block,
     retry_topic_memory_block,
+    topic_memory_status_snapshot,
 )
 
 
@@ -38,38 +35,23 @@ class TopicMemoryRecoveryService:
         self._database = database
 
     async def status(self, scope_id: str) -> TopicMemoryProcessingStatus:
+        # Polling should not compete with the publisher for SQLite's only writer.
+        # Only an unobserved, spent allowance may require writing a durable block.
+        binding = TOPIC_MEMORY_SOURCE_WINDOW_BINDING
+        async with self._database.transaction(consistent_snapshot=True) as connection:
+            status, budget = await topic_memory_status_snapshot(connection, scope_id, binding)
+            if status.block is not None or budget is None or not exhausted_reason(budget):
+                return status
+            if await active_topic_memory_frontier(connection, scope_id, binding) is not None:
+                return status
+
         async with self._database.transaction() as connection:
-            block = await observe_topic_memory_block(connection, scope_id, TOPIC_MEMORY_SOURCE_WINDOW_BINDING)
-            # Current reads under the common head lock keep the response aligned
-            # with the observed block, even when an earlier snapshot was pinned.
-            await lock_source_head(connection, scope_id)
-            cursor = await SourceCursorRepository().load(
-                connection, scope_id, TOPIC_MEMORY_SOURCE_WINDOW_BINDING, for_update=True
-            )
-            after = 0 if cursor is None else cursor.cursor.sequence
-            head = (
-                await connection.scalar(
-                    select(SOURCE_JOURNAL_HEADS_TABLE.c.position)
-                    .where(SOURCE_JOURNAL_HEADS_TABLE.c.scope_id == scope_id)
-                    .with_for_update()
-                )
-                or 0
-            )
-            target = await connection.scalar(
-                select(TOPIC_MEMORY_PROCESSING_TARGETS_TABLE.c.source_through)
-                .where(
-                    TOPIC_MEMORY_PROCESSING_TARGETS_TABLE.c.scope_id == scope_id,
-                    TOPIC_MEMORY_PROCESSING_TARGETS_TABLE.c.binding_name == TOPIC_MEMORY_SOURCE_WINDOW_BINDING,
-                )
-                .with_for_update()
-            )
-            return TopicMemoryProcessingStatus(
-                state="blocked" if block is not None else "idle" if after >= head and target is None else "pending",
-                source_cursor=after,
-                source_head=head,
-                target_source_through=target,
-                block=block,
-            )
+            if await observe_topic_memory_block(connection, scope_id, binding) is None:
+                return status
+        # A retry or a new attempt can win between observation and readback.
+        async with self._database.transaction(consistent_snapshot=True) as connection:
+            status, _ = await topic_memory_status_snapshot(connection, scope_id, binding)
+            return status
 
     async def get_block(self, scope_id: str, block_id: str) -> TopicMemoryWorkBlock:
         async with self._database.transaction() as connection:

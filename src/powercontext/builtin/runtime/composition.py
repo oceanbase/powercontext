@@ -144,8 +144,7 @@ from powercontext.builtin.runtime.processing_contracts import (
 from powercontext.builtin.runtime.processing_database_queue import DatabaseArtifactProcessingQueue
 from powercontext.builtin.runtime.processing_discovery import (
     SourceProcessingPendingProvider,
-    enabled_profile_scopes,
-    runnable_memory_scopes,
+    runnable_source_scopes,
 )
 from powercontext.builtin.runtime.processing_queue import ArtifactProcessingQueue, InMemoryArtifactProcessingQueue
 from powercontext.builtin.runtime.processing_registry import (
@@ -1135,9 +1134,13 @@ def _artifact_processing_bindings(  # noqa: C901 - validate and assemble one reg
                 contexts.unsecured_experience_worker_auto_approval = True
         interval = None if family == "profile" else automatic[family]
         binding = canonical[family]
-        automatic_filter = enabled_profile_scopes if family == "profile" else None
-        if family == "memory" and config.runtime.atomic_memory_independent_cursors:
-            automatic_filter = runnable_memory_scopes
+        automatic_filter = None
+        if family in {"memory", "profile", "experience", "topic-memory"}:
+            automatic_filter = partial(
+                runnable_source_scopes,
+                binding=binding,
+                enabled=config.runtime.source_independent_cursors,
+            )
         configured.append(
             ArtifactProcessingBinding(
                 binding_name=binding,
@@ -1394,6 +1397,7 @@ async def open_builtin_contexts(
                         recovery=_archive_recovery,
                     )
             contexts = RelationalContexts(
+                source_independent_cursors=config.runtime.source_independent_cursors,
                 model_usage_observer=model_usage_observer,
                 database=profile.database,
                 topic_memory_index=topic_index,
@@ -1487,6 +1491,7 @@ async def open_builtin_contexts(
                     recovery=_archive_recovery,
                 )
         contexts = RelationalContexts(
+            source_independent_cursors=config.runtime.source_independent_cursors,
             model_usage_observer=model_usage_observer,
             database=profile.database,
             topic_memory_index=topic_index,

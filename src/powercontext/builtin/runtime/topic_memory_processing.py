@@ -133,6 +133,7 @@ from powercontext.builtin.processing_diagnostics import (
     classify_processing_storage_failure,
 )
 from powercontext.builtin.runtime.config import BuiltinConfig, InferenceConfig
+from powercontext.builtin.runtime.errors import InvalidRuntimeRequestError
 from powercontext.builtin.runtime.processing_contracts import (
     ArtifactProcessingWorkAssignment,
     ArtifactProcessingWorkerCompletion,
@@ -152,6 +153,7 @@ from powercontext.builtin.sources import (
     SkillUsageCapture,
     SourceCursor,
 )
+from powercontext.builtin.sources.origin_cursor import OriginWindow
 from powercontext.builtin.statistics import ModelUsageOperation, ModelUsagePurpose
 from powercontext.errors import RevisionConflictError
 from powercontext.sources import TEXT_EVIDENCE_PROJECTION_KEY, SourceObservation, SourceRef, TextEvidence
@@ -220,6 +222,32 @@ class TopicMemoryWindowAssignment:
     wave_kind: ArtifactProcessingWaveKind
     # The claim token of the invocation on its intent row.
     worker_id: str
+    origin: OriginWindow | None = None
+
+    @property
+    def count(self) -> int:
+        return len(self.origin.positions) if self.origin else self.source_through - self.source_after
+
+    @property
+    def budget_after(self) -> int:
+        # Charge retries to the first actual position, even if another origin is still pending before it.
+        return self.origin.positions[0] - 1 if self.origin else self.source_after
+
+    @property
+    def next_cursor(self) -> SourceCursor:
+        return self.origin.consume() if self.origin else SourceCursor(sequence=self.source_through)
+
+    async def read(self, connection: AsyncConnection, sources: SourceRepository) -> tuple[StoredSource, ...]:
+        if self.origin:
+            return await self.origin.read(connection, self.scope_id, sources)
+        stored = await sources.list_window(
+            connection, self.scope_id, after=self.source_after, through=self.source_through
+        )
+        if tuple(row.journal_position for row in stored) != tuple(
+            range(self.source_after + 1, self.source_through + 1)
+        ):
+            raise TopicMemoryGenerationError("source_window_changed")
+        return stored
 
 
 TopicMemoryCommitAuthorizer = Callable[
@@ -289,7 +317,7 @@ class PreparedTopicMemoryOperation:
 
 
 class TopicMemoryWindowSelector:
-    """Choose the largest contiguous Source prefix that projects within the Window budgets."""
+    """Choose the largest prefix of a journal or origin window that fits the Topic budgets."""
 
     def __init__(
         self,
@@ -302,7 +330,7 @@ class TopicMemoryWindowSelector:
         probe_fixed_prompt: str | None = None,
     ) -> None:
         self._database = database
-        self._sources = sources
+        self.sources = sources
         self._estimator = estimator
         # The derived share of the context window is an estimate of the Probe
         # allowance; a configured operation allowance may only narrow it.
@@ -328,11 +356,24 @@ class TopicMemoryWindowSelector:
                 connection, scope_id, TOPIC_MEMORY_SOURCE_WINDOW_BINDING, source_after
             )
             await require_processing_enabled(connection, scope_id)
-            stored = await self._sources.list_window(connection, scope_id, after=source_after, through=source_ceiling)
+            stored = await self.sources.list_window(connection, scope_id, after=source_after, through=source_ceiling)
         if len(stored) != limit or tuple(item.journal_position for item in stored) != tuple(
             range(source_after + 1, source_ceiling + 1)
         ):
             raise TopicMemoryGenerationError("source_window_changed")
+        return source_after + await self._fit(stored)
+
+    async def select_origin(self, scope_id: str, origin: OriginWindow) -> OriginWindow:
+        async with self._database.transaction() as connection:
+            await require_topic_memory_work_available(
+                connection, scope_id, TOPIC_MEMORY_SOURCE_WINDOW_BINDING, origin.positions[0] - 1
+            )
+            await require_processing_enabled(connection, scope_id)
+            stored = await origin.read(connection, scope_id, self.sources)
+        size = await self._fit(stored)
+        return replace(origin, positions=origin.positions[:size])
+
+    async def _fit(self, stored: tuple[StoredSource, ...]) -> int:
         # End the Window before the first Source it cannot take, without projecting
         # later ones: a failing or oversized Source must not shrink the prefix before it.
         evidence: list[TopicMemoryEvidence] = []
@@ -342,10 +383,10 @@ class TopicMemoryWindowSelector:
             if not is_generation_eligible(item.value):
                 continue
             try:
-                projected = await _project_evidence(index, item, self._sources)
+                projected = await _project_evidence(index, item, self.sources)
             except TopicMemoryGenerationError:
                 # End before it; at the frontier, a singleton Worker persists its rejection.
-                return source_after + max(index - 1, 1)
+                return max(index - 1, 1)
             characters += len(projected.content)
             evidence.append(projected)
             # The first eligible Source forms a Window even when it alone exceeds the budget.
@@ -353,8 +394,8 @@ class TopicMemoryWindowSelector:
                 characters > MAX_TOPIC_MEMORY_SOURCE_CHARACTERS
                 or not await asyncio.to_thread(self._probe_fits, evidence)
             ) and len(evidence) > 1:
-                return source_after + index - 1
-        return source_ceiling
+                return index - 1
+        return len(stored)
 
     def _probe_fits(self, evidence: Sequence[TopicMemoryEvidence]) -> bool:
         request = f"{self._probe_fixed_prompt}\n{TopicMemoryProbeInput(evidence=tuple(evidence)).model_dump_json()}"
@@ -436,38 +477,29 @@ class TopicMemoryAtomicPublisher:
                     assignment.cursor_generation,
                     actual_generation,
                 )
-            count = assignment.source_through - assignment.source_after
-            stored = await self._sources.list_window(
-                connection, assignment.scope_id, after=assignment.source_after, through=assignment.source_through
-            )
+            count = assignment.count
+            stored = await assignment.read(connection, self._sources)
             ordered_evidence = tuple(sorted(evidence, key=_opaque_ordinal))
             if not count <= len(evidence) <= MAX_TOPIC_MEMORY_WINDOW_SOURCES or ordered_evidence != tuple(
                 _evidence_id(index) for index in range(1, len(evidence) + 1)
             ):
                 raise TopicMemoryGenerationError("invalid_evidence")
             expected = tuple(evidence[key] for key in ordered_evidence)
-            if tuple(item.journal_position for item in stored) != tuple(
-                range(assignment.source_after + 1, assignment.source_through + 1)
-            ):
-                raise TopicMemoryGenerationError("source_window_changed")
             stored = await self._sources.with_predecessors(
                 connection, assignment.scope_id, stored, through=assignment.source_through, limit=len(expected)
             )
             if tuple((item.ref, item.value) for item in stored) != tuple((item.ref, item.value) for item in expected):
                 raise TopicMemoryGenerationError("source_window_changed")
             inputs = tuple(item.ref for item in stored if is_generation_eligible(item.value))
-            await check_processing_inputs(
-                connection,
-                assignment.scope_id,
-                self._sources,
-                inputs + context_refs,
-                expected_version=scope_version,
-                for_update=True,
-            )
-            # Purge locks the original Sources before marking consumer intents dirty.
-            # Take the claim in that order, still before any Artifact Head or Cursor write.
+            # Match purge and the other Source publishers: original rows, then intent, then Scope.
+            refs = inputs + context_refs
+            if refs and not await self._sources.check_inputs(connection, assignment.scope_id, refs, for_update=True):
+                raise InvalidRuntimeRequestError("source_input_unavailable")
             await self._intents.require_claim(
                 connection, assignment.scope_id, assignment.binding_name, assignment.worker_id
+            )
+            await require_processing_enabled(
+                connection, assignment.scope_id, expected_version=scope_version, for_update=True
             )
             allowed_sources = {(ref.source_type, ref.source_id) for ref in inputs}
             for operation in operations:
@@ -482,7 +514,7 @@ class TopicMemoryAtomicPublisher:
                 connection,
                 assignment.scope_id,
                 assignment.binding_name,
-                SourceCursor(sequence=assignment.source_through),
+                assignment.next_cursor,
                 expected_generation=assignment.cursor_generation,
             )
             ordered = sorted(operations, key=_operation_order)
@@ -662,7 +694,8 @@ class TopicMemoryProcessor:
             self._database,
             scope_id=assignment.scope_id,
             binding_name=assignment.binding_name,
-            source_after=assignment.source_after,
+            source_after=assignment.budget_after,
+            cursor_position=assignment.source_after,
             source_through=assignment.source_through,
             cursor_generation=assignment.cursor_generation,
             claim_token=assignment.worker_id,
@@ -681,7 +714,7 @@ class TopicMemoryProcessor:
                         else self._tracing.stage("topic_memory.prepare", attributes={})
                     ):
                         stored, scope_version, history = await self._read_window(assignment)
-                        primary_count = assignment.source_through - assignment.source_after
+                        primary_count = assignment.count
                         projected = await _project_window(stored[:primary_count], self._sources)
                         projected, stored = await self._supplement(projected, stored, primary_count)
                         projected, context_refs = self._with_context(projected, stored, primary_count, history)
@@ -917,18 +950,12 @@ class TopicMemoryProcessor:
     async def _read_window(
         self, assignment: TopicMemoryWindowAssignment
     ) -> tuple[tuple[StoredSource, ...], int, tuple[StoredSource, ...]]:
-        if assignment.source_through - assignment.source_after > MAX_TOPIC_MEMORY_WINDOW_SOURCES:
+        count = assignment.count
+        if count > MAX_TOPIC_MEMORY_WINDOW_SOURCES:
             raise TopicMemoryGenerationError("source_complexity_limit")
-        count = assignment.source_through - assignment.source_after
         async with self._database.transaction() as connection:
             version = await require_processing_enabled(connection, assignment.scope_id)
-            stored = await self._sources.list_window(
-                connection, assignment.scope_id, after=assignment.source_after, through=assignment.source_through
-            )
-            if len(stored) != count or tuple(item.journal_position for item in stored) != tuple(
-                range(assignment.source_after + 1, assignment.source_through + 1)
-            ):
-                raise TopicMemoryGenerationError("source_window_changed")
+            stored = await assignment.read(connection, self._sources)
             stored = await self._sources.with_predecessors(
                 connection,
                 assignment.scope_id,
@@ -937,7 +964,7 @@ class TopicMemoryProcessor:
                 limit=MAX_TOPIC_MEMORY_WINDOW_SOURCES,
             )
             history = await self._sources.recent_history(
-                connection, assignment.scope_id, stored[:count], through=assignment.source_after
+                connection, assignment.scope_id, stored[:count], through=assignment.budget_after
             )
         return stored, version, history
 
@@ -2541,6 +2568,7 @@ async def _topic_memory_processor(
                 cursors=contexts.repositories.cursors,
                 commit_authorizer=commit_authorizer,
                 source_window_limit=config.runtime.topic_memory_source_window_limit,
+                independent_cursors=config.runtime.source_independent_cursors,
             )
         finally:
             # A completed window leaves its own usage readable, matching the

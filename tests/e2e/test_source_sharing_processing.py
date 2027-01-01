@@ -104,10 +104,14 @@ def test_consumers_get_the_same_transcript_with_independent_perspectives():
     asyncio.run(run())
 
 
-def test_disabled_scope_still_receives_sources_and_reopens_at_the_original_cursor():
+@pytest.mark.parametrize("independent", [True, False])
+def test_disabled_scope_still_receives_sources_and_reopens_at_the_original_cursor(independent):
+    from powercontext.builtin.runtime import RuntimeConfig
+
     async def run():
         generator = _Profile()
-        async with open_builtin_runtime(BuiltinConfig(database=SQLiteConfig()), profile_generator=generator) as runtime:
+        config = BuiltinConfig(database=SQLiteConfig(), runtime=RuntimeConfig(source_independent_cursors=independent))
+        async with open_builtin_runtime(config, profile_generator=generator) as runtime:
             assert runtime.profiles is not None and runtime.atomic_memory is not None
             origin, user = await _scopes(runtime, enabled=False)
             await runtime.profiles.put_policy(user, generation_enabled=True, expected_version=0)
@@ -123,8 +127,15 @@ def test_disabled_scope_still_receives_sources_and_reopens_at_the_original_curso
             assert (await runtime.atomic_memory.for_scope(user).cursor()).sequence == 0
             await _set_processing(runtime, user, True)
             result = await runtime.profiles.flush(user)
-            assert (result.previous_cursor, result.current_cursor) == (0, 2)
-            first, second = generator.inputs[0]
+            if independent:
+                assert (result.previous_cursor, result.current_cursor) == (0, 1)
+                second_result = await runtime.profiles.flush(user)
+                assert (second_result.previous_cursor, second_result.current_cursor) == (1, 2)
+                (first,), (second,) = generator.inputs
+                assert "shared_sources" not in generator.requests[1]
+            else:
+                assert (result.previous_cursor, result.current_cursor) == (0, 2)
+                first, second = generator.inputs[0]
             assert generator.requests[0]["shared_sources"]["ids"] == [ref.source_id]
             assert first["name"] == ref.source_id
             perspective = first["metadata"]["scope_reference"]
@@ -226,18 +237,25 @@ def test_delayed_profile_correction_is_not_blocked_by_a_newer_unrelated_fact(pri
 
 
 @pytest.mark.parametrize("private_preference", [False, True])
-def test_profile_backfill_respects_a_paraphrased_preference_after_an_unrelated_update(private_preference):
+@pytest.mark.parametrize("independent", [True, False])
+def test_profile_backfill_respects_a_paraphrased_preference_after_an_unrelated_update(private_preference, independent):
+    from powercontext.builtin.runtime import RuntimeConfig
+
     class Summary:
         async def generate(self, value):
             if not value.previous_content:
-                return "# Preferences\n- Delivery day: Friday.\n- Likes tea."
+                tea = "\n- Likes tea." if len(value.sources) > 1 else ""
+                return f"# Preferences\n- Delivery day: Friday.{tea}"
+            if "tea" in json.loads(value.sources[0])["content"]:
+                return value.previous_content + "- Likes tea."
             if "cat" in json.loads(value.sources[0])["content"]:
                 return value.previous_content + "- Has a cat."
             # An older delivery cannot replace a newer preference just because the wording changed.
             return value.previous_content.replace("Friday", "Monday")
 
     async def run():
-        async with open_builtin_runtime(BuiltinConfig(database=SQLiteConfig()), profile_generator=Summary()) as rt:
+        config = BuiltinConfig(database=SQLiteConfig(), runtime=RuntimeConfig(source_independent_cursors=independent))
+        async with open_builtin_runtime(config, profile_generator=Summary()) as rt:
             assert rt.profiles is not None and rt.source_sharing is not None
             origin, user = await _scopes(rt)
             await rt.profiles.put_policy(user, generation_enabled=True, expected_version=0)
@@ -250,6 +268,8 @@ def test_profile_backfill_respects_a_paraphrased_preference_after_an_unrelated_u
             if not private_preference:
                 await _shared(rt, origin, user, "52", preference)
             await _shared(rt, origin, user, "tea", "Lin likes tea.")
+            if private_preference and independent:
+                assert (await rt.profiles.flush(user)).current_cursor == 1
             assert (await rt.profiles.flush(user)).current_cursor == 2
             await _shared(rt, origin, user, "53", "Lin has a cat.")
             assert (await rt.profiles.flush(user)).current_cursor == 3
@@ -262,7 +282,10 @@ def test_profile_backfill_respects_a_paraphrased_preference_after_an_unrelated_u
             assert current is not None
             day = "Monday" if private_preference else "Friday"
             assert current.content.content == f"# Preferences\n- Delivery day: {day}.\n- Likes tea.\n- Has a cat.\n"
-            assert current.revision == (3 if private_preference else 2)
+            expected = 3 if private_preference else 2
+            if private_preference and independent:
+                expected += 1  # Tea was a separate shared batch from the private delivery preference.
+            assert current.revision == expected
 
     asyncio.run(run())
 
@@ -307,14 +330,18 @@ def test_profile_keeps_comparison_times_across_an_unrelated_update():
         ("An earlier delivery day.", {}, "Direct correction."),
     ],
 )
-def test_profile_backfill_allows_an_explicit_time_or_a_new_direct_correction(content, metadata, direct):
+@pytest.mark.parametrize("independent", [True, False])
+def test_profile_backfill_allows_an_explicit_time_or_a_new_direct_correction(content, metadata, direct, independent):
+    from powercontext.builtin.runtime import RuntimeConfig
+
     class DatedProfile(_Profile):
         async def generate(self, value):
             await super().generate(value)
             return self.inputs[-1][-1]["content"]
 
     async def run():
-        async with open_builtin_runtime(BuiltinConfig(database=SQLiteConfig()), profile_generator=DatedProfile()) as rt:
+        config = BuiltinConfig(database=SQLiteConfig(), runtime=RuntimeConfig(source_independent_cursors=independent))
+        async with open_builtin_runtime(config, profile_generator=DatedProfile()) as rt:
             assert rt.profiles is not None and rt.source_sharing is not None
             origin, user = await _scopes(rt)
             await rt.profiles.put_policy(user, generation_enabled=True, expected_version=0)
@@ -326,6 +353,9 @@ def test_profile_backfill_allows_an_explicit_time_or_a_new_direct_correction(con
             await rt.source_sharing.subscribe(origin, [{"scope_id": user}], source_id="51")
             if direct:
                 await rt.sources.for_scope(user).capture(CaptureSource(source_id="direct", content=direct, metadata={}))
+            if direct and independent:
+                backfill = await rt.profiles.flush(user)
+                assert (backfill.status, backfill.current_cursor) == ("noop", 2)
             result = await rt.profiles.flush(user)
             assert (result.status, result.current_cursor) == ("updated", 3 if direct else 2)
             async with rt.primary_database.transaction() as connection:
@@ -608,7 +638,7 @@ def test_shared_task_completion_can_only_revise_atomic_memory_from_its_group(oth
         )
         config = BuiltinConfig(
             database=SQLiteConfig(),
-            runtime=RuntimeConfig(atomic_memory_related_mode="fts", atomic_memory_independent_cursors=independent),
+            runtime=RuntimeConfig(atomic_memory_related_mode="fts", source_independent_cursors=independent),
         )
         async with open_builtin_runtime(config, candidate_pipeline=pipeline) as runtime:
             assert runtime.scopes is not None and runtime.atomic_memory is not None
@@ -706,7 +736,7 @@ def test_atomic_memory_uses_only_earlier_deliveries_for_the_same_group_and_subje
         )
         config = BuiltinConfig(
             database=SQLiteConfig(),
-            runtime=RuntimeConfig(atomic_memory_related_mode="fts", atomic_memory_independent_cursors=independent),
+            runtime=RuntimeConfig(atomic_memory_related_mode="fts", source_independent_cursors=independent),
         )
         async with open_builtin_runtime(config, candidate_pipeline=pipeline) as runtime:
             assert (

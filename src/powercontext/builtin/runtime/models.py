@@ -287,9 +287,13 @@ class ExperienceIncubationResult(BaseModel):
     candidate_count: int = Field(ge=0)
     candidate_ids: tuple[str, ...] = ()
 
+    _settled: bool | None = PrivateAttr(default=None)
+
     @property
     def processed(self) -> bool:
-        return self.current_cursor > self.previous_cursor
+        if self._settled is not None:
+            return self._settled
+        return self.source_count > 0 or self.current_cursor > self.previous_cursor
 
 
 class RememberMemoryRequest(BaseModel):

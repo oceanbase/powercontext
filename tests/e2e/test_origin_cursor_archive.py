@@ -21,6 +21,9 @@ from pathlib import Path
 
 import pytest
 
+from powercontext.builtin.artifacts.experience import EXPERIENCE_INCUBATION_CURSOR_NAME
+from powercontext.builtin.artifacts.profile.models import PROFILE_SOURCE_WINDOW_BINDING
+from powercontext.builtin.artifacts.topic_memory import TOPIC_MEMORY_SOURCE_WINDOW_BINDING
 from powercontext.builtin.persistence.cursors import SourceCursorRepository
 from powercontext.builtin.portability import BundleFormatError
 from powercontext.builtin.runtime import open_builtin_contexts
@@ -59,11 +62,32 @@ def test_restore_resumes_exact_origin_and_rejects_mislabeled_or_short_pending_ba
                 saved = await repository.save(
                     conn, target, SOURCE_WINDOW_TRIGGER_NAME, cursor, expected_generation=None
                 )
+                # The other families consume a different prefix of this very same journal.
+                next_by_binding = {
+                    TOPIC_MEMORY_SOURCE_WINDOW_BINDING: ((2, 4), (3, 5)),
+                    PROFILE_SOURCE_WINDOW_BINDING: ((2, 4), (5,)),
+                    EXPERIENCE_INCUBATION_CURSOR_NAME: ((2, 4),),
+                }
+                for size, binding in enumerate(next_by_binding, start=1):
+                    batch = await repository.select_window(
+                        conn,
+                        target,
+                        SourceCursor(),
+                        sources=contexts.repositories.sources,
+                        binding_name=binding,
+                        head=5,
+                        limit=5,
+                        enabled=True,
+                    )
+                    assert batch and batch.positions == (1, 3, 5)
+                    state = batch.consume(size)
+                    await repository.save(conn, target, binding, state, expected_generation=None)
             await contexts.portability.export([source, target], archive, authorize=_authorize)
 
         async with open_builtin_contexts(_config(tmp_path / "restored.db")) as contexts:
             await contexts.portability.restore(archive)
             async with contexts.database.transaction() as conn:
+                await _drain_restored_families(conn, contexts.repositories.sources, repository, target, next_by_binding)
                 current = await repository.load(conn, target, SOURCE_WINDOW_TRIGGER_NAME)
                 assert current is not None and current == saved
                 cursor = current.cursor
@@ -74,7 +98,12 @@ def test_restore_resumes_exact_origin_and_rejects_mislabeled_or_short_pending_ba
                 assert cursor == SourceCursor(sequence=5)
 
         def corrupt(records, damage):
-            row = next(record for record in records if record["record_type"] == "source_cursor")
+            row = next(
+                record
+                for record in records
+                if record["record_type"] == "source_cursor"
+                and record["identity"]["binding_name"] == SOURCE_WINDOW_TRIGGER_NAME
+            )
             payload = row["payload"]["cursor"]
             data = json.loads(base64.b64decode(payload["base64"]))
             pending = data["sequence"]["pending"]
@@ -94,3 +123,25 @@ def test_restore_resumes_exact_origin_and_rejects_mislabeled_or_short_pending_ba
                     await contexts.portability.restore(broken)
 
     asyncio.run(run())
+
+
+async def _drain_restored_families(conn, sources, repository, target, next_by_binding):
+    for binding, expected in next_by_binding.items():
+        restored = await repository.load(conn, target, binding)
+        assert restored is not None
+        state = restored.cursor
+        for positions in expected:
+            batch = await repository.select_window(
+                conn,
+                target,
+                state,
+                sources=sources,
+                binding_name=binding,
+                head=5,
+                limit=5,
+                enabled=False,
+            )
+            assert batch and batch.positions == positions
+            state = batch.consume()
+        assert state == SourceCursor(sequence=5)
+        await repository.save(conn, target, binding, state, expected_generation=restored.generation)

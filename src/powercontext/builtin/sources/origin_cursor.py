@@ -16,7 +16,14 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
+from typing import TYPE_CHECKING, Literal
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncConnection
+
+    from powercontext.builtin.persistence.sources import SourceRepository, StoredSource
 
 from powercontext.builtin.sources.journal import (
     MAX_ORIGIN_BYTES,
@@ -26,6 +33,27 @@ from powercontext.builtin.sources.journal import (
     SourceCursor,
     origin_bytes,
 )
+
+
+def origin_retry(error: Exception) -> Literal["shrink", "retry"] | None:
+    """Only retry a bounded generation failure independently of the rest of the Scope."""
+    from powercontext.builtin.inference.errors import (
+        InferenceBudgetExceededError,
+        InferenceTimeoutError,
+        InvalidInferenceOutputError,
+    )
+
+    if isinstance(error, InferenceTimeoutError) and error.operation in {"generate", "profile.generate"}:
+        return "shrink"
+    if isinstance(error, InferenceBudgetExceededError) and (
+        error.requests_sent == 0
+        and error.decision.phase in {"selection", "initial_dispatch"}
+        and error.decision.dimension in {"input_tokens", "context_tokens", "input_bytes"}
+    ):
+        return "shrink"
+    if isinstance(error, InvalidInferenceOutputError):
+        return "retry"
+    return None
 
 
 def _cursor(through: int, pending: dict[str, PendingOrigin]) -> SourceCursor:
@@ -92,7 +120,24 @@ class OriginWindow:
     positions: tuple[int, ...] = ()
     attempts: int = 0
 
-    def consume(self) -> SourceCursor:
+    async def read(
+        self, connection: AsyncConnection, scope_id: str, sources: SourceRepository
+    ) -> tuple[StoredSource, ...]:
+        """Read precisely this batch, including placeholder positions for purged inputs."""
+        if not self.positions or self.origin_scope_id is None:
+            return ()
+        return await sources.list_origin_window(connection, scope_id, self.origin_scope_id, self.positions)
+
+    async def defer(self, connection: AsyncConnection, *, shrink: bool = False) -> SourceCursor:
+        """Compute a deadline on the database clock, independent of the worker host."""
+        from powercontext.builtin.runtime.processing_schedule import cursor_time, retry_delay_seconds
+
+        if self.origin_scope_id is None:
+            raise ValueError("cannot defer an empty Source batch")  # noqa: TRY003
+        delay = retry_delay_seconds(self.origin_scope_id, self.attempts + 1)
+        return self.park(await cursor_time(connection) + math.ceil(delay), shrink=shrink and len(self.positions) > 1)
+
+    def consume(self, count: int | None = None) -> SourceCursor:
         """Remove exactly this successful batch and forget caught-up origins."""
 
         progress, key = self.cursor.progress, self.origin_scope_id
@@ -100,7 +145,10 @@ class OriginWindow:
             raise ValueError("cannot consume an empty Source batch")  # noqa: TRY003
         pending = progress.pending.copy()
         row = pending.pop(key)
-        rest = row.positions[len(self.positions) :]
+        count = len(self.positions) if count is None else count
+        if not 0 < count <= len(self.positions) or row.positions[:count] != self.positions[:count]:
+            raise ValueError("expected a non-empty prefix of the selected Source batch")  # noqa: TRY003
+        rest = row.positions[count:]
         if rest or row.remaining:
             pending[key] = PendingOrigin(
                 positions=rest, resume_from=row.resume_from, remaining=row.remaining, batch_limit=row.batch_limit

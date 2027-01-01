@@ -35,6 +35,7 @@ from powercontext.builtin.persistence.profile import ProfilePolicyRepository
 from powercontext.builtin.records import BaseValueConflictError
 from powercontext.builtin.review.errors import CandidateConflictError, InvalidCandidateError
 from powercontext.builtin.sources import SourceCursor
+from powercontext.builtin.sources.origin_cursor import OriginWindow
 
 
 async def _lock_profile_inputs(service, connection, preview, expected_version, reason):
@@ -60,6 +61,21 @@ async def _lock_profile_inputs(service, connection, preview, expected_version, r
     return intents, inputs_available
 
 
+def _reviewed_cursor(scope_id, state, proposal):
+    window = proposal.source_window
+    progress = state.progress
+    if proposal.generator_version == "2" and progress is not None:
+        # A retry of an earlier origin may have become due while this review was pending.
+        # Locate the frozen prefix by its bounds, without running the scheduler again.
+        for key, row in progress.pending.items():
+            if row.first == window.after + 1 and window.through in row.positions:
+                selection = OriginWindow(state, key, row.positions)
+                return selection.consume(row.positions.index(window.through) + 1)
+    elif proposal.generator_version == "1" and progress is None and state.sequence == window.after:
+        return SourceCursor(sequence=window.through)
+    raise BaseValueConflictError("profile_cursor", (scope_id,))
+
+
 async def decide_profile(service, connection, preview, expected_version, *, reason=None):
     candidate_id = preview.candidate_id
     intents, inputs_available = await _lock_profile_inputs(service, connection, preview, expected_version, reason)
@@ -76,8 +92,7 @@ async def decide_profile(service, connection, preview, expected_version, *, reas
         raise BaseValueConflictError("profile_candidate", (service._scope_id,))
     cursors = SourceCursorRepository()
     cursor = await cursors.load(connection, service._scope_id, PROFILE_SOURCE_WINDOW_BINDING, for_update=True)
-    if (0 if cursor is None else cursor.cursor.sequence) != proposal.source_window.after:
-        raise BaseValueConflictError("profile_cursor", (service._scope_id,))
+    next_state = _reviewed_cursor(service._scope_id, SourceCursor() if cursor is None else cursor.cursor, proposal)
     await policies.update(connection, policy, pending_candidate_id=None)
     if not inputs_available:
         # A rejected decision consumes its window. Loss of an input instead
@@ -129,7 +144,7 @@ async def decide_profile(service, connection, preview, expected_version, *, reas
         connection,
         service._scope_id,
         PROFILE_SOURCE_WINDOW_BINDING,
-        SourceCursor(sequence=proposal.source_window.through),
+        next_state,
         expected_generation=None if cursor is None else cursor.generation,
     )
     await intents.mark_dirty(connection, service._scope_id, PROFILE_SOURCE_WINDOW_BINDING)

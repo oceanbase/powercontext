@@ -19,6 +19,8 @@ from __future__ import annotations
 import asyncio
 import json
 
+import pytest
+
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
 from powercontext.builtin.runtime import ApproveCandidateRequest, BuiltinConfig, CaptureSource, open_builtin_runtime
 from powercontext.builtin.scope import ScopeDraft
@@ -26,10 +28,13 @@ from tests.builtin.runtime.test_generation_budget_wiring import rejected_profile
 from tests.e2e.test_source_sharing_processing import _scopes, _shared
 
 
-def test_profile_attributes_only_the_current_reply_and_keeps_recent_context_out_of_lineage():
+@pytest.mark.parametrize("independent", [True, False])
+def test_profile_attributes_only_the_current_reply_and_keeps_recent_context_out_of_lineage(independent):
+    from powercontext.builtin.runtime import RuntimeConfig
+
     class Profile:
         async def generate(self, value):
-            if len(value.sources) > 1:
+            if json.loads(value.sources[0])["content"] != "@Chen Always Friday.":
                 return None
             (reply,) = map(json.loads, value.sources)
             view = reply["metadata"]["scope_reference"]
@@ -40,7 +45,8 @@ def test_profile_attributes_only_the_current_reply_and_keeps_recent_context_out_
             return "Lin prefers Friday delivery."
 
     async def run():
-        async with open_builtin_runtime(BuiltinConfig(database=SQLiteConfig()), profile_generator=Profile()) as runtime:
+        config = BuiltinConfig(database=SQLiteConfig(), runtime=RuntimeConfig(source_independent_cursors=independent))
+        async with open_builtin_runtime(config, profile_generator=Profile()) as runtime:
             assert runtime.profiles is not None and runtime.source_sharing is not None
             origin, user = await _scopes(runtime)
             assert runtime.scopes is not None
@@ -48,6 +54,8 @@ def test_profile_attributes_only_the_current_reply_and_keeps_recent_context_out_
             await runtime.profiles.put_policy(user, generation_enabled=True, expected_version=0)
             await _shared(runtime, origin, user, "question", "What is your usual delivery day?")
             await _shared(runtime, other.scope_id, user, "other", "Another project delivers on Monday.")
+            if independent:
+                assert (await runtime.profiles.flush(user)).current_cursor == 1
             assert (await runtime.profiles.flush(user)).current_cursor == 2
             await runtime.sources.for_scope(origin).capture(
                 CaptureSource(
@@ -93,7 +101,7 @@ def test_profile_drops_optional_context_before_explicit_evidence_when_budget_is_
             assert (await rt.profiles.flush(user)).current_cursor == 2
             reply = await _shared(rt, origin, user, "reply", "Always Friday.", previous="question")
             result = await rt.profiles.flush(user)
-            assert (result.status, result.current_cursor) == ("updated", 3)
+            assert (result.status, result.current_cursor, result.processed_source_count) == ("updated", 3, 1)
             async with rt.primary_database.transaction() as connection:
                 profile = await rt.profiles.latest(connection, user)
             assert profile is not None and profile.lineage.sources == (reply, question)

@@ -17,7 +17,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel
 from sqlalchemy import select, update
@@ -39,6 +39,10 @@ from powercontext.builtin.sources.origin_cursor import OriginWindow, recover_pag
 from powercontext.builtin.triggers.source_window import SOURCE_WINDOW_TRIGGER_NAME
 from powercontext.limits import MAX_BINDING_NAME_LENGTH, MAX_SCOPE_ID_LENGTH
 
+if TYPE_CHECKING:
+    from powercontext.builtin.persistence.sources import SourceRepository
+
+
 MAX_CURSOR_BYTES = 32 * 1024
 
 
@@ -54,6 +58,39 @@ class StoredSourceCursor(BaseModel):
 class SourceCursorRepository:
     """Persist source-window cursors with generation CAS."""
 
+    async def select_window(
+        self,
+        connection: AsyncConnection,
+        scope_id: str,
+        cursor: SourceCursor,
+        *,
+        sources: SourceRepository,
+        binding_name: str,
+        head: int,
+        limit: int,
+        enabled: bool,
+    ) -> OriginWindow | None:
+        """Select a single origin or leave the family's contiguous path in control.
+
+        A previously split page must drain before disabling, even if no more
+        references are being delivered. Never scan a new page in that case.
+        """
+        from powercontext.builtin.runtime.processing_schedule import cursor_time
+
+        if cursor.progress is None and (
+            cursor.sequence == head or not enabled or not await sources.has_deliveries(connection, scope_id)
+        ):
+            return None
+        return await self.select_origin_window(
+            connection,
+            scope_id,
+            cursor,
+            binding_name=binding_name,
+            head=head if enabled else min(head, cursor.through),
+            limit=limit,
+            now=await cursor_time(connection) if cursor.progress is not None else 0,
+        )
+
     async def select_origin_window(
         self,
         connection: AsyncConnection,
@@ -63,11 +100,12 @@ class SourceCursorRepository:
         head: int,
         limit: int,
         now: int,
+        binding_name: str = SOURCE_WINDOW_TRIGGER_NAME,
     ) -> OriginWindow:
         """Select one origin. Scan at most one bounded metadata page per invocation."""
 
         if cursor.through > head:
-            raise InvalidStoredPayloadError("source-cursor", SOURCE_WINDOW_TRIGGER_NAME, "cursor beyond journal head")
+            raise InvalidStoredPayloadError("source-cursor", binding_name, "cursor beyond journal head")
         if limit <= 0:
             raise InvalidRepositoryArgumentError("limit", "must be positive")
         if not cursor.runnable(head, now):
@@ -81,12 +119,12 @@ class SourceCursorRepository:
             progress is not None and progress.pending[key].attempts and cursor.through < head and progress.can_scan()
         ):
             count = min(head - cursor.through, limit, progress.free_positions if progress else MAX_PENDING_POSITIONS)
-            page = await _origin_page(connection, scope_id, cursor.through + 1, count)
+            page = await _origin_page(connection, scope_id, binding_name, cursor.through + 1, count)
             cursor = register_page(cursor, page)
         elif progress is not None and not progress.pending[key].positions:
             start = progress.pending[key].resume_from
             page = await _origin_page(
-                connection, scope_id, start, min(MAX_PENDING_POSITIONS, cursor.through - start + 1)
+                connection, scope_id, binding_name, start, min(MAX_PENDING_POSITIONS, cursor.through - start + 1)
             )
             cursor = recover_page(progress, key, page, limit)
 
@@ -164,7 +202,7 @@ class SourceCursorRepository:
         if expected_generation is not None and expected_generation < 1:
             raise InvalidRepositoryArgumentError("expected_generation", "must be positive")
         payload = dump_model(cursor, kind="source-cursor", name=binding_name)
-        if len(payload) > MAX_CURSOR_BYTES or (cursor.progress and binding_name != SOURCE_WINDOW_TRIGGER_NAME):
+        if len(payload) > MAX_CURSOR_BYTES or not _supported(cursor, binding_name):
             raise InvalidRepositoryArgumentError("cursor", "unsupported cursor for binding")
         if expected_generation is None:
             generation = 1
@@ -241,7 +279,9 @@ async def _insert_if_absent(
     return result.rowcount == 1
 
 
-async def _origin_page(connection: AsyncConnection, scope_id: str, start: int, count: int) -> tuple[str, ...]:
+async def _origin_page(
+    connection: AsyncConnection, scope_id: str, binding_name: str, start: int, count: int
+) -> tuple[str, ...]:
     source = SOURCES_TABLE.c
     rows = (
         await connection.execute(
@@ -251,15 +291,21 @@ async def _origin_page(connection: AsyncConnection, scope_id: str, start: int, c
         )
     ).all()
     if len(rows) != count or any(row.journal_position != start + i for i, row in enumerate(rows)):
-        raise InvalidStoredPayloadError("source-cursor", SOURCE_WINDOW_TRIGGER_NAME, "journal position missing")
+        raise InvalidStoredPayloadError("source-cursor", binding_name, "journal position missing")
     return tuple(row.origin_scope_id if row.origin_scope_id is not None else scope_id for row in rows)
+
+
+def _supported(cursor: SourceCursor, binding_name: str) -> bool:
+    from powercontext.builtin.persistence.sources import SOURCE_PROCESSING_BINDINGS
+
+    return cursor.progress is None or binding_name in SOURCE_PROCESSING_BINDINGS
 
 
 def decode_source_cursor(payload: bytes, binding_name: str) -> SourceCursor:
     if len(payload) > MAX_CURSOR_BYTES:
         raise InvalidStoredPayloadError("source-cursor", binding_name, "oversize cursor")
     cursor = load_model(SourceCursor, payload, kind="source-cursor", name=binding_name)
-    if not cursor.model_fields_set or (cursor.progress and binding_name != SOURCE_WINDOW_TRIGGER_NAME):
+    if not cursor.model_fields_set or not _supported(cursor, binding_name):
         raise InvalidStoredPayloadError("source-cursor", binding_name, "unsupported cursor for binding")
     return cursor
 

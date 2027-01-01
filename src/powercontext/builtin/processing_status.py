@@ -44,6 +44,7 @@ from powercontext.builtin.persistence.tables import (
     TOPIC_MEMORY_WORK_BLOCKS_TABLE,
 )
 from powercontext.builtin.persistence.topic_memory_budget import exhausted_reason, load_topic_memory_work_budget
+from powercontext.builtin.persistence.topic_memory_recovery import has_fresh_topic_work
 from powercontext.builtin.processing_diagnostics import ProcessingDiagnostics, classify_block_code, classify_dream_code
 from powercontext.builtin.runtime.family_processing import FAMILY_BINDINGS
 from powercontext.builtin.runtime.processing_observation import project_processing_observation, schedule_observation
@@ -373,6 +374,8 @@ class ProcessingStatusInspector:
         through = progress.source_head if progress.target_source_through is None else progress.target_source_through
         budget = await load_topic_memory_work_budget(connection, scope_id, binding, after)
         if through <= after or budget is None or not (reason := exhausted_reason(budget)):
+            return None
+        if has_fresh_topic_work(await SourceCursorRepository().load(connection, scope_id, binding)):
             return None
         table = TOPIC_MEMORY_WORK_BLOCKS_TABLE
         row = (

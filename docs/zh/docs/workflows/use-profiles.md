@@ -59,6 +59,8 @@ export POWERCONTEXT_SERVER_RUNTIME_PROFILE_MAX_SOURCES_PER_WINDOW=32
 - **返回与容错**：返回 `updated`、`noop`、`review_pending`、`disabled` 或 `conflict`。模型调用遵守 generation timeout 与请求上限；失败不推进窗口，`lineage_only` Source 自动过滤，正文无变化时仅推进 Cursor 不新建 Revision。
 - **窗口与并发**：每窗上限 32 条原始 journal 记录（引用旧画像时上限 31 条），剩余工作保留待后续 cron 处理。多实例并发调用模型时，Policy/Cursor/Head 校验保证仅提交一个结果；无新 Source 不重算。
 
+收到过共享引用的 Scope 默认每个窗口只处理一个来源的新材料。直接写入的材料归为一组。即使总条数未超限，两个群也可能需要两次定时调度。请根据所需的更新频率调整调度。画像内容没有变化时，`noop` 也可能带有正的 `processed_source_count`。本批已经完成时，`current_cursor` 仍可能停在前面的缺口。再次发起加工前先检查是否有待审候选。
+
 ## 审核、修改与回退
 
 `review_required` 模式下生成标准 Candidate，正式画像不变，待审期间暂停该 Scope 的后续自动窗口。使用既有 Candidate 接口处理：

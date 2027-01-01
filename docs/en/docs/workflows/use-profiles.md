@@ -80,6 +80,8 @@ Windows contain at most 32 raw journal records, or 31 when the previous Profile 
 Each admitted Scope invocation processes one finite window; remaining ordinary work stays dirty for the next cron opportunity. Multiple instances may duplicate model calls, but
 Policy/Cursor/Head checks permit only one committed result.
 
+For a Scope with shared references, a default window processes new inputs from one originating Scope. Direct writes form one origin. Processing two groups can take two cron runs even when all messages fit the size limit. Adjust the schedule for the desired freshness. An unchanged Profile can return `noop` with a positive `processed_source_count`. A batch can finish while `current_cursor` waits at an earlier gap. Check for pending review before requesting more work.
+
 ## Review and manual editing
 
 review_required creates an existing Candidate without changing the committed Profile; pending review blocks later

@@ -32,7 +32,7 @@ from powercontext.builtin.runtime import (
     open_builtin_contexts,
     open_builtin_runtime,
 )
-from powercontext.builtin.runtime.processing_discovery import runnable_memory_scopes
+from powercontext.builtin.runtime.processing_discovery import runnable_source_scopes
 from powercontext.builtin.scope import ScopeDraft
 from powercontext.server.mapping import flush_response
 from tests.e2e.dream_support import atomic_memory_pipeline
@@ -56,7 +56,7 @@ class _RecordingExtractor(_RevisionExtractor):
 def _config(path, *, split=None):
     runtime = RuntimeConfig(atomic_memory_related_mode="fts")
     if split is not None:
-        runtime = runtime.model_copy(update={"atomic_memory_independent_cursors": split})
+        runtime = runtime.model_copy(update={"source_independent_cursors": split})
     return BuiltinConfig(
         database=SQLiteConfig(url=f"sqlite+aiosqlite:///{path}"),
         runtime=runtime,
@@ -146,9 +146,11 @@ def test_origin_failure_leaves_healthy_groups_runnable_and_retries_only_the_froz
             open_builtin_contexts(_config(path), candidate_pipeline=pipeline) as contexts,
             contexts.database.transaction() as connection,
         ):
-            assert not await runnable_memory_scopes(connection, (user,))
+            assert not await runnable_source_scopes(connection, (user,), binding="memory-source-window", enabled=True)
             clock.return_value = datetime.fromtimestamp(200, UTC)
-            assert await runnable_memory_scopes(connection, (user,)) == {user}
+            assert await runnable_source_scopes(connection, (user,), binding="memory-source-window", enabled=True) == {
+                user
+            }
         async with open_builtin_runtime(_config(path), candidate_pipeline=pipeline) as runtime:
             assert runtime.atomic_memory is not None
             memory = runtime.atomic_memory.for_scope(user)

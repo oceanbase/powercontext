@@ -23,6 +23,11 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from powercontext.builtin.artifacts.topic_memory import TOPIC_MEMORY_SOURCE_WINDOW_BINDING
 from powercontext.builtin.artifacts.topic_memory.generation import TopicMemoryGenerationError
+from powercontext.builtin.inference.errors import (
+    InferenceBudgetExceededError,
+    InferenceTimeoutError,
+    InvalidInferenceOutputError,
+)
 from powercontext.builtin.persistence.cursors import SourceCursorRepository
 from powercontext.builtin.persistence.database import AsyncDatabase
 from powercontext.builtin.persistence.errors import ArtifactProcessingClaimLostError, GenerationConflictError
@@ -43,6 +48,7 @@ from powercontext.builtin.runtime.processing_contracts import (
     ArtifactProcessingWorkerCompletion,
     ArtifactProcessingWorkerOutcome,
 )
+from powercontext.builtin.runtime.processing_schedule import cursor_time
 from powercontext.builtin.runtime.topic_memory_processing import (
     MAX_TOPIC_MEMORY_WINDOW_SOURCES,
     ArtifactProcessingWaveKind,
@@ -51,6 +57,8 @@ from powercontext.builtin.runtime.topic_memory_processing import (
     TopicMemoryWindowAssignment,
     TopicMemoryWindowSelector,
 )
+from powercontext.builtin.sources import SourceCursor
+from powercontext.builtin.sources.origin_cursor import OriginWindow, origin_retry
 
 
 @dataclass(frozen=True, slots=True)
@@ -116,12 +124,14 @@ class TopicMemoryScopeProcessor:
         pending: ArtifactProcessingPendingRepository | None = None,
         commit_authorizer: TopicMemoryCommitAuthorizer | None = None,
         source_window_limit: int = MAX_TOPIC_MEMORY_WINDOW_SOURCES,
+        independent_cursors: bool = True,
     ) -> None:
         if type(source_window_limit) is not int or source_window_limit < 1:
             raise TopicMemoryGenerationError("invalid_window")
         self._database = database
         self._processor = processor
         self._selector = selector
+        self._independent_cursors = independent_cursors
         self._cursors = SourceCursorRepository() if cursors is None else cursors
         self._intents = ArtifactProcessingIntentRepository() if intents is None else intents
         self._pending = ArtifactProcessingPendingRepository() if pending is None else pending
@@ -182,7 +192,6 @@ class TopicMemoryScopeProcessor:
             # Lock the Source head before the intent, matching capture's order.
             # SQLite's no-op UPDATE also establishes a real write transaction.
             await lock_source_head(connection, assignment.scope_id)
-            await require_processing_enabled(connection, assignment.scope_id, for_update=True)
             try:
                 intent = await self._require_claim(connection, assignment)
             except ArtifactProcessingClaimLostError:
@@ -192,6 +201,7 @@ class TopicMemoryScopeProcessor:
                 if handled is not None and handled.handled_generation >= assignment.claimed_request_generation:
                     return None
                 raise
+            await require_processing_enabled(connection, assignment.scope_id, for_update=True)
             if assignment.claimed_request_generation > intent.requested_generation:
                 raise TopicMemoryGenerationError("unaccepted_invocation")
             # A replay must not create a fresh target or read new input.
@@ -250,9 +260,11 @@ class TopicMemoryScopeProcessor:
         while True:
             async with self._database.transaction() as connection:
                 cursor = await self._cursors.load(connection, assignment.scope_id, assignment.binding_name)
-                source_after = 0 if cursor is None else cursor.cursor.sequence
+                state = SourceCursor() if cursor is None else cursor.cursor
+                source_after = state.sequence
                 if source_after >= target.source_through:
                     await lock_source_head(connection, assignment.scope_id)
+                    await self._require_claim(connection, assignment)
                     await require_processing_enabled(connection, assignment.scope_id, for_update=True)
                     if self._commit_authorizer is not None:
                         await self._commit_authorizer(connection, assignment.scope_id, ())
@@ -262,10 +274,48 @@ class TopicMemoryScopeProcessor:
                 # Nothing else is locked here. Stop before selecting a window and calling a model for a
                 # Scope that another invocation has taken.
                 await self._require_claim(connection, assignment)
-            ceiling = min(target.source_through, source_after + self._source_window_limit)
+                origin = await self._cursors.select_window(
+                    connection,
+                    assignment.scope_id,
+                    state,
+                    sources=self._selector.sources,
+                    binding_name=assignment.binding_name,
+                    head=target.source_through,
+                    limit=self._source_window_limit,
+                    enabled=self._independent_cursors,
+                )
+            generation = None if cursor is None else cursor.generation
+            if origin and (not origin.positions or (origin.attempts and origin.cursor.through > state.through)):
+                # Resume sparse suffixes, or drain newly registered work before retrying.
+                if origin.cursor == state:
+                    raise TopicMemoryGenerationError("invalid_window")
+                await self._checkpoint(assignment, target, generation, origin.cursor)
+                continue
+            result, final = await self._process_window(assignment, target, source_after, generation, origin)
+            did_work = did_work or not result.noop
+            if result.outcome is not ArtifactProcessingWorkerOutcome.SUCCEEDED:
+                return result
+            if final:
+                return replace(result, noop=not did_work)
+
+    async def _process_window(
+        self,
+        assignment: ArtifactProcessingWorkAssignment,
+        target: TopicMemoryProcessingTarget,
+        source_after: int,
+        generation: int | None,
+        origin: OriginWindow | None,
+    ) -> tuple[ArtifactProcessingWorkerCompletion, bool]:
+        through = target.source_through
+        if origin is None:
+            ceiling = min(through, source_after + self._source_window_limit)
             through = await self._selector.select(assignment.scope_id, source_after, ceiling)
             if not isinstance(through, int) or isinstance(through, bool) or not source_after < through <= ceiling:
                 raise TopicMemoryGenerationError("invalid_window")
+        try:
+            if origin is not None:
+                origin = await self._selector.select_origin(assignment.scope_id, origin)
+                through = origin.positions[-1]
             window = TopicMemoryWindowAssignment(
                 binding_name=assignment.binding_name,
                 scope_id=assignment.scope_id,
@@ -273,23 +323,53 @@ class TopicMemoryScopeProcessor:
                 source_through=through,
                 wave_target=target.source_through,
                 claimed_flush_generation=target.captured_flush_generation,
-                cursor_generation=None if cursor is None else cursor.generation,
+                cursor_generation=generation,
+                origin=origin,
                 wave_kind=ArtifactProcessingWaveKind.EXPLICIT,
                 worker_id=assignment.worker_id,
             )
+            # The batch containing the last position may still leave holes in the snapshot.
+            final = window.next_cursor.sequence == target.source_through
 
-            async def commit(connection: AsyncConnection, final: bool = through == target.source_through) -> None:
+            async def commit(connection: AsyncConnection) -> None:
                 if final:
                     await self._finish_target(connection, assignment, target)
                 else:
                     await self._require_target(connection, assignment, target)
 
-            completion = await self._processor.process(window, commit_hook=commit)
-            did_work = did_work or not completion.noop
-            if completion.outcome is not ArtifactProcessingWorkerOutcome.SUCCEEDED:
-                return completion
-            if through == target.source_through:
-                return replace(completion, noop=not did_work)
+            return await self._processor.process(window, commit_hook=commit), final
+        except (
+            TopicMemoryGenerationError,
+            InvalidInferenceOutputError,
+            InferenceTimeoutError,
+            InferenceBudgetExceededError,
+        ) as error:
+            action = "retry" if isinstance(error, TopicMemoryGenerationError) else origin_retry(error)
+            if origin is not None and action:
+                await self._checkpoint(assignment, target, generation, origin, shrink=action == "shrink")
+            raise
+
+    async def _checkpoint(
+        self,
+        assignment: ArtifactProcessingWorkAssignment,
+        target: TopicMemoryProcessingTarget,
+        generation: int | None,
+        state: SourceCursor | OriginWindow,
+        *,
+        shrink: bool = False,
+    ) -> None:
+        async with self._database.transaction() as connection:
+            await lock_source_head(connection, assignment.scope_id)
+            await self._require_claim(connection, assignment)
+            await require_processing_enabled(connection, assignment.scope_id, for_update=True)
+            await self._require_target(connection, assignment, target)
+            if isinstance(state, OriginWindow):
+                # The supervisor owns invocation backoff. Freeze the failed prefix behind fresh
+                # work, retaining its Topic budget while other origins consume positions.
+                state = state.park(await cursor_time(connection), shrink=shrink and len(state.positions) > 1)
+            await self._cursors.save(
+                connection, assignment.scope_id, assignment.binding_name, state, expected_generation=generation
+            )
 
     async def _finish_target(
         self,

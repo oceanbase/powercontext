@@ -33,12 +33,23 @@ from powercontext.builtin.artifacts.topic_memory.generation import (
     TopicMemoryProbeOutput,
     TopicMemoryProposal,
 )
-from powercontext.builtin.inference import GenerationResult
+from powercontext.builtin.inference import GenerationResult, InferenceTimeoutError
 from powercontext.builtin.persistence.cursors import SourceCursorRepository
+from powercontext.builtin.persistence.processing_intents import ArtifactProcessingIntentRepository
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
 from powercontext.builtin.runtime import BuiltinConfig, InvalidRuntimeRequestError
 from powercontext.builtin.runtime.composition import open_builtin_contexts
-from powercontext.builtin.runtime.topic_memory_processing import TopicMemoryAtomicPublisher, TopicMemoryProcessor
+from powercontext.builtin.runtime.processing_contracts import (
+    ArtifactProcessingBlockedError,
+    ArtifactProcessingWorkAssignment,
+)
+from powercontext.builtin.runtime.topic_memory_processing import (
+    TopicMemoryAtomicPublisher,
+    TopicMemoryProcessor,
+    TopicMemoryWindowSelector,
+)
+from powercontext.builtin.runtime.topic_memory_recovery import TopicMemoryRecoveryService
+from powercontext.builtin.runtime.topic_memory_scope import TopicMemoryScopeProcessor
 from powercontext.builtin.scope import ScopeDraft
 from tests.builtin.runtime.test_topic_memory_processing import _assignment, _stages
 from tests.e2e.test_source_sharing_processing import _scopes
@@ -238,5 +249,190 @@ def test_undated_backfill_cannot_reopen_a_topic_completed_later_in_the_same_orig
             )
             await _process(ctx, user, stages)
             assert await _state(ctx, user) == (2, {_DONE: (1, 1)})
+
+    asyncio.run(run())
+
+
+async def _invoke(ctx, user, probe, *, enabled=True, request=True, output=None, probe_limit=None):
+    db, sources, topics = ctx.database, ctx.repositories.sources, ctx.repositories.topic_memories
+    binding = TOPIC_MEMORY_SOURCE_WINDOW_BINDING
+    async with db.transaction() as connection:
+        intents = ArtifactProcessingIntentRepository()
+        if request:
+            await intents.request(connection, user, binding)
+            await hold_claim(connection, user, binding, "worker")
+        intent = await intents.load(connection, user, binding)
+        assert intent is not None
+    assignment = ArtifactProcessingWorkAssignment(
+        binding_name=binding,
+        artifact_family="topic-memory",
+        scope_id=user,
+        worker_id="worker",
+        claimed_request_generation=intent.requested_generation,
+    )
+    stages = replace(_stages(probe=None, global_output=output), probe=probe)
+    processor = TopicMemoryScopeProcessor(
+        db,
+        TopicMemoryProcessor(
+            database=db,
+            sources=sources,
+            topics=topics,
+            stages=stages,
+            publisher=TopicMemoryAtomicPublisher(db, sources, topics),
+        ),
+        TopicMemoryWindowSelector(
+            db, sources, stages.estimator, context_window_tokens=100_000, input_tokens_limit=probe_limit
+        ),
+        independent_cursors=enabled,
+    )
+    assert (await processor.process(assignment)).outcome.value == "succeeded"
+
+
+class _Origins:
+    def __init__(self, failure=None):
+        self.messages = []
+        self.failure = failure
+
+    async def generate(self, value, /):
+        messages = [json.loads(item.content)["content"] for item in value.evidence]
+        self.messages.append(messages)
+        if self.failure and messages[0] == _PLAN:
+            if self.failure == "timeout":
+                raise InferenceTimeoutError("generate", 2)
+            raise TopicMemoryGenerationError(self.failure)
+        return GenerationResult(output=TopicMemoryProbeOutput(probes=()))
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_topic_snapshot_retires_only_after_every_origin_has_consumed_its_positions(enabled):
+    async def run():
+        async with open_builtin_contexts(BuiltinConfig(database=SQLiteConfig())) as ctx:
+            orders, user = await _scopes(ctx)
+            await _deliver(ctx, orders, user, _PLAN)
+            await ctx.records.create_source(user, "content", "Private note")
+            await _deliver(ctx, orders, user, _DONE)
+            probe = _Origins()
+            await _invoke(ctx, user, probe, enabled=enabled)
+            assert probe.messages == (
+                [[_PLAN, _DONE], ["Private note"]] if enabled else [[_PLAN, "Private note", _DONE]]
+            )
+            status = await TopicMemoryRecoveryService(ctx.database).status(user)
+            assert (status.state, status.source_cursor, status.target_source_through) == ("idle", 3, None)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("failure", ["timeout", "invalid_topic_placeholder", "source_complexity_limit"])
+def test_topic_origin_failure_retains_its_budget_and_allows_other_origins_after_reopen(tmp_path, failure):
+    async def run():
+        config = BuiltinConfig(database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'topic.db'}"))
+        probe = _Origins(failure)
+        async with open_builtin_contexts(config) as ctx:
+            orders, user = await _scopes(ctx)
+            await _deliver(ctx, orders, user, _PLAN)
+            await ctx.records.create_source(user, "content", "Private note")
+            await _deliver(ctx, orders, user, _DONE)
+            with pytest.raises(InferenceTimeoutError if failure == "timeout" else TopicMemoryGenerationError):
+                await _invoke(ctx, user, probe)
+            assert probe.messages == [[_PLAN, _DONE]]
+            status = await TopicMemoryRecoveryService(ctx.database).status(user)
+            assert (status.state, status.source_cursor, status.target_source_through) == ("pending", 0, 3)
+
+        async with open_builtin_contexts(config) as ctx:
+            recovery = TopicMemoryRecoveryService(ctx.database)
+            probe.failure = None
+            if failure == "source_complexity_limit":
+                with pytest.raises(ArtifactProcessingBlockedError):
+                    await _invoke(ctx, user, probe, request=False)
+                assert probe.messages == [[_PLAN, _DONE], ["Private note"]]
+                status = await recovery.status(user)
+                assert status.state == "blocked" and status.source_cursor == 0
+                assert status.block and (
+                    status.block.source_after,
+                    status.block.source_through,
+                    status.block.attempts,
+                ) == (0, 3, 1)
+                await recovery.retry(user, status.block.block_id)
+            await _invoke(ctx, user, probe, request=False)
+            resumed = [[_PLAN], [_DONE]] if failure == "timeout" else [[_PLAN, _DONE]]
+            assert probe.messages == [[_PLAN, _DONE], ["Private note"], *resumed]
+            status = await recovery.status(user)
+            assert (status.state, status.source_cursor, status.target_source_through) == ("idle", 3, None)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("tight_probe", [False, True])
+def test_topic_publication_preserves_sparse_evidence_ids_across_purge_and_budget_splits(tight_probe):
+    class Probe(_Origins):
+        async def generate(self, value, /):
+            empty = await super().generate(value)
+            if _DONE not in self.messages[-1]:
+                return empty
+            return GenerationResult(output=_probe(*(item.evidence_id for item in value.evidence)))
+
+    async def run():
+        async with open_builtin_contexts(BuiltinConfig(database=SQLiteConfig())) as ctx:
+            orders, user = await _scopes(ctx)
+            inventory = (
+                await ctx.scopes.create(
+                    ScopeDraft(
+                        title="Inventory", summary="Inventory", idempotency_key="inventory", processing_enabled=False
+                    )
+                )
+            ).scope_id
+            await _deliver(ctx, orders, user, _PLAN)
+            await _deliver(ctx, inventory, user, "Other project")
+            purged = await _deliver(ctx, orders, user, "Withdrawn")
+            await _deliver(ctx, orders, user, _DONE)
+            await ctx.source_sharing.purge(orders, "content", purged)
+            probe = Probe()
+            ids = ("evidence-0001",) if tight_probe else ("evidence-0001", "evidence-0003")
+            output = TopicMemoryGlobalOutput(proposals=(_proposal(_DONE, *ids),))
+            await _invoke(ctx, user, probe, output=output, probe_limit=1 if tight_probe else None)
+            assert probe.messages == (
+                [[_PLAN], ["Other project"], [_DONE]] if tight_probe else [[_PLAN, _DONE], ["Other project"]]
+            )
+            assert await _state(ctx, user) == (4, {_DONE: (1, len(ids))})
+
+    asyncio.run(run())
+
+
+def test_topic_worker_timeout_is_charged_to_the_active_origin_not_an_earlier_gap():
+    from powercontext.builtin.persistence.topic_memory_budget import (
+        load_topic_memory_work_budget,
+        record_topic_memory_work_failure,
+    )
+    from powercontext.builtin.persistence.topic_memory_recovery import read_topic_memory_processing_status
+    from powercontext.builtin.processing_status import ProcessingStatusInspector
+
+    async def run():
+        async with open_builtin_contexts(BuiltinConfig(database=SQLiteConfig())) as ctx:
+            orders, user = await _scopes(ctx)
+            await _deliver(ctx, orders, user, _PLAN)
+            await ctx.records.create_source(user, "content", "Private note")
+            with pytest.raises(TopicMemoryGenerationError):
+                await _invoke(ctx, user, _Origins("source_complexity_limit"))
+            binding = TOPIC_MEMORY_SOURCE_WINDOW_BINDING
+
+            class Interrupted:
+                async def generate(self, value, /):
+                    async with ctx.database.transaction() as connection:
+                        status = await ProcessingStatusInspector().status(
+                            connection, user, "topic-memory", include_dream=False
+                        )
+                        assert status.state == "pending" and status.block is None
+                        live = await read_topic_memory_processing_status(connection, user, binding)
+                        assert live["source_cursor"] == 0 and live["budget"]["source_after"] == 1
+                    raise asyncio.CancelledError
+
+            with pytest.raises(asyncio.CancelledError):
+                await _invoke(ctx, user, Interrupted(), request=False)
+            async with ctx.database.transaction() as connection:
+                await record_topic_memory_work_failure(connection, user, binding, "worker_timeout")
+                failed = await load_topic_memory_work_budget(connection, user, binding, 0)
+                interrupted = await load_topic_memory_work_budget(connection, user, binding, 1)
+                assert failed and failed["last_error_code"] == "source_complexity_limit"
+                assert interrupted and interrupted["last_error_code"] == "worker_timeout"
 
     asyncio.run(run())
