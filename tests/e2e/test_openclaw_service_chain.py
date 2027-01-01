@@ -108,6 +108,39 @@ class OpenClawGateway:
         assert completed.returncode == 0, f"openclaw_agent_failed; see {self._stack.log}"
         return json.loads(completed.stdout)
 
+    def wake_heartbeat(self) -> dict[str, Any]:
+        """Wake the main session and wait for the first heartbeat in this isolated Gateway."""
+        event = self._run("system", "event", "--mode", "now", "--text", "HEARTBEAT_OK", "--json")
+        assert event.returncode == 0, f"openclaw_event_failed; see {self._stack.log}"
+        deadline = time.monotonic() + 120
+        while time.monotonic() < deadline:
+            completed = self._run("system", "heartbeat", "last", "--json")
+            assert completed.returncode == 0, f"openclaw_heartbeat_failed; see {self._stack.log}"
+            if heartbeat := json.loads(completed.stdout):
+                return heartbeat
+            time.sleep(0.1)
+        pytest.fail(f"openclaw_heartbeat_missing; see {self._stack.log}", pytrace=False)
+
+    def send_image(self, session: str, caption: str) -> None:
+        """Submit a one-pixel PNG to the text-only host model through a private chat."""
+        image = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+        result = self._call(
+            "chat.send",
+            {
+                "sessionKey": self._stack.session_key(f"direct:{session}"),
+                "message": caption,
+                "idempotencyKey": f"{session}-image",
+                "attachments": [{"type": "image", "mimeType": "image/png", "fileName": "dot.png", "content": image}],
+            },
+        )
+        assert result.returncode == 0, f"openclaw_chat_send_failed; see {self._stack.log}"
+        # chat.send only acknowledges admission. Wait for the turn before polling for its asynchronous capture.
+        params = json.dumps({"runId": json.loads(result.stdout)["runId"], "timeoutMs": 120_000})
+        turn = self._run("gateway", "call", "agent.wait", "--json", "--params", params, "--timeout", "125000")
+        assert turn.returncode == 0 and json.loads(turn.stdout)["status"] == "ok", (
+            f"image_turn_failed; see {self._stack.log}"
+        )
+
     def history(self, session: str) -> Any:
         """The session's stored messages, as the Gateway serves them to chat clients."""
         completed = self._call("chat.history", {"sessionKey": self._stack.session_key(session)})
@@ -398,6 +431,53 @@ def test_openclaw_prompt_is_recalled_in_a_later_session(openclaw_stack: OpenClaw
         openclaw_stack.wait_for_sources([FACT, QUESTION])
 
     assert openclaw_stack.queries() == [FACT, QUESTION]
+
+
+def test_openclaw_capture_filters_notifications_without_changing_recall(openclaw_stack: OpenClawStack) -> None:
+    preference = "I only drink unsweetened coffee."
+    mixed = f"HEARTBEAT_OK\n[Thu 2026-12-31 09:40 UTC] {preference}"
+    inline = "```HEARTBEAT_OK``` is a token."
+    inline_prompt = f"{inline}\nNO_REPLY"
+    literal = 'Why does it return "HEARTBEAT_OK"?'
+    with openclaw_stack.open() as gateway:
+        gateway.turn("standalone", "NO_REPLY")
+        gateway.turn("mixed", mixed)
+        openclaw_stack.wait_for_sources([preference])
+        gateway.turn("inline", inline_prompt)
+        openclaw_stack.wait_for_sources([preference, inline])
+        gateway.turn("main", literal)
+        openclaw_stack.wait_for_sources([preference, inline, literal])
+        gateway.turn("main", "HEARTBEAT_OK")
+        # A system wake produces its own transcript placeholder, unlike a user typing the acknowledgement.
+        openclaw_stack.model.default_answer = "HEARTBEAT_OK"
+        heartbeat = gateway.wake_heartbeat()
+        assert heartbeat["reason"] == "wake" and heartbeat["status"] == "ok-empty" and heartbeat["silent"] is True
+
+    assert mixed in openclaw_stack.queries()
+    assert inline_prompt in openclaw_stack.queries()
+    assert literal in openclaw_stack.queries()
+    writes = openclaw_stack.records("/v1/sources/content")
+    assert [record["request"]["content"] for record in writes] == [
+        f"User: {preference}",
+        f"User: {inline}",
+        f"User: {literal}",
+    ]
+
+
+def test_openclaw_capture_preserves_a_multiline_quote_in_an_image_caption(openclaw_stack: OpenClawStack) -> None:
+    caption = 'Please translate this message:\n"Status:\nHEARTBEAT_OK\nNO_REPLY\nEnd of message."'
+    mixed = f"HEARTBEAT_OK\n[Thu 2026-12-31 09:40 UTC] {caption}"
+    with openclaw_stack.open() as gateway:
+        gateway.send_image("quoted", mixed)
+        openclaw_stack.wait_for_sources([caption])
+
+    # OpenClaw adds its own media reference and processing notice. Only capture removes them.
+    [query] = openclaw_stack.queries()
+    assert query.startswith("[media attached: media://inbound/")
+    assert mixed in query
+    assert query.endswith("[Image attachment not analyzed: no image-understanding model is configured]")
+    [write] = openclaw_stack.records("/v1/sources/content")
+    assert write["request"]["content"] == f"User: {caption}"
 
 
 def test_openclaw_scope_follows_explicit_selection_then_durable_bindings(openclaw_stack: OpenClawStack) -> None:

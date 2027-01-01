@@ -219,6 +219,7 @@ class HostModelFixture:
         # The headers of each request in `requests`, at the same index; Starlette lowercases their names.
         self.request_headers: list[dict[str, str]] = []
         self.generation_requests: list[dict[str, Any]] = []
+        self.default_answer = "Synthetic operation complete."
         self.answer_from_context = False
         # Prompt usage to report in streamed replies, which otherwise carry none; a host that compacts on reported usage
         # compacts once this crosses its threshold.
@@ -289,7 +290,7 @@ class HostModelFixture:
             }
             self.pending = delta
         else:
-            answer = "Synthetic operation complete."
+            answer = self.default_answer
             if self.answer_from_context:
                 contexts = [
                     text

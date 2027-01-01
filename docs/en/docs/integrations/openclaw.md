@@ -60,6 +60,18 @@ both default to `true` and operate independently; restart the gateway after conf
 | `session_end` / `gateway_stop` | Scope for flushing already accepted pending positions; no new transcript | Configured PowerContext Server | Pending positions and available extraction | No separate flush-off setting | Turning off capture prevents new Sources, but does not cancel existing pending work |
 | Explicit search/get/store/revise/retire | Requested query, reference, or mutation payload | Configured PowerContext Server | Explicit tool execution subject to host controls and access checks | Do not invoke, or restrict the tools in OpenClaw | Automatic recall/capture switches do not disable explicit tools |
 
+At `agent_end` and `before_compaction`, automatic capture checks the full text of the latest user message
+for credentials before filtering. It skips a heartbeat turn when that message contains only
+`[OpenClaw heartbeat poll]`. It also removes standalone `HEARTBEAT_OK` and `NO_REPLY` lines, recognized
+OpenClaw timestamp prefixes, marked JSON metadata and complete injected memory blocks. If no text remains,
+the plugin sends no Source and never reuses an earlier question.
+
+For attachments, the plugin removes a leading `media://inbound/` note only when a matching image
+notice or repeated file reference confirms the wrapper. It cleans the caption and preserves extracted
+file text. Ambiguous media notes and questions such as `Why does it return HEARTBEAT_OK?` stay intact.
+To keep a literal notification, put it inside quotation marks (even across multiple lines) or a fenced
+code block. These rules leave recall queries, assistant handling and explicit tools unchanged.
+
 Automatic capture excludes group, channel and incognito sessions. `captureMaxChars` defaults to `4000`
 (range `128`–`20000`): the latest user text including the `User: ` prefix is **truncated**, not rejected,
 using JavaScript string length/slicing. This is not a UTF-8 byte limit or complete transcript synchronization.

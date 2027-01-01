@@ -32,7 +32,7 @@ import { createDiagnosticEmitter, failureEvent } from "./diagnostics.js";
 import { type FlushProgress, nonNegativeInteger, readFlushProgress, scopeCorrelation } from "./flush-progress.js";
 import { boundedRecallQuery } from "./recall-query.js";
 import { resolvePowerContextScope } from "./scope.js";
-import { containsSecret, scrubSecrets } from "./prompt-privacy.js";
+import { scrubSecrets } from "./prompt-privacy.js";
 import { isPowerContextCapabilities, isPreparedContext } from "./types.js";
 
 type LifecycleDependencies = {
@@ -390,12 +390,7 @@ export function registerPowerContextLifecycle(api: OpenClawPluginApi, deps: Life
     ) {
       return;
     }
-    // Check the whole latest user text, because truncation can shorten a credential below a recognizable shape.
-    const text = latestUserText(params.messages);
-    if (!text || containsSecret(text, serverToken(config))) {
-      return;
-    }
-    const content = captureTranscript(params.messages, config.captureMaxChars);
+    const content = captureTranscript(params.messages, config.captureMaxChars, serverToken(config));
     if (!content) {
       return;
     }
