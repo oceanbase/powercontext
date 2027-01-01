@@ -17,9 +17,10 @@
     python3 evaluation/memory/selection_concentration/alias.py WINDOW_1.jsonl [WINDOW_2.jsonl] --output DIR
 
 Use it before sharing a fixture. It writes ``window-1.jsonl`` (and ``window-2.jsonl``) with only the fields the
-report reads, keeps every row, including duplicates and missing receipts, in its original order, and drops
-non-Atomic selections. Equal IDs get equal aliases across both files, so the report on the aliased files is
-identical to the report on the originals. A malformed row stops the command before anything is written.
+report reads, keeps every row, including duplicates and missing receipts, in its original order, and replaces each
+non-Atomic selection with a bare marker: it stays counted, but its kind, identity, and size are dropped. Equal IDs
+get equal aliases across both files, so the report on the aliased files is identical to the report on the originals.
+A malformed row stops the command before anything is written.
 """
 
 from __future__ import annotations
@@ -39,6 +40,9 @@ from evaluation.memory.selection_concentration.analysis import (
     Row,
     read_window,
 )
+
+# The report counts non-Atomic selections without reading anything but ``kind``.
+_NON_ATOMIC_MARKER: dict[str, object] = {"kind": "non-atomic"}
 
 
 class _Names:
@@ -61,7 +65,7 @@ def alias_rows(windows: Sequence[Sequence[Row]]) -> list[list[str]]:
             request_scope = scopes(row.request_scope)
             receipt = None
             if row.receipt_id is not None:
-                selected = [
+                selected: list[dict[str, object]] = [
                     {
                         "kind": ATOMIC_MEMORY,
                         "artifact_address": {
@@ -77,6 +81,7 @@ def alias_rows(windows: Sequence[Sequence[Row]]) -> list[list[str]]:
                     }
                     for selection in row.selections
                 ]
+                selected.extend([_NON_ATOMIC_MARKER] * row.ignored_selections)
                 receipt = {"receipt_id": receipts(row.receipt_id), "selected": selected}
             projected = {"scope_id": request_scope, row.receipt_key: receipt}
             lines.append(json.dumps(projected, ensure_ascii=False, separators=(",", ":")))

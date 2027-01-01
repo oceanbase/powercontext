@@ -340,6 +340,8 @@ def test_replaying_a_duplicate_and_a_missing_receipt_leaves_measured_requests_un
 
 
 def test_aliasing_two_windows_keeps_the_report_identical(tmp_path: Path) -> None:
+    topic = {"kind": "topic-memory", "artifact_address": {"scope_id": "scp_req", "artifact": {"artifact_id": "art_t"}}}
+    code = {"kind": "code", "code_evidence": {"path": "src/private.py"}}
     first = window(
         tmp_path,
         "first",
@@ -351,7 +353,9 @@ def test_aliasing_two_windows_keeps_the_report_identical(tmp_path: Path) -> None
         ),
         row(None, scope="scp_req"),
     )
-    second = window(tmp_path, "second", row("receipt-y", item("art_x", 2, 70, scope="scp_req"), scope="scp_req"))
+    second = window(
+        tmp_path, "second", row("receipt-y", topic, item("art_x", 2, 70, scope="scp_req"), code, scope="scp_req")
+    )
     aliased = tmp_path / "aliased"
 
     assert alias.main([str(first), str(second), "--output", str(aliased)]) == 0
@@ -360,6 +364,8 @@ def test_aliasing_two_windows_keeps_the_report_identical(tmp_path: Path) -> None
     assert "scp_" not in text
     assert "art_" not in text
     assert "receipt-" not in text
+    assert "topic" not in text
+    assert "private" not in text
     assert report(tmp_path / "raw", first, second) == report(
         tmp_path / "aliases", aliased / "window-1.jsonl", aliased / "window-2.jsonl"
     )
