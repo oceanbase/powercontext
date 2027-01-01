@@ -1379,6 +1379,9 @@ probe = "kimi_code_prompt_hook"
 [[toolsets.tools]]
 id = "kimi-code:UserPromptSubmit"
 capabilities = ["source_capture", "context_injection"]
+[[toolsets.tools]]
+id = "kimi-code:Stop"
+capabilities = ["flush_or_checkpoint"]
 
 [[toolsets]]
 id = "kimi-code-scope"
@@ -1397,13 +1400,13 @@ capabilities = ["persistent_scope_binding"]
 id = "kimi-code"
 kind = "agent_host"
 availability = "experimental"
-capabilities = ["memory_read", "memory_write", "source_capture", "context_injection", "persistent_scope_binding", "work_contract", "handoff", "acknowledge", "task_outcome", "experience_read_or_generate", "skill_read_or_generate", "candidate_review", "external_skill"]
+capabilities = ["memory_read", "memory_write", "source_capture", "context_injection", "flush_or_checkpoint", "persistent_scope_binding", "work_contract", "handoff", "acknowledge", "task_outcome", "experience_read_or_generate", "skill_read_or_generate", "candidate_review", "external_skill"]
 profiles = ["minimal", "recommended", "full"]
 toolsets = ["kimi-code-mcp", "kimi-code-prompt-hook", "kimi-code-scope"]
 [integrations.lifecycle.pre_compaction]
 mode = "unsupported"
 [integrations.evidence]
-implementation = ["integrations/kimi-code/plugins/powercontext/kimi.plugin.json", "integrations/kimi-code/plugins/powercontext/hooks/user_prompt_submit.mjs", "integrations/kimi-code/plugins/powercontext/scripts/scope.mjs", "src/powercontext/cli/kimi_code.py"]
+implementation = ["integrations/kimi-code/plugins/powercontext/kimi.plugin.json", "integrations/kimi-code/plugins/powercontext/hooks/user_prompt_submit.mjs", "integrations/kimi-code/plugins/powercontext/hooks/stop.mjs", "integrations/kimi-code/plugins/powercontext/shared/pending.mjs", "integrations/kimi-code/plugins/powercontext/scripts/scope.mjs", "src/powercontext/cli/kimi_code.py"]
 documentation = ["docs/en/docs/integrations/kimi-code.md", "docs/zh/docs/integrations/kimi-code.md"]
 tests = ["tests/test_cli_kimi_code.py", "integrations/kimi-code/plugins/powercontext/tests/plugin.test.mjs", "tests/e2e/test_kimi_code_host.py"]
 

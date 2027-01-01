@@ -111,11 +111,12 @@ async function fixture(t, overrides = {}, settings = {}, listenHost = '127.0.0.1
   }))
   t.after(async () => { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); await rm(root, { recursive: true, force: true }) })
   async function invoke(input = { hook_event_name: 'UserPromptSubmit', session_id: 'session-test', cwd: workspace, prompt },
-    environment = {}) {
+    environment = {}, hook = 'user_prompt_submit') {
     const env = { ...process.env, KIMI_CODE_HOME: home, ...environment }
     if (!Object.hasOwn(environment, 'POWERCONTEXT_KIMI_TOKEN')) delete env.POWERCONTEXT_KIMI_TOKEN
+    if (!Object.hasOwn(environment, 'POWERCONTEXT_KIMI_BOUNDARY_FLUSH')) delete env.POWERCONTEXT_KIMI_BOUNDARY_FLUSH
     if (!Object.hasOwn(environment, 'POWERCONTEXT_KIMI_PROMPT_RECALL')) delete env.POWERCONTEXT_KIMI_PROMPT_RECALL
-    const child = spawn(process.execPath, [join(installed, 'hooks/user_prompt_submit.mjs')], { cwd: installed,
+    const child = spawn(process.execPath, [join(installed, 'hooks', hook + '.mjs')], { cwd: installed,
       env, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] })
     let stdout = '', stderr = ''
     child.stdout.on('data', chunk => stdout += chunk)
@@ -129,6 +130,7 @@ async function fixture(t, overrides = {}, settings = {}, listenHost = '127.0.0.1
   // Diagnostics, like the Hook, see only the prompt recall setting a test passes.
   function scriptEnvironment(environment = {}) {
     const env = { ...process.env, KIMI_CODE_HOME: home, ...environment }
+    if (!Object.hasOwn(environment, 'POWERCONTEXT_KIMI_BOUNDARY_FLUSH')) delete env.POWERCONTEXT_KIMI_BOUNDARY_FLUSH
     if (!Object.hasOwn(environment, 'POWERCONTEXT_KIMI_PROMPT_RECALL')) delete env.POWERCONTEXT_KIMI_PROMPT_RECALL
     return env
   }
@@ -739,6 +741,186 @@ test('a confirmed binding survives later resolution failure and failed resolutio
   assert.equal(history.status, 'observed')
   assert.equal(history.scope_id, null)
   assert.equal(history.stages.scope.state, 'failed')
+})
+
+function stop(f, overrides = {}, env = {}) {
+  return f.invoke({ hook_event_name: 'Stop', cwd: f.workspace, session_id: 'session-test',
+    stop_hook_active: false, ...overrides }, env, 'stop')
+}
+
+async function pending(f, action = 'status', ...extra) {
+  const args = [join(f.installed, 'scripts/pending.mjs'), action, '--cwd', f.workspace,
+    '--session-id', 'session-test', '--scope-id', 'scope-test', ...extra]
+  const result = await promisify(execFile)(process.execPath, args, {
+    env: { KIMI_CODE_HOME: f.home, PATH: process.env.PATH }, windowsHide: true,
+  }).catch(error => error)
+  return JSON.parse(result.stdout)
+}
+
+test('Stop is opt-in and requires a confirmed receipt for the current session and Scope', async t => {
+  let scope = 'scope-test'
+  const f = await fixture(t, {
+    '/v1/scope-bindings/resolve': (_, res) => res.end(JSON.stringify({ scope_id: scope })),
+  }, { scope_id: null })
+  await f.invoke()
+  const before = f.requests.length
+  const enabled = { POWERCONTEXT_KIMI_BOUNDARY_FLUSH: 'true' }
+  assert.equal((await stop(f)).stdout, '')
+  await stop(f, {}, enabled)
+  assert.equal(f.requests.length, before)
+  await f.invoke(undefined, enabled)
+  assert.equal((await pending(f)).receipt_count, 1)
+  scope = 'another-scope'
+  const start = f.requests.length
+  await stop(f, { stop_hook_active: true }, enabled)
+  await stop(f, { session_id: 'other' }, enabled)
+  await stop(f, { cwd: f.home }, enabled)
+  await stop(f)
+  assert.equal(f.requests.length, start)
+  await stop(f, {}, enabled)
+  assert.deepEqual(f.requests.slice(start).map(r => r.path), ['/v1/scope-bindings/resolve'])
+  assert.equal((await pending(f)).target_position, 2)
+})
+
+test('concurrent Stops claim once, retain newer receipts and clean up only covered positions', async t => {
+  let cursor = 1
+  const f = await fixture(t, {
+    '/v1/memory/flush': (_, res) => setTimeout(() => res.end(JSON.stringify({
+      status: 'processed', previous_cursor: cursor - 1, current_cursor: cursor, high_watermark: 2,
+      processed_source_count: 1,
+    })), 150),
+  }, { boundary_flush: true })
+  await f.invoke()
+  await f.invoke()
+  const result = await Promise.all([stop(f), stop(f)])
+  assert.ok(result.every(r => !r.stdout && !r.stderr))
+  assert.deepEqual(f.requests.filter(r => r.path === '/v1/memory/flush').map(r => r.body), [{ scope_id: 'scope-test' }])
+  const partial = await pending(f)
+  assert.equal(partial.receipt_count, 1)
+  assert.equal(partial.target_position, 2)
+  cursor = 2
+  await stop(f)
+  assert.equal((await pending(f)).receipt_count, 0)
+  const before = f.requests.length
+  await stop(f)
+  assert.equal(f.requests.length, before)
+})
+
+test('ambiguous Stop results with no progress evidence require explicit offline acknowledgement', async t => {
+  const f = await fixture(t, {
+    '/v1/memory/flush': (_, res) => res.end(JSON.stringify({ status: 'processed',
+      previous_cursor: 1, current_cursor: 2, high_watermark: 1, processed_source_count: 1 })),
+  }, { boundary_flush: true })
+  await f.invoke()
+  const outcome = await stop(f, { response_text: 'private-response' })
+  assert.equal(outcome.stdout, '')
+  assert.match(outcome.stderr, /unknown_flush_paused/u)
+  assert.doesNotMatch(outcome.stderr, /private-response/u)
+  await f.invoke()
+  await stop(f)
+  assert.equal(f.requests.filter(r => r.path === '/v1/memory/flush').length, 1)
+  const start = f.requests.length
+  const paused = await pending(f)
+  assert.equal(paused.receipt_count, 2)
+  assert.equal(paused.flush_paused, true)
+  assert.equal((await pending(f, 'resume-flush')).code, 'invalid_arguments')
+  assert.equal((await pending(f, 'resume-flush', '--accept-unknown-outcome')).code, 'claim_busy')
+  await new Promise(resolve => setTimeout(resolve, 5100))
+  const resumed = await pending(f, 'resume-flush', '--accept-unknown-outcome')
+  assert.equal(resumed.retry_authorized, true)
+  assert.equal(resumed.receipt_count, 2)
+  assert.equal(f.requests.length, start)
+  await stop(f)
+  assert.equal(f.requests.filter(r => r.path === '/v1/memory/flush').length, 2)
+})
+
+test('Stop keeps receipts after rejection and pauses on a lost flush reply', async t => {
+  let rejected = true
+  const f = await fixture(t, {
+    '/v1/memory/flush': (_, res) => {
+      if (!rejected) return res.destroy()
+      res.writeHead(403)
+      res.end('forbidden')
+    },
+  }, { boundary_flush: true })
+  await f.invoke()
+  assert.match((await stop(f)).stderr, /forbidden/u)
+  assert.equal((await pending(f)).flush_paused, false)
+  rejected = false
+  assert.match((await stop(f)).stderr, /unknown_flush_paused/u)
+  const status = await pending(f)
+  assert.equal(status.flush_paused, true)
+  assert.equal(status.receipt_count, 1)
+  await stop(f)
+  assert.equal(f.requests.filter(r => r.path === '/v1/memory/flush').length, 2)
+})
+
+test('a paused Stop only flushes newer receipts after confirmed Memory progress, even concurrently', async t => {
+  let writes = 0
+  const progress = { scope_id: 'scope-test', family: 'memory', source_consumption_applicable: true,
+    progress: { source_cursor: 0, source_head: 3 } }
+  const f = await fixture(t, {
+    '/v1/memory/flush': (_, res) => {
+      if (++writes === 1) return res.destroy()
+      setTimeout(() => res.end(JSON.stringify({ status: 'processed', previous_cursor: 2, current_cursor: 3,
+        high_watermark: 3, processed_source_count: 1 })), 100)
+    },
+    '/v1/scopes/scope-test/processing-status?family=memory': (req, res) => {
+      assert.equal(req.method, 'GET')
+      res.end(JSON.stringify(progress))
+    },
+  }, { boundary_flush: true })
+  await f.invoke()
+  await f.invoke()
+  await stop(f)
+  await f.invoke()
+  progress.progress.source_cursor = 1
+  await stop(f)
+  assert.equal(writes, 1)
+  progress.progress.source_cursor = 2
+  progress.scope_id = 'other'
+  await stop(f)
+  assert.equal(writes, 1)
+  progress.scope_id = 'scope-test'
+  await Promise.all([stop(f), stop(f)])
+  assert.equal(writes, 2)
+  assert.equal((await pending(f)).receipt_count, 0)
+  assert.equal((await pending(f)).flush_paused, false)
+})
+
+test('offline status shows a slow flush and a later Stop clears it without a duplicate write', async t => {
+  const f = await fixture(t, {
+    '/v1/memory/flush': () => {},
+    '/v1/scopes/scope-test/processing-status?family=memory': (_, res) => res.end(JSON.stringify({
+      scope_id: 'scope-test', family: 'memory', source_consumption_applicable: true,
+      progress: { source_cursor: 1, source_head: 1 },
+    })),
+  }, { boundary_flush: true })
+  await f.invoke()
+  assert.match((await stop(f)).stderr, /unknown_flush_paused/u)
+  const start = f.requests.length
+  const result = await promisify(execFile)(process.execPath,
+    [join(f.installed, 'scripts/status.mjs'), '--cwd', f.workspace],
+    { env: { KIMI_CODE_HOME: f.home, PATH: process.env.PATH }, windowsHide: true })
+  const status = JSON.parse(result.stdout)
+  assert.equal(status.pending.flush_paused, true)
+  assert.equal(status.pending.receipt_count, 1)
+  assert.doesNotMatch(result.stdout, /session-test/)
+  assert.equal(f.requests.length, start)
+  await stop(f)
+  assert.equal((await f.status()).pending.flush_paused, false)
+  assert.equal((await pending(f)).receipt_count, 0)
+  assert.equal(f.requests.filter(r => r.path === '/v1/memory/flush').length, 1)
+})
+
+test('a lost capture response creates no receipt or automatic flush', async t => {
+  const f = await fixture(t, { '/v1/sources/content': (_, res) => res.destroy() }, { boundary_flush: true })
+  const result = await f.invoke()
+  assert.match(result.stderr, /unknown/u)
+  assert.equal((await pending(f)).receipt_count, 0)
+  const start = f.requests.length
+  await stop(f)
+  assert.equal(f.requests.length, start)
 })
 
 test('an unconfirmed binding write stays unknown without retry and invalid workspace input sends nothing', async t => {

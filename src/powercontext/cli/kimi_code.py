@@ -47,21 +47,38 @@ class KimiProfile(StrEnum):
     FULL = "full"
 
 
-HOOK = {"event": "UserPromptSubmit", "command": "node ./hooks/user_prompt_submit.mjs", "timeout": 5}
-REQUIRED_FILES = (
+@dataclass(frozen=True)
+class _Hook:
+    event: str
+    path: str
+    timeout: int
+
+
+_PLUGIN_FILES = (
     "kimi.plugin.json",
     "profiles.json",
     "shared/mcp.mjs",
-    "hooks/user_prompt_submit.mjs",
+    _Hook("UserPromptSubmit", "hooks/user_prompt_submit.mjs", 5),
     "shared/runtime.mjs",
+    _Hook("Stop", "hooks/stop.mjs", 2),
+    "shared/pending.mjs",
+    "scripts/pending.mjs",
     "shared/git-worktree.mjs",
     "shared/observations.mjs",
+    "shared/prompt-privacy.mjs",
+    "shared/recall-query.mjs",
     "scripts/doctor.mjs",
     "scripts/scope.mjs",
     "scripts/status.mjs",
     "skills/powercontext-project-context/SKILL.md",
     "skills/powercontext-project-context/references/host.md",
 )
+REQUIRED_FILES = frozenset(entry.path if isinstance(entry, _Hook) else entry for entry in _PLUGIN_FILES)
+HOOKS = [
+    {"event": entry.event, "command": f"node ./{entry.path}", "timeout": entry.timeout}
+    for entry in _PLUGIN_FILES
+    if isinstance(entry, _Hook)
+]
 
 
 def kimi_home() -> Path:
@@ -184,6 +201,7 @@ class KimiInstaller:
     capture_prompts: bool | None = None
     workspace_scope: bool = False
     profile: KimiProfile | str | None = None
+    boundary_flush: bool | None = None
 
     @cached_property
     def _preferences(self):
@@ -202,12 +220,15 @@ class KimiInstaller:
         capture = self.capture_prompts if self.capture_prompts is not None else previous.get("capture_prompts", True)
         if not isinstance(capture, bool):
             raise SetupError("Invalid saved capture preference")  # noqa: TRY003
+        boundary = self.boundary_flush if self.boundary_flush is not None else previous.get("boundary_flush", False)
+        if not isinstance(boundary, bool):
+            raise SetupError("Invalid saved boundary flush preference")  # noqa: TRY003
         token = os.environ.get("POWERCONTEXT_KIMI_TOKEN")
         if token is not None and (
             not token or not token.isascii() or any(ord(c) < 33 or ord(c) > 126 for c in token) or len(token) > 8192
         ):
             raise SetupError("POWERCONTEXT_KIMI_TOKEN must contain one raw token")  # noqa: TRY003
-        return previous, scope, capture, token is not None, profile
+        return previous, scope, capture, boundary, token is not None, profile
 
     def install(self, source):  # noqa: C901
         profile = self._preferences[-1]
@@ -229,7 +250,7 @@ class KimiInstaller:
             manifest = _read_json(plugin / "kimi.plugin.json")
             if (
                 manifest.get("name") != "powercontext"
-                or manifest.get("hooks") != [HOOK]
+                or manifest.get("hooks") != HOOKS
                 or manifest.get("skills") != "./skills/"
                 or manifest.get("sessionStart") != {"skill": "powercontext-project-context"}
             ):
@@ -298,7 +319,7 @@ class KimiInstaller:
 
     def configure(self, connection):
         destination = kimi_home() / "plugins/managed/powercontext"
-        previous, scope, capture, supplied_token, profile = self._preferences
+        previous, scope, capture, boundary, supplied_token, profile = self._preferences
         endpoint = connection.server_url
         use_token = supplied_token or (endpoint == previous.get("server_url") and previous.get("use_token") is True)
         settings = {
@@ -308,6 +329,8 @@ class KimiInstaller:
             "use_token": use_token,
             "profile": profile.value,
         }
+        if self.boundary_flush is not None or "boundary_flush" in previous:
+            settings["boundary_flush"] = boundary
         manifest = _read_json(destination / "kimi.plugin.json")
         server = manifest["mcpServers"]["powercontext"]
         server["url"] = endpoint + "/mcp"
@@ -402,9 +425,7 @@ class KimiInstaller:
                 ok if configured else failed,
                 "configured (not a live MCP check)" if configured else "disabled or configuration mismatch",
             )
-            hooks_ok = manifest.get("hooks") == [HOOK] and all(
-                (destination / name).is_file() for name in REQUIRED_FILES
-            )
+            hooks_ok = manifest.get("hooks") == HOOKS and all((destination / name).is_file() for name in REQUIRED_FILES)
             skill_ok = (
                 manifest.get("skills") == "./skills/"
                 and manifest.get("sessionStart") == {"skill": "powercontext-project-context"}

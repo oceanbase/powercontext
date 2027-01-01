@@ -46,6 +46,13 @@ def install(**options):
     return install_plugin("kimi-code", source=str(REPOSITORY), scope_id="scope-中文", **options)
 
 
+@pytest.mark.parametrize("helper", ["prompt-privacy.mjs", "recall-query.mjs"])
+def test_doctor_flags_an_incomplete_prompt_hook(kimi_home, server_checks, helper):
+    plugin = Path(install()["plugin_path"])
+    (plugin / "shared" / helper).unlink()
+    assert not kimi_code.KimiInstaller().verify()["hook"].ok
+
+
 def test_runtime_history_survives_setup_and_doctor_reports_missing_history(kimi_home, server_checks):
     install()
     history = kimi_home / "powercontext/runtime"
@@ -180,6 +187,20 @@ def test_authentication_mode_is_preserved_without_storing_token(kimi_home, monke
     manifest = json.loads((plugin / "kimi.plugin.json").read_text(encoding="utf-8"))
     assert manifest["mcpServers"]["powercontext"]["bearerTokenEnvVar"] == "POWERCONTEXT_KIMI_TOKEN"
     assert kimi_code.KimiInstaller().verify()["credentials"].detail == "authentication_failed"
+
+
+def test_boundary_flush_is_opt_in_and_survives_setup(kimi_home, installed_agent_checks):
+    runner = CliRunner()
+    setup = ["setup", "kimi-code", "--source", str(REPOSITORY), "--json"]
+    result = runner.invoke(create_cli(), [*setup, "--scope-id", "scope-test", "--boundary-flush"])
+    assert result.exit_code == 0, result.output
+    settings = kimi_home / "plugins/managed/powercontext/powercontext.json"
+    assert json.loads(settings.read_text())["boundary_flush"] is True
+    install_plugin("kimi-code", source=str(REPOSITORY))
+    assert json.loads(settings.read_text())["boundary_flush"] is True
+    result = runner.invoke(create_cli(), [*setup, "--no-boundary-flush"])
+    assert result.exit_code == 0, result.output
+    assert json.loads(settings.read_text())["boundary_flush"] is False
 
 
 def test_reconfiguration_rejects_installed_source_with_stale_scope(kimi_home):

@@ -55,15 +55,16 @@ export function loadSettings({ credentials = true } = {}) {
       url.username || url.password || url.search || url.hash || url.pathname !== '/') throw new Failure('invalid_settings')
   if (!(value.scope_id === null || isScopeId(value.scope_id)) ||
       typeof value.capture_prompts !== 'boolean' || typeof value.use_token !== 'boolean') throw new Failure('invalid_settings')
+  if (value.boundary_flush !== undefined && typeof value.boundary_flush !== 'boolean') throw new Failure('invalid_settings')
   return { serverUrl: url.origin, scopeId: value.scope_id, capturePrompts: value.capture_prompts,
-    profile: value.profile ?? 'minimal', useToken: value.use_token, promptRecall: promptRecall(),
+    profile: value.profile ?? 'minimal', useToken: value.use_token, promptRecall: booleanSetting(PROMPT_RECALL_ENV, true),
+    boundaryFlush: booleanSetting('POWERCONTEXT_KIMI_BOUNDARY_FLUSH', value.boundary_flush ?? false),
     authorization: credentials ? authorization(value.use_token) : undefined }
 }
 
-// Off when the PowerContext gateway carries Kimi's model traffic and injects context itself.
-function promptRecall(env = process.env) {
-  const value = env[PROMPT_RECALL_ENV]?.trim().toLowerCase()
-  if (!value) return true
+function booleanSetting(name, fallback) {
+  const value = process.env[name]?.trim().toLowerCase()
+  if (!value) return fallback
   if (['1', 'true', 'yes', 'on'].includes(value)) return true
   if (['0', 'false', 'no', 'off'].includes(value)) return false
   throw new Failure('invalid_settings')

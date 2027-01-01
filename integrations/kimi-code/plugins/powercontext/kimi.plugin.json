@@ -27,6 +27,11 @@
       "event": "UserPromptSubmit",
       "command": "node ./hooks/user_prompt_submit.mjs",
       "timeout": 5
+    },
+    {
+      "event": "Stop",
+      "command": "node ./hooks/stop.mjs",
+      "timeout": 2
     }
   ]
 }

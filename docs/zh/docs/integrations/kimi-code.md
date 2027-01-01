@@ -60,7 +60,7 @@ Bash 使用 `export POWERCONTEXT_KIMI_TOKEN='<原始 Server token>'`。
   ```
 
 - Hook 总预算为 4 秒（处于 Kimi 的 5 秒 Hook 超时以内）：各请求共用前 3.7 秒，单次请求上限 3 秒。按时准备好的上下文会通过 Kimi 的 `message` 字段注入（附带本轮 binding 元数据及 Server 信任声明），即使后续采集耗尽剩余预算也不影响注入；请求失败时正常放行对话并向 `stderr` 输出脱敏诊断。已发送采集请求但丢失响应时记录 `unknown` 且不自动重试；每次独立提交均分配独立的 Source ID。
-- 显式 Memory 读写不依赖 Generation 模型；自动从 Source 提取 Memory 须在 Server 侧单独配置 Generation 模型与后台处理（Kimi 登录凭据仅用于 Kimi 自身，不作为 Server 模型凭据）。
+- 显式 Memory 读写不依赖 Generation 模型；自动从 Source 提取 Memory 须在 Server 侧单独配置 Generation 模型，默认通过后台调度处理。仅凭 Source 已接收无法证明 Memory 已生成。Stop 刷新须显式启用（Kimi 登录凭据仅用于 Kimi 自身，不作为 Server 模型凭据）。
 
 ## 工作区 Scope 绑定
 
@@ -184,6 +184,26 @@ kimi
 - 独立部署的 gateway（`PC_GATEWAY_CORE_BASE`）只有在 `PC_GATEWAY_INJECTION=on` 时才注入。切勿在 `custom_headers` 中设置固定 `X-PowerContext-Conversation-ID`，否则所有会话会被视为同一会话。
 
 参见[网关上下文注入](../operate/deploy-server.md#网关上下文注入)和[网关认证边界](../operate/deploy-server.md#网关认证边界)。
+
+## 可选的 Stop 处理
+
+默认由 Server 调度 Memory 处理。希望 Kimi 投递 `Stop` 时提前处理，可在安装时启用 `--boundary-flush`。第二条命令可再次关闭。更新时保留原偏好。运行时可通过 `POWERCONTEXT_KIMI_BOUNDARY_FLUSH=true` 或 `false` 覆盖安装设置。
+
+```text
+powercontext setup kimi-code --source /path/to/powercontext --scope-id <existing-scope-id> --boundary-flush
+powercontext config agent kimi-code --no-boundary-flush
+```
+
+启用后，插件在 Kimi 主目录的 `powercontext/pending` 中跟踪已确认接收的提示词 Source 位置。空文件名包含端点、工作区、会话和 Scope 的哈希标识及位置数字。每组端点、工作区和会话最多跟踪 256 条回执。跟踪失败不影响采集。Stop 对照待处理回执核验当前 Scope，跳过重入，网络请求共用 800 毫秒预算。`POST /v1/memory/flush` 可能处理**同一 Scope 内的其他 Source** 并产生 Generation 费用。只清理返回游标已覆盖的位置。在打印模式（`kimi -p`）下，Kimi 有时不会投递 Stop。事件缺失时仍可由后台调度处理。
+
+超时、响应丢失或成功响应无效时，插件保留回执并暂停写入。后续 Stop 会只读查询 `GET /v1/scopes/{scope_id}/processing-status?family=memory`。只有该 Scope 的 Memory 游标已覆盖上次尝试时的全部回执，插件才会解除暂停，并刷新尚未覆盖的新回执。若无法读取状态或确认进度，写入会继续暂停。
+
+下文的本地脚本 `status.mjs` 可显示 `pending.receipt_count` 和 `pending.flush_paused`。省略 `--session-id` 时，脚本选取工作区最近一次观测到的会话和 Scope。以下第一条命令可离线查看指定会话和 Scope。若暂停持续存在（例如 Hook 中断或旧版插件未记录目标位置），请先核对 Server 端结果，再使用第二条命令确认接受结果未知的风险，允许后续 Stop 再次尝试。该命令不发送请求，也不会解除创建未满五秒的暂停标记。
+
+```text
+node "<Kimi home>/plugins/managed/powercontext/scripts/pending.mjs" status --cwd /absolute/project --session-id <session-id> --scope-id <scope-id>
+node "<Kimi home>/plugins/managed/powercontext/scripts/pending.mjs" resume-flush --cwd /absolute/project --session-id <session-id> --scope-id <scope-id> --accept-unknown-outcome
+```
 
 ## 诊断与 Hook 运行观测
 
