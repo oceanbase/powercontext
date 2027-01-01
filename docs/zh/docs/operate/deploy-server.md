@@ -201,7 +201,7 @@ powercontext server check-gateway-capture --env-file core.env \
 |---|---:|---|
 | `potential_feedback_loop` | 1 | 已知路由到达该 Gateway，采集已开启，且后台生成请求头不含 `X-PowerContext-Turn: internal`。请核实 Gateway 采集写入的 Scope。该检查无法确定循环是否已经发生。 |
 | `ruled_out` | 0 | 有效的 `internal` 标记、已关闭的采集或已核实的直连路由排除了后台生成路由的这条采集路径。 |
-| `input_error` | 2 | Core 配置或选项无效，或后台生成按当前配置无法工作。包括：Core 拒绝的模型服务商与自定义基础地址、自定义请求头或推理保护的组合（只有 `openai`、`openai-chat`、`openai-responses` 和 `anthropic` 支持这些设置，`claude-cli` 不能运行后台生成）；Core 的 HTTP 客户端拒绝发送的请求头的值（首尾空白、换行、NUL 或非 ASCII 字符）或无效的请求头名称；不是绝对 HTTP(S) URL 的 `OPENAI_BASE_URL` 或 `ANTHROPIC_BASE_URL`；HTTP 客户端无法解析的 `NO_PROXY` 条目；以及已知 Gateway 路由携带的回合标记不是单个 `internal`，Gateway 会以 HTTP 400 拒绝。 |
+| `input_error` | 2 | Core 配置或选项无效，或后台生成按当前配置无法工作。包括：Core 拒绝的模型服务商与自定义基础地址、自定义请求头或推理保护的组合（只有 `openai`、`openai-chat`、`openai-responses` 和 `anthropic` 支持这些设置，`claude-cli` 不能运行后台生成）；Core 的 HTTP 客户端拒绝发送的请求头的值（首尾空白、换行、NUL，或 `anthropic` 以外服务商的非 ASCII 字符；`anthropic` 的 SDK 以 UTF-8 发送）或无效的请求头名称；不是绝对 HTTP(S) URL 的 `OPENAI_BASE_URL` 或 `ANTHROPIC_BASE_URL`；HTTP 客户端无法解析的 `NO_PROXY` 条目；以及已知 Gateway 路由携带的回合标记不是单个 `internal`，Gateway 会以 HTTP 400 拒绝。 |
 | `insufficient_information` | 3 | 代理、不同的地址或服务商默认地址、缺少 Gateway 地址或采集设置未知，无法得出结论。`anthropic` 模型也属于此类：Core 向基础地址下的 `/v1/messages` 发送 Anthropic Messages 请求，而 Gateway 只采集 `/gateway/v1/chat/completions` 和 `/gateway/v1/responses`，因此还需确认是否有代理转换协议。下一步说明需要核实的内容。 |
 
 标记只接受单个 `internal`，ASCII 字母大小写不限。仅将其加入 `POWERCONTEXT_SERVER_INFERENCE_GENERATION_HEADERS` 中的后台生成请求头，并保留其中的认证头；普通客户端请求必须保持无标记，以便其回合仍被采集。结论仅适用于后台生成路由。

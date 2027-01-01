@@ -241,13 +241,28 @@ def _gateway_endpoint(raw: str) -> _Endpoint | None:
     return endpoint
 
 
-# h11, which sends Core's model requests, accepts a value of visible characters separated by spaces
-# or tabs; httpx2 encodes values as ASCII first. Anything else fails before the request leaves Core.
-_SENDABLE_VALUE = re.compile(r"(?:[^\x00\s]+(?:[ \t]+[^\x00\s]+)*)?")
+# h11, which sends Core's model requests, checks the encoded bytes: no NUL, and ASCII whitespace only
+# as spaces or tabs inside the value. Anything else fails before the request leaves Core.
+_SENDABLE_VALUE = re.compile(rb"(?:[^\x00\s]+(?:[ \t]+[^\x00\s]+)*)?")
 
 
-def _sendable(value: str) -> bool:
-    return value.isascii() and _SENDABLE_VALUE.fullmatch(value) is not None
+def _header_encoding(model: str | None) -> str:
+    """Name the encoding of header values: the Anthropic SDK uses UTF-8, httpx2 defaults to ASCII."""
+
+    return "utf-8" if model is not None and _provider(model) == "anthropic" else "ascii"
+
+
+def _sendable(value: str, encoding: str) -> bool:
+    try:
+        encoded = value.encode(encoding)
+    except UnicodeEncodeError:
+        return False
+    return _SENDABLE_VALUE.fullmatch(encoded) is not None
+
+
+def _unsendable_values(encoding: str) -> str:
+    text = "invalid Unicode" if encoding == "utf-8" else "a non-ASCII character"
+    return f"leading or trailing whitespace, a line break, NUL or {text}"
 
 
 _HEADER_NAME = re.compile(r"[-!#$%&'*+.^_`|~0-9A-Za-z]+")
@@ -276,13 +291,13 @@ def _effective_headers(configured: Mapping[str, SecretStr], sdk: Mapping[str, st
     return {**sdk, **{name.lower(): value.get_secret_value() for name, value in configured.items()}}
 
 
-def _turn_marker(headers: Mapping[str, str]) -> TurnMarker:
+def _turn_marker(headers: Mapping[str, str], encoding: str) -> TurnMarker:
     """Classify the marker as Core's client and then the Gateway's ``internal_turn`` rule treat it."""
 
     value = headers.get(TURN_HEADER)
     if value is None:
         return TurnMarker.ABSENT
-    if not _sendable(value):
+    if not _sendable(value, encoding):
         return TurnMarker.UNSENDABLE
     return TurnMarker.INTERNAL if value.lower() == "internal" else TurnMarker.INVALID
 
@@ -716,7 +731,8 @@ def check_capture_feedback(  # noqa: C901 - one ordered decision over loaded set
         ("generation_header_count", str(len(inference.generation_headers))),
     ]
     headers = _effective_headers(inference.generation_headers, sdk_headers)
-    marker = _turn_marker(headers)
+    encoding = _header_encoding(model)
+    marker = _turn_marker(headers, encoding)
     if model is None:
         route, basis = Route.UNRESOLVED, RouteBasis.GENERATION_NOT_CONFIGURED
     else:
@@ -742,20 +758,19 @@ def check_capture_feedback(  # noqa: C901 - one ordered decision over loaded set
             )
         if marker is TurnMarker.UNSENDABLE:
             return input_error(
-                "Core's HTTP client refuses to send the configured X-PowerContext-Turn value (leading or trailing "
-                "whitespace, a line break, NUL or a non-ASCII character), so background generation requests fail "
-                "before they leave Core.",
+                "Core's HTTP client refuses to send the configured X-PowerContext-Turn value "
+                f"({_unsendable_values(encoding)}), so background generation requests fail before they leave Core.",
                 "Set X-PowerContext-Turn to exactly internal in the background generation headers.",
                 marker,
             )
-        if not all(_HEADER_NAME.fullmatch(name) and _sendable(value) for name, value in headers.items()):
+        if not all(_HEADER_NAME.fullmatch(name) and _sendable(value, encoding) for name, value in headers.items()):
             sources = "POWERCONTEXT_SERVER_INFERENCE_GENERATION_HEADERS"
             if sdk_headers:
                 sources += f" and {sdk_header_source}"
             return input_error(
-                "Core's HTTP client refuses to send a configured background generation header value (leading or "
-                "trailing whitespace, a line break, NUL or a non-ASCII character) or an invalid header name, so "
-                "background generation requests fail before they leave Core.",
+                "Core's HTTP client refuses to send a configured background generation header value "
+                f"({_unsendable_values(encoding)}) or an invalid header name, so background generation requests "
+                "fail before they leave Core.",
                 f"Correct the headers in {sources} and re-run this check.",
                 marker,
             )

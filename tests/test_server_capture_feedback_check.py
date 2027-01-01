@@ -494,6 +494,48 @@ def test_other_generation_header_values_the_client_cannot_send_are_input_errors(
 
 
 @pytest.mark.parametrize(
+    ("model", "name", "value", "expected"),
+    [
+        # The Anthropic SDK encodes header values as UTF-8; the OpenAI SDK leaves them to httpx2's ASCII.
+        ("anthropic:canary-model", "X-Team", "caf\u00e9", ("ruled_out", "direct", "absent")),
+        ("anthropic:canary-model", "X-Team", "a\u00a0b", ("ruled_out", "direct", "absent")),
+        ("openai:canary-model", "X-Team", "caf\u00e9", ("input_error", "not_evaluated", "absent")),
+        (MODEL, "X-Team", "caf\u00e9", ("input_error", "not_evaluated", "absent")),
+        # h11 still refuses these bytes, whatever the encoding.
+        ("anthropic:canary-model", "X-Team", "caf\u00e9 ", ("input_error", "not_evaluated", "absent")),
+        ("anthropic:canary-model", "X-Team", "caf\u00e9\nx", ("input_error", "not_evaluated", "absent")),
+        # A UTF-8 marker is sent, but it is not the value the Gateway accepts.
+        ("anthropic:canary-model", "X-PowerContext-Turn", "int\u00e9rnal", ("ruled_out", "direct", "invalid")),
+    ],
+)
+def test_header_values_follow_the_provider_encoding(
+    tmp_path: Path, model: str, name: str, value: str, expected: tuple[str, str, str]
+) -> None:
+    values = flat(OTHER, model=model) | {"POWERCONTEXT_SERVER_INFERENCE_GENERATION_HEADERS": json.dumps({name: value})}
+    env_file = write_env(tmp_path / "core.env", values)
+
+    report = check(env_file, "--gateway-url", GATEWAY, "--gateway-capture", "on", "--verified-route", "direct")
+
+    assert (report["finding"], report["route"], report["turn_marker"]) == expected
+    assert value not in json.dumps(report, ensure_ascii=False)
+
+
+def test_anthropic_sdk_environment_headers_follow_the_same_encoding(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env_file = write_env(tmp_path / "core.env", flat(OTHER, model="anthropic:canary-model"))
+    options = ("--gateway-url", GATEWAY, "--gateway-capture", "on", "--verified-route", "direct")
+
+    monkeypatch.setenv("ANTHROPIC_CUSTOM_HEADERS", "X-Team: caf\u00e9")
+    assert check(env_file, *options)["finding"] == "ruled_out"
+    # Bytes that are not UTF-8 reach Python as a lone surrogate, which the SDK cannot encode.
+    monkeypatch.setenv("ANTHROPIC_CUSTOM_HEADERS", "X-Team: caf\udce9")
+    assert check(env_file, *options)["finding"] == "input_error"
+    monkeypatch.setenv("ANTHROPIC_CUSTOM_HEADERS", "X-T\u00e9am: team")
+    assert check(env_file, *options)["finding"] == "input_error"
+
+
+@pytest.mark.parametrize(
     ("marker", "options", "expected"),
     [
         (None, ("--gateway-capture", "on"), ("insufficient_information", "protocol_not_captured")),
