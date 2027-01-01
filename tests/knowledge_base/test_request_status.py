@@ -120,7 +120,7 @@ def test_generation_with_existing_revision(recorded, processing, expected):  # n
             self.observations = []
 
         async def resource(self, _scope, kind, _key):
-            if kind == "scope":
+            if kind in {"scope", "deployment"}:
                 return {"value": {"embedding_profile": "embedding"}}
             return {"value": {"pinned": pinned, "original_source": original_source}}
 

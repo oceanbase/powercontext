@@ -571,6 +571,10 @@ class Store:
         link_entries=None,
     ):
         # A result is either entirely durable (including indexes & metadata), or entirely absent.
+        if any(len(vector) != self.dimension for vector in vectors):
+            raise ValueError(  # noqa: TRY003
+                f"Embedding vector dimension mismatch; expected {self.dimension}"
+            )
         if await self._result_exists(scope, document, result, len(blocks)):
             return
         try:

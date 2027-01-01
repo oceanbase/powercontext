@@ -340,3 +340,14 @@ uv run --locked --extra knowledge-base pytest tests/knowledge_base tests/e2e/tes
 | `POWERCONTEXT_TEST_KB_MODELS` | 指向已准备模型的本地数据目录，启用真实向量模型验收 |
 | `POWERCONTEXT_TEST_KB_SQL` | 指定隔离的 OceanBase／SeekDB 配置，验证原生索引 |
 | `POWERCONTEXT_TEST_KB_SERVER_DATABASE` | 指定隔离的核心数据库配置，验证完整 Server／Worker 流程 |
+
+## 选择本地向量模型
+
+在部署初始化插件存储前可通过 `POWERCONTEXT_KB_MODEL` 选择固定版本的本地 FastEmbed 模型（每个部署仅支持一个向量配置；在同一部署内新建知识库不会隔离共享向量存储）：
+
+| `POWERCONTEXT_KB_MODEL` | Hugging Face 仓库 | 固定修订 | 维度 | 说明 |
+| --- | --- | --- | ---: | --- |
+| 未设置或 `BAAI/bge-small-zh-v1.5` | `Qdrant/bge-small-zh-v1.5` | `46fbe35fd4374a00fee7de77dfddaeb6dd6a2c59` | `512` | 默认值；保留既有 profile 标识，可直接复用已填充索引，无需重建。 |
+| `BAAI/bge-small-en-v1.5` | `Qdrant/bge-small-en-v1.5-onnx-Q` | `aa8f8b060edb00e03bfdd08813a2949946c8ba55` | `384` | 已在全新 SQLite + `sqlite-vec` 存储与 `fastembed 0.10.1`（`tokenizers 1.0.1`）下实测通过。 |
+
+未知模型值会在启动时抛出包含支持列表的明确错误。若已存储的 profile 与当前配置不一致（即使维度相同），检索、向量复用和新文档发布均会被拒绝，且不会静默修改向量列或重建索引；恢复原 `POWERCONTEXT_KB_MODEL` 后即可继续使用原索引。profile 匹配时，全文检索不会调用向量模型。远程模型、继承 Server 配置、原地切换和自动迁移不在当前范围内。

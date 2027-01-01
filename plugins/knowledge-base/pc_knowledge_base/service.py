@@ -270,10 +270,30 @@ class KnowledgeBase:
             fail("Space changed; refresh before retrying")
         return await self.visible_space(key)
 
+    async def _require_deployment_profile(self, *, pin_if_missing=True):
+        # All libraries share the plugin's vector storage, even across spaces. The
+        # resource primary key arbitrates concurrent first registrations without
+        # holding a SQL transaction across the host's Scope creation call.
+        key = ("deployment", "deployment", "embedding-profile-v1")
+        profile = self.embedding.profile
+        pin = await self.store.resource(*key)
+        if pin is None:
+            # Earlier releases stored only per-library settings. Check every
+            # registration before pinning so a changed worker cannot claim an upgrade.
+            libraries = await self.store.rows(resources, resource_kind="scope", resource_key="settings")
+            if any(row["value"]["embedding_profile"] != profile for row in libraries):
+                fail("Embedding profile changed; restore the configured model. Online model switching is not supported")
+            if not pin_if_missing:
+                return
+            pin = await self.store.add_resource(*key, {"embedding_profile": profile})
+        if pin["value"]["embedding_profile"] != profile:
+            fail("Embedding profile changed; restore the configured model. Online model switching is not supported")
+
     async def kb_create(self, request):
         await self.ctx.require("server.admin")
         body = request.body
         await self.visible_space(body.space_scope_id)
+        await self._require_deployment_profile()
         key = identity("kb-create-v1", self.ctx.caller.principal_id, body.space_scope_id, body.idempotency_key)
         scope = await self.ctx.scopes.create(title=body.title, summary=body.summary, idempotency_key=key)
         value = {
@@ -341,6 +361,7 @@ class KnowledgeBase:
         base_revision=None,
     ):
         config = await self.settings(scope)
+        await self._require_deployment_profile()
         path = relative_path(path)
         document = identity("document-v1", scope, collection, path)
         current = await self.ctx.reads(scope).get(document)
@@ -594,6 +615,7 @@ class KnowledgeBase:
                 pass
             return
         await self.settings(request.scope_id)
+        await self._require_deployment_profile()
         prepared = []
         for source in request.sources:
             key = source.projection["key"]
@@ -781,6 +803,7 @@ class KnowledgeBase:
 
     async def update_artifact(self, request, writer):
         await self.settings(request.scope_id)
+        await self._require_deployment_profile()
         current = await writer.get(request.artifact_id)
         if current is None or current.lifecycle_state != "active":
             raise InvalidContent("Only active documents can be edited")  # noqa: TRY003
@@ -1261,6 +1284,9 @@ class KnowledgeBase:
     ):
         if not scopes:
             return [], []
+        # A legacy library can match this process even when the shared deployment does not.
+        # Both scoped and generic searches must validate the profile without writing a pin.
+        await self._require_deployment_profile(pin_if_missing=False)
         vector = [] if mode == "fts" else (await self.embedding.embed([query_text], query=True))[0]
         query_ids = extract_identifiers(query_text)
         heads = {}
@@ -1866,7 +1892,10 @@ async def setup(ctx):
     root = os.environ.get("POWERCONTEXT_KB_DATA_DIR")
     if not root:
         raise RuntimeError("Set POWERCONTEXT_KB_DATA_DIR to a shared local directory for Server and Workers")  # noqa: TRY003
-    embedding = Embedding(os.environ.get("POWERCONTEXT_KB_MODEL", "BAAI/bge-small-zh-v1.5"), str(Path(root) / "models"))
+    from pc_knowledge_base.embedding import DEFAULT_MODEL
+
+    configured_model = os.environ.get("POWERCONTEXT_KB_MODEL")
+    embedding = Embedding(DEFAULT_MODEL if configured_model is None else configured_model, str(Path(root) / "models"))
     store = Store(ctx.storage, embedding.dimension)
     await store.initialize()
     roots = os.environ.get("POWERCONTEXT_KB_IMPORT_ROOTS", "").split(os.pathsep)

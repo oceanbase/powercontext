@@ -413,6 +413,17 @@ together when backing up an instance.
 uv run --locked --extra knowledge-base pytest tests/knowledge_base tests/e2e/test_knowledge_base.py
 ```
 
+## Choose a local embedding model
+
+Set `POWERCONTEXT_KB_MODEL` at deployment time before creating plugin storage (one embedding profile per deployment; creating another knowledge base does not isolate shared vector storage):
+
+| `POWERCONTEXT_KB_MODEL` | Hugging Face repository | Pinned revision | Dimensions | Notes |
+| --- | --- | --- | ---: | --- |
+| unset or `BAAI/bge-small-zh-v1.5` | `Qdrant/bge-small-zh-v1.5` | `46fbe35fd4374a00fee7de77dfddaeb6dd6a2c59` | `512` | Default; preserves existing profile identity and reuses populated indexes without rebuilding. |
+| `BAAI/bge-small-en-v1.5` | `Qdrant/bge-small-en-v1.5-onnx-Q` | `aa8f8b060edb00e03bfdd08813a2949946c8ba55` | `384` | Tested on fresh SQLite + `sqlite-vec` storage with `fastembed 0.10.1` (`tokenizers 1.0.1`). |
+
+Unknown values fail startup with an actionable error listing supported pinned models. Existing deployments with a different stored profile (even at the same dimension) reject incompatible searches, embedding reuse, and new publications without altering vector columns or rebuilding data; restore the original `POWERCONTEXT_KB_MODEL` to resume using the original index. Full-text search skips embedding calls when the profile matches. Remote providers, Server inheritance, in-place switching, and automatic migration are out of scope.
+
 The default end-to-end test uses deterministic embeddings only in its temporary plugin copy; the installed plugin has no mock
 embedding fallback. Set `POWERCONTEXT_TEST_KB_MODELS` to a prepared local data directory to also run real embedding acceptance.
 Set `POWERCONTEXT_TEST_KB_SQL` to an isolated OceanBase/SeekDB configuration for native projection tests, and
