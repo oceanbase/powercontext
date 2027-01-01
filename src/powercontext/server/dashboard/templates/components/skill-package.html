@@ -1,0 +1,36 @@
+<!--
+Copyright (c) 2026 OceanBase.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+-->
+<section id="skill-files">
+  <h2>{{ t.skill_files }} · {{ t.revision }} {{ data.skill.revision }}</h2>
+  {% if data.skill.get('package') %}
+  {% set package_query = {'scope': scope, 'artifact': data.skill.artifact_id, 'revision': data.skill.revision, 'lang': language}|urlencode %}
+  <p class="small text-secondary">{{ t.skill_files_note }}</p>
+  <div class="skill-package" data-skill-package data-scope="{{ scope }}" data-artifact="{{ data.skill.artifact_id }}" data-revision="{{ data.skill.revision }}"
+       data-manifest-url="/dashboard/skill-package/manifest?{{ package_query }}" data-archive-url="/dashboard/skill-package/archive?{{ package_query }}"
+       data-loading="{{ t.loading }}" data-downloading="{{ t.skill_files_downloading }}" data-saved="{{ t.skill_files_saved }}"
+       data-signed-out="{{ t.skill_files_signed_out }}" data-denied="{{ t.skill_files_denied }}" data-missing="{{ t.skill_files_missing }}"
+       data-failed="{{ t.skill_files_failed }}" data-mismatch="{{ t.skill_files_mismatch }}">
+    <div class="d-flex flex-wrap align-items-center gap-3 mb-3">
+      <button type="button" class="btn btn-sm" data-package-reload>{{ t.skill_files_reload }}</button>
+      <span class="small" data-package-feedback role="status"></span>
+    </div>
+    <div data-package-content></div>
+    <noscript>{{ t.skill_files_no_script }}</noscript>
+  </div>
+  {% else %}
+  <p class="text-secondary" data-package-absent>{{ t.skill_files_none }}</p>
+  {% endif %}
+</section>

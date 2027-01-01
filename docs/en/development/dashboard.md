@@ -285,6 +285,8 @@ The Scope selector supports paging and search. The selected Scope remains readab
 
 Opening a record preserves its exact body and shows its paged revision history. Comparisons show the two requested revisions; an unavailable comparison does not replace the opened body. History, comparison, and rollback controls use current authority. A rollback creates a new revision with its source, reason, and actor; a concurrent head change requires the user to review the new current revision before retrying.
 
+A Skill detail page lists the package files of the revision it shows. Every row in its revision history links to that revision's files. The page requests the manifest and the ZIP with its own Scope, Skill ID and revision, and never falls back to the current one. The manifest supplies names, sizes and executable flags; file bodies are neither displayed nor run. Paths are shown as text, with invisible characters spelled out as escapes such as `\u{202e}`. The browser saves a ZIP only after its byte count and SHA-256 match `archive_size` and `archive_digest` in the displayed manifest. Web Crypto computes the digest over HTTPS and on localhost; an equivalent built-in implementation covers plain HTTP. Starting to leave the page stops its reads and clears the list. A read that is denied or finds no revision also clears it.
+
 ## Keeping layout and interaction consistent
 
 ### Content changes preserve page organization
@@ -369,6 +371,7 @@ The HTTP API specification defines request fields and limits.
 | Handoff collection and text | `GET /v1/scopes/{scope_id}/artifacts/handoff` and exact revision reads | Retain cursors; list order does not imply chronological order |
 | Experience collection and text | `GET /v1/scopes/{scope_id}/artifacts/experience`, `POST /v1/experience/get`, `POST /v1/scopes/{scope_id}/artifacts/experience/search` | Dashboard provides paged browsing and Family relevance search; search covers approved active revisions only, returns up to 200 matches, and suggests a narrower query at that limit |
 | Skill collection and text | `POST /v1/skill/library`, `POST /v1/skill/get` | Library queries return up to 200 entries; suggest a narrower query at the limit and preserve source identities |
+| Skill package files and ZIP | `POST /v1/skill/package/manifest`, `POST /v1/skill/package/download` | Send the exact Scope, Skill ID and revision through the Dashboard session; keep Skill read authorization; revisions without a package show instructions only |
 | Source material | `GET /v1/scopes/{scope_id}/sources/{source_type}/{source_id}` | Verify the source's relationship to the record; `content` is currently the source type with readable text |
 | Usage | `POST /v1/stats` | Read the current scope with `exact` and use Server reporting periods and statistical definitions |
 

@@ -16,6 +16,8 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
@@ -90,6 +92,8 @@ ENV = Environment(
 ENV.policies["json.dumps_kwargs"] = {"sort_keys": True, "ensure_ascii": False}
 ENV.filters["artifact_family_label"] = artifact_family_label
 ENV.filters["markdown"] = profile_html
+
+PACKAGE_HEADERS = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
 
 
 def display_time(value):
@@ -581,6 +585,49 @@ def validate_download(request: Request, scope: str, artifact: str) -> None:
         or len(query) != len(query.multi_items())
     ):
         raise ReadError(422, "invalid_request")
+
+
+@router.get("/skill-package/manifest")
+async def skill_package_manifest(request: Request) -> Response:
+    """Render one exact Skill package's file inventory for the detail page. It contains no file bodies."""
+    from powercontext.server.dashboard.skill_package import package_view, read_skill_package
+
+    api = DashboardAPI(request)
+    try:
+        manifest = await read_skill_package(api, request, "manifest")
+        revision = positive_revision(request.query_params["revision"])
+        return HTMLResponse(
+            ENV.get_template("components/skill-package-manifest.html").render(
+                **presentation(request),
+                scope=request.query_params["scope"],
+                artifact=request.query_params["artifact"],
+                revision=revision,
+                package=package_view(manifest, revision),
+            ),
+            headers=PACKAGE_HEADERS,
+        )
+    except ReadError as error:
+        return Response(status_code=error.status, headers=PACKAGE_HEADERS)
+    finally:
+        await api.client.aclose()
+
+
+@router.get("/skill-package/archive")
+async def skill_package_archive(request: Request) -> Response:
+    """Return one exact Skill package's stored ZIP bytes. The page checks them against the displayed manifest."""
+    from powercontext.server.dashboard.skill_package import read_skill_package
+
+    api = DashboardAPI(request)
+    try:
+        download = await read_skill_package(api, request, "download")
+        archive = base64.b64decode(download["archive_base64"], validate=True)
+        return Response(archive, media_type="application/zip", headers=PACKAGE_HEADERS)
+    except ReadError as error:
+        return Response(status_code=error.status, headers=PACKAGE_HEADERS)
+    except binascii.Error:
+        return Response(status_code=502, headers=PACKAGE_HEADERS)
+    finally:
+        await api.client.aclose()
 
 
 @router.get("/handoff-download")
