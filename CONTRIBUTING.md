@@ -9,6 +9,29 @@ For module contacts, see [MAINTAINERS.md](MAINTAINERS.md). Read the
 [issue and PR collaboration policy](docs/en/development/issue-pr-policy.md)
 ([中文](docs/zh/development/issue-pr-policy.md)) for response targets, review decisions and handoffs.
 
+## Where Your Help Matters Most
+
+We welcome thoughtful contributions and honest feedback—whether written by hand
+or prepared with AI assistance—grounded in **real use and real needs** in
+PowerContext (actual usage, deployments, performance/resource testing, or
+downstream integrations). Proven patterns from mature peer projects and
+specifications are welcome too when they solve a concrete need you ran into in
+PowerContext.
+
+Every issue and pull request works best with a human contributor who
+understands the change, verifies it honestly, and can follow through on review.
+We discourage using agents to scan the repository for speculative issues or PRs
+(such as defensive hardening, synthetic edge cases disconnected from real
+workloads, boilerplate churn, or unaligned extensions), or to automatically
+pick up issues before a human steps up to own the work and maintainers align on
+untriaged or non-trivial scope.
+
+To keep maintainer review bandwidth focused on grounded work, **issues and pull
+requests without a clear real-world use case in PowerContext—or without a
+responsive human owner—may be closed without feedback.** If you are unsure
+whether an idea or finding is worth tracking, [Discussions](https://github.com/oceanbase/powercontext/discussions)
+is always a great place to start.
+
 # Types of Contributions
 
 ## Report Bugs
