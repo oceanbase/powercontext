@@ -27,7 +27,7 @@ import {
   trackProcessing,
 } from "../hooks";
 import { useQueryClient } from "@tanstack/react-query";
-import { isForbidden } from "../services";
+import { isForbidden, isNotFound } from "../services";
 import type { Location } from "../types";
 import { Failure } from "../components/Feedback";
 import { Markdown } from "../components/Markdown";
@@ -77,6 +77,9 @@ export function Reader({
       </PageContainer>
     );
   }
+  // Say so instead of falling back to the current revision, which can hold different content.
+  const revisionMissing = isNotFound(directory.error);
+  const chunkMissing = !!directory.data && isNotFound(body.error);
   const active = governance.data?.lifecycle_state === "active";
   const editable = !!head.data && active && revision === head.data.revision && !pending;
   const checked = selection.revision === revision ? selection.ids : [];
@@ -147,7 +150,15 @@ export function Reader({
             )}
           </Space>
         </Flex>
-        <Failure error={head.error || governance.error || directory.error || history.error} />
+        {revisionMissing && (
+          <Alert
+            type="error"
+            showIcon
+            message={`文档版本 v${revision} 不可用`}
+            description="未自动打开其他版本。请返回后重新检索，或自行选择其他文档版本。"
+          />
+        )}
+        <Failure error={head.error || governance.error || (!revisionMissing && directory.error) || history.error} />
         {pending && (
           <Alert
             type="info"
@@ -159,14 +170,14 @@ export function Reader({
         {!pending && lastRequest?.state === "failed" && (
           <Alert type="error" showIcon message="最近一次解析失败，当前可用版本保留" description={lastRequest.error} />
         )}
-        {head.data && governance.data && (!active || revision !== head.data.revision) && (
+        {!revisionMissing && head.data && governance.data && (!active || revision !== head.data.revision) && (
           <Alert
             type="info"
             showIcon
             message={active ? "正在查看历史版本，仅可阅读" : "文档已遗忘，不参与普通检索；历史内容仍可查看"}
           />
         )}
-        <div className="reader-grid">
+        <div className="reader-grid" hidden={revisionMissing}>
           <Card
             className="chunk-directory"
             title={`分块目录${directory.data ? ` · ${directory.data.pages[0].total}` : ""}`}
@@ -243,7 +254,7 @@ export function Reader({
                     </Button>
                   </Flex>
                 ))}
-                {!directory.isPending && !chunks.length && (
+                {directory.data && !chunks.length && (
                   <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="此版本没有分块" />
                 )}
                 {directory.hasNextPage && (
@@ -291,7 +302,16 @@ export function Reader({
               )
             }
           >
-            <Failure error={body.error} />
+            {chunkMissing ? (
+              <Alert
+                type="error"
+                showIcon
+                message={`文档版本 v${revision} 中找不到该分块`}
+                description="未自动打开其他版本。请返回后重新检索，或从左侧目录选择其他分块。"
+              />
+            ) : (
+              <Failure error={body.error} />
+            )}
             {body.isFetching && <Spin />}
             {body.data && (
               <Flex vertical gap="middle">

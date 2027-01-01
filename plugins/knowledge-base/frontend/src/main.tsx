@@ -17,17 +17,23 @@ import React from "react";
 import { createRoot } from "react-dom/client";
 import { ConfigProvider } from "@oceanbase/design";
 import zhCN from "@oceanbase/design/es/locale/zh-CN";
-import { QueryCache, QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { MutationCache, QueryCache, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { App } from "./App";
-import { markDocumentChange } from "./hooks";
-import { isForbidden } from "./services";
+import { markAuthenticationLoss, markDocumentChange } from "./hooks";
+import { isForbidden, isUnauthenticated } from "./services";
 import "@oceanbase/design/dist/design.min.css";
 import "./styles.scss";
 const client: QueryClient = new QueryClient({
   queryCache: new QueryCache({
     onError(error, query) {
+      if (isUnauthenticated(error)) markAuthenticationLoss(client);
       const scope = query.meta?.documentScope;
       if (typeof scope === "string" && isForbidden(error)) markDocumentChange(client, scope);
+    },
+  }),
+  mutationCache: new MutationCache({
+    onError(error) {
+      if (isUnauthenticated(error)) markAuthenticationLoss(client);
     },
   }),
   defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false, gcTime: 0 }, mutations: { retry: false } },

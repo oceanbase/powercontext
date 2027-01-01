@@ -51,7 +51,12 @@ export class ApiError extends Error {
     super(message);
   }
 }
+export const isUnauthenticated = (error: unknown) => error instanceof ApiError && error.status === 401;
 export const isForbidden = (error: unknown) => error instanceof ApiError && error.status === 403;
+export const isNotFound = (error: unknown) => error instanceof ApiError && error.status === 404;
+// Retrieval reports a space or knowledge base that the caller can no longer see as 404 rather than 403.
+export const isRetrievalDenied = (error: unknown) =>
+  isUnauthenticated(error) || isForbidden(error) || isNotFound(error);
 async function result<T>(request: Promise<Response>): Promise<T> {
   const response = await request;
   if (!response.ok) throw new ApiError(response.status, `${response.status}：${response.json?.error?.message || "请求失败，请刷新后重试"}`);
@@ -130,8 +135,8 @@ export const service = {
     api("POST", `/scopes/${scope}/imports/${request}/retry`, {
       json: { idempotency_key: key, manual_edits_policy: replace ? "replace" : "reject" },
     }),
-  retrieve: (space: string, scopes: string[], query: string, mode: string) =>
+  retrieve: (space: string, scopes: string[], query: string, mode: string, limit = 10) =>
     api<{ hits: Hit[] }>("POST", "/retrieve", {
-      json: { space_scope_id: space, scope_ids: scopes, query, mode, limit: 10 },
+      json: { space_scope_id: space, scope_ids: scopes, query, mode, limit },
     }),
 };

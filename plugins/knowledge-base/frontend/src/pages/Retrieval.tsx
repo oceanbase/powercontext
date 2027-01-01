@@ -16,9 +16,10 @@ limitations under the License.
 import { useState } from "react";
 import { Alert, Button, Card, Empty, Flex, Input, Select, Typography } from "@oceanbase/design";
 import { SearchOutlined } from "@oceanbase/icons";
-import { useDocumentChanges, useRetrieve } from "../hooks";
+import { useAuthenticationLosses, useComparison, useDocumentChanges, useRetrieve } from "../hooks";
 import type { KB, Location } from "../types";
 import { SearchHit } from "../components/SearchHit";
+import { Comparison } from "../components/Comparison";
 import { Failure } from "../components/Feedback";
 export function Retrieval({
   space,
@@ -40,9 +41,25 @@ export function Retrieval({
   const changes = useDocumentChanges(scopes);
   const signature = JSON.stringify({ space, scopes, query, mode, generation, changes });
   const hits = submitted === signature ? mutation.data?.hits : undefined;
+  const authenticationLosses = useAuthenticationLosses();
+  const comparison = useComparison(
+    { space, scopes, query },
+    JSON.stringify({ space, scopes, query, generation, changes, authenticationLosses }),
+  );
+  const valid = !!query.trim() && scopes.length > 0 && scopes.length <= 20;
   const invalidate = () => {
     setGeneration((value) => value + 1);
     mutation.reset();
+  };
+  const search = () => {
+    comparison.clear();
+    setSubmitted(signature);
+    mutation.mutate({ space, scopes, query, mode });
+  };
+  const compare = () => {
+    setSubmitted("");
+    mutation.reset();
+    comparison.start();
   };
   return (
     <Flex vertical gap="middle">
@@ -72,11 +89,10 @@ export function Retrieval({
                 setQuery(e.target.value);
                 invalidate();
               }}
-              onPressEnter={() => {
-                if (query.trim() && scopes.length && scopes.length <= 20 && !mutation.isPending) {
-                  setSubmitted(signature);
-                  mutation.mutate({ space, scopes, query, mode });
-                }
+              onPressEnter={(event) => {
+                // Enter that commits IME text reports isComposing, or key code 229 once Safari has ended composition.
+                if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+                if (valid && !mutation.isPending) search();
               }}
             />
             <Select
@@ -85,7 +101,8 @@ export function Retrieval({
               style={{ minWidth: 130 }}
               onChange={(value) => {
                 setMode(value);
-                invalidate();
+                // A comparison covers every mode, so only a single-mode result depends on this choice.
+                if (submitted) invalidate();
               }}
               options={[
                 { value: "hybrid", label: "混合检索" },
@@ -97,21 +114,39 @@ export function Retrieval({
               type="primary"
               icon={<SearchOutlined aria-hidden />}
               loading={mutation.isPending}
-              disabled={!query.trim() || !scopes.length || scopes.length > 20}
-              onClick={() => {
-                setSubmitted(signature);
-                mutation.mutate({ space, scopes, query, mode });
-              }}
+              disabled={!valid}
+              onClick={search}
             >
               检索
             </Button>
+            <Button
+              icon={comparison.pending ? <span className="import-spinner" aria-hidden /> : undefined}
+              aria-busy={comparison.pending}
+              disabled={!valid}
+              onClick={compare}
+            >
+              对比检索
+            </Button>
           </Flex>
-          <Typography.Text type="secondary">最多选择 20 个知识库；未选择时不会搜索其他知识库。</Typography.Text>
+          <Typography.Text type="secondary">
+            最多选择 20 个知识库；未选择时不会搜索其他知识库。对比检索用同一问题并排展示全文、向量、混合三种方式的前 5 条结果。
+          </Typography.Text>
         </Flex>
       </Card>
       <Failure error={submitted === signature ? mutation.error : null} />
-      {submitted && submitted !== signature && (
+      {((submitted && submitted !== signature) || comparison.outdated) && (
         <Alert type="info" showIcon message="内容或检索条件已变化，请重新检索。" />
+      )}
+      {comparison.denied && (
+        <Alert
+          type="warning"
+          showIcon
+          message="无法访问所选空间或知识库，对比结果已清除"
+          description={`${comparison.denied}。请确认访问权限后重新对比。`}
+        />
+      )}
+      {comparison.columns && (
+        <Comparison columns={comparison.columns} libraries={libraries} onRetry={comparison.retry} onOpen={onOpen} />
       )}
       {hits && <Typography.Text type="secondary">找到 {hits.length} 个相关分块</Typography.Text>}
       {hits?.map((hit) => (
@@ -123,7 +158,9 @@ export function Retrieval({
         />
       ))}
       {hits?.length === 0 && <Empty description="没有匹配结果，请调整关键词或知识库范围" />}
-      {!submitted && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="输入问题，验证知识库的召回效果" />}
+      {!submitted && !comparison.started && (
+        <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="输入问题，验证知识库的召回效果" />
+      )}
     </Flex>
   );
 }
