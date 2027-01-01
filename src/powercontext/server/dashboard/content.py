@@ -185,6 +185,9 @@ async def load_content(api: DashboardAPI, request: Request, ctx: dict[str, Any])
         await load_notes(api, request, ctx)
         await select_note(api, ctx)
         await load_note_history(api, request, ctx)
+        from powercontext.server.dashboard.startup_selection import load_startup_selection
+
+        await load_startup_selection(api, request, ctx)
     elif page == "handoff":
         await load_collection(api, request, ctx, "handoff")
     elif page == "methods":

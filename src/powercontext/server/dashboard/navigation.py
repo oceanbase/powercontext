@@ -193,7 +193,8 @@ def request_reading_return(request: Request) -> str | None:
         return reading_return(path + "?" + urlencode({key: query[key] for key in keys if key in query}))
     if path == "/dashboard/handoff-download":
         path = "/dashboard/handoff-detail"
-    if path == "/dashboard/notes":
+    if path in {"/dashboard/notes", "/dashboard/notes/startup-selection"}:
+        path = "/dashboard/notes"
         keys = ("scope", "period", "lang", "theme", "artifact", "revision", "return_to")
         return reading_return(
             path + "?" + urlencode({key: request.query_params[key] for key in keys if key in request.query_params})

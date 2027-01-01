@@ -7,7 +7,7 @@ description: 为 Scope 内的逻辑制品添加标签，通过精确标签过滤
 
 本指南面向需要按业务维度归类和筛选制品的开发者，说明如何通过 Python Client 与 HTTP API 为 Scope 内的 Artifact 读写标签、执行精确过滤，以及理解标签的权限与存储规则。
 
-标签绑定在制品的逻辑 ID 上，读写标签不会产生新正文 Revision，也不改动 lineage 或检索向量。标签通过 Python Client 或 HTTP API 管理（Dashboard 仅用于只读浏览）。
+标签绑定在制品的逻辑 ID 上，读写标签不会产生新正文 Revision，也不改动 lineage 或检索向量。通用标签管理与跨类型查询通过 Python Client 或 HTTP API 完成；在 Dashboard 中，有写权限的用户也可以在在役 Atomic Memory 详情页经确认后添加或移除 `bootstrap-context` 会话启动标签（保留全部普通标签）。
 
 ### 支持的 Family 与权限映射
 
@@ -22,6 +22,21 @@ description: 为 Scope 内的逻辑制品添加标签，通过精确标签过滤
 | `topic-memory` | `scope.read` | `scope.admin` |
 | `prompt` | Prompt 读权限 | 当前 `scope.admin`（撤销后不可凭保留所有权修改） |
 | 跨对象标签查询 | `scope.read` | — |
+
+## 在 Dashboard 中选择会话启动记忆
+
+如需在浏览器中直接将在役 Atomic Memory 选为会话启动候选（无需手动调用 CLI 或 HTTP API）：
+
+1. 登录 Dashboard 并进入目标 Scope 的 **记忆**（`/dashboard/notes`）页面。
+2. 打开该记忆的当前在役版本，查看详情中的 **会话启动** 卡片。
+3. 点击 **加入会话启动**（或 **移出会话启动**），核对确认说明后提交；点击 **取消** 不会发送任何写入请求。
+
+行为与安全保障：
+
+- **标签与版本**：仅添加或移除 `bootstrap-context` 标签，保留全部普通标签，不创建新的正文 Revision，并自动跟随该记忆的后续版本。
+- **资格与权限**：历史版本、非在役记忆（`forgotten`、`merged`、`retired`）以及密钥/凭据类记忆不能以当前在役版本身份加入会话启动。只读用户（仅有 `artifact.read` 而无 `artifact.write`）可查看状态，但无法修改标签。
+- **并发控制**：提交时通过 `If-Match` 携带读取标签返回的 `ETag`。若另一窗口已先修改标签，Dashboard 会返回 HTTP **412** 拒绝过期写入、保留对方修改，并提示重新加载。
+- **仅作候选**：选中后仅将该记忆标记为会话启动候选，不保证一定注入，也绝不会自动启用宿主的会话启动设置；宿主显式开启、条数上限和字节预算保持不变。
 
 ## 使用 Python Client
 

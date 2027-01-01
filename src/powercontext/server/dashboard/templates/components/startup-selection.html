@@ -1,0 +1,162 @@
+<!--
+Copyright (c) 2026 OceanBase.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+-->
+
+{% if startup_selection %}
+{% set startup = startup_selection %}
+{% set reload_url = link('notes', artifact=item.artifact_id, revision=item.revision) %}
+{% set current_rev_url = link('notes', artifact=item.current_artifact.artifact_id, revision=startup.current_revision, compare=none, notes_revision_cursor=none) %}
+<section class="card mb-4" aria-label="{{ t.startup_selection_title }}" data-startup-selection data-startup-confirmed="{{ startup.confirmed_result or '' }}">
+  <div class="card-body">
+    <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-2">
+      <h2 class="h4 mb-0">{{ t.startup_selection_title }}</h2>
+      {% if not startup.is_current %}
+        <span class="badge bg-secondary-lt" data-startup-status="historical">{{ t.startup_status_historical }}</span>
+      {% elif not startup.is_active_current %}
+        <span class="badge bg-secondary-lt" data-startup-status="inactive">{{ t.startup_status_inactive }}</span>
+      {% elif not startup.loaded %}
+        <span class="badge bg-warning-lt" data-startup-status="read_error">{{ t.startup_status_read_error }}</span>
+      {% elif startup.secret_kind %}
+        <span class="badge bg-warning-lt" data-startup-status="secret_excluded">{{ t.startup_status_secret_excluded }}</span>
+      {% elif startup.selected %}
+        <span class="badge bg-green-lt" data-startup-status="selected">{{ t.startup_status_selected }}</span>
+      {% else %}
+        <span class="badge bg-secondary-lt" data-startup-status="unselected">{{ t.startup_status_unselected }}</span>
+      {% endif %}
+    </div>
+
+    {% if startup.confirmed_result == 'added' %}
+      <div class="alert alert-success py-2 px-3 mb-3" role="status" data-startup-feedback="added">{{ t.startup_added_success }}</div>
+    {% elif startup.confirmed_result == 'removed' %}
+      <div class="alert alert-success py-2 px-3 mb-3" role="status" data-startup-feedback="removed">{{ t.startup_removed_success }}</div>
+    {% endif %}
+
+    {% if startup.error_code %}
+      <div class="alert {{ 'alert-warning' if startup.requires_reload else 'alert-danger' }} py-2 px-3 mb-3" role="alert" data-startup-error="{{ startup.error_code }}">
+        <span>{{ t.get('startup_error_' ~ startup.error_code, t.startup_error_write_failed) }}</span>
+        {% if startup.error_code == 'stale_revision' and startup.current_revision %}
+          <a class="alert-link ms-2 text-nowrap" href="{{ current_rev_url }}" data-startup-open-current>{{ t.startup_open_current_revision }} &rarr;</a>
+        {% elif startup.requires_reload or startup.error_code in ['read_failed', 'readback_failed', 'write_failed', 'invalid_request'] %}
+          <a class="alert-link ms-2 text-nowrap" href="{{ reload_url }}" data-startup-reload>{{ t.startup_reload }} &rarr;</a>
+        {% endif %}
+      </div>
+    {% endif %}
+
+    {% if not startup.loaded %}
+      <div class="alert alert-warning py-2 px-3 mb-3" role="alert" data-startup-read-error>
+        <span>{{ t.startup_read_error_body }}</span>
+        <a class="alert-link ms-2 text-nowrap" href="{{ reload_url }}" data-startup-reload>{{ t.startup_reload }} &rarr;</a>
+      </div>
+    {% else %}
+      <div class="d-flex flex-wrap align-items-center gap-2 mb-3 small" data-startup-tags>
+        <span class="text-secondary">{{ t.startup_tags_label }}:</span>
+        {% if startup.tags %}
+          {% for tag in startup.tags %}
+            <span class="badge {{ 'bg-blue-lt' if tag|lower == startup.tag else 'bg-secondary-lt' }}" data-memory-tag="{{ tag }}">{{ tag }}</span>
+          {% endfor %}
+        {% else %}
+          <span class="text-secondary">{{ t.startup_tags_empty }}</span>
+        {% endif %}
+      </div>
+    {% endif %}
+
+    <p class="small text-secondary mb-3">{{ t.startup_candidate_notice }}</p>
+
+    {% if not startup.is_current %}
+      <p class="small text-secondary mb-0" data-startup-ineligible="historical">
+        {{ t.startup_historical_notice }}
+        <a class="ms-1" href="{{ current_rev_url }}" data-startup-open-current>{{ t.startup_open_current_revision }} &rarr;</a>
+      </p>
+    {% elif not startup.is_active_current %}
+      <p class="small text-secondary mb-0" data-startup-ineligible="inactive">{{ t.startup_inactive_notice }}</p>
+    {% elif startup.secret_kind and not startup.selected %}
+      <p class="small text-secondary mb-0" data-startup-ineligible="secret_kind">{{ t.startup_secret_kind_notice }}</p>
+    {% elif not startup.can_write %}
+      <p class="small text-secondary mb-0" data-startup-readonly>{{ t.startup_readonly_notice }}</p>
+    {% elif startup.can_add or startup.can_remove %}
+      {% set next_action = 'remove' if startup.can_remove else 'add' %}
+      {% if startup.secret_kind and startup.selected %}
+        <p class="small text-warning mb-2">{{ t.startup_secret_kind_notice }}</p>
+      {% endif %}
+      <div data-startup-controls>
+        <button type="button" class="btn btn-sm {{ 'btn-outline-danger' if next_action == 'remove' else 'btn-primary' }}" data-startup-open aria-expanded="false">
+          {{ t.startup_remove_action if next_action == 'remove' else t.startup_add_action }}
+        </button>
+        <div class="card card-body mt-3 border" data-startup-confirm hidden>
+          <h3 class="h5 mb-2">{{ t.startup_confirm_remove_title if next_action == 'remove' else t.startup_confirm_add_title }}</h3>
+          <ul class="small text-secondary mb-3 ps-3">
+            <li>{{ t.startup_confirm_add_scope }}</li>
+            <li>{{ t.startup_confirm_remove_revisions if next_action == 'remove' else t.startup_confirm_add_revisions }}</li>
+            <li>{{ t.startup_confirm_candidate_only }}</li>
+          </ul>
+          <form method="post" action="{{ startup.action_url }}" hx-swap="outerHTML show:none" data-startup-form>
+            <input type="hidden" name="scope" value="{{ scope }}">
+            <input type="hidden" name="artifact_id" value="{{ item.artifact_id }}">
+            <input type="hidden" name="revision" value="{{ item.revision }}">
+            <input type="hidden" name="action" value="{{ next_action }}">
+            <input type="hidden" name="expected_etag" value="{{ startup.etag or '' }}">
+            {% for key, value in startup.preserved_params.items() if key not in ['scope', 'artifact', 'revision'] %}
+              <input type="hidden" name="{{ key }}" value="{{ value }}">
+            {% endfor %}
+            <div class="d-flex flex-wrap gap-2">
+              <button type="submit" class="btn btn-sm {{ 'btn-danger' if next_action == 'remove' else 'btn-primary' }}" data-startup-submit>
+                {{ t.startup_confirm_remove_submit if next_action == 'remove' else t.startup_confirm_add_submit }}
+              </button>
+              <button type="button" class="btn btn-sm" data-startup-cancel>{{ t.startup_cancel }}</button>
+            </div>
+          </form>
+        </div>
+      </div>
+    {% endif %}
+  </div>
+  <script>
+    me().run(section => {
+      if (section.dataset.startupConfirmed && window.history && typeof window.history.replaceState === 'function') {
+        try {
+          const current = new URL(window.location.href);
+          if (current.searchParams.has('startup_result')) {
+            current.searchParams.delete('startup_result');
+            window.history.replaceState(window.history.state, '', `${current.pathname}${current.search}${current.hash}`);
+          }
+        } catch {}
+      }
+      const openButton = section.querySelector('[data-startup-open]');
+      const panel = section.querySelector('[data-startup-confirm]');
+      const cancelButton = section.querySelector('[data-startup-cancel]');
+      const form = section.querySelector('[data-startup-form]');
+      const submitButton = section.querySelector('[data-startup-submit]');
+      if (openButton && panel) {
+        const setOpen = expanded => {
+          panel.hidden = !expanded;
+          openButton.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+          if (!expanded) openButton.focus();
+        };
+        openButton.addEventListener('click', () => setOpen(panel.hidden));
+        if (cancelButton) {
+          cancelButton.addEventListener('click', () => setOpen(false));
+        }
+      }
+      if (form && submitButton) {
+        const lock = () => { submitButton.disabled = true; };
+        const unlock = () => { submitButton.disabled = false; };
+        form.addEventListener('htmx:beforeSend', lock);
+        form.addEventListener('htmx:afterRequest', unlock);
+        form.addEventListener('htmx:sendError', unlock);
+        form.addEventListener('htmx:responseError', unlock);
+      }
+    });
+  </script>
+</section>
+{% endif %}

@@ -360,4 +360,8 @@ async def load_builtin_page(api, request, ctx) -> bool:  # noqa: C901 - Keep the
             await _load_activity(snapshot, ctx, execution)
         if ctx["errors"] and not ctx["scope_descriptor"] and not ctx["record_only"]:
             raise next(iter(ctx["errors"].values()))
+    if ctx["page"] == "notes" and ctx.get("selected_note"):
+        from powercontext.server.dashboard.startup_selection import load_startup_selection
+
+        await load_startup_selection(api, request, ctx)
     return True

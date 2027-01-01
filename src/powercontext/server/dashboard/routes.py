@@ -367,6 +367,8 @@ def initial_context(request: Request, page: str) -> dict[str, Any]:
         "home_changes": [],
         "work_followup": [],
         "selected_note": None,
+        "startup_selection": None,
+        "startup_outcome": None,
         "requested_note": request.query_params.get("artifact") if page == "notes" else None,
         "notes_pager": None,
         "notes_page_size": PAGE_SIZE,
@@ -992,6 +994,90 @@ def _profile_prompt_saved_url(
 ) -> str:
     """Return to the Prompt page, carrying the saved revision so the page can confirm it by reading it back."""
     return _profile_prompt_url(request, ctx, scope=submission.scope, saved=True, revision=revision)
+
+
+@router.post("/notes/startup-selection")
+async def note_startup_selection(request: Request) -> Response:
+    """Add or remove the ``bootstrap-context`` tag on an active Atomic Memory after confirmation."""
+    from powercontext.server.dashboard.startup_selection import (
+        notes_view_request,
+        parse_submission,
+        preserved_notes_params,
+        submit_startup_selection,
+    )
+
+    if not same_origin(request):
+        preserved = preserved_notes_params(request.query_params)
+        view_request = notes_view_request(request, preserved)
+        ctx = initial_context(view_request, "notes")
+        ctx.update(page_error=ReadError(403, "cross_origin_request"), status=403)
+        return _render_notes_rejection(view_request, ctx, preserved)
+
+    submission = parse_submission(request, await request.form())
+    view_request = notes_view_request(request, submission.preserved_params)
+    api = DashboardAPI(request)
+    try:
+        outcome = await submit_startup_selection(request, api, submission)
+        if outcome.login:
+            return login_response(request=view_request)
+        if outcome.ok and outcome.result_code:
+            redirect_params = {**submission.preserved_params, "startup_result": outcome.result_code}
+            return RedirectResponse("/dashboard/notes?" + urlencode(list(redirect_params.items())), status_code=303)
+        return await _startup_selection_rejected(api, view_request, submission.preserved_params, outcome)
+    except ReadError as error:
+        if error.status == 401:
+            return login_response(request=view_request)
+        ctx = initial_context(view_request, "notes")
+        ctx.update(page_error=error, status=error.status)
+        return _render_notes_rejection(view_request, ctx, submission.preserved_params)
+    finally:
+        await api.client.aclose()
+
+
+async def _startup_selection_rejected(
+    api: DashboardAPI, view_request: Request, preserved_params: Mapping[str, str], outcome: Any
+) -> Response:
+    ctx = initial_context(view_request, "notes")
+    ctx["startup_outcome"] = outcome
+    try:
+        validate_selection("notes", ctx)
+        if not await load_builtin_page(api, view_request, ctx):
+            descriptor = await default_scope(api, ctx)
+            if ctx["scope"]:
+                await scope_context(api, ctx, descriptor)
+                await load_content(api, view_request, ctx)
+        if ctx["scope_descriptor"] or ctx["record_only"]:
+            from powercontext.server.dashboard.operation_outcomes import load_operation_outcomes
+            from powercontext.server.dashboard.processing import load_source_consumption
+
+            await load_source_consumption(api, ctx)
+            await load_operation_outcomes(api, view_request, ctx)
+    except ReadError as error:
+        if error.status == 401:
+            return login_response(request=view_request)
+        if ctx["selected_note"] is None:
+            ctx["page_error"] = error
+    if ctx["selected_note"] is None and ctx["page_error"] is None:
+        ctx["page_error"] = ReadError(outcome.status, outcome.error_code or "invalid_request")
+    ctx["status"] = outcome.status
+    return _render_notes_rejection(view_request, ctx, preserved_params)
+
+
+def _render_notes_rejection(
+    view_request: Request, ctx: dict[str, Any], preserved_params: Mapping[str, str]
+) -> HTMLResponse:
+    """Render a rejected startup-selection write while preserving the Notes search and pagination URL."""
+    base_params = dict(preserved_params)
+
+    def preference_url(**values: str) -> str:
+        return "/dashboard/notes?" + urlencode(list({**base_params, **values}.items()))
+
+    ctx["preference_url"] = preference_url
+    response = render(view_request, ctx)
+    response.headers["HX-Push-Url"] = (
+        "/dashboard/notes?" + urlencode(list(preserved_params.items())) if preserved_params else "false"
+    )
+    return response
 
 
 @router.get("/{page}")
