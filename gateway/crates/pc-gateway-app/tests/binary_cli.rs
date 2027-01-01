@@ -93,6 +93,7 @@ fn timeout_env_rejects_equal_or_inverted_shutdown_budgets_and_non_utf8_values() 
         use std::os::unix::ffi::OsStrExt;
 
         for name in [
+            "PC_GATEWAY_UPSTREAM_TIMEOUT_SECONDS",
             "PC_GATEWAY_REQUEST_TIMEOUT_SECONDS",
             "PC_GATEWAY_SHUTDOWN_DRAIN_SECONDS",
             "PC_GATEWAY_SHUTDOWN_EXIT_SECONDS",
@@ -108,5 +109,22 @@ fn timeout_env_rejects_equal_or_inverted_shutdown_budgets_and_non_utf8_values() 
             let stderr = String::from_utf8_lossy(&output.stderr);
             assert!(stderr.contains(name), "{stderr}");
         }
+    }
+}
+
+#[test]
+fn invalid_upstream_deadlines_reject_startup_without_echoing_the_value() {
+    for value in ["0", "86401", "1.5", "invalid-value"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_pc-gateway"))
+            .env_clear()
+            .env("PC_GATEWAY_LISTEN", "127.0.0.1:0")
+            .env("PC_GATEWAY_CORE_BASE", "http://127.0.0.1:1")
+            .env("PC_GATEWAY_UPSTREAM_TIMEOUT_SECONDS", value)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("PC_GATEWAY_UPSTREAM_TIMEOUT_SECONDS"));
+        assert!(!stderr.contains("invalid-value"));
     }
 }

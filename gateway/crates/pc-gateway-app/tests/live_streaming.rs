@@ -173,6 +173,16 @@ impl Gateway {
         capture_delay: Duration,
         route: Route,
     ) -> Self {
+        Self::start_with_env(early_release, enforcing, capture_delay, route, &[]).await
+    }
+
+    async fn start_with_env(
+        early_release: bool,
+        enforcing: bool,
+        capture_delay: Duration,
+        route: Route,
+        env: &[(&str, &str)],
+    ) -> Self {
         let follow_up_on_bound_target = route == Route::CoreBound;
         let provider_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let provider_url = format!(
@@ -297,6 +307,7 @@ impl Gateway {
         let mut command = Command::new(env!("CARGO_BIN_EXE_pc-gateway"));
         command
             .env_clear()
+            .envs(env.iter().copied())
             .env("PC_GATEWAY_CORE_BASE", &core_base)
             .env(
                 "PC_GATEWAY_UPSTREAM_URL_CHAT",
@@ -398,6 +409,11 @@ impl Gateway {
 
     /// Send one streamed Chat turn; resolves when the gateway answers with response headers.
     fn turn(&self) -> tokio::task::JoinHandle<reqwest::Response> {
+        let request = self.turn_request();
+        tokio::spawn(async move { request.send().await.unwrap() })
+    }
+
+    fn turn_request(&self) -> reqwest::RequestBuilder {
         let request = self
             .client
             .post(format!("{}/chat/completions", self.base))
@@ -407,12 +423,11 @@ impl Gateway {
                 "model": "test-model", "stream": true,
                 "messages": [{"role": "user", "content": "say something"}]
             }));
-        let request = if self.route == Route::Named {
+        if self.route == Route::Named {
             request.header("X-PowerContext-Channel", "selected")
         } else {
             request
-        };
-        tokio::spawn(async move { request.send().await.unwrap() })
+        }
     }
 
     fn captures(&self) -> usize {
@@ -786,4 +801,53 @@ async fn a_provider_error_is_returned_whole_even_when_early_release_is_permitted
     assert_eq!(gateway.release_checks(), 1);
     assert_eq!(gateway.captures(), 0);
     assert_eq!(gateway.call().await["early_release"], false);
+}
+
+#[tokio::test]
+async fn upstream_timeout_applies_to_a_stalled_body_before_managed_release() {
+    let gateway = Gateway::start_with_env(
+        false,
+        true,
+        Duration::ZERO,
+        Route::Legacy,
+        &[
+            ("PC_GATEWAY_UPSTREAM_TIMEOUT_SECONDS", "1"),
+            ("PC_GATEWAY_REQUEST_TIMEOUT_SECONDS", "30"),
+        ],
+    )
+    .await;
+    let turn = gateway.turn();
+    gateway.provide([Step::Head(200, "text/event-stream"), Step::Chunk(ROLE)]);
+    let response = turn.await.unwrap();
+    assert_eq!(response.status(), 502);
+    assert_eq!(gateway.release_checks(), 0);
+    assert_eq!(gateway.captures(), 0);
+    assert_eq!(gateway.sent.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn managed_deadline_cancels_a_longer_upstream_wait() {
+    let gateway = Gateway::start_with_env(
+        false,
+        true,
+        Duration::ZERO,
+        Route::Legacy,
+        &[
+            ("PC_GATEWAY_UPSTREAM_TIMEOUT_SECONDS", "30"),
+            ("PC_GATEWAY_REQUEST_TIMEOUT_SECONDS", "1"),
+        ],
+    )
+    .await;
+    gateway.provide([Step::Head(200, "text/event-stream"), Step::Chunk(ROLE)]);
+    let result = tokio::time::timeout(Duration::from_secs(5), gateway.turn_request().send())
+        .await
+        .expect("the managed deadline must interrupt the upstream wait");
+    // The connection deadline can close the socket before the error response is written.
+    match result {
+        Ok(response) => assert_eq!(response.status(), 504),
+        Err(error) => assert!(error.is_request() && !error.is_timeout(), "{error}"),
+    }
+    assert_eq!(gateway.release_checks(), 0);
+    assert_eq!(gateway.captures(), 0);
+    assert_eq!(gateway.sent.lock().unwrap().len(), 1);
 }
