@@ -8,7 +8,6 @@
     "---Source 与证据---",
     "sources",
     "source-plugins",
-    "ingest-text-files-with-opendal",
     "---Artifact 与知识---",
     "artifacts",
     "knowledge-base",

@@ -4,13 +4,13 @@
 交接尚未完成的工作，再把验证过的做法保存为 Experience 和 Skill，最后接入真实 Agent。
 
 每篇都有场景说明、可执行代码、输出解读和练习。核心调用直接留在单元格里，
-可以改一个输入，再运行观察变化。共 22 篇：11 篇基础与 HTTP 教程、10 篇进阶实验，以及 1 篇完整团队工作流。前七篇不需要模型或 API Key。
+可以改一个输入，再运行观察变化。共 21 篇：11 篇基础与 HTTP 教程、9 篇进阶实验，以及 1 篇完整团队工作流。前七篇不需要模型或 API Key。
 想先看完整过程，可以直接打开 [22 · 从接手到团队复用](22_complete_team_workflow.ipynb)。
 下文给出课程的接口选择、功能覆盖和成功标准。
 
 ## 先运行第一篇
 
-基础篇需要 Python 3.11+；完整课程（含 OpenDAL）需要 Python 3.12+、`uv` 和这个仓库的完整 checkout。在**仓库根目录的终端**执行：
+基础篇需要 Python 3.11+；完整课程需要 `uv` 和这个仓库的完整 checkout。在**仓库根目录的终端**执行：
 
 ```bash
 uv sync --locked --group notebooks
@@ -21,7 +21,7 @@ uv run --locked --group notebooks jupyter lab --notebook-dir=examples/jupyter
 Kernel 选择 **Python 3 (ipykernel)**，用 **Shift+Enter** 逐格运行。
 安装完成后，也可以在仓库根目录用 `make notebooks` 启动。
 
-01–10、12–22 的首个代码单元会启动真实本地 Server，监听随机回环端口，默认使用独立 SQLite 数据库。
+01–10、12–13、15–22 的首个代码单元会启动真实本地 Server，监听随机回环端口，默认使用独立 SQLite 数据库。
 每篇都会准备自己的 Scope 和材料，不依赖上一篇的运行结果。数据库放在本目录 `.powercontext/` 下，
 环境初始化不会连接已有业务数据库。第一次安装需要访问软件包源，前七篇在安装后可以离线运行。
 
@@ -35,7 +35,7 @@ Kernel 选择 **Python 3 (ipykernel)**，用 **Shift+Enter** 逐格运行。
 
 ## 使用 OceanBase 运行
 
-01–10、12–22 的代码也可以连接 OceanBase MySQL 模式。先准备一个专供本套教程使用的测试数据库，
+01–10、12–13、15–22 的代码也可以连接 OceanBase MySQL 模式。先准备一个专供本套教程使用的测试数据库，
 然后在 `examples/jupyter/.env` 或启动 Jupyter 的环境中配置 `POWERCONTEXT_NOTEBOOK_OCEANBASE_URL`。
 连接格式为 `mysql+aoceanbase://user:encoded-password@host:2881/powercontext_notebooks`，密码中的特殊字符需要 URL 编码。
 模板中有该配置项；不要把实际连接串写进单元格。
@@ -85,7 +85,6 @@ OceanBase 测试数据会保留在专用数据库中，关闭 Kernel 或清理�
 | --- | --- | --- |
 | [12 · 团队知识共享](12_team_knowledge_sharing.ipynb) | 隔离、显式上下文引用、准确版本发布；修改原件后比较接收方内容 | 无模型 |
 | [13 · 权限与审核分工](13_team_access_control.ipynb) | 不同真实身份的提交、越权拒绝、批准、只读分享、撤销和审计 | 无模型 |
-| [14 · 持续接入项目文档](14_continuous_source_ingestion.ipynb) | OpenDAL 文件扫描、增量快照、坏文件拒绝、checkpoint 与恢复 | Python 3.12+ |
 | [15 · 后台持续沉淀](15_background_learning.ipynb) | 定时提取 Memory、孵化 Experience；重启不重复，候选仍待审 | Generation |
 | [16 · Skill 使用反馈](16_skill_feedback_loop.ipynb) | Experience 生成 Skill、真实 Agent 失败、usage 改进、审核与再次执行 | Generation + 工具调用模型 |
 | [17 · 外部 Skill 与完整包](17_external_skill_packages.ipynb) | 扫描指纹、原样导入、逐文件校验、外部变更、真实模型 fork | Generation |
@@ -95,7 +94,7 @@ OceanBase 测试数据会保留在专用数据库中，关闭 Kernel 或清理�
 | [21 · 观测与故障恢复](21_observability_recovery.ipynb) | Metrics、真实 trace、模型连接失败后恢复；Agent 区分空结果与不可用 | Generation + 工具调用模型 |
 | [22 · 完整团队工作流](22_complete_team_workflow.ipynb) | 三次独立 Agent 执行、准确交接、真实修复和测试、审核、Receiver 安装、使用记录、团队共享 | Generation + 工具调用模型 |
 
-12–22 通常每篇需要 15–30 分钟交互学习；22 的自动执行时间主要取决于模型。
+12–13、15–22 通常每篇需要 15–30 分钟交互学习；22 的自动执行时间主要取决于模型。
 15 的调度会处理连接数据库中的可用材料，因此请使用独立数据库，或使用下文的临时库验证器。
 18、22 的 Receiver 使用本机独立进程和标准 Agent 目录，不代表已在另一台机器完成网络验收。
 16、22 的 Agent 使用真实模型与工具，能修改本次项目的 `amount.py`；测试文件由课程提供并验证不被改写。
@@ -139,12 +138,11 @@ Handoff 的主路径是预览再 `commit_handoff`；统一 `create_artifact` 只
 
 主线覆盖 Source、Atomic Memory、PreparedContext、Experience / Skill 审核、工作交接闭环、提取与生成、
 三种检索和重排、LangChain Middleware、LangGraph Memory 工具以及独立 HTTP 制品契约。
-进阶篇继续覆盖团队共享和权限、OpenDAL、后台孵化、Skill 使用反馈、外部完整包、托管发布与 Receiver、
+进阶篇继续覆盖团队共享和权限、后台孵化、Skill 使用反馈、外部完整包、托管发布与 Receiver、
 MCP、真实浏览器管理、Metrics/OTel 和故障恢复。附录 A1 补充自定义组件与真实存储。
 
 本课的 Agent 是独立 Python 进程，Receiver 在同机通过真实 HTTP 运行；不包含 Codex / Claude Code
-原生插件交互、跨机器网络部署、集群高可用或性能基准。OpenDAL 展示当前 Connector 的实际接入能力，
-没有把材料扫描等同于自动生成 Memory。各篇会分别检查来源、状态、版本与实际执行结果。
+原生插件交互、跨机器网络部署、集群高可用或性能基准。各篇会分别检查来源、状态、版本与实际执行结果。
 
 ## 独立 HTTP 专题
 
@@ -262,7 +260,7 @@ uv run --locked --group notebooks python examples/jupyter/verify_oceanbase.py \
 
 # 只验收部分篇目；仍各自新建、删除临时数据库
 uv run --locked --group notebooks python examples/jupyter/verify_oceanbase.py \
-  --env-file /absolute/path/to/test.env --create-temporary-databases --only 14 18
+  --env-file /absolute/path/to/test.env --create-temporary-databases --only 15 18
 ```
 
 输出目录的 `verification.json` 记录每个数据库的创建、执行和删除状态；各篇目录保留执行后的 Notebook、HTML、源码与代码摘要。
@@ -285,7 +283,7 @@ uv run --locked --group notebooks python examples/jupyter/verify_oceanbase.py \
 
 ## 清理实验数据
 
-01–10、12–22 的最后一个单元格关闭 Client 与 Server，数据库、示例文件和 Skill 导出保留以供检查。18、22 会先撤回本次 Receiver 安装并撤销目标凭证。
+01–10、12–13、15–22 的最后一个单元格关闭 Client 与 Server，数据库、示例文件和 Skill 导出保留以供检查。18、22 会先撤回本次 Receiver 安装并撤销目标凭证。
 中途停止时运行最后一格，或关闭 Kernel；仅关闭浏览器标签页不会关闭 Kernel。
 11 的 Server 需在独立终端停止。连接已有服务产生的远端 Scope 和历史不会随本地清理删除。
 

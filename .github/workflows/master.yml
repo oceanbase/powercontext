@@ -557,7 +557,6 @@ jobs:
             uv.lock
             integrations/langchain/pyproject.toml
             integrations/langgraph/pyproject.toml
-            integrations/opendal/pyproject.toml
             integrations/deepagents/pyproject.toml
             evaluation/pyproject.toml
             evaluation/uv.lock
@@ -1020,7 +1019,6 @@ jobs:
             uv.lock
             integrations/langchain/pyproject.toml
             integrations/langgraph/pyproject.toml
-            integrations/opendal/pyproject.toml
             integrations/deepagents/pyproject.toml
             integrations/dify/pyproject.toml
             integrations/dify/uv.lock
@@ -1511,7 +1509,6 @@ jobs:
             uv.lock
             integrations/langchain/pyproject.toml
             integrations/langgraph/pyproject.toml
-            integrations/opendal/pyproject.toml
             integrations/deepagents/pyproject.toml
             integrations/codex/plugins/powercontext/pyproject.toml
             integrations/codex/plugins/powercontext/uv.lock
@@ -1747,26 +1744,6 @@ jobs:
       - name: Verify OpenClaw guidance adapter requests and results
         run: mise exec node@24.15.0 -- uv run pytest tests/test_integration_guidance_evaluation.py::test_openclaw_handoff_adapter_preserves_generated_source_identity
 
-  opendal-package:
-    needs: [quality, tests]
-    if: ${{ !cancelled() && needs.quality.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.tests.result) && (fromJSON(needs.quality.outputs.suites || '{}').opendal) }}
-    timeout-minutes: 20
-    runs-on: powercontext-ci-light
-    steps:
-      - name: Check out
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-
-      - name: Set up the Python environment
-        uses: ./.github/actions/setup-python-env
-        with:
-          python-version: "3.12"
-
-      - name: Test OpenDAL package
-        run: make opendal-test
-
-
   website-link-validation-windows:
     needs: [quality]
     if: ${{ !cancelled() && needs.quality.result == 'success' && (fromJSON(needs.quality.outputs.suites || '{}').website) }}
@@ -1813,7 +1790,6 @@ jobs:
             uv.lock
             integrations/langchain/pyproject.toml
             integrations/langgraph/pyproject.toml
-            integrations/opendal/pyproject.toml
             integrations/deepagents/pyproject.toml
             website/python/pyproject.toml
             website/python/uv.lock
@@ -2124,7 +2100,6 @@ jobs:
       - openclaw-package
       - codex-host
       - claude-code-host
-      - opendal-package
       - website-link-validation-windows
       - check-website
       - harness-validation

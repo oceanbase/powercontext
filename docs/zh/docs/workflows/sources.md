@@ -39,7 +39,6 @@ Sources 在信息被筛选为长期知识之前保留原始证据：Content Sour
 
 - **Agent Prompt Hook**：在[接入指南](../integrations/index.md)中开启对应宿主的采集开关。
 - **历史 Codex Prompt**：Server 运行期间可执行 `powercontext import-sessions --host codex` 从 `CODEX_HOME` 或 `~/.codex` 导入历史用户 Prompt（支持写入远程 Server）。命令写入普通 Content Source，在 Codex home 下维护与目标 Server 绑定的持久 checkpoint，跳过无法解析 Scope 的 workspace，可先用 `--dry-run` 预览。
-- **文件与对象存储**：使用 [OpenDAL Connector](ingest-text-files-with-opendal.md)。
 - **Scope Profile 主体证据**：按 [Scope Profile](use-profiles.md) 写入。
 - **应用或评测事件**：使用对应适配器；[Bub 采集](../integrations/evaluation.md)须显式启用。
 
@@ -122,7 +121,7 @@ Source 引用可附带可选的 `locator`（使用 `name` 代替 `source_type` �
 <details>
 <summary>展开查看插件 Schema 版本要求与 v1_5_0_004 数据库迁移细节</summary>
 
-- **插件 Schema 演进**：`TextEvidence`（别名 `TextEvidenceV1`）保留原有结构；需要上报位置的插件须显式采用 `LocatedTextEvidence` 并先升级 Source Definition 版本再注册。内置 Content 与 OpenDAL 的 v1 定义保持不变，其 journal locator 在提取时附加。读取时不扫描文本或回填推测位置。
+- **插件 Schema 演进**：`TextEvidence`（别名 `TextEvidenceV1`）保留原有结构；需要上报位置的插件须显式采用 `LocatedTextEvidence` 并先升级 Source Definition 版本再注册。内置 Content 与历史注册的 OpenDAL v1 定义保持不变，其 journal locator 在提取时附加。读取时不扫描文本或回填推测位置。
 - **数据库迁移与备份兼容**：Server 修订 `v1_5_0_004` 新增可选表 `pc_artifact_source_locators`，按 Artifact Revision 与来源序号关联。已有托管库须在启动前按[数据库迁移流程](../operate/database-migrations.md)升级，不重写已有血缘行。Atomic Memory 向量不含位置元数据，升级不导致向量失效；Handoff 新增 locator 会改变内容摘要。旧版程序会拒绝含新 `artifact_source_locator` 记录的便携备份，不含该记录的旧备份继续受支持。
 
 </details>

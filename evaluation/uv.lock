@@ -2050,7 +2050,6 @@ notebooks = [
     { name = "nbformat", specifier = ">=5.10,<6" },
     { name = "playwright", specifier = ">=1.64,<2" },
     { name = "powercontext", extras = ["cli", "server"] },
-    { name = "powercontext-connector-opendal", marker = "python_full_version >= '3.12'", editable = "../integrations/opendal" },
     { name = "powercontext-langchain", editable = "../integrations/langchain" },
     { name = "powercontext-langgraph", editable = "../integrations/langgraph" },
     { name = "python-dotenv", specifier = ">=1,<2" },
