@@ -99,6 +99,8 @@ Memories is a list. Search, status, source, sort, and record-memory stay fixed a
 
 Selecting a row opens a detail panel on the right and keeps the list on the left, so the user can move through items. The panel shows the memory content, source excerpts, and basic status. `Esc` or the close button returns to the list and restores focus to the original row.
 
+When a search or a detail fails for a temporary reason, keep the query, results and selection in place and show **Retry** beside the error. Retry repeats that one read for the same space and exact revision, and its button shows progress until the result arrives. Report a revision that is gone and do not open a newer one in its place. Do not show Retry for errors that repeating the read cannot fix.
+
 If the active connection no longer verifies its identity, clear the old memory list and details. When a save has an uncertain outcome, keep the submitted text and original service and space in a read-only recovery view for the current window. The user confirms a check of that target before sending the same text again. Display the space ID in both the picker and the save confirmation so spaces with the same name are distinguishable.
 
 ![Memory side detail with the list on the left and content plus source excerpts on the right](../../assets/desktop-interface/memories-detail-side.png)
