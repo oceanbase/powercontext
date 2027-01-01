@@ -53,8 +53,14 @@ def _read_catalog(path: Path, parser: argparse.ArgumentParser) -> list[dict[str,
         parser.error("expected a tools/list response with a result.tools array")
     if result.get("nextCursor") is not None:
         parser.error("result.nextCursor indicates more pages. Combine all pages before reporting")
+    tools = result["tools"]
+    _validate_tools(tools, parser)
+    return tools
+
+
+def _validate_tools(tools: list[Any], parser: argparse.ArgumentParser) -> None:
     names: set[str] = set()
-    for index, tool in enumerate(result["tools"]):
+    for index, tool in enumerate(tools):
         name = tool.get("name") if isinstance(tool, dict) else None
         if not isinstance(name, str) or not name.strip():
             parser.error(f"result.tools[{index}] needs a nonempty string name")
@@ -64,9 +70,10 @@ def _read_catalog(path: Path, parser: argparse.ArgumentParser) -> list[dict[str,
         schema = tool.get("inputSchema")
         if not isinstance(schema, dict) or schema.get("type") != "object":
             parser.error(f"result.tools[{index}] needs an object inputSchema")
+        if "outputSchema" in tool and not isinstance(tool["outputSchema"], dict):
+            parser.error(f"result.tools[{index}].outputSchema must be a JSON object")
         if "description" in tool and not isinstance(tool["description"], str):
             parser.error(f"result.tools[{index}] needs a string description")
-    return result["tools"]
 
 
 def _size(value: object) -> int:

@@ -361,7 +361,8 @@ and intentionally does not project the operation as an MCP tool. The public sche
 From a source checkout, export a local catalog to a private temporary file. This step uses the repository's
 in-process MCP helper with Handoff reporting enabled. To measure another deployment, save its complete
 `tools/list` response instead. Follow every `result.nextCursor`, combine the pages into one `result.tools`
-array and omit the cursor once finished. Each tool needs a unique name and an object input schema.
+array and omit the cursor once finished. Each tool needs a unique name and an `inputSchema` with
+`"type": "object"`. The optional `outputSchema` must be a JSON object when present.
 
 ```bash
 catalog=$(mktemp)

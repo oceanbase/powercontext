@@ -287,7 +287,8 @@ Proposal 包含名称、发现描述、instructions、validation 及精确 Sourc
 
 在源码仓库根目录将本地目录导出到私有临时文件。此步骤使用仓库中进程内运行的 MCP 辅助函数，并启用 Handoff 报告。
 如需测量其他部署，请保存该部署的完整 `tools/list` 响应。根据 `result.nextCursor` 逐页读取，
-将所有页面合并为一个 `result.tools` 数组，读完后移除游标。每个工具都需要唯一的名称和对象类型的输入模式。
+将所有页面合并为一个 `result.tools` 数组，读完后移除游标。每个工具都需要唯一的名称，且 `inputSchema` 必须声明
+`"type": "object"`。`outputSchema` 可以省略，提供时必须是 JSON 对象。
 
 ```bash
 catalog=$(mktemp)

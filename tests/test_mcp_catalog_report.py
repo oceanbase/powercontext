@@ -34,7 +34,10 @@ def _run(path: Path, *args: str) -> subprocess.CompletedProcess[str]:
 
 
 def test_preview_counts_utf8_and_delimiters_without_disclosing_definitions(tmp_path: Path) -> None:
-    first = '{"name":"检查","description":"仅本地","inputSchema":{"type":"object"},"_meta":{"private":true}}'
+    first = (
+        '{"name":"检查","description":"仅本地","inputSchema":{"type":"object"},'
+        '"outputSchema":{"type":"object","properties":{"answer":{"type":"string"}}},"_meta":{"private":true}}'
+    )
     second = '{"name":"read","inputSchema":{"type":"object","properties":{"hidden":{}}}}'
     tools = f"[{first},{second}]"
     path = tmp_path / "catalog.json"
@@ -67,7 +70,7 @@ def test_preview_counts_utf8_and_delimiters_without_disclosing_definitions(tmp_p
         "missing",
     ]:
         assert expected in human.stdout
-    for private in ("仅本地", "private", "hidden", "inputSchema"):
+    for private in ("仅本地", "private", "hidden", "answer", "inputSchema", "outputSchema"):
         assert private not in machine.stdout + machine.stderr + human.stdout + human.stderr
 
 
@@ -111,6 +114,15 @@ def test_top_ten_breaks_size_ties_by_name_and_counts_empty_brackets(tmp_path: Pa
         ('{"result":{"tools":[],"nextCursor":"private"}}', "nextCursor"),
         ('{"result":{"tools":["private"]}}', "name"),
         ('{"result":{"tools":[{"name":"private"}]}}', "inputSchema"),
+        (
+            '{"result":{"tools":[{"name":"read","inputSchema":{"type":"object"}},'
+            '{"name":"private","inputSchema":{"type":"object"},"outputSchema":"object"}]}}',
+            "result.tools[1].outputSchema",
+        ),
+        (
+            '{"result":{"tools":[{"name":"private","inputSchema":{"type":"object"},"outputSchema":null}]}}',
+            "result.tools[0].outputSchema",
+        ),
         ('{"result":{"tools":[{"name":"private","inputSchema":{"type":"object"}},{"name":"private"}]}}', "duplicate"),
     ],
 )
