@@ -19,7 +19,10 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
+import sqlite3
 import threading
+from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import cast
 
@@ -27,6 +30,7 @@ import httpx
 import pytest
 from pydantic import AnyHttpUrl
 from sqlalchemy import insert, select
+from typer.testing import CliRunner
 
 from powercontext.builtin.artifacts.topic_memory import TOPIC_MEMORY_SOURCE_WINDOW_BINDING as BINDING
 from powercontext.builtin.persistence.cursors import SourceCursorRepository
@@ -36,9 +40,12 @@ from powercontext.builtin.persistence.processing_migration import apply_processi
 from powercontext.builtin.persistence.sqlite import SQLiteConfig, SQLiteProfile
 from powercontext.builtin.persistence.tables import BUILTIN_TABLES
 from powercontext.builtin.persistence.tables import TOPIC_MEMORY_WORK_BUDGETS_TABLE as BUDGETS
+from powercontext.builtin.runtime import CaptureSource, open_builtin_runtime
 from powercontext.builtin.runtime.artifact_processing import SpawnArtifactProcessingWorkerLauncher
 from powercontext.builtin.runtime.config import BuiltinConfig, InferenceConfig, RuntimeConfig
 from powercontext.builtin.runtime.processing_registry import canonical_processing_manifest
+from powercontext.builtin.scope import ScopeDraft
+from powercontext.cli.app import create_cli
 from powercontext.client import PowerContextClient
 from powercontext.http import (
     CaptureContentSourceRequest,
@@ -47,6 +54,7 @@ from powercontext.http import (
     RetryTopicMemoryProcessingRequest,
     TopicMemoryProcessingStatusRequest,
 )
+from powercontext.server.cli import app as server_app
 from powercontext.server.factory import create_server_app
 from powercontext.server.settings import McpConfig, ServerSettings
 
@@ -337,3 +345,77 @@ def test_http_recovery_preserves_blocks_across_restart_and_processing_mode_chang
         provider.shutdown()
         provider.server_close()
         thread.join(timeout=5)
+
+
+def test_idle_recovery_cursor_survives_offline_checks_and_restart(tmp_path, monkeypatch):
+    class UnavailableOnce(_Handler):
+        def do_POST(self):
+            provider = cast(_Provider, self.server)
+            if provider.calls == 0:
+                provider.calls += 1
+                self.send_error(503)
+                return
+            super().do_POST()
+
+    monkeypatch.setenv("OPENAI_API_KEY", "local-test-provider")
+    for key in tuple(os.environ):
+        if key.startswith("POWERCONTEXT_SERVER_"):
+            monkeypatch.delenv(key)
+    database = tmp_path / "idle.db"
+    url = f"sqlite+aiosqlite:///{database}"
+    monkeypatch.setenv("POWERCONTEXT_SERVER_DATABASE_KIND", "sqlite")
+    monkeypatch.setenv("POWERCONTEXT_SERVER_DATABASE_URL", url)
+    provider = _Provider(("127.0.0.1", 0), UnavailableOnce)
+    thread = threading.Thread(target=provider.serve_forever, daemon=True)
+    thread.start()
+    config = BuiltinConfig(
+        database=SQLiteConfig(url=url),
+        inference=InferenceConfig(
+            generation_model="openai-chat:test",
+            generation_base_url=AnyHttpUrl(f"http://127.0.0.1:{provider.server_port}/v1"),
+        ),
+        runtime=RuntimeConfig(
+            artifact_processing_families=("topic-memory",), profile_schedule_enabled=False, dream_enabled=False
+        ),
+    )
+
+    async def flush(start, end):
+        async with open_builtin_runtime(config) as runtime:
+            assert runtime.scopes is not None
+            scope = await runtime.scopes.create(
+                ScopeDraft(title="Recovery", summary="Offline", idempotency_key="offline")
+            )
+            for index in range(start, end):
+                await runtime.sources.for_scope(scope.scope_id).capture(
+                    CaptureSource(source_id=f"source-{index}", content=f"Example {index}", metadata={})
+                )
+            topic = runtime.topic_memory.for_scope(scope.scope_id)
+            await topic.flush()
+            async with asyncio.timeout(90):
+                while (status := await topic.processing_status()).state != "idle":
+                    assert status.block is None
+                    await asyncio.sleep(0.05)
+            assert status.source_cursor == end
+
+    try:
+        asyncio.run(flush(0, 1))
+        with closing(sqlite3.connect(database)) as connection:
+            cursor = connection.execute(
+                "SELECT cursor FROM pc_source_cursors WHERE binding_name=?", (BINDING,)
+            ).fetchone()
+            assert json.loads(cursor[0]) == {"sequence": 1, "topic_window_limit": 2}
+        original = database.read_bytes()
+        results = [
+            CliRunner().invoke(create_cli([server_app]), ["server", "atomic-memory-migrate", "--action", action])
+            for action in ("plan", "verify")
+        ]
+        assert [r.exit_code for r in results] == [0, 0], [json.loads(r.output)["errors"] for r in results]
+        assert database.read_bytes() == original
+        assert provider.calls == 2
+        asyncio.run(flush(1, 4))
+        # Three more sources need two probes under the retained cap of two.
+        assert provider.calls == 4
+    finally:
+        provider.shutdown()
+        provider.server_close()
+        thread.join()

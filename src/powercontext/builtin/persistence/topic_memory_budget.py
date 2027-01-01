@@ -43,6 +43,10 @@ from powercontext.builtin.processing_diagnostics import (
 
 # Server-owned ceilings, shared by ALL attempts and stages at the same Cursor.
 MAX_TOPIC_MEMORY_WORK_ATTEMPTS = 3
+MAX_TRANSIENT_ATTEMPTS = 5
+TRANSIENT_ERRORS = frozenset({"model_unavailable", "model_timeout", "worker_timeout"})
+# Only new, settled failures opt in. Legacy blocks must still require explicit retry.
+TRANSIENT_RETRY = "transient_retry"
 MAX_TOPIC_MEMORY_WORK_REQUESTS = 512
 MAX_TOPIC_MEMORY_WORK_TOKENS = 64_000_000
 
@@ -82,13 +86,14 @@ def exhausted_reason(row: Mapping[Any, Any]) -> str:
     attempt and provider ceilings, so the retries it allows stay bounded.
     """
     code = str(row["failure_code"])
-    if code and code not in RECOVERABLE_TOPIC_MEMORY_REJECTIONS:
+    transient = code == TRANSIENT_RETRY
+    if code and not transient and code not in RECOVERABLE_TOPIC_MEMORY_REJECTIONS:
         return code
-    if _spent_attempts(row) >= MAX_TOPIC_MEMORY_WORK_ATTEMPTS:
+    if _spent_attempts(row) >= (MAX_TRANSIENT_ATTEMPTS if transient else MAX_TOPIC_MEMORY_WORK_ATTEMPTS):
         # A recoverable code survives only the attempt that recorded it (``begin``
         # clears it), so it is named only when the final attempt ended with it;
         # the ceiling only says how many attempts were spent on it.
-        return code or "window_attempt_limit"
+        return "window_attempt_limit" if transient or not code else code
     if row["requests"] >= MAX_TOPIC_MEMORY_WORK_REQUESTS or row["tokens"] >= MAX_TOPIC_MEMORY_WORK_TOKENS:
         return "window_provider_budget_exceeded"
     return ""
@@ -153,10 +158,19 @@ def _topic_memory_budget_error(
     return error
 
 
+def _retry_limit(row: Mapping[Any, Any] | None) -> int | None:
+    if row is not None and row["failure_code"] == TRANSIENT_RETRY:
+        span = row["attempt_source_through"] - row["source_after"]
+        # Only a new transient failure cuts the range. A crash, missing settlement
+        # or publication race keeps the already reduced range.
+        return max(1, span // 2) if row["last_error_code"] in TRANSIENT_ERRORS else span
+    return None
+
+
 async def require_topic_memory_work_available(
     connection: AsyncConnection, scope_id: str, binding_name: str, source_after: int
-) -> None:
-    """Worker-side guard before Source materialization and projection."""
+) -> int | None:
+    """Reject exhausted work and bound a transient retry before materializing Sources."""
     row = await load_topic_memory_work_budget(connection, scope_id, binding_name, source_after)
     if row is not None and (reason := exhausted_reason(row)):
         raise _topic_memory_budget_error(
@@ -164,10 +178,16 @@ async def require_topic_memory_work_available(
             tokens=int(row["tokens"]),
             token_ceiling=_ceiling_dimension(int(row["requests"]), int(row["tokens"])),
         )
+    return _retry_limit(row)
 
 
 async def record_topic_memory_work_failure(
-    connection: AsyncConnection, scope_id: str, binding_name: str, error_code: str, *, attempt_id: str | None = None
+    connection: AsyncConnection,
+    scope_id: str,
+    binding_name: str,
+    error_code: str,
+    *,
+    attempt_id: str | None = None,
 ) -> None:
     """Settle a failed attempt after Worker exit without changing its allowance."""
     await lock_source_head(connection, scope_id)
@@ -187,6 +207,18 @@ async def record_topic_memory_work_failure(
         )
     ):
         return
+    # Settlement can be observed both in the Worker and by its Supervisor.
+    # Never reclassify an earlier failure or reopen a terminal rejection.
+    failure_code = row["failure_code"]
+    if row["finished_at"] is None and row["attempt_source_through"] is not None:
+        if not failure_code and error_code in TRANSIENT_ERRORS:
+            failure_code = TRANSIENT_RETRY
+        elif failure_code == TRANSIENT_RETRY and error_code not in (
+            *TRANSIENT_ERRORS,
+            TOPIC_MEMORY_HEAD_CONFLICT,
+            "worker_crash",
+        ):
+            failure_code = ""
     table = TOPIC_MEMORY_WORK_BUDGETS_TABLE
     await connection.execute(
         update(table)
@@ -197,6 +229,7 @@ async def record_topic_memory_work_failure(
             table.c.attempt_id == row["attempt_id"],
         )
         .values(
+            failure_code=failure_code,
             finished_at=row["finished_at"] or await database_utc_now(connection),
             last_error_code=row["last_error_code"] or error_code,
         )
@@ -255,7 +288,7 @@ class TopicMemoryWorkBudget:
             connection, self.scope_id, self.binding_name, self.claim_token
         )
 
-    async def begin(self) -> None:
+    async def begin(self) -> int | None:
         table = TOPIC_MEMORY_WORK_BUDGETS_TABLE
         reason = ""
         async with self.database.transaction() as connection:
@@ -280,8 +313,8 @@ class TopicMemoryWorkBudget:
             elif reason := exhausted_reason(row):
                 await connection.execute(update(table).where(*self._key()).values(failure_code=reason))
             else:
-                # Not exhausted, so any recorded code is recoverable: it described the
-                # previous attempt, and the new attempt must earn its own.
+                # Keep the allowance durable across a process exit before settlement.
+                # Recoverable rejection diagnoses belong only to the previous attempt.
                 await connection.execute(
                     update(table)
                     .where(*self._key())
@@ -289,7 +322,7 @@ class TopicMemoryWorkBudget:
                         attempts=_spent_attempts(row) + 1,
                         attempt_id=self.attempt_id,
                         source_through=max(self.source_through, row["source_through"]),
-                        failure_code="",
+                        failure_code=TRANSIENT_RETRY if row["failure_code"] == TRANSIENT_RETRY else "",
                     )
                 )
             if not reason:
@@ -313,6 +346,7 @@ class TopicMemoryWorkBudget:
                 tokens=None if row is None else int(row["tokens"]),
                 token_ceiling=None if row is None else _ceiling_dimension(int(row["requests"]), int(row["tokens"])),
             )
+        return _retry_limit(row)
 
     async def _current(self, connection: AsyncConnection):
         table = TOPIC_MEMORY_WORK_BUDGETS_TABLE
@@ -334,7 +368,7 @@ class TopicMemoryWorkBudget:
             tokens_after = row["tokens"] + tokens
             diagnostic_requests = row["requests"]
             diagnostic_tokens = row["tokens"]
-            if reason in RECOVERABLE_TOPIC_MEMORY_REJECTIONS:
+            if reason == TRANSIENT_RETRY or reason in RECOVERABLE_TOPIC_MEMORY_REJECTIONS:
                 # Diagnosis only: this attempt is still allowed to run and to charge
                 # the reservation, or the frontier could never be retried.
                 reason = ""
@@ -383,14 +417,18 @@ class TopicMemoryWorkBudget:
         async with self.database.transaction() as connection:
             await self._lock(connection)
             await record_topic_memory_work_failure(
-                connection, self.scope_id, self.binding_name, code, attempt_id=self.attempt_id
+                connection,
+                self.scope_id,
+                self.binding_name,
+                code,
+                attempt_id=self.attempt_id,
             )
 
     async def complete(self, connection: AsyncConnection) -> None:
         """Called only inside the atomic publisher, before its Cursor CAS."""
         row = await self._current(connection)
         code = str(row["failure_code"])
-        if code and code not in RECOVERABLE_TOPIC_MEMORY_REJECTIONS:
+        if code and code != TRANSIENT_RETRY and code not in RECOVERABLE_TOPIC_MEMORY_REJECTIONS:
             raise _topic_memory_budget_error(
                 code,
                 tokens=int(row["tokens"]),

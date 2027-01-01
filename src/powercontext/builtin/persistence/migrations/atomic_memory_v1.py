@@ -589,6 +589,20 @@ async def _processing_snapshot(
     return digest.hexdigest()
 
 
+def _supported_cursor(cursor: Any, binding: str) -> bool:
+    """Recognize persisted cursor shapes without coercing or rewriting snapshot evidence."""
+    if not isinstance(cursor, dict) or type(cursor.get("sequence")) is not int or cursor["sequence"] < 0:
+        return False
+    if set(cursor) == {"sequence"}:
+        return True
+    return (
+        binding == "topic-memory-source-window"
+        and set(cursor) == {"sequence", "topic_window_limit"}
+        and type(cursor["topic_window_limit"]) is int
+        and cursor["topic_window_limit"] > 0
+    )
+
+
 async def _hash_processing_table(
     connection: AsyncConnection,
     name: str,
@@ -615,7 +629,7 @@ async def _hash_processing_table(
             if name == "pc_source_cursors":
                 try:
                     cursor = _decode(values["cursor"])
-                    if set(cursor) != {"sequence"} or type(cursor["sequence"]) is not int or cursor["sequence"] < 0:
+                    if not _supported_cursor(cursor, values["binding_name"]):
                         errors.append(
                             f"{name}: unsupported cursor format at {values['scope_id']}/{values['binding_name']}"
                         )

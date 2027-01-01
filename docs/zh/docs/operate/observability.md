@@ -347,8 +347,8 @@ Processing 看板顶部展示正在执行、排队等待、并发上限、结果
 
 看板中的“被规则阻止”（策略阻塞）表示同一批 Source 达到重试或资源预算上限，系统主动停止继续调用模型。常见 `error_code` 如下：
 
-- `window_attempt_limit`：同一 Cursor 后的 Source 窗口已尝试 3 次仍未完成（并发 replace 或 Dream 引发的 Topic `head_conflict` 不计入尝试次数）。
-- `invalid_topic_placeholder` 或 `invalid_topic_coordination_content`：这批 Source 已尝试 3 次，且最后一次以该[可恢复拒绝码](#topic-生成拒绝码)被拒绝；若最后一次尝试因其他原因失败，即使更早的尝试曾以这些码被拒绝，阻塞也报告 `window_attempt_limit`。
+- `window_attempt_limit`：同一 Cursor 后的 Source 窗口已用尽尝试次数（通常 3 次，临时故障最多 5 次）仍未完成（并发 replace 或 Dream 引发的 Topic `head_conflict` 不计入尝试次数）。
+- `invalid_topic_placeholder` 或 `invalid_topic_coordination_content`：这批 Source 已用尽尝试次数，且最后一次以该[可恢复拒绝码](#topic-生成拒绝码)被拒绝；若最后一次尝试因其他原因失败，即使更早的尝试曾以这些码被拒绝，阻塞也报告 `window_attempt_limit`。
 - `window_provider_budget_exceeded`：该批 Source 已耗尽请求数或 Token 预算。
 - `source_complexity_limit`：该窗口的 Source 结构超过处理上限。
 

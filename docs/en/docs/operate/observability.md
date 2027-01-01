@@ -668,9 +668,9 @@ The dashboard labels a policy block as “被规则阻止” (“blocked by a ru
 another failure; it means the same Source frontier has reached its retry or resource allowance and the system stopped
 starting more model work. Common `error_code` values are:
 
-- `window_attempt_limit`: the same frontier has used three attempts and has not completed. Attempts that lost a
+- `window_attempt_limit`: the same frontier has exhausted its attempts (normally three, up to five after transient failures) and has not completed. Attempts that lost a
   Topic head conflict to a concurrent replace or Dream are not counted. Request and token budgets may still be available.
-- `invalid_topic_placeholder` or `invalid_topic_coordination_content`: the frontier used its three attempts and the
+- `invalid_topic_placeholder` or `invalid_topic_coordination_content`: the frontier exhausted its attempts and the
   final one was rejected with this [recoverable code](#topic-generation-rejection-codes). When the final attempt failed
   for another reason, the block reports `window_attempt_limit` even if an earlier attempt was rejected with one of
   these codes.

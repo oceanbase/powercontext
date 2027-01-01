@@ -3262,7 +3262,7 @@
           "id": 41,
           "type": "logs",
           "title": "后台阻止证据 · 原因代码与所属 Scope",
-          "description": "展示所选时间范围内该实例、处理类型的历史阻止记录。window_attempt_limit 表示同一批输入已用完 3 次尝试额度；不证明前三次为何未完成。当前是否仍被阻止，要对照后台状态。有 last_error_* 时沿最近失败排查；旧记录缺失时保持证据不足。",
+          "description": "展示所选时间范围内该实例、处理类型的历史阻止记录。window_attempt_limit 表示同一批输入已用完尝试额度（通常 3 次，临时故障最多 5 次）；不证明此前尝试为何未完成。当前是否仍被阻止，要对照后台状态。有 last_error_* 时沿最近失败排查；旧记录缺失时保持证据不足。",
           "gridPos": {
             "x": 0,
             "y": 76,
@@ -3326,7 +3326,7 @@
           },
           "options": {
             "mode": "markdown",
-            "content": "### 请求持续失败\n\n1. 先看 [失败请求分组](/d/pc-service?viewPanel=40&from=now-15m&to=now&${role:queryparam}&${instance:queryparam}&refresh=)：操作、状态码、近 5 分钟失败数。点击数量打开同组失败日志。\n2. **401**：认证被拒绝。核对调用方是否携带有效凭据、是否连到正确实例。**403**：检查该操作授权。**422**：检查参数。**429**：检查限流。**5xx**：沿失败日志的错误分类和 Trace 检查服务与依赖。不要仅凭状态码断言凭据过期或数据库故障。\n3. 展开日志查看 request_id、trace_id 和耗时。同一个 request_id / trace_id 用于继续追踪；没有已保存 Trace 时保留日志证据。\n\n### 后台处理停滞\n\n1. 查看 [后台阻止记录](/d/pc-service?viewPanel=41&from=now-30d&to=now&${role:queryparam}&${instance:queryparam}&${family:queryparam}&refresh=)。先确认 family、Scope、阻止代码，再查看该 Scope 的之前失败。\n2. **window_attempt_limit**：同一 Cursor 后的输入已用完 3 次尝试额度。它说明为什么停止继续执行，不能说明前三次为什么未完成。**window_provider_budget_exceeded**：请求或 Token 预算已用完。**source_complexity_limit**：输入结构超过上限。\n3. 有 last_error_code / last_error_worker_id / last_error_trace_id 时沿该证据排查。旧进程未记录这些字段时，扩大时间范围查看更早失败；证据缺失应明确保留，不能猜成模型超时。不要通过刷新、重启或调大告警阈值来伪装恢复；这些动作不会重置持久额度。\n\n### 日志为空或记录很旧\n\n先看 [日志最近记录](/d/pc-service?viewPanel=43&from=now-24h&to=now&${role:queryparam}&${instance:queryparam}&refresh=)。有请求而没有新日志时，检查 Server 导出配置、Collector 接收与 Loki 入库；指标抓取正常不能证明日志采集正常。告警开始时间只是规则开始满足条件的时间，不等于原始错误发生时间。\n\n### 确认恢复\n\n修复后查到新的成功证据，并确认当前告警解除。旧日志仍然保留；历史阻止记录本身不表示当前仍被阻止。"
+            "content": "### 请求持续失败\n\n1. 先看 [失败请求分组](/d/pc-service?viewPanel=40&from=now-15m&to=now&${role:queryparam}&${instance:queryparam}&refresh=)：操作、状态码、近 5 分钟失败数。点击数量打开同组失败日志。\n2. **401**：认证被拒绝。核对调用方是否携带有效凭据、是否连到正确实例。**403**：检查该操作授权。**422**：检查参数。**429**：检查限流。**5xx**：沿失败日志的错误分类和 Trace 检查服务与依赖。不要仅凭状态码断言凭据过期或数据库故障。\n3. 展开日志查看 request_id、trace_id 和耗时。同一个 request_id / trace_id 用于继续追踪；没有已保存 Trace 时保留日志证据。\n\n### 后台处理停滞\n\n1. 查看 [后台阻止记录](/d/pc-service?viewPanel=41&from=now-30d&to=now&${role:queryparam}&${instance:queryparam}&${family:queryparam}&refresh=)。先确认 family、Scope、阻止代码，再查看该 Scope 的之前失败。\n2. **window_attempt_limit**：同一 Cursor 后的输入已用完尝试额度（通常 3 次，临时故障最多 5 次）。它说明为什么停止继续执行，不能说明此前尝试为什么未完成。**window_provider_budget_exceeded**：请求或 Token 预算已用完。**source_complexity_limit**：输入结构超过上限。\n3. 有 last_error_code / last_error_worker_id / last_error_trace_id 时沿该证据排查。旧进程未记录这些字段时，扩大时间范围查看更早失败；证据缺失应明确保留，不能猜成模型超时。不要通过刷新、重启或调大告警阈值来伪装恢复；这些动作不会重置持久额度。\n\n### 日志为空或记录很旧\n\n先看 [日志最近记录](/d/pc-service?viewPanel=43&from=now-24h&to=now&${role:queryparam}&${instance:queryparam}&refresh=)。有请求而没有新日志时，检查 Server 导出配置、Collector 接收与 Loki 入库；指标抓取正常不能证明日志采集正常。告警开始时间只是规则开始满足条件的时间，不等于原始错误发生时间。\n\n### 确认恢复\n\n修复后查到新的成功证据，并确认当前告警解除。旧日志仍然保留；历史阻止记录本身不表示当前仍被阻止。"
           }
         }
       ]

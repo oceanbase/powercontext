@@ -100,6 +100,14 @@ Content-Type: application/json
 
 ### 查看阻塞状态与发起重试
 
+通常最多尝试三次。新发生的 `model_unavailable`、`model_timeout` 或 `worker_timeout` 触发带抖动和上限的指数退避。下次窗口最多取上次范围的一半，向下取整且至少保留一条 Source。仅这些故障可将同一 Cursor 的总尝试上限延至五次。所有尝试共用 512 次请求和 6400 万 token 额度。永久拒绝和已有阻塞仍需处理。每次成功提交并推进 Cursor 后，下一窗的恢复上限翻倍，直到配置上限。上限为 8 时，连续三次临时故障后若连续四窗成功，窗口依次为 `8 → 4 → 2 → 1 → 2 → 4 → 8`。恢复到 4 时再次发生临时故障，下一窗减为 2。仅因末批剩余数据少不会调低上限。输入和 token 预算仍可限制实际窗口大小。
+
+从首次快速失败开始，默认情况下第二至第五次尝试前的等待时间在加入抖动前依次为 30、60、120 和 240 秒。第五次尝试约在首次尝试后七分半钟开始（计入抖动约 6–9 分钟），还需加上处理和调度耗时。如果第五次仍然失败，即使供应商已恢复，每个受影响的 Scope 也会保持阻塞，直到管理员分别重试。恢复期间 Worker 崩溃会消耗本次尝试并保留供应商额度消耗。第四次崩溃后还剩一次机会，第五次崩溃后不再自动尝试。仅发生崩溃不会增加尝试额度。
+
+如果供应商在批量超过某个阈值时持续失败，每次成功提交后翻倍可能反复触及该阈值。若供应商容量长期受限，可调低配置的窗口上限。
+
+恢复上限与该 Scope 和绑定的 Cursor 原子保存。更换 Worker、重启或切换处理目标后仍会延续。未记录恢复上限的 Cursor 按常规规则选择窗口。自动处理时，只有推进 Cursor 才会获得新的窗口额度。
+
 具备 `scope.read` 权限时，查看当前 Cursor、Source head、target 与阻塞记录：
 
 ```bash
@@ -114,14 +122,14 @@ powercontext --json topic-memory block --scope-id "$SCOPE_ID" --block-id "$BLOCK
 ```
 
 - **权限与幂等**：`retry` 要求 `scope.admin`，查询需额外具备 `scope.read`。重复提交同一 `BLOCK_ID` 返回原接受结果且不重置后续尝试；若未重试且记录已不再对应当前 frontier，返回 HTTP `409`。
-- **额度语义**：`accepted` 表示请求已提交，每次接受的 `retry` 享有相同的三次尝试与 Provider 上限；Cursor、target、Source 及原阻塞记录均持久保留。
+- **额度语义**：`accepted` 表示请求已提交，每次接受的 `retry` 享有相同的尝试次数与 Provider 上限；Cursor、target、Source 及原阻塞记录均持久保留。
 - **SDK 与 HTTP 对应**：Python Client 提供 `get_topic_memory_processing_status`、`get_topic_memory_processing_block` 和 `retry_topic_memory_processing`；HTTP 路由分别为 `POST /v1/topic-memory/processing/status`、`POST /v1/topic-memory/processing/blocks/get` 和 `POST /v1/topic-memory/processing/retry`（不作为 MCP 工具提供）。
 
 <details>
 <summary>展开查看阻塞记录字段说明与 Head 冲突预算行为</summary>
 
-- **阻塞记录字段**：包含 `block_id`、已尝试范围、保留 target、尝试/请求/token 计数、终止原因 `error_code`、最后错误类别 `last_error_code` 和 UTC 时间 `blocked_at`（仍在执行的第三次尝试显示为 `pending`）。`source_through` 表示准确选择终点，`budget_source_through` 独立记录累计额度覆盖，`legacy_source_through` 保留旧 attempts 表原值（新阻塞为 `null`）。阻塞快照与回执永久可查。
-- **Head 冲突处理**：Worker 生成期间若手动 replace 或 Dream 推进了 Topic head，发布会被 head 检查拦截，记录 `head_conflict` 后重新读取 head 计算。此类冲突不计入三次尝试上限，但计入 Provider 预留预算；若 head 持续变动，最终以 `window_provider_budget_exceeded` 阻塞（表现为 `attempts` 很小但预算已耗尽）。
+- **阻塞记录字段**：包含 `block_id`、已尝试范围、保留 target、尝试/请求/token 计数、终止原因 `error_code`、最后错误类别 `last_error_code` 和 UTC 时间 `blocked_at`（仍在执行的最后一次尝试显示为 `pending`）。`source_through` 表示准确选择终点，`budget_source_through` 独立记录累计额度覆盖，`legacy_source_through` 保留旧 attempts 表原值（新阻塞为 `null`）。阻塞快照与回执永久可查。
+- **Head 冲突处理**：Worker 生成期间若手动 replace 或 Dream 推进了 Topic head，发布会被 head 检查拦截，记录 `head_conflict` 后重新读取 head 计算。此类冲突不计入尝试次数上限，但计入 Provider 预留预算。临时重试期间发生冲突，会保留扩展额度并以相同的缩小窗口重算。若 head 持续变动，最终以 `window_provider_budget_exceeded` 阻塞（表现为 `attempts` 很小但预算已耗尽）。
 
 </details>
 

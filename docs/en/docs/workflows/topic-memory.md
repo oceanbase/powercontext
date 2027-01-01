@@ -65,6 +65,14 @@ with a Generation model require a persistent, file-backed database rather than a
 
 ## Inspect and retry blocked processing
 
+The normal limit is three attempts. After a new `model_unavailable`, `model_timeout` or `worker_timeout` failure, the scheduler applies capped exponential backoff with jitter. The next window takes at most half the previous range, rounded down to at least one Source. Only these failures can extend the limit to five total attempts at the same Cursor. All attempts share 512 requests and 64 million tokens. Permanent rejections and existing blocks still require remediation. Each successful commit that advances the Cursor doubles the recovery limit up to the configured maximum. With a limit of 8, three transient failures and four successful windows give `8 → 4 → 2 → 1 → 2 → 4 → 8`. Another transient failure at 4 cuts the next window to 2. A short final batch alone never reduces the limit. Input and token budgets can still shorten a window.
+
+For a new run of fast transient failures, the default waits before attempts two through five are 30, 60, 120 and 240 seconds before jitter. The fifth attempt starts roughly seven and a half minutes after the first (6–9 minutes with jitter), plus processing and scheduling time. If it also fails, each affected Scope remains blocked until an administrator retries it, even after the provider recovers. A Worker crash during recovery consumes that attempt and keeps its provider charges. A fourth-attempt crash leaves one attempt, and a fifth-attempt crash leaves none. A crash alone does not grant extra attempts.
+
+If a provider consistently fails above a certain batch size, doubling after each successful commit can repeatedly cross that threshold. Lower the configured window limit for sustained capacity constraints.
+
+The recovery limit is saved atomically with the Cursor for that Scope and binding. It survives worker changes, restarts and new processing targets. Cursors without a recovery limit use normal selection. Only an advance grants a fresh window budget during automatic processing.
+
 After processing exhausts its allowance, the same Scope's later Sources remain pending. The Supervisor stops launching
 Workers for that frontier and periodically checks metadata. Other Scopes can continue. A flush or restart does not
 grant more allowance.
@@ -76,7 +84,7 @@ powercontext --json topic-memory status --scope-id "$SCOPE_ID"
 ```
 
 The state is `idle`, `pending`, or `blocked`. A block contains its exact `block_id`, attempted range, retained target,
-attempt/request/token counters, terminal `error_code`, `last_error_code`, and UTC `blocked_at`. An active third attempt
+attempt/request/token counters, terminal `error_code`, `last_error_code`, and UTC `blocked_at`. An active final attempt
 remains pending because it can still finish. For legacy budgets, `blocked_at` is the first observation time and an
 unknown last error is null.
 `source_through` is the exact selected end, or null when unknown; `budget_source_through` separately preserves cumulative
@@ -101,12 +109,12 @@ success. These reads require `scope.read`, which the `scope.admin` role does not
 the original acceptance even after processing is disabled, and cannot reset a later attempt. An unretried block
 that no longer owns the current frontier returns HTTP 409. Cursor, target and Sources are retained; the original block
 and its retry timestamp remain readable after progress resumes. Normal flushes and restarts retain their existing
-budget behavior. Each explicitly accepted retry grants the same three-attempt and provider ceilings.
+budget behavior. Each explicitly accepted retry grants the same attempt and provider ceilings.
 
 A manual replace or Dream can move a Topic head while a Worker is generating against it. The Worker's publication then
 fails its head check and writes nothing; the Worker records `head_conflict` as the attempt's last error, and the next
-attempt rereads the head and recomputes. Such an attempt does not count toward the three-attempt ceiling, but its
-provider reservations do. A head that keeps moving therefore ends with `window_provider_budget_exceeded`. That
+attempt rereads the head and recomputes. Such an attempt does not count toward the attempt ceiling, but its
+provider reservations do. A conflict during a transient retry preserves its extended allowance and repeats the same reduced window. A head that keeps moving therefore ends with `window_provider_budget_exceeded`. That
 reason is usually also the block's `last_error_code`, because the ceiling is crossed during an attempt; a low
 `attempts` count shows that recomputations after head conflicts, not failed attempts, used the budget.
 

@@ -25,7 +25,7 @@ from powercontext.builtin.artifacts.topic_memory.processing import (
     TopicMemoryBlockConflictError,
     TopicMemoryBlockNotFoundError,
 )
-from powercontext.builtin.inference import InferenceTimeoutError, character_token_estimator
+from powercontext.builtin.inference import InferenceTimeoutError, InferenceUnavailableError, character_token_estimator
 from powercontext.builtin.persistence.migrations import MigrationError
 from powercontext.builtin.persistence.migrations.topic_memory_recovery import TopicMemoryRecoveryMigrationRunner
 from powercontext.builtin.persistence.processing import ArtifactProcessingPendingRepository
@@ -33,7 +33,12 @@ from powercontext.builtin.persistence.processing_intents import ArtifactProcessi
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
 from powercontext.builtin.persistence.supervision import database_utc_now
 from powercontext.builtin.persistence.tables import TOPIC_MEMORY_WORK_BUDGETS_TABLE as BUDGETS
-from powercontext.builtin.persistence.topic_memory_budget import record_topic_memory_work_failure
+from powercontext.builtin.persistence.topic_memory_budget import (
+    MAX_TOPIC_MEMORY_WORK_REQUESTS,
+    MAX_TOPIC_MEMORY_WORK_TOKENS,
+    TopicMemoryWorkBudget,
+    record_topic_memory_work_failure,
+)
 from powercontext.builtin.persistence.topic_memory_recovery_schema import recovery_statements
 from powercontext.builtin.runtime.artifact_processing import ArtifactProcessingBinding, ArtifactProcessingSupervisor
 from powercontext.builtin.runtime.topic_memory_processing import (
@@ -474,7 +479,7 @@ def test_timeout_diagnostics_survive_database_reopen(tmp_path, caplog, error_cod
                 block = status.block
                 assert status.state == "blocked" and block is not None
                 assert (status.source_cursor, status.source_head) == (0, 1)
-                assert block.attempts == 3 and block.error_code == "window_attempt_limit"
+                assert block.attempts == 5 and block.error_code == "window_attempt_limit"
                 assert int(supervisor.family_status["topic-memory"]["failed"]) >= block.attempts
                 if error_code == "worker_timeout":
                     assert int(supervisor.family_status["topic-memory"]["timeouts"]) >= block.attempts
@@ -635,6 +640,233 @@ def test_late_worker_failure_does_not_rewrite_frozen_block():
                 await record_topic_memory_work_failure(connection, "scope-a", BINDING, "worker_timeout")
             assert (await service.status("scope-a")).block == block
             assert await service.get_block("scope-a", block.block_id) == block
+        finally:
+            await manager.__aexit__(None, None, None)
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    ("failures", "expected"),
+    [
+        ({1, 2, 3}, [8, 4, 2, 1, 2, 4, 8, 1]),
+        ({1, 2, 3, 6}, [8, 4, 2, 1, 2, 4, 2, 4, 7]),
+    ],
+)
+def test_transient_failures_shrink_and_commits_double_the_recovery_limit(failures, expected):
+    async def scenario():
+        manager, profile, sources, topics = await _repositories()
+        try:
+            for number in range(1, 17):
+                await _capture(profile, sources, number, flush=number == 16)
+
+            async def temporary(count):
+                if count in failures:
+                    raise InferenceUnavailableError("generation")
+
+            probe = _Probe(temporary)
+            processor = _window_processor(profile, sources, topics, probe)
+            launcher = _Launcher(profile.database, on_work=processor.process)
+            service = TopicMemoryRecoveryService(profile.database)
+            async with ArtifactProcessingSupervisor(
+                database=profile.database,
+                bindings=(
+                    ArtifactProcessingBinding(
+                        BINDING,
+                        "topic-memory",
+                        launcher,
+                        work_block=topic_memory_processing_block,
+                        work_failure=record_topic_memory_work_failure,
+                    ),
+                ),
+                lease_mode="single-process",
+                retry_base_seconds=0.01,
+                retry_cap_seconds=0.03,
+                retry_jitter=lambda *_: 1,
+            ):
+                async with asyncio.timeout(15):
+                    while (status := await service.status("scope-a")).source_cursor < 16:
+                        assert status.block is None
+                        await asyncio.sleep(0.02)
+                assert [len(value.evidence) for value in probe.inputs] == expected
+                assert status.block is None
+        finally:
+            await manager.__aexit__(None, None, None)
+
+    asyncio.run(scenario())
+
+
+def _window_processor(profile, sources, topics, probe, limit=8):
+    estimator = character_token_estimator()
+    domain = TopicMemoryProcessor(
+        database=profile.database,
+        sources=sources,
+        topics=topics,
+        stages=TopicMemoryStageSet(
+            probe=probe,
+            global_evolver=probe,
+            planner=probe,
+            evolver=probe,
+            temporary=probe,
+            reconciler=probe,
+            estimator=estimator,
+            input_tokens_limit=100_000,
+        ),
+        publisher=TopicMemoryAtomicPublisher(profile.database, sources, topics),
+    )
+    return TopicMemoryScopeProcessor(
+        profile.database,
+        domain,
+        TopicMemoryWindowSelector(profile.database, sources, estimator, context_window_tokens=100_000),
+        source_window_limit=limit,
+    )
+
+
+@pytest.mark.parametrize(
+    ("first_end", "expected"),
+    [
+        (1, [1, 1, 1, 1, 2, 4, 8]),
+        (4, [4, 2, 1, 1, 2, 1, 8, 6]),
+    ],
+)
+def test_recovery_survives_reopen_and_short_targets_do_not_lower_the_cap(tmp_path, first_end, expected):
+    config = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'recovery.db'}")
+
+    async def scenario():
+        async def temporary(count):
+            if count <= 3:
+                raise InferenceUnavailableError("generation")
+
+        probe = _Probe(temporary)
+        # Reopen mid-recovery or just after a one-Source tail under a cap of four.
+        for generation, (start, end) in enumerate(((1, first_end), (first_end + 1, first_end + 14)), 1):
+            manager, profile, sources, topics = await _repositories(config)
+            try:
+                for number in range(start, end + 1):
+                    await _capture(profile, sources, number, flush=number == end)
+                assignment = await _assignment(profile, generation, worker_id=f"worker-{generation}")
+                processor = _window_processor(profile, sources, topics, probe)
+                if generation == 1:
+                    for _ in range(3):
+                        with pytest.raises(InferenceUnavailableError):
+                            await processor.process(assignment)
+                        async with profile.database.transaction() as connection:
+                            await record_topic_memory_work_failure(connection, "scope-a", BINDING, "model_unavailable")
+                await processor.process(assignment)
+                assert (await _state(profile))[1] == end
+                if generation == 1:
+                    for number in range(1, 9):
+                        await _capture(profile, sources, number, flush=number == 8, scope_id="scope-b")
+                    other = await _assignment(profile, scope_id="scope-b", worker_id="other")
+                    other_probe = _Probe()
+                    await _window_processor(profile, sources, topics, other_probe).process(other)
+                    assert [len(value.evidence) for value in other_probe.inputs] == [8]
+            finally:
+                await manager.__aexit__(None, None, None)
+        assert [len(value.evidence) for value in probe.inputs] == expected
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    ("overrides", "reason"),
+    [
+        ({"requests": MAX_TOPIC_MEMORY_WORK_REQUESTS}, "window_provider_budget_exceeded"),
+        ({"tokens": MAX_TOPIC_MEMORY_WORK_TOKENS}, "window_provider_budget_exceeded"),
+        ({"failure_code": "source_complexity_limit"}, "source_complexity_limit"),
+    ],
+)
+def test_transient_settlement_cannot_override_a_terminal_budget(overrides, reason):
+    async def scenario():
+        manager, profile, sources, _ = await _repositories()
+        try:
+            await _capture(profile, sources, 1)
+            await _seed(profile.database, attempts=2, attempt_source_through=1, **overrides)
+            async with profile.database.transaction() as connection:
+                await record_topic_memory_work_failure(connection, "scope-a", BINDING, "model_unavailable")
+            status = await TopicMemoryRecoveryService(profile.database).status("scope-a")
+            assert status.block is not None and status.block.error_code == reason
+            assert status.source_cursor == 0
+        finally:
+            await manager.__aexit__(None, None, None)
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("fourth_exit", ["worker_crash", "unsettled"])
+@pytest.mark.parametrize("fifth_crashes", [False, True])
+def test_crashed_transient_retry_keeps_only_the_remaining_attempt(fourth_exit, fifth_crashes):
+    async def scenario():
+        manager, profile, sources, topics = await _repositories()
+        try:
+            await _capture(profile, sources, 1)
+            assignment = await _assignment(profile)
+            service = TopicMemoryRecoveryService(profile.database)
+            charged = 5 if fifth_crashes else 4
+            for number in range(1, charged + 1):
+                budget = TopicMemoryWorkBudget(
+                    profile.database,
+                    scope_id="scope-a",
+                    binding_name=BINDING,
+                    source_after=0,
+                    source_through=1,
+                    cursor_generation=None,
+                    claim_token=assignment.worker_id,
+                )
+                await budget.begin()
+                await budget.reserve(requests=1, tokens=100)
+                assert (await service.status("scope-a")).block is None
+                if number == 4 and fourth_exit == "unsettled":
+                    # The process and its supervisor both disappear before settlement.
+                    continue
+                async with profile.database.transaction() as connection:
+                    await record_topic_memory_work_failure(
+                        connection, "scope-a", BINDING, "model_unavailable" if number <= 3 else "worker_crash"
+                    )
+            row = await _budget(profile.database)
+            assert (row["attempts"], row["requests"], row["tokens"]) == (charged, charged, charged * 100)
+            status = await service.status("scope-a")
+            if fifth_crashes:
+                assert status.block is not None and status.block.error_code == "window_attempt_limit"
+                assert status.source_cursor == 0
+            else:
+                assert status.block is None
+                processor = _processor(profile, sources, topics, _Probe())
+                assert (await processor.process(assignment)).outcome.value == "succeeded"
+                assert (await service.status("scope-a")).state == "idle"
+        finally:
+            await manager.__aexit__(None, None, None)
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("initial_error", ["worker_crash", "model_unavailable"])
+def test_crash_does_not_grant_recovery_or_override_a_permanent_rejection(initial_error):
+    async def scenario():
+        manager, profile, sources, _ = await _repositories()
+        try:
+            await _capture(profile, sources, 1)
+            assignment = await _assignment(profile)
+            for attempt in range(3):
+                budget = TopicMemoryWorkBudget(
+                    profile.database,
+                    scope_id="scope-a",
+                    binding_name=BINDING,
+                    source_after=0,
+                    source_through=1,
+                    cursor_generation=None,
+                    claim_token=assignment.worker_id,
+                )
+                await budget.begin()
+                if initial_error == "model_unavailable" and attempt == 2:
+                    await budget.fail("source_complexity_limit")
+                async with profile.database.transaction() as connection:
+                    await record_topic_memory_work_failure(connection, "scope-a", BINDING, initial_error)
+            status = await TopicMemoryRecoveryService(profile.database).status("scope-a")
+            assert status.block is not None
+            assert status.block.error_code == (
+                "window_attempt_limit" if initial_error == "worker_crash" else "source_complexity_limit"
+            )
         finally:
             await manager.__aexit__(None, None, None)
 

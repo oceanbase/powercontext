@@ -19,7 +19,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Protocol, runtime_checkable
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from powercontext.limits import MAX_SCOPE_ID_LENGTH
 from powercontext.sources import Source, SourceRef
@@ -39,6 +39,8 @@ class SourceCursor(BaseModel):
     """The last Source sequence consumed by one family trigger."""
 
     sequence: int = 0
+    # Persist only recovery in progress. Normal and legacy cursors keep their original wire form.
+    topic_window_limit: int | None = Field(default=None, ge=1, exclude_if=lambda value: value is None)
 
 
 @dataclass(frozen=True, slots=True)

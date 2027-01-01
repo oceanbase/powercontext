@@ -218,7 +218,7 @@ Window。只有这条 Source 紧接 Cursor 时，Selector 才把它隔离为单 
 发现任务都重复序列化失败内容。
 
 所有生成阶段（包括 temporary、reduction）、结构化重试和 Embedding 共用 `(scope_id, binding_name, source_after)`
-上的持久额度：跨全部重试最多 **3 次处理尝试、512 次预留 provider 请求、64,000,000 个预留 token 容量单位**。
+上的持久额度：通常最多 **3 次处理尝试**，模型不可用、模型超时或 Worker 超时后总计最多 **5 次**。跨全部重试共用 **512 次预留 provider 请求、64,000,000 个预留 token 容量单位**。
 每次调用生成 delegate 前，先在短 fenced 事务中预留 `generation_max_requests` 次请求及同样数量的完整阶段 context
 容量，涵盖输入、schema、重试 transcript 与输出；快速空响应也不能绕过。Embedding 按每条输入文本预留一次请求及
 其估算输入 token，provider 批处理可以实际使用更少请求。token 数是保守估算容量，不是精确账单。未使用的额度、
@@ -729,11 +729,11 @@ retry_states[(binding_name, scope_id)] = {
 ~~~
 
 采用带抖动的指数退避：约 30 秒、1 分钟、2 分钟，直至约 30 分钟上限。Supervisor 可继续检查失败键，但 Topic
-Worker 的持久额度限制整窗重算次数。尝试计数在 Source 投影前提交，provider 额度在调用前提交。第三次尝试可用剩余
-provider 额度完成工作，但不能再开始第四次。请求或 token 额度耗尽记录 `window_provider_budget_exceeded`，尝试次数
+Worker 的持久额度限制整窗重算次数。尝试计数在 Source 投影前提交，provider 额度在调用前提交。最后一次允许的尝试可用剩余
+provider 额度完成工作，但耗尽额度后不能再开始下一次。请求或 token 额度耗尽记录 `window_provider_budget_exceeded`，尝试次数
 耗尽报告 `window_attempt_limit`。派发前由 Topic 领域的 metadata probe 检查当前 Cursor、target/Source head 和额度
 记录；尝试次数已耗尽但 failure code 仍为空的旧记录也能识别。检查不选择或 materialize Source、不估算 token，
-也不构造模型。Worker 内 Selector 和调用前预留继续保留检查，防止准入后状态发生变化；已开始的第三次尝试仍可完成。
+也不构造模型。Worker 内 Selector 和调用前预留继续保留检查，防止准入后状态发生变化；已开始的最后一次尝试仍可完成。
 
 持久拒绝进入终止等待，不按普通失败退避反复启动 Worker，不消耗 provider 额度、不增加失败计数，也不确认调用完成
 或推进进度。Supervisor 在五分钟后、新的显式 flush 或自动准入时重新检查 metadata；额度或 Cursor 经明确修复后

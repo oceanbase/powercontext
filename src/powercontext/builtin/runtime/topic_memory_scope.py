@@ -259,7 +259,9 @@ class TopicMemoryScopeProcessor:
                 # Nothing else is locked here. Stop before selecting a window and calling a model for a
                 # Scope that another invocation has taken.
                 await self._require_claim(connection, assignment)
-            ceiling = min(target.source_through, source_after + self._source_window_limit)
+            recovery_limit = None if cursor is None else cursor.cursor.topic_window_limit
+            effective_limit = min(self._source_window_limit, recovery_limit or self._source_window_limit)
+            ceiling = min(target.source_through, source_after + effective_limit)
             through = await self._selector.select(assignment.scope_id, source_after, ceiling)
             if not isinstance(through, int) or isinstance(through, bool) or not source_after < through <= ceiling:
                 raise TopicMemoryGenerationError("invalid_window")
@@ -273,6 +275,8 @@ class TopicMemoryScopeProcessor:
                 cursor_generation=None if cursor is None else cursor.generation,
                 wave_kind=ArtifactProcessingWaveKind.EXPLICIT,
                 worker_id=assignment.worker_id,
+                recovery_limit=effective_limit if recovery_limit is not None else None,
+                configured_limit=self._source_window_limit,
             )
 
             async def commit(connection: AsyncConnection, final: bool = through == target.source_through) -> None:

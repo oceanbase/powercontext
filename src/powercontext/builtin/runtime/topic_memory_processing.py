@@ -211,6 +211,8 @@ class TopicMemoryWindowAssignment:
     wave_kind: ArtifactProcessingWaveKind
     # The claim token of the invocation on its intent row.
     worker_id: str
+    recovery_limit: int | None = None
+    configured_limit: int = MAX_TOPIC_MEMORY_WINDOW_SOURCES
 
 
 TopicMemoryCommitAuthorizer = Callable[
@@ -315,9 +317,12 @@ class TopicMemoryWindowSelector:
         source_ceiling = min(source_ceiling, source_after + MAX_TOPIC_MEMORY_WINDOW_SOURCES)
         limit = source_ceiling - source_after
         async with self._database.transaction() as connection:
-            await require_topic_memory_work_available(
+            retry_limit = await require_topic_memory_work_available(
                 connection, scope_id, TOPIC_MEMORY_SOURCE_WINDOW_BINDING, source_after
             )
+            if retry_limit is not None:
+                limit = min(limit, retry_limit)
+                source_ceiling = source_after + limit
             stored = await self._sources.list(connection, scope_id, after=source_after, limit=limit)
         if len(stored) != limit or tuple(item.journal_position for item in stored) != tuple(
             range(source_after + 1, source_ceiling + 1)
@@ -457,11 +462,16 @@ class TopicMemoryAtomicPublisher:
                 await self._commit_authorizer(connection, assignment.scope_id, operations)
             if work_budget is not None:
                 await work_budget.complete(connection)
+            # Grow only on a committed advance. A short tail or token-limited prefix
+            # does not reduce the logical ceiling for the next target.
+            next_limit = None
+            if assignment.recovery_limit is not None and assignment.recovery_limit * 2 < assignment.configured_limit:
+                next_limit = assignment.recovery_limit * 2
             await self._cursors.save(
                 connection,
                 assignment.scope_id,
                 assignment.binding_name,
-                SourceCursor(sequence=assignment.source_through),
+                SourceCursor(sequence=assignment.source_through, topic_window_limit=next_limit),
                 expected_generation=assignment.cursor_generation,
             )
             ordered = sorted(operations, key=_operation_order)
@@ -620,7 +630,12 @@ class TopicMemoryProcessor:
         self._used_stages.clear()
         with nullcontext() if self._vector_readiness is None else self._vector_readiness.capture():
             try:
-                await budget.begin()
+                retry_limit = await budget.begin()
+                if retry_limit is not None:
+                    assignment = replace(
+                        assignment,
+                        recovery_limit=min(retry_limit, assignment.recovery_limit or assignment.configured_limit),
+                    )
                 try:
                     with (
                         nullcontext()
