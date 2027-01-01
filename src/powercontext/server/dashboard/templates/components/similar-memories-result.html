@@ -22,7 +22,7 @@ limitations under the License.
 {% if segments is none %}<td class="similar-absent"></td>{% else %}
 {% set mark = 'ins' if side else 'del' %}{% set changed = segments|selectattr(0)|list %}
 <td>{% if changed %}<span class="similar-sign" role="img" aria-label="{{ t.similar_added if side else t.similar_removed }}">{{ '+' if side else '−' }}</span>{% endif %}<div class="similar-text" dir="auto" data-similar-side="{{ side }}">
-{%- for marked, text in segments %}{% if marked %}<{{ mark }}>{% endif %}{% for line in text.split('\n') %}{% if not loop.first %}{% if marked %}<span class="similar-break" aria-hidden="true">↵</span>{% endif %}{{ '\n' }}{% endif %}{{ line }}{% endfor %}{% if marked %}</{{ mark }}>{% endif %}{% endfor -%}
+{%- for marked, text in segments %}{% if marked %}<{{ mark }}>{% endif %}{% for line in text.split('\n') %}{% set crlf = not loop.last and line.endswith('\r') %}{{ line[:-1] if crlf else line }}{% if not loop.last %}{% if marked %}<span class="similar-break" aria-hidden="true">↵</span>{% endif %}{{ '\r\n' if crlf else '\n' }}{% endif %}{% endfor %}{% if marked %}</{{ mark }}>{% endif %}{% endfor -%}
 </div></td>{% endif %}
 {% endmacro %}
 <div data-similar-fragment>

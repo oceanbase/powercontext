@@ -362,6 +362,17 @@ def test_memory_markup_is_shown_as_text(dashboard: TestClient) -> None:
         assert "<b>custom</b>" in tree.text_content()
 
 
+@pytest.mark.parametrize("line_end", ["\n", "\r\n"])
+def test_a_changed_line_end_is_shown_as_one_break(dashboard: TestClient, line_end: str) -> None:
+    scope = create_scope(dashboard, "Line ends")["scope_id"]
+    source = save(dashboard, scope, f"one{line_end}two{line_end}{line_end}three")
+    other = save(dashboard, scope, "one two three")
+    page = compare(dashboard, scope, (source, 1), (other, 1)).text
+    # An HTML parser reads CRLF, and a CR on its own, as one line break.
+    left = html.fromstring(page.replace("\r\n", "\n").replace("\r", "\n")).xpath("//*[@data-similar-side='0']")
+    assert [cell.text_content() for cell in left] == ["one↵\ntwo↵\n↵\nthree"]
+
+
 @pytest.mark.parametrize(
     "change",
     [{"scope": " "}, {"artifact": ""}, {"revision": 0}, {"revision": "latest"}, {"revision": 10**20}],
