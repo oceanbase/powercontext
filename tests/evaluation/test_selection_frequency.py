@@ -359,6 +359,39 @@ def test_malformed_row_and_redaction_and_readonly_cli(tmp_path: Path, capsys: py
     assert sensitive_query not in err_out
 
 
+def test_invalid_utf8_row_reports_line_number_without_leaking_content(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Invalid UTF-8 on row 5 reports line 5 in both analyzer and CLI without leaking row content or IDs."""
+    sensitive_scope = "org:utf8-secret-scope"
+    sensitive_receipt = "rcpt-utf8-secret-5"
+    sensitive_query = "SECRET_UTF8_QUERY_PAYLOAD"
+
+    valid_lines = [_row(sensitive_scope, f"R{idx}", []) for idx in range(1, 5)]
+    bad_fifth_row = (
+        f'{{"scope_id":"{sensitive_scope}","receipt":{{"receipt_id":"{sensitive_receipt}","selected":[]}},'
+        f'"query":"{sensitive_query}'
+    ).encode() + b'\xff"}\n'
+
+    w_bad_utf8 = tmp_path / "bad-utf8.jsonl"
+    w_bad_utf8.write_bytes(("\n".join(valid_lines) + "\n").encode("utf-8") + bad_fifth_row)
+
+    with pytest.raises(AnalysisError) as exc_info:
+        analyze_windows([w_bad_utf8])
+    analyzer_err = str(exc_info.value)
+    assert analyzer_err == "window-1 line 5: invalid UTF-8"
+    for secret in (sensitive_scope, sensitive_receipt, sensitive_query):
+        assert secret not in analyzer_err
+
+    rc = main([str(w_bad_utf8)])
+    assert rc == 1
+    cli_err = capsys.readouterr().err
+    assert "window-1 line 5: invalid UTF-8" in cli_err
+    for secret in (sensitive_scope, sensitive_receipt, sensitive_query):
+        assert secret not in cli_err
+
+
 def test_sanitized_local_server_fixtures_replay_offline(capsys: pytest.CaptureFixture[str]) -> None:
     """Sanitized fixtures generated from a real local Server run replay cleanly offline."""
     w1 = _FIXTURES_DIR / "window-1.jsonl"

@@ -361,30 +361,31 @@ def _ingest_receipt_row(
 
 
 def _parse_window_file(path: Path, window_label: str) -> _RawWindow:
-    try:
-        raw_text = path.read_text(encoding="utf-8")
-    except OSError as exc:
-        msg = f"{window_label}: could not read input file"
-        raise AnalysisError(msg) from exc
-    except UnicodeDecodeError as exc:
-        msg = f"{window_label}: input file is not valid UTF-8"
-        raise AnalysisError(msg) from exc
-
     window: _RawWindow | None = None
     seen_receipts: dict[str, tuple[int, tuple[_SelectedAtomicItem, ...]]] = {}
 
-    for line_no, raw_line in enumerate(raw_text.splitlines(), start=1):
-        if not raw_line.strip():
-            continue
-        scope_str, receipt_field = _parse_json_row(raw_line, window_label, line_no)
-        if window is None:
-            window = _RawWindow(label=window_label, request_scope_id=scope_str)
-        elif window.request_scope_id != scope_str:
-            msg = f"{window_label} line {line_no}: scope_id does not match earlier rows in this window"
-            raise AnalysisError(msg)
+    try:
+        with path.open("rb") as handle:
+            for line_no, raw_bytes in enumerate(handle, start=1):
+                try:
+                    raw_line = raw_bytes.decode("utf-8")
+                except UnicodeDecodeError as exc:
+                    msg = f"{window_label} line {line_no}: invalid UTF-8"
+                    raise AnalysisError(msg) from exc
+                if not raw_line.strip():
+                    continue
+                scope_str, receipt_field = _parse_json_row(raw_line, window_label, line_no)
+                if window is None:
+                    window = _RawWindow(label=window_label, request_scope_id=scope_str)
+                elif window.request_scope_id != scope_str:
+                    msg = f"{window_label} line {line_no}: scope_id does not match earlier rows in this window"
+                    raise AnalysisError(msg)
 
-        window.total_rows += 1
-        _ingest_receipt_row(window, receipt_field, seen_receipts, window_label, line_no)
+                window.total_rows += 1
+                _ingest_receipt_row(window, receipt_field, seen_receipts, window_label, line_no)
+    except OSError as exc:
+        msg = f"{window_label}: could not read input file"
+        raise AnalysisError(msg) from exc
 
     if window is None:
         msg = f"{window_label}: input file contains no JSONL rows"
