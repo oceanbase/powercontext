@@ -33,6 +33,24 @@ or WebP images. PDF, Office, and EPUB files are not parsed in this release.
    the raw `chunk_id`. Full-text queries do not call an embedding model; document processing and hybrid or vector queries
    do. The result is a matching passage, not a generated answer.
 
+## Compare retrieval modes
+
+1. Alongside `restart.md`, upload `recovery.md` containing `Verify the latest snapshot time before rebooting.`
+   Wait for processing to complete. In **Retrieval test** (检索测试), select 1–20 knowledge bases in one space and
+   enter `backup timestamp`. An empty selection, more than 20 selections or a blank question disables both actions.
+2. Click **Compare** (对比) to request the top five chunks each for full-text (`fts`), vector (`vector`) and hybrid
+   (`hybrid`) search with the same question and selection. **Search** (检索) and Enter still run only the selected mode.
+3. Check where the exact wording and the synonym appear. Each column keeps the returned order. A card shows its rank,
+   file, revision, excerpt and the ranks of the same chunk in the other columns. Raw scores are omitted.
+   Chunks match when the knowledge-base Scope, document ID, revision and chunk ID all match. “Only vector” (仅向量命中)
+   means the chunk appeared only in the vector column **within these top five results**.
+4. Click a card to read the exact revision at the matching chunk. If it is unavailable, the reader displays a warning
+   and does not switch to the latest revision.
+
+A search can succeed with no matches. If one search times out or fails, the other columns stay readable. Click **Retry**
+(重试) in the affected column to rerun only that search. Match counts and labels appear once all three searches succeed.
+Changing the question or search scope clears the results, as does losing access. Late replies from earlier requests are ignored.
+
 ## Enable on an existing Server
 
 The plugin is copy-installed: installing the Python extra alone does not enable it. Server and Workers must use

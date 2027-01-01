@@ -23,6 +23,7 @@ import type {
   Chunk,
   ChunkPage,
   Hit,
+  RetrievalMode,
   Target,
   Receipt,
   Edit,
@@ -51,7 +52,7 @@ export class ApiError extends Error {
     super(message);
   }
 }
-export const isForbidden = (error: unknown) => error instanceof ApiError && error.status === 403;
+export const isForbidden = (error: unknown) => error instanceof ApiError && [401, 403].includes(error.status);
 async function result<T>(request: Promise<Response>): Promise<T> {
   const response = await request;
   if (!response.ok) throw new ApiError(response.status, `${response.status}：${response.json?.error?.message || "请求失败，请刷新后重试"}`);
@@ -130,8 +131,11 @@ export const service = {
     api("POST", `/scopes/${scope}/imports/${request}/retry`, {
       json: { idempotency_key: key, manual_edits_policy: replace ? "replace" : "reject" },
     }),
-  retrieve: (space: string, scopes: string[], query: string, mode: string) =>
-    api<{ hits: Hit[] }>("POST", "/retrieve", {
-      json: { space_scope_id: space, scope_ids: scopes, query, mode, limit: 10 },
-    }),
+  retrieve: async (space: string, scopes: string[], query: string, mode: RetrievalMode, limit: number) => {
+    const result = await api<{ hits: Hit[] }>("POST", "/retrieve", {
+      json: { space_scope_id: space, scope_ids: scopes, query, mode, limit },
+    });
+    if (!Array.isArray(result?.hits)) throw new Error("未收到有效的检索结果，请重试。");
+    return result.hits.slice(0, limit);
+  },
 };

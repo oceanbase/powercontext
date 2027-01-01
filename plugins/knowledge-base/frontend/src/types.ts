@@ -56,9 +56,12 @@ export type Chunk = {
   text: string;
 };
 export type ChunkPage = { items: Chunk[]; total: number; next_offset: number | null };
+export const retrievalModes = ["fts", "vector", "hybrid"] as const;
+export type RetrievalMode = (typeof retrievalModes)[number];
 export type Hit = {
   scope_id: string;
   document: Ref;
+  relative_path: string | null;
   chunk_id: string;
   text: string;
   heading_path: string[];

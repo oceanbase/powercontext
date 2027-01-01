@@ -15,7 +15,7 @@ limitations under the License.
 */
 import { useInfiniteQuery, useMutation, useQueries, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { ApiError, isForbidden, service } from "./services";
-import type { KB, Target, Edit, ImportResult } from "./types";
+import type { KB, Target, Edit, ImportResult, RetrievalMode } from "./types";
 export const keys = {
   processing: ["processing-requests"],
   documentChanges: (scope: string) => ["document-changes", scope],
@@ -228,10 +228,10 @@ export function useRetry(scope: string) {
     },
   });
 }
-export const useRetrieve = () =>
+export const useRetrieve = (mode: RetrievalMode) =>
   useMutation({
-    mutationFn: ({ space, scopes, query, mode }: { space: string; scopes: string[]; query: string; mode: string }) =>
-      service.retrieve(space, scopes, query, mode),
+    mutationFn: ({ space, scopes, query, limit }: { space: string; scopes: string[]; query: string; limit: number }) =>
+      service.retrieve(space, scopes, query, mode, limit),
   });
 
 export type ProcessingTarget = { scope: string; document: string; request: string };
