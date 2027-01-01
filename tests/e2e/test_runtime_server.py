@@ -46,15 +46,27 @@ from powercontext.builtin.artifacts.memory import (
     EmbeddingProfile,
 )
 from powercontext.builtin.artifacts.memory.errors import InvalidMemoryCandidateError
-from powercontext.builtin.inference import EmbeddingResult, GenerationResult, InferenceConfigurationError
+from powercontext.builtin.decision_observations import DecisionPolicyMode, DecisionPrivacyBoundary
+from powercontext.builtin.inference import (
+    EmbeddingResult,
+    GenerationResult,
+    InferenceConfigurationError,
+    InferenceUsage,
+)
 from powercontext.builtin.persistence.migrations.deployment import deployment_runner
 from powercontext.builtin.persistence.oceanbase import OceanBaseConfig, OceanBaseProfile
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
 from powercontext.builtin.runtime import (
+    BuiltinConfig,
+    CaptureSource,
     HandoffReportConfig,
     InferenceConfig,
+    RuntimeConfig,
     ScopedAtomicMemoryApplication,
+    open_builtin_runtime,
 )
+from powercontext.builtin.runtime.decision_model import DecisionOutcome, DecisionRequest, DecisionResult
+from powercontext.builtin.scope import ScopeDraft
 from powercontext.client import PowerContextClient, ServerResponseError
 from powercontext.errors import RevisionConflictError
 from powercontext.http import (
@@ -164,6 +176,14 @@ class KeywordEmbeddingModel:
         return EmbeddingResult(
             vectors=tuple((1.0, 0.0, 0.0) if "alpha" in text.casefold() else (0.0, 1.0, 0.0) for text in texts)
         )
+
+
+class InsufficientEvidenceDecisionModel:
+    policy_id = "database-e2e.insufficient-evidence.v1"
+    is_local_only = True
+
+    async def evaluate(self, _request: DecisionRequest, /) -> DecisionResult:
+        return DecisionResult(DecisionOutcome.YES, self.policy_id, InferenceUsage(requests=1))
 
 
 class MisconfiguredEmbeddingModel:
@@ -308,6 +328,42 @@ def test_server_databases_share_source_to_memory_search_behavior(
         assert unrelated.hits == []
         assert entries.entries[0].artifact == ref
         assert exact.sources[0].source_id == "turn-1"
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("database_kind", ["sqlite", "oceanbase"])
+def test_databases_share_memory_write_gate_behavior(database: SQLiteConfig | OceanBaseConfig) -> None:
+    config = BuiltinConfig(
+        database=database,
+        runtime=RuntimeConfig(
+            memory_write_gate_enabled=True,
+            memory_write_gate_mode=DecisionPolicyMode.ENFORCING,
+            memory_write_gate_privacy_boundary=DecisionPrivacyBoundary.LOCAL_ONLY,
+        ),
+    )
+
+    async def scenario() -> None:
+        async with open_builtin_runtime(
+            config,
+            candidate_pipeline=atomic_memory_pipeline(ContentCandidatePipeline()),
+            decision_model=InsufficientEvidenceDecisionModel(),
+        ) as runtime:
+            assert runtime.scopes is not None and runtime.atomic_memory is not None
+            scope = await runtime.scopes.create(
+                ScopeDraft(
+                    title="Write gate acceptance",
+                    summary="Isolated Memory write gate acceptance.",
+                    idempotency_key=f"write-gate-e2e-{uuid4()}",
+                )
+            )
+            await runtime.sources.for_scope(scope.scope_id).capture(
+                CaptureSource(source_id="turn-1", content="Keep the OpenAPI contract authoritative.", metadata={})
+            )
+            memory = runtime.atomic_memory.for_scope(scope.scope_id)
+
+            assert (await memory.flush()).processed
+            assert not (await memory.list()).items
 
     asyncio.run(scenario())
 

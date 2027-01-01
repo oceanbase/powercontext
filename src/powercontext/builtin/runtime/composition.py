@@ -1501,6 +1501,8 @@ async def open_builtin_contexts(
             token_estimator=configured_token_estimator,
             memory_reranker=memory_reranker,
             decision_model=decision_model,
+            memory_write_gate=memory_write_gate,
+            decision_observation_retention_days=config.runtime.decision_observation_retention_days,
             memory_rerank_candidate_limit=config.runtime.memory_rerank_candidate_limit,
             tag_max_per_artifact=config.runtime.tag_max_per_artifact,
             tag_max_query_labels=config.runtime.tag_max_query_labels,
