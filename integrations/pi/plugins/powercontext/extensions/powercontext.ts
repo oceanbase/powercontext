@@ -21,7 +21,12 @@ import { resolveConfig } from '../src/config.ts'
 import { configurationWarning, showConfigurationWarning } from '../src/config-notice.ts'
 import { createPendingSourceFlusher } from '../src/flush.ts'
 import { createDiagnosticEmitter, diagnosticWriter, failureEvent } from '../src/diagnostics.ts'
-import { processSessionCaptureController, recallBeforeAgentStart, type PluginRuntime } from '../src/recall.ts'
+import {
+  getSessionCaptureController,
+  processSessionCaptureController,
+  recallBeforeAgentStart,
+  type PluginRuntime,
+} from '../src/recall.ts'
 import { resolveScopeId } from '../src/scope.ts'
 import { registerTools } from '../src/tools.ts'
 import { GUIDANCE } from '../src/guidance.ts'
@@ -97,7 +102,17 @@ export default function powercontextPi(pi: ExtensionAPI): void {
     })
   }
 
+  // Pi can compact between input and before_agent_start. Slash commands run immediately
+  // during that wait. Retain only the decision, never the original text (Pi may expand it).
+  let pendingCapture: { sessionId: string; paused: boolean } | undefined
   if (runtime) {
+    const control = getSessionCaptureController(runtime)
+    pi.on('input', (event, ctx) => {
+      // Steers and follow-ups skip before_agent_start and must not replace a pending turn.
+      if (event.streamingBehavior) return
+      const sessionId = ctx.sessionManager.getSessionId()
+      pendingCapture = { sessionId, paused: control.isPaused(sessionId) }
+    })
     registerTools(pi, runtime)
     registerCommands(pi, runtime)
   }
@@ -113,12 +128,16 @@ export default function powercontextPi(pi: ExtensionAPI): void {
   pi.on('before_agent_start', async (event, ctx) => {
     summarizing = false
     if (!runtime) return undefined
+    const sessionId = ctx.sessionManager.getSessionId()
+    const pausedAtInput = pendingCapture?.sessionId === sessionId ? pendingCapture.paused : undefined
+    pendingCapture = undefined
     const systemPrompt = `${event.systemPrompt}\n\n${GUIDANCE}`
     const recalled = await recallBeforeAgentStart({
       prompt: event.prompt,
       systemPrompt,
       cwd: ctx.cwd,
-      sessionId: ctx.sessionManager.getSessionId(),
+      sessionId,
+      pausedAtInput,
       branch: ctx.sessionManager.getBranch(),
       signal: ctx.signal,
       runtime,
@@ -226,6 +245,7 @@ export default function powercontextPi(pi: ExtensionAPI): void {
   })
 
   pi.on('session_shutdown', async (_event, ctx) => {
+    pendingCapture = undefined
     await runtime?.flushPending?.('session_shutdown', ctx.signal)
   })
 }

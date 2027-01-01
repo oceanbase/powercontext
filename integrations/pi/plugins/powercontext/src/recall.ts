@@ -81,6 +81,7 @@ export interface BeforeAgentStartInput {
   cwd: string
   sessionId: string
   branch: unknown
+  pausedAtInput?: boolean
   signal?: AbortSignal
   runtime: PluginRuntime
 }
@@ -107,7 +108,8 @@ export async function recallBeforeAgentStart(input: BeforeAgentStartInput): Prom
   const prompt = input.prompt.trim()
   const sid = sessionId(input.sessionId)
   const { promptRecall } = input.runtime.config
-  const captureEnabled = input.runtime.config.capturePrompts && !getSessionCaptureController(input.runtime).isPaused(sid)
+  const paused = input.pausedAtInput ?? getSessionCaptureController(input.runtime).isPaused(sid)
+  const captureEnabled = input.runtime.config.capturePrompts && !paused
   if (!prompt || (!promptRecall && !captureEnabled)) return undefined
 
   let scopeId: string
