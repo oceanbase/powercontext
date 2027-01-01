@@ -92,7 +92,8 @@ def test_interruption_preserves_prior_business_retry_and_pending_request(tmp_pat
             async with _supervisor(
                 profile, launcher, intents=intents, recovery=health, queue=queue, queue_limit=1
             ) as sup:
-                await _wait(lambda: health.paused)
+                # Discovery can scan while the interrupted Worker still holds the claim.
+                await _wait(lambda: health.paused and not sup.family_status["memory"]["used_workers"])
                 await intents.more_request_scans()
                 pending = await _schedule(db, BINDING, "a")
                 assert pending.claim_token is None and pending.handled_generation == 0

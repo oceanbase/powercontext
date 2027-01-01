@@ -930,6 +930,14 @@ def test_shared_queue_does_not_reoffer_a_scope_between_local_pop_and_claim(tmp_p
     asyncio.run(scenario())
 
 
+async def _wait_for_replacement(supervisor, queue):
+    await _wait(lambda: supervisor.family_status["memory"]["completed"] == 1)
+    # A scan overlapping the pop can enqueue one more hint before the claim commits.
+    async with asyncio.timeout(5):
+        while await queue.size(BINDING) != 0:  # noqa: ASYNC110 - wait for the consumer to drain the hint
+            await asyncio.sleep(0.005)
+
+
 @pytest.mark.parametrize("end", ["lease_loss", "replacement", "shutdown"])
 def test_shared_queue_stops_inflight_discovery_before_handing_off(tmp_path, end):
     async def scenario():
@@ -971,10 +979,7 @@ def test_shared_queue_stops_inflight_discovery_before_handing_off(tmp_path, end)
                         await supervisor.close()
                     assert stopped.is_set()
                 if end == "replacement":
-                    await _wait(lambda: supervisor.family_status["memory"]["completed"] == 1)
-                    async with asyncio.timeout(5):
-                        while await queue.size(BINDING) != 0:  # noqa: ASYNC110 - drain any overlapping discovery hint
-                            await asyncio.sleep(0.005)
+                    await _wait_for_replacement(supervisor, queue)
                     assert [work.scope_id for work in successor.assignments] == ["pending"]
                 assert not launcher.assignments
                 assert await queue.size(BINDING) == 0
@@ -1718,7 +1723,8 @@ def test_replace_binding_completes_when_discovery_times_out_in_cleanup(tmp_path)
                 release_cleanup.set()
                 await asyncio.wait_for(starter, timeout=2.0)
                 await asyncio.wait_for(replacing, timeout=2.0)
-                await _wait(lambda: len(replacement.assignments) == 1)
+                await _wait_for_replacement(supervisor, queue)
+                assert [work.scope_id for work in replacement.assignments] == ["pending"]
                 assert not rescanned.is_set()
                 assert not original.assignments
                 assert await queue.size(BINDING) == 0
