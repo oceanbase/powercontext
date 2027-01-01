@@ -121,8 +121,8 @@ def test_two_tool_unicode_example_and_independent_byte_counts(tmp_path: Path) ->
 
 def test_exclusions_no_op_unknown_duplicate_and_remove_all(tmp_path: Path) -> None:
     tools = [
-        {"name": "alpha", "description": "第一"},
-        {"name": "beta", "description": "第二"},
+        {"name": "alpha", "description": "第一", "inputSchema": {"type": "object"}},
+        {"name": "beta", "description": "第二", "inputSchema": {"type": "object"}},
     ]
     catalog_file = tmp_path / "tools.json"
     _write_json(catalog_file, {"result": {"tools": tools}})
@@ -197,7 +197,9 @@ def test_empty_catalog(tmp_path: Path) -> None:
 
 
 def test_top_ten_limit_and_name_tie_break(tmp_path: Path) -> None:
-    tools = [{"name": f"tool_{i:02d}", "description": "x" * 10} for i in range(12, 0, -1)]
+    tools = [
+        {"name": f"tool_{i:02d}", "description": "x" * 10, "inputSchema": {"type": "object"}} for i in range(12, 0, -1)
+    ]
     tools[0]["description"] = "x" * 30  # tool_12 largest
     catalog_file = tmp_path / "many.json"
     _write_json(catalog_file, {"result": {"tools": tools}})
@@ -227,7 +229,8 @@ def test_top_ten_limit_and_name_tie_break(tmp_path: Path) -> None:
         ('{"result": {"tools": [{"description": "missing name"}]}}', "non-empty string 'name'"),
         ('{"result": {"tools": [{"name": "   "}]}}', "non-empty string 'name'"),
         (
-            '{"result": {"tools": [{"name": "dup"}, {"name": "other"}, {"name": "dup"}]}}',
+            '{"result": {"tools": [{"name": "dup", "inputSchema": {"type": "object"}}, '
+            '{"name": "other", "inputSchema": {"type": "object"}}, {"name": "dup", "inputSchema": {"type": "object"}}]}}',
             "Duplicate tool name 'dup'",
         ),
         ('{"result": {"tools": [{"name": "nan_tool", "x": NaN}]}}', "NaN or Infinity"),
@@ -243,9 +246,86 @@ def test_validation_rejects_invalid_inputs(tmp_path: Path, raw: str, expected_sn
 
 
 def test_accepts_null_next_cursor_and_stdin() -> None:
-    payload = json.dumps({"result": {"tools": [{"name": "solo", "description": "ok"}], "nextCursor": None}})
+    payload = json.dumps({
+        "result": {
+            "tools": [{"name": "solo", "description": "ok", "inputSchema": {"type": "object"}}],
+            "nextCursor": None,
+        }
+    })
     proc = _run_report("-", "--format", "json", stdin_text=payload)
     assert proc.returncode == 0, proc.stderr
     report = json.loads(proc.stdout)
     assert report["tool_count"] == 1
     assert report["largest_tools"][0]["name"] == "solo"
+
+
+@pytest.mark.parametrize("output_format", ["text", "json"])
+@pytest.mark.parametrize(
+    ("tool_fields", "field_path"),
+    [
+        ({}, "inputSchema"),
+        ({"inputSchema": "private-value"}, "inputSchema"),
+        ({"inputSchema": {"type": "private-value"}}, "inputSchema.type"),
+        ({"inputSchema": {"type": "object", "$schema": 42}}, "inputSchema.$schema"),
+        ({"inputSchema": {"type": "object", "properties": []}}, "inputSchema.properties"),
+        ({"inputSchema": {"type": "object", "properties": {"private-value": 2}}}, "inputSchema.properties[0]"),
+        ({"inputSchema": {"type": "object", "required": ["ok", 2]}}, "inputSchema.required[1]"),
+        ({"description": 42}, "description"),
+        ({"title": {"private-value": 1}}, "title"),
+        ({"outputSchema": {"type": "array"}}, "outputSchema.type"),
+        ({"outputSchema": []}, "outputSchema"),
+        ({"_meta": "private-value"}, "_meta"),
+        ({"annotations": {"readOnlyHint": 1}}, "annotations.readOnlyHint"),
+        ({"annotations": []}, "annotations"),
+        ({"execution": {"taskSupport": "private-value"}}, "execution.taskSupport"),
+        ({"icons": [{"src": "private-value", "sizes": ["any", 4]}]}, "icons[0].sizes[1]"),
+        ({"icons": [{"mimeType": "private-value"}]}, "icons[0].src"),
+        ({"icons": [{"src": "private-value", "theme": "private-value"}]}, "icons[0].theme"),
+    ],
+)
+def test_tool_fields_reject_invalid_types_without_input_values(
+    tool_fields: dict[str, object], field_path: str, output_format: str
+) -> None:
+    tool: dict[str, object] = {"name": "private-value"}
+    if tool_fields and "inputSchema" not in tool_fields:
+        tool["inputSchema"] = {"type": "object"}
+    tool.update(tool_fields)
+    valid_tool = {"name": "valid", "inputSchema": {"type": "object"}}
+    payload = json.dumps({"result": {"tools": [valid_tool, tool]}})
+    proc = _run_report("-", "--format", output_format, stdin_text=payload)
+    assert proc.returncode == 2
+    assert not proc.stdout
+    assert f"result.tools[1].{field_path}" in proc.stderr
+    assert "private-value" not in proc.stderr
+
+
+def test_valid_typed_fields_and_unknown_extensions_keep_exact_byte_count() -> None:
+    tool = {
+        "name": "工具",
+        "title": "工具标题",
+        "description": "秘密说明",
+        "inputSchema": {
+            "type": "object",
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {"查询": {"type": "string", "description": "内部字段"}},
+            "required": ["查询"],
+            "additionalProperties": False,
+        },
+        "outputSchema": {"type": "object", "properties": {}},
+        "annotations": {"title": "内部标签", "readOnlyHint": True, "destructiveHint": False},
+        "execution": {"taskSupport": "optional"},
+        "icons": [{"src": "https://example.invalid/secret.png", "sizes": ["any"], "theme": "dark"}],
+        "_meta": {"private-meta": "秘密数据"},
+        "customMeta": {"value": "unknown-extension-data"},
+    }
+    payload = json.dumps({"result": {"tools": [tool]}}, ensure_ascii=False)
+    for output_format in ("text", "json"):
+        proc = _run_report("-", "--format", output_format, stdin_text=payload)
+        assert proc.returncode == 0, proc.stderr
+        if output_format == "json":
+            report = json.loads(proc.stdout)
+            assert report["total_bytes"] == _compact_bytes([tool])
+        else:
+            assert f"Total bytes: {_compact_bytes([tool])}" in proc.stdout
+        for private_value in ("秘密说明", "内部字段", "秘密数据", "secret.png", "unknown-extension-data"):
+            assert private_value not in proc.stdout

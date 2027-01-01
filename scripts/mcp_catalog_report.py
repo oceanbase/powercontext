@@ -73,6 +73,64 @@ def _check_complete_pagination(container: dict[str, Any], location: str) -> None
         raise CatalogValidationError(msg)
 
 
+def _require_type(value: Any, expected: type[Any], location: str) -> None:
+    """Reject mismatched fields without exposing their values."""
+    if not isinstance(value, expected):
+        msg = f"Invalid {location}: expected {expected.__name__}."
+        raise CatalogValidationError(msg)
+
+
+def _validate_optional_type_fields(value: dict[str, Any], fields: dict[str, type[Any]], location: str) -> None:
+    for field, expected in fields.items():
+        if field in value:
+            _require_type(value[field], expected, f"{location}.{field}")
+
+
+def _validate_schema(schema: Any, location: str) -> None:
+    """Check the MCP schema envelope without evaluating JSON Schema keywords."""
+    _require_type(schema, dict, location)
+    if schema.get("type") != "object":
+        msg = f"Invalid {location}.type: expected 'object'."
+        raise CatalogValidationError(msg)
+    _validate_optional_type_fields(schema, {"$schema": str, "properties": dict, "required": list}, location)
+    for index, definition in enumerate(schema.get("properties", {}).values()):
+        # Property names may contain sensitive content; report only their ordinal position.
+        _require_type(definition, dict, f"{location}.properties[{index}]")
+    for index, field in enumerate(schema.get("required", [])):
+        _require_type(field, str, f"{location}.required[{index}]")
+
+
+def _validate_tool_fields(tool: dict[str, Any], location: str) -> None:
+    """Validate the MCP 2025-11-25 Tool envelope; preserve extension fields as supplied."""
+    _validate_schema(tool.get("inputSchema"), f"{location}.inputSchema")
+    _validate_optional_type_fields(
+        tool,
+        {"title": str, "description": str, "_meta": dict, "annotations": dict, "execution": dict, "icons": list},
+        location,
+    )
+    if "outputSchema" in tool:
+        _validate_schema(tool["outputSchema"], f"{location}.outputSchema")
+    _validate_optional_type_fields(
+        tool.get("annotations", {}),
+        {"title": str, "readOnlyHint": bool, "destructiveHint": bool, "idempotentHint": bool, "openWorldHint": bool},
+        f"{location}.annotations",
+    )
+    execution = tool.get("execution", {})
+    if "taskSupport" in execution and execution["taskSupport"] not in ("forbidden", "optional", "required"):
+        msg = f"Invalid {location}.execution.taskSupport: expected a supported task capability."
+        raise CatalogValidationError(msg)
+    for index, icon in enumerate(tool.get("icons", [])):
+        icon_location = f"{location}.icons[{index}]"
+        _require_type(icon, dict, icon_location)
+        _require_type(icon.get("src"), str, f"{icon_location}.src")
+        _validate_optional_type_fields(icon, {"mimeType": str, "sizes": list}, icon_location)
+        for size_index, size in enumerate(icon.get("sizes", [])):
+            _require_type(size, str, f"{icon_location}.sizes[{size_index}]")
+        if "theme" in icon and icon["theme"] not in ("light", "dark"):
+            msg = f"Invalid {icon_location}.theme: expected 'light' or 'dark'."
+            raise CatalogValidationError(msg)
+
+
 def _validate_tools_list(tools: Any, *, source_label: str) -> list[dict[str, Any]]:
     if not isinstance(tools, list):
         msg = f"Invalid result.tools in {source_label}: expected a JSON array, got {type(tools).__name__}."
@@ -101,8 +159,10 @@ def _validate_tools_list(tools: Any, *, source_label: str) -> list[dict[str, Any
                 f"(first seen at result.tools[{first_index}]). Remove duplicates before analyzing."
             )
             raise CatalogValidationError(msg)
+        normalized = {str(key): value for key, value in tool.items()}
+        _validate_tool_fields(normalized, f"result.tools[{index}]")
         seen_names[name] = index
-        validated.append({str(key): value for key, value in tool.items()})
+        validated.append(normalized)
     return validated
 
 
