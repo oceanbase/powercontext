@@ -20,6 +20,7 @@ import { describe, expect, it } from "vitest";
 import { resolvePowerContextConfig } from "./config.js";
 import type { PowerContextClient } from "./http.js";
 import { registerPowerContextLifecycle } from "./lifecycle.js";
+import { isEligiblePrivateSession } from "./privacy.js";
 import { containsSecret, scrubSecrets } from "./prompt-privacy.js";
 
 type PrivacyCase = { id: string; prompt: string; sensitive: boolean; authorization?: string };
@@ -48,7 +49,7 @@ describe("shared automatic prompt privacy policy", () => {
 const TOKEN_ENV = "POWERCONTEXT_PRIVACY_TEST_TOKEN";
 const CONTEXT = { agentId: "main", sessionId: "session-privacy", sessionKey: "agent:main:direct:user-1" };
 
-function createHarness(options: { captureMaxChars?: number } = {}) {
+function createHarness(options: { captureMaxChars?: number; autoCapture?: boolean } = {}) {
   const config = resolvePowerContextConfig(undefined, {
     endpoint: "https://powercontext.test",
     tokenEnv: TOKEN_ENV,
@@ -73,7 +74,7 @@ function createHarness(options: { captureMaxChars?: number } = {}) {
   } as unknown as OpenClawPluginApi, {
     client,
     getConfig: () => config,
-    isPrivateSession: () => true,
+    isPrivateSession: (_agent, key) => isEligiblePrivateSession(key),
     createClosingSignal: () => new AbortController().signal,
   });
   return {
@@ -137,5 +138,94 @@ describe("automatic recall and capture", () => {
 
     expect(harness.captures()).toEqual([]);
     expectNoSyntheticSecret(JSON.stringify(harness.requests));
+  });
+});
+
+describe.each(["agent_end", "before_compaction"])("%s automatic Source filtering", (hook) => {
+  const coffee = "I only drink unsweetened coffee.";
+  const clock = "Current time: Friday, January 1, 2027 (Asia/Shanghai)\nReference UTC: 2027-01-01 00:00 UTC";
+  const mixed = [
+    "HEARTBEAT_OK",
+    "Conversation info (untrusted metadata):",
+    "```json",
+    '{"chat_id":"fixture"}',
+    "```",
+    clock,
+    "<powercontext_memory>",
+    "old preference",
+    "</powercontext_memory>",
+    coffee,
+    "NO_REPLY",
+  ].join("\n");
+
+  it.each([
+    "HEARTBEAT_OK",
+    " NO_REPLY ",
+    "[OpenClaw heartbeat poll]",
+    "[cron:job daily] send report\n" + clock,
+    "<relevant-memories>earlier text</relevant-memories>",
+    "Context:\n<active_memory_plugin>\nearlier text\n</active_memory_plugin>",
+    "<<<BEGIN_OPENCLAW_INTERNAL_CONTEXT>>>\nstatus\n<<<END_OPENCLAW_INTERNAL_CONTEXT>>>",
+    [{ type: "toolResult", text: "do not copy" }],
+    [{ type: "text", text: "HEARTBEAT_OK" }],
+    [],
+    " ",
+  ].map((content) => ({ content })))("does not replay an earlier question for $content", async ({ content }) => {
+    const h = createHarness();
+    const question = { role: "user", content: "Which roast?" };
+    await h.hook(hook)({ success: true, messages: [question] }, CONTEXT);
+    const messages = [question, { role: "user", content }, { role: "assistant", content: "reply" }];
+    await h.hook(hook)({ success: true, messages }, CONTEXT);
+    expect(h.captures().map(({ body }) => body.content)).toEqual(["User: Which roast?"]);
+  });
+
+  it("cleans strings and text blocks before the size limit while leaving recall untouched", async () => {
+    for (const content of [mixed, [
+      { type: "toolCall", text: "tool" },
+      ...mixed.split("\n").map((text) => ({ type: "text", text })),
+    ]]) {
+      const h = createHarness({ captureMaxChars: 128 });
+      const messages = [{ role: "user", content }];
+      await h.hook("before_prompt_build")({ messages, prompt: "" }, CONTEXT);
+      await h.hook(hook)({ messages, success: true }, CONTEXT);
+      expect(h.prepare()?.body.query).toBe(mixed);
+      expect(h.captures().map(({ body }) => body.content)).toEqual([`User: ${coffee}`]);
+    }
+  });
+
+  it("recognizes the marked channel envelope and leading timestamp", async () => {
+    const h = createHarness();
+    const content = '[Fri 2027-01-01 08:00 UTC] Conversation info: ⟦openclaw:ctx⟧\r\n```json\r\n{"id":2}\r\n```\r\n' + coffee;
+    await h.hook(hook)({ success: true, messages: [{ role: "user", content }] }, CONTEXT);
+    expect(h.captures().map(({ body }) => body.content)).toEqual([`User: ${coffee}`]);
+  });
+
+  it.each([
+    "Why does it return HEARTBEAT_OK?",
+    'The log reads "NO_REPLY".\r\n> HEARTBEAT_OK',
+    "````md\n```\nHEARTBEAT_OK\n```\n````",
+    "~~~txt\nNO_REPLY\n~~~",
+    "Current time: can we change the timezone?",
+    "Sender (untrusted metadata):\n```json\ninvalid\n```",
+    "<powercontext_memory>\nWhat closes this block?",
+    "Use `<relevant-memories>` for this example.",
+  ])("retains literal or uncertain text %s", async (content) => {
+    const h = createHarness();
+    await h.hook(hook)({ success: true, messages: [{ role: "user", content }] }, CONTEXT);
+    expect(h.captures().map(({ body }) => body.content)).toEqual([`User: ${content}`]);
+  });
+
+  it("checks the entire input and capture gates before removing metadata", async () => {
+    const content = mixed.replace("fixture", "synthetic-value-2084");
+    const h = createHarness();
+    await withServerToken("synthetic-value-2084", async () => {
+      await h.hook(hook)({ success: true, messages: [{ role: "user", content }] }, CONTEXT);
+    });
+    const event = { success: true, messages: [{ role: "user", content: mixed }] };
+    await h.hook(hook)(event, { ...CONTEXT, sessionKey: "agent:main:discord:group:room" });
+    expect(h.captures()).toEqual([]);
+    const disabled = createHarness({ autoCapture: false });
+    await disabled.hook(hook)(event, CONTEXT);
+    expect(disabled.captures()).toEqual([]);
   });
 });

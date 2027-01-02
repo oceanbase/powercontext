@@ -60,6 +60,12 @@ both default to `true` and operate independently; restart the gateway after conf
 | `session_end` / `gateway_stop` | Scope for flushing already accepted pending positions; no new transcript | Configured PowerContext Server | Pending positions and available extraction | No separate flush-off setting | Turning off capture prevents new Sources, but does not cancel existing pending work |
 | Explicit search/get/store/revise/retire | Requested query, reference, or mutation payload | Configured PowerContext Server | Explicit tool execution subject to host controls and access checks | Do not invoke, or restrict the tools in OpenClaw | Automatic recall/capture switches do not disable explicit tools |
 
+At `agent_end` and `before_compaction`, the plugin selects the latest user turn even if it contains only tool
+blocks. It checks the full text for secrets before removing standalone `HEARTBEAT_OK` and `NO_REPLY` lines,
+recognized host timestamps, fenced channel metadata and delimited injected context. A notification-only turn
+writes no Source and never reuses an earlier question. Quoted markers, fenced examples, and questions such as
+“Why does it return HEARTBEAT_OK?” stay intact. The filter leaves recall queries and explicit tools alone.
+
 Automatic capture excludes group, channel and incognito sessions. `captureMaxChars` defaults to `4000`
 (range `128`–`20000`): the latest user text including the `User: ` prefix is **truncated**, not rejected,
 using JavaScript string length/slicing. This is not a UTF-8 byte limit or complete transcript synchronization.
