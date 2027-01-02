@@ -1255,6 +1255,8 @@
   "preview_err_invalid_budget": "Byte budget must be an integer between 512 and 32,768.",
   "preview_err_denied": "Access denied: you do not have permission to prepare context for this Scope.",
   "preview_err_failed": "Context preview failed because the service is unavailable or returned an error.",
+  "preview_err_scope_mismatch": "Scope is still changing. Wait for the selected Scope to finish loading, then preview again.",
+  "preview_err_assembly_limit": "The selected families exceed this Scope's context-entry limit. Select fewer families and try again.",
   "preview_stale": "Inputs changed since this preview ran. Submit again to refresh.",
   "preview_bytes_label": "UTF-8 bytes / budget",
   "preview_copy": "Copy exact text",
