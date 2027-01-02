@@ -80,7 +80,25 @@ target and observed positions, lifecycle event, host, and stable failure class.
 
 ## Control prompt capture
 
-Prompt capture is enabled by default. Disable it before starting Pi when current work must not be recorded:
+Prompt capture is enabled by default. To pause it during a discussion, use these commands in the current session.
+
+| Command | Effect |
+| --- | --- |
+| `/pc capture pause` | Stop automatic capture of new user prompts by the Pi plugin. |
+| `/pc capture status` | Check the local pause state and whether configuration allows capture, even offline. |
+| `/pc capture resume` | Resume automatic capture for future prompts if configuration allows it. |
+
+Pi checks the pause when it receives the input, before automatic compaction or recall. Earlier prompts may finish
+processing. Prompts submitted while paused are never queued for capture or backfilled. Repeating pause or resume
+is safe. Switching back to a paused session in the same Pi process preserves its pause. New sessions and a new Pi
+process start with the configured defaults.
+
+Configured recall and `/pc search` remain available. Explicit `/pc remember` saves still require confirmation. The
+pause applies only to the plugin's automatic capture. Host history, model requests and independent Gateway capture
+retain their own settings.
+
+To disable the plugin's automatic capture across sessions, set the following before starting Pi. A local resume
+cannot override this setting.
 
 ```bash
 export POWERCONTEXT_PI_CAPTURE_PROMPTS=false

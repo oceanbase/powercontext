@@ -50,6 +50,7 @@ function createRuntime(fetch: FetchFn): PluginRuntime {
       diagnostics: 'off',
     },
     resolveScope: async () => 'project:demo',
+    pausedSessions: new Set<string>(),
   } as PluginRuntime
 }
 
