@@ -242,7 +242,22 @@ OCR 的 `parser_profile` 包含 Pillow 版本。变更版本前，暂停提交�
 
 - **查看与更新设置**：`GET P/scopes/{s}/settings`（要求 Scope `read`）返回归属、配置和版本号；`PATCH P/scopes/{s}/settings` 提交 `{version, chunking: {max_chars, overlap, table_row_mode, max_chunks_per_doc}}`（局部更新会保留未传入的分块字段，`table_row_mode` 支持 `packed` 或 `per_row`，`max_chunks_per_doc` 范围 100–20,000），已有文档在重解析后生效。
 - **分块过小报错**：若引用链接无法容纳在 `max_chars` 内，解析会失败且已发布文档不受影响；调大 `max_chars` 后重试失败请求即可。
-- **固定向量模型与格式扩展**：插件独立使用固定版本的 `BAAI/bge-small-zh-v1.5`（512 维），不继承核心模型，暂不支持在线切换模型（指纹不一致会拒绝处理）。如需支持新文件格式，可实现内部解析协议并在 `pc_knowledge_base/content.py` 注册扩展名。
+- **本地向量模型选择**：插件独立配置固定版本的本地 FastEmbed 向量模型，不继承核心 Server 模型。在初始化插件存储前，需在 Server 与所有 Worker 上配置一致的 `POWERCONTEXT_KB_MODEL`：
+
+  | `POWERCONTEXT_KB_MODEL` | 模型仓库与固定 revision | 维度 | 说明 |
+  | --- | --- | --- | --- |
+  | `BAAI/bge-small-zh-v1.5`（未设置时的默认值） | `Qdrant/bge-small-zh-v1.5`（`46fbe35fd4374a00fee7de77dfddaeb6dd6a2c59`） | 512 | 默认配置；已有部署保持完全一致的 profile 身份，无需重建索引。 |
+  | `BAAI/bge-small-en-v1.5` | `Qdrant/bge-small-en-v1.5-onnx-Q`（`aa8f8b060edb00e03bfdd08813a2949946c8ba55`） | 384 | 已验证的英文本地模型；请在全新插件存储上启用。 |
+
+  全新插件存储启用英文模型的示例配置：
+
+  ```bash
+  export POWERCONTEXT_KB_DATA_DIR=/srv/powercontext/kb-data-en
+  export POWERCONTEXT_KB_MODEL=BAAI/bge-small-en-v1.5
+  ```
+
+  同一部署的插件存储共享单一向量 profile，在已有部署中新建知识库不会隔离底层向量表。未知模型会在启动时直接拒绝。当前版本不支持在线切换模型或原地迁移：若运行配置与已存储 profile 不一致（即使维度相同），检索、新建知识库和文档发布都会失败关闭，不会改动已有向量列或索引数据；恢复原 `POWERCONTEXT_KB_MODEL` 后，原索引可继续正常使用。在 profile 匹配的前提下，全文检索（`fts`）不会触发向量模型调用。
+- **格式扩展**：如需支持新文件格式，可实现内部解析协议并在 `pc_knowledge_base/content.py` 注册扩展名。
 
 ## 读取、编辑与遗忘
 

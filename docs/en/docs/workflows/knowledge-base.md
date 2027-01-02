@@ -307,8 +307,27 @@ Synchronous chunk edits also check the governance version at publication, so for
 
 `PATCH P/scopes/{s}/settings` accepts `{version,chunking:{max_chars,overlap,table_row_mode,max_chunks_per_doc}}` (partial updates preserve omitted chunking options; `table_row_mode` accepts `packed` or `per_row`, and `max_chunks_per_doc` accepts 100–20,000); existing documents change only after reprocessing.
 If reference links cannot fit within the chunk size, parsing fails without replacing the published document. Increase `max_chars` and retry the failed processing request.
-The deployment owns an independent, pinned `BAAI/bge-small-zh-v1.5` 512-dimensional embedding profile. It does not inherit core models.
-This release does not switch models online; a mismatched profile fails closed. Additional parsers can implement the internal parser
+The deployment owns an independent, pinned local FastEmbed embedding profile and does not inherit core Server models.
+Set `POWERCONTEXT_KB_MODEL` identically on the Server and all Workers before initializing plugin storage:
+
+| `POWERCONTEXT_KB_MODEL` | Repository and pinned revision | Dimensions | Notes |
+| --- | --- | --- | --- |
+| `BAAI/bge-small-zh-v1.5` (default when unset) | `Qdrant/bge-small-zh-v1.5` (`46fbe35fd4374a00fee7de77dfddaeb6dd6a2c59`) | 512 | Default profile; existing deployments keep the exact same profile identity without rebuilding. |
+| `BAAI/bge-small-en-v1.5` | `Qdrant/bge-small-en-v1.5-onnx-Q` (`aa8f8b060edb00e03bfdd08813a2949946c8ba55`) | 384 | Tested English local model; start on fresh plugin storage. |
+
+Example deployment configuration for English documents on fresh plugin storage:
+
+```bash
+export POWERCONTEXT_KB_DATA_DIR=/srv/powercontext/kb-data-en
+export POWERCONTEXT_KB_MODEL=BAAI/bge-small-en-v1.5
+```
+
+One embedding profile applies to the entire deployment's plugin storage; creating another knowledge base does not
+isolate the shared vector tables. Unknown models are rejected at startup. This release does not switch models online
+or migrate populated indexes: if the configured profile disagrees with stored data (even when dimensions match),
+queries, new knowledge bases, and publications fail closed without modifying existing columns or data, and restoring
+the original `POWERCONTEXT_KB_MODEL` makes the populated index usable again. With a matching profile, `fts` queries
+run without calling the embedding model. Additional parsers can implement the internal parser
 contract and register extensions in `pc_knowledge_base/content.py` without adding another Artifact plugin.
 
 ## Read, edit and forget
