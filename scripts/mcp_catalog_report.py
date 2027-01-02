@@ -29,7 +29,7 @@ import sys
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, TextIO
 
 ESTIMATE_BYTES_PER_UNIT = 4
 ESTIMATE_METHOD = "ceil(utf8_bytes / 4)"
@@ -186,8 +186,13 @@ def _validate_tool_entry(entry: Any, index: int) -> tuple[str, dict[str, Any]]:
         msg = f"Invalid catalog export: 'result.tools[{index}].name' must be a non-empty string."
         raise CatalogReportError(msg)
 
-    if "inputSchema" not in entry or not isinstance(entry["inputSchema"], dict):
+    input_schema = entry.get("inputSchema")
+    if not isinstance(input_schema, dict):
         msg = f"Invalid catalog export: 'result.tools[{index}].inputSchema' is required and must be a JSON object."
+        raise CatalogReportError(msg)
+
+    if input_schema.get("type") != "object":
+        msg = f"Invalid catalog export: 'result.tools[{index}].inputSchema.type' must be 'object'."
         raise CatalogReportError(msg)
 
     for str_field in ("description", "title"):
@@ -426,6 +431,19 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _write_utf8_line(stream: TextIO, text: str) -> None:
+    """Write a UTF-8 encoded line regardless of the stream's default encoding."""
+    line = f"{text}\n"
+    buffer = getattr(stream, "buffer", None)
+    if buffer is not None:
+        stream.flush()
+        buffer.write(line.encode("utf-8"))
+        buffer.flush()
+        return
+    stream.write(line)
+    stream.flush()
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -437,13 +455,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         payload = load_catalog_file(args.input_file)
         report = analyze_catalog(payload, exclude_names=exclusions)
     except CatalogReportError as exc:
-        print(f"Error: {exc}", file=sys.stderr)
+        _write_utf8_line(sys.stderr, f"Error: {exc}")
         return 1
 
-    if args.as_json:
-        print(json.dumps(report.to_dict(), ensure_ascii=False, indent=2))
-    else:
-        print(format_text_report(report))
+    output = json.dumps(report.to_dict(), ensure_ascii=False, indent=2) if args.as_json else format_text_report(report)
+    _write_utf8_line(sys.stdout, output)
     return 0
 
 

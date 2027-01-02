@@ -18,7 +18,10 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import re
+import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -205,6 +208,25 @@ def test_top_ten_ranking_and_stable_name_tiebreak() -> None:
             "'result.tools[0].inputSchema' is required and must be a JSON object",
         ),
         (
+            {"result": {"tools": [{"name": "lookup", "inputSchema": {"type": "string"}}]}},
+            "'result.tools[0].inputSchema.type' must be 'object'",
+        ),
+        (
+            {"result": {"tools": [{"name": "lookup", "inputSchema": {}}]}},
+            "'result.tools[0].inputSchema.type' must be 'object'",
+        ),
+        (
+            {
+                "result": {
+                    "tools": [
+                        {"name": "ok_tool", "inputSchema": {"type": "object"}},
+                        {"name": "broken_type", "inputSchema": {"type": "array"}},
+                    ]
+                }
+            },
+            "'result.tools[1].inputSchema.type' must be 'object'",
+        ),
+        (
             {
                 "result": {
                     "tools": [
@@ -347,6 +369,118 @@ def test_cli_rejects_null_input_schema_without_leaking_values(
     assert captured_2.out == ""
     assert "result.tools[0].outputSchema" in captured_2.err
     assert leaked_marker not in captured_2.err
+
+    leaked_schema_marker = "SECRET_WRONG_TYPE_SCHEMA_BODY"
+    wrong_type_file = tmp_path / "wrong_type_schema.json"
+    wrong_type_file.write_text(
+        json.dumps({
+            "result": {
+                "tools": [
+                    {
+                        "name": "lookup",
+                        "inputSchema": {
+                            "type": "string",
+                            "description": leaked_schema_marker,
+                        },
+                    }
+                ]
+            }
+        }),
+        encoding="utf-8",
+    )
+
+    for cli_args in ([str(wrong_type_file)], [str(wrong_type_file), "--json"]):
+        exit_code_3 = report_mod.main(cli_args)
+        assert exit_code_3 == 1
+        captured_3 = capsys.readouterr()
+        assert captured_3.out == ""
+        assert "result.tools[0].inputSchema.type" in captured_3.err
+        assert leaked_schema_marker not in captured_3.err
+        assert '"string"' not in captured_3.err
+
+
+def test_cli_subprocess_writes_utf8_reports_under_cp1252_io_encoding(tmp_path: Path) -> None:
+    payload = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": {
+            "tools": [
+                {"name": "查找", "inputSchema": {"type": "object"}},
+            ]
+        },
+    }
+    catalog_path = tmp_path / "unicode_catalog.json"
+    catalog_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+
+    script_path = Path(report_mod.__file__).resolve()
+    env = os.environ.copy()
+    env["PYTHONIOENCODING"] = "cp1252"
+
+    text_out_path = tmp_path / "report.txt"
+    with text_out_path.open("wb") as text_file:
+        text_proc = subprocess.run(
+            [sys.executable, str(script_path), str(catalog_path)],
+            stdout=text_file,
+            stderr=subprocess.PIPE,
+            env=env,
+            check=False,
+        )
+    assert text_proc.returncode == 0
+    assert text_proc.stderr == b""
+    text_output = text_out_path.read_text(encoding="utf-8")
+    assert "Tool count: 1" in text_output
+    assert "查找:" in text_output
+
+    json_out_path = tmp_path / "report.json"
+    with json_out_path.open("wb") as json_file:
+        json_proc = subprocess.run(
+            [sys.executable, str(script_path), str(catalog_path), "--json"],
+            stdout=json_file,
+            stderr=subprocess.PIPE,
+            env=env,
+            check=False,
+        )
+    assert json_proc.returncode == 0
+    assert json_proc.stderr == b""
+    parsed = json.loads(json_out_path.read_text(encoding="utf-8"))
+    assert parsed["tool_count"] == 1
+    assert parsed["top_largest_tools"][0]["name"] == "查找"
+
+    # Also verify piped stdout and UTF-8 error output under cp1252.
+    pipe_proc = subprocess.run(
+        [sys.executable, str(script_path), str(catalog_path), "--json"],
+        capture_output=True,
+        env=env,
+        check=False,
+    )
+    assert pipe_proc.returncode == 0
+    assert pipe_proc.stderr == b""
+    assert json.loads(pipe_proc.stdout.decode("utf-8"))["top_largest_tools"][0]["name"] == "查找"
+
+    dup_path = tmp_path / "dup_unicode.json"
+    dup_path.write_text(
+        json.dumps(
+            {
+                "result": {
+                    "tools": [
+                        {"name": "查找", "inputSchema": {"type": "object"}},
+                        {"name": "查找", "inputSchema": {"type": "object"}},
+                    ]
+                }
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    err_proc = subprocess.run(
+        [sys.executable, str(script_path), str(dup_path)],
+        capture_output=True,
+        env=env,
+        check=False,
+    )
+    assert err_proc.returncode == 1
+    assert err_proc.stdout == b""
+    assert "查找" in err_proc.stderr.decode("utf-8")
 
 
 def test_cli_text_and_json_parity_and_no_source_content_leakage(
