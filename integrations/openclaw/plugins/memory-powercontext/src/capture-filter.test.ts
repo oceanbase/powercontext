@@ -198,6 +198,10 @@ describe("filterOpenClawCaptureText — purely operational messages skipped", ()
       'Tool result: {"status":"timed_out","timedOut":true,"exitCode":null,"signal":"SIGTERM"}',
     ],
     [
+      "single-line JSON tool result status line (full operational metadata)",
+      'Tool result: {"status":"completed","exitCode":0,"durationMs":42,"pid":1234,"toolName":"exec","callId":"call_abc-1","startedAt":"2026-12-31T10:00:00.000Z","endedAt":1735639200042}',
+    ],
+    [
       "provenance-marked inbound metadata only",
       "Conversation info: ⟦openclaw:ctx⟧\n```json\n{\"message_id\":\"m1\",\"sender\":\"alice\"}\n```",
     ],
@@ -612,9 +616,22 @@ describe("filterOpenClawCaptureText — zero false positives on genuine user con
       "Tool output: {}",
       "Tool output: {not valid json}",
       'Tool output: {"error":"invalid_grant"}',
+      'Tool output: {"ok":false,"error":"invalid_grant"}',
+      'Tool output: {"ok":false,"error":"PostgreSQL connection refused on 10.0.4.12:5432"}',
+      'Tool result: {"status":"failed","reason":"Customer ACME exceeded 500 req/s quota on /v2/invoices"}',
+      'Tool output: {"ok":true,"reason":"Remember to deploy on Friday"}',
+      'Tool output: {"ok":false,"code":"INVALID_API_KEY"}',
+      'Tool output: {"code":124}',
+      'Tool output: {"ok":true,"signal":"Buy AAPL at $150"}',
+      'Tool output: {"ok":true,"tool":"I prefer ripgrep over grep"}',
+      'Tool output: {"status":"ok","startedAt":"Remember to meet Alice at 3pm"}',
+      'Tool output: {"status":"ok","durationMs":"about 5 minutes"}',
     ]) {
       expect(filterOpenClawCaptureText(preserved)).toBe(preserved);
     }
+
+    expect(filterOpenClawCaptureText('Tool output: {"ok":false,"error":"timeout","code":124}')).toBeUndefined();
+    expect(filterOpenClawCaptureText('Tool output: {"ok":true,"error":null,"reason":false,"code":0}')).toBeUndefined();
 
     const mixedJsonPrompt = [
       'Tool output: {"preferred_language":"French"}',

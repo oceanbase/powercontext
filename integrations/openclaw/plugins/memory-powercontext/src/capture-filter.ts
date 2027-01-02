@@ -62,6 +62,11 @@ const WEEKDAY_FULL = "Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday";
 const MONTH_NAME =
   "January|February|March|April|May|June|July|August|September|October|November|December"
   + "|Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec";
+const ISO_TIMESTAMP_PATTERN =
+  "\\d{4}-\\d{2}-\\d{2}[T ]\\d{2}:\\d{2}(?::\\d{2}(?:\\.\\d{1,9})?)?(?:Z|[+-]\\d{2}:?\\d{2})?";
+const ISO_TIMESTAMP_RE = new RegExp(`^${ISO_TIMESTAMP_PATTERN}$`);
+const POSIX_SIGNAL_RE = /^SIG[A-Z0-9]+$/;
+const MACHINE_TOKEN_RE = /^[A-Za-z0-9_.:/@-]{1,128}$/;
 
 const FENCE_OPEN_RE = /^[ \t]{0,3}(`{3,}|~{3,})([^\r\n]*)$/;
 const LEADING_TIMESTAMP_PREFIX_RE = new RegExp(
@@ -79,7 +84,7 @@ const CURRENT_TIME_LINE_RE = new RegExp(
   `^Current time:[ \\t]+(?:`
     + `(?:${WEEKDAY_FULL}|${WEEKDAY_SHORT}),[ \\t]+(?:${MONTH_NAME})[ \\t]+\\d{1,2}(?:st|nd|rd|th)?,[ \\t]+\\d{4}[ \\t]+[-—–][ \\t]+\\d{1,2}:\\d{2}(?::\\d{2})?(?:[ \\t]+[AP]M)?`
     + `|`
-    + `(?:(?:${WEEKDAY_SHORT})[ \\t]+)?\\d{4}-\\d{2}-\\d{2}[T ]\\d{2}:\\d{2}(?::\\d{2}(?:\\.\\d{1,3})?)?(?:Z|[+-]\\d{2}:?\\d{2})?`
+    + `(?:(?:${WEEKDAY_SHORT})[ \\t]+)?${ISO_TIMESTAMP_PATTERN}`
     + `)[ \\t]+\\([A-Za-z0-9_./:+-]{1,64}\\)$`,
 );
 const REFERENCE_UTC_LINE_RE = /^Reference UTC:[ \t]+\d{4}-\d{2}-\d{2}[ \t]+\d{2}:\d{2}(?::\d{2})?[ \t]+UTC$/;
@@ -102,12 +107,15 @@ const TOOL_STATUS_BOOLEAN_KEYS = new Set([
   "ok", "success", "timedOut", "timed_out", "aborted", "truncated", "unavailable", "disabled",
 ]);
 const TOOL_STATUS_EXIT_KEYS = new Set(["exitCode", "exit_code"]);
-const TOOL_STATUS_AUXILIARY_KEYS = new Set([
-  "code", "signal", "exitSignal", "exit_signal",
+const TOOL_STATUS_ERROR_KEYS = new Set(["error", "reason"]);
+const TOOL_STATUS_INTEGER_KEYS = new Set(["code", "pid"]);
+const TOOL_STATUS_DURATION_KEYS = new Set([
   "durationMs", "duration_ms", "runtimeMs", "runtime_ms", "elapsedMs", "elapsed_ms",
-  "pid", "startedAt", "endedAt",
+]);
+const TOOL_STATUS_SIGNAL_KEYS = new Set(["signal", "exitSignal", "exit_signal"]);
+const TOOL_STATUS_TIMESTAMP_KEYS = new Set(["startedAt", "endedAt"]);
+const TOOL_STATUS_TOKEN_KEYS = new Set([
   "tool", "toolName", "tool_name", "callId", "call_id", "runId", "run_id", "sessionId", "session_id",
-  "error", "reason",
 ]);
 
 const UNTRUSTED_METADATA_HEADER_RE =
@@ -243,6 +251,18 @@ function isStructuredDiagnosticJsonLine(trimmed: string): boolean {
   }
 }
 
+function isToolStatusWord(value: unknown): boolean {
+  return typeof value === "string" && TOOL_STATUS_WORDS.has(value.trim().toLowerCase());
+}
+
+function isNullableInteger(value: unknown): boolean {
+  return value === null || (typeof value === "number" && Number.isInteger(value));
+}
+
+function isNullableFiniteNumber(value: unknown): boolean {
+  return value === null || (typeof value === "number" && Number.isFinite(value));
+}
+
 function isOperationalToolStatusJson(payload: string): boolean {
   if (!payload.startsWith("{") || !payload.endsWith("}")) return false;
   if (isStructuredDiagnosticJsonLine(payload)) return true;
@@ -259,20 +279,30 @@ function isOperationalToolStatusJson(payload: string): boolean {
 
   let hasPrimaryStatus = false;
   for (const [key, value] of entries) {
-    if (value !== null && typeof value === "object") return false;
     if (TOOL_STATUS_ENUM_KEYS.has(key)) {
-      if (typeof value !== "string" || !TOOL_STATUS_WORDS.has(value.trim().toLowerCase())) return false;
+      if (!isToolStatusWord(value)) return false;
       hasPrimaryStatus = true;
     } else if (TOOL_STATUS_BOOLEAN_KEYS.has(key)) {
       if (typeof value !== "boolean") return false;
       hasPrimaryStatus = true;
     } else if (TOOL_STATUS_EXIT_KEYS.has(key)) {
-      if (value === null || (typeof value === "number" && Number.isInteger(value))) {
-        hasPrimaryStatus = true;
-      } else {
+      if (!isNullableInteger(value)) return false;
+      hasPrimaryStatus = true;
+    } else if (TOOL_STATUS_ERROR_KEYS.has(key)) {
+      if (value !== null && typeof value !== "boolean" && !isToolStatusWord(value)) return false;
+    } else if (TOOL_STATUS_INTEGER_KEYS.has(key)) {
+      if (!isNullableInteger(value)) return false;
+    } else if (TOOL_STATUS_DURATION_KEYS.has(key)) {
+      if (!isNullableFiniteNumber(value)) return false;
+    } else if (TOOL_STATUS_SIGNAL_KEYS.has(key)) {
+      if (value !== null && (typeof value !== "string" || !POSIX_SIGNAL_RE.test(value))) return false;
+    } else if (TOOL_STATUS_TIMESTAMP_KEYS.has(key)) {
+      if (!isNullableFiniteNumber(value) && (typeof value !== "string" || !ISO_TIMESTAMP_RE.test(value.trim()))) {
         return false;
       }
-    } else if (!TOOL_STATUS_AUXILIARY_KEYS.has(key)) {
+    } else if (TOOL_STATUS_TOKEN_KEYS.has(key)) {
+      if (value !== null && (typeof value !== "string" || !MACHINE_TOKEN_RE.test(value))) return false;
+    } else {
       return false;
     }
   }
@@ -322,7 +352,7 @@ function unwrapChatHistoryWrapper(lines: string[]): { lines: string[]; modified:
       if (isFenceClose(line, fence)) fence = undefined;
       continue;
     }
-    const opened = matchFenceOpen(line) ?? matchFenceOpen(stripLeadingHostEnvelope(line).line);
+    const opened = matchFenceOpen(stripLeadingHostEnvelope(line).line);
     if (opened) {
       fence = opened;
       continue;
