@@ -111,6 +111,17 @@ export default function powercontextPi(pi: ExtensionAPI): void {
   // the next prompt and every request of one prompt's tool loop uses the same Scope.
   let gatewayScope: { cwd: string; scopeId: Promise<string | undefined> } | undefined
 
+  // Snapshot capture pause state when Pi receives user input so automatic compaction between input receipt and
+  // before_agent_start cannot change whether that input is captured.
+  pi.on('input', (event, ctx) => {
+    if (!runtime) return { action: 'continue' }
+    if (event.streamingBehavior !== undefined || ctx.isIdle?.() === false) {
+      return { action: 'continue' }
+    }
+    runtime.captureControl?.recordInput?.(ctx.sessionManager.getSessionId(), event.text)
+    return { action: 'continue' }
+  })
+
   pi.on('before_agent_start', async (event, ctx) => {
     summarizing = false
     if (!runtime) return undefined
@@ -228,8 +239,11 @@ export default function powercontextPi(pi: ExtensionAPI): void {
 
   pi.on('session_shutdown', async (event, ctx) => {
     await runtime?.flushPending?.('session_shutdown', ctx.signal)
+    const sessionId = ctx.sessionManager?.getSessionId()
     if (event?.reason === 'quit') {
-      runtime?.captureControl?.clear?.(ctx.sessionManager?.getSessionId())
+      runtime?.captureControl?.clear?.(sessionId)
+    } else {
+      runtime?.captureControl?.clearPendingInputs?.(sessionId)
     }
   })
 }

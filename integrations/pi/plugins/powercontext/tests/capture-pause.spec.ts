@@ -544,4 +544,156 @@ describe('Pi automatic capture pause and resume', () => {
     await loadA4.commands.get('pc')!('capture status', makeContext('session-A', notesA4))
     expect(notesA4.at(-1)?.message).toContain('Automatic capture: active (resumed)')
   })
+
+  it('retains the input-receipt pause decision across automatic compaction before before_agent_start (A -> pause -> B -> compaction -> resume -> C)', async () => {
+    const capturedSources: Array<Record<string, unknown>> = []
+    const flushCalls: Array<Record<string, unknown>> = []
+    let nextPosition = 0
+
+    const server = createServer(async (request, response) => {
+      const body = await readJsonBody(request)
+      if (request.url === '/v1/scope-bindings/resolve') {
+        writeJson(response, 200, { scope_id: 'project:compaction-race' })
+        return
+      }
+      if (request.url === '/v1/context/prepare') {
+        writeJson(response, 200, {
+          schema: 'powercontext.prepared-context.v1',
+          status: 'empty',
+          content: null,
+          content_bytes: 0,
+        })
+        return
+      }
+      if (request.url === '/v1/sources/content') {
+        capturedSources.push(body)
+        nextPosition += 1
+        writeJson(response, 202, { status: 'accepted', position: nextPosition })
+        return
+      }
+      if (request.url === '/v1/memory/flush') {
+        flushCalls.push(body)
+        writeJson(response, 200, {
+          status: nextPosition ? 'processed' : 'idle',
+          previous_cursor: 0,
+          current_cursor: nextPosition,
+          high_watermark: nextPosition,
+          processed_source_count: nextPosition,
+          remaining_work: false,
+        })
+        return
+      }
+      writeJson(response, 404, { error: { code: 'not_found' } })
+    })
+
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()))
+    try {
+      const { port } = server.address() as AddressInfo
+      vi.stubEnv('POWERCONTEXT_PI_BASE_URL', `http://127.0.0.1:${port}`)
+      vi.stubEnv('POWERCONTEXT_PI_SCOPE_ID', 'project:compaction-race')
+
+      const { handlers, commands } = installPlugin()
+      const notes: Array<{ message: string; level: 'info' | 'error' }> = []
+      const branch: unknown[] = []
+      const ctx = makeContext('session-compaction-race', notes, { branch })
+      const pc = commands.get('pc')!
+      const onInput = handlers.get('input')!
+      const beforeStart = handlers.get('before_agent_start')!
+      const beforeCompact = handlers.get('session_before_compact')!
+
+      // 1. Submit A while active
+      const promptA = 'We normally release on Wednesday'
+      expect(await onInput({ type: 'input', text: promptA, source: 'rpc' }, ctx)).toEqual({ action: 'continue' })
+      await beforeStart({ prompt: promptA, systemPrompt: 'Base' }, ctx)
+      branch.push({ type: 'message', message: { role: 'user' } })
+
+      // 2. Pause capture and submit B
+      await pc('capture pause', ctx)
+      const promptB = 'What if we moved to Thursday?'
+      expect(await onInput({ type: 'input', text: promptB, source: 'rpc' }, ctx)).toEqual({ action: 'continue' })
+
+      // 3. Pi triggers automatic compaction after receiving B and before before_agent_start;
+      //    user resumes capture during compaction_start before the summary completes.
+      await beforeCompact({ type: 'session_before_compact', reason: 'threshold', signal: new AbortController().signal }, ctx)
+      expect(flushCalls).toHaveLength(1) // flushes A
+      await pc('capture resume', ctx)
+
+      // 4. Compaction finishes and Pi now fires before_agent_start for B
+      await beforeStart({ prompt: promptB, systemPrompt: 'Base' }, ctx)
+      branch.push({ type: 'message', message: { role: 'user' } })
+      // B must not have been captured or queued for flush
+      await beforeCompact({ type: 'session_before_compact', reason: 'manual', signal: new AbortController().signal }, ctx)
+      expect(flushCalls).toHaveLength(1)
+
+      // 5. Submit C after resume
+      const promptC = 'Friday is confirmed for the release'
+      expect(await onInput({ type: 'input', text: promptC, source: 'rpc' }, ctx)).toEqual({ action: 'continue' })
+      await beforeStart({ prompt: promptC, systemPrompt: 'Base' }, ctx)
+      branch.push({ type: 'message', message: { role: 'user' } })
+
+      // Only A and C are posted to Server; B is never written
+      expect(capturedSources.map((record) => record.content)).toEqual([promptA, promptC])
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+    }
+  })
+
+  it('preserves active input-receipt decision when paused during compaction and ignores streaming/handled inputs', async () => {
+    vi.stubEnv('POWERCONTEXT_PI_SCOPE_ID', 'project:demo')
+    const captured: string[] = []
+    const fetch = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith('/v1/scope-bindings/resolve')) {
+        return new Response(JSON.stringify({ scope_id: 'project:demo' }))
+      }
+      const body = init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : {}
+      if (url.endsWith('/v1/context/prepare')) {
+        return new Response(JSON.stringify({
+          schema: 'powercontext.prepared-context.v1',
+          status: 'empty',
+          content: null,
+          content_bytes: 0,
+        }))
+      }
+      if (url.endsWith('/v1/sources/content')) {
+        captured.push(String(body.content))
+        return new Response(JSON.stringify({ position: captured.length }))
+      }
+      if (url.endsWith('/v1/memory/flush')) {
+        return new Response(JSON.stringify({
+          status: 'processed',
+          previous_cursor: 0,
+          current_cursor: captured.length,
+          high_watermark: captured.length,
+          processed_source_count: captured.length,
+          remaining_work: false,
+        }))
+      }
+      throw new Error(`unexpected request: ${url}`)
+    })
+    vi.stubGlobal('fetch', fetch)
+
+    const { handlers, commands } = installPlugin()
+    const notes: Array<{ message: string; level: 'info' | 'error' }> = []
+    const ctx = makeContext('session-compaction-reverse', notes)
+    const pc = commands.get('pc')!
+    const onInput = handlers.get('input')!
+    const beforeStart = handlers.get('before_agent_start')!
+    const beforeCompact = handlers.get('session_before_compact')!
+
+    // Submit A while active, then pause during compaction before before_agent_start
+    await onInput({ type: 'input', text: 'turn A before pause', source: 'rpc' }, ctx)
+    await beforeCompact({ type: 'session_before_compact', reason: 'threshold', signal: new AbortController().signal }, ctx)
+    await pc('capture pause', ctx)
+    // A steer/followUp input arriving while streaming must not clobber the pending turn's decision
+    await onInput({ type: 'input', text: 'steer while streaming', source: 'rpc', streamingBehavior: 'steer' }, ctx)
+    await beforeStart({ prompt: 'turn A before pause', systemPrompt: 'Base' }, ctx)
+    expect(captured).toEqual(['turn A before pause'])
+
+    // An input intercepted/handled by another extension while paused must not block a later resumed turn
+    await onInput({ type: 'input', text: 'handled by other extension', source: 'interactive' }, ctx)
+    await pc('capture resume', ctx)
+    await onInput({ type: 'input', text: 'turn C after resume', source: 'interactive' }, ctx)
+    await beforeStart({ prompt: 'turn C after resume', systemPrompt: 'Base' }, ctx)
+    expect(captured).toEqual(['turn A before pause', 'turn C after resume'])
+  })
 })

@@ -67,8 +67,13 @@ export async function recallBeforeAgentStart(input: BeforeAgentStartInput): Prom
   const prompt = input.prompt.trim()
   const { promptRecall, capturePrompts } = input.runtime.config
   const normalizedSessionId = sessionId(input.sessionId)
-  // Snapshot capture eligibility at turn start so in-flight turns finish and paused turns never enqueue writes.
-  const captureEnabledForTurn = capturePrompts && !resolveCapturePauseController(input.runtime).isPaused(normalizedSessionId)
+  const controller = resolveCapturePauseController(input.runtime)
+  // Bind capture eligibility to the input-receipt snapshot when available (preserving decisions across
+  // pre-turn auto-compaction), otherwise fall back to the session's current pause state at turn start.
+  const pausedForTurn = controller.consumeInputPaused
+    ? controller.consumeInputPaused(normalizedSessionId, prompt)
+    : controller.isPaused(normalizedSessionId)
+  const captureEnabledForTurn = capturePrompts && !pausedForTurn
   if (!prompt || (!promptRecall && !captureEnabledForTurn)) return undefined
 
   let scopeId: string
