@@ -270,6 +270,19 @@ def test_similar_memories_end_to_end_scope_isolation_revision_pin_and_errors(
                 assert "3.12" in cmp_pinned.json()["right"]["text"]
                 assert "3.13" not in cmp_pinned.json()["right"]["text"]
 
+                for lang, badge, heading in (
+                    ("en", "Historical revision", "Selected revision"),
+                    ("zh", "历史版本", "所选修订"),
+                ):
+                    history = await browser.get(
+                        "/dashboard/notes",
+                        params={"scope": scope_a, "artifact": mem_b, "revision": "1", "lang": lang},
+                    )
+                    assert history.status_code == 200
+                    assert badge in history.text
+                    assert 'data-revision="1"' in history.text
+                    assert f"<th>{heading}</th>" in history.text
+
                 # 6. Unavailable revision returns 404 without substituting another revision.
                 missing = await browser.get(
                     "/dashboard/notes/compare",
@@ -452,7 +465,7 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
   assert.equal(retryBtn.hidden, false);
 
   // Retry succeeds and renders non-color compare button
-  fetchQueue.push({
+  const suggestions = {
     ok: true,
     status: 200,
     json: async () => ({
@@ -460,7 +473,8 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
       query_truncated: true,
       suggestions: [{artifact_id: 'B1', revision: 1, kind: 'fact', text_preview: 'Python 3.12', detail_url: '/dashboard/notes?scope=S1&artifact=B1&revision=1#note-reading'}],
     }),
-  });
+  };
+  fetchQueue.push(suggestions);
   retryBtn.click();
   await flush(); await flush();
   assert.equal(fetchCalls, 2);
@@ -468,7 +482,9 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
   assert.equal(list.children.length, 1);
 
   // A denial in the other responsive layout invalidates even a delayed comparison.
-  const compare = () => list.children[0].children[2].children[0].click();
+  const compare = (view = root) => {
+    view.querySelector('[data-similar-list]').children[0].children[2].children[0].click();
+  };
   const diff = {
     ok: true, status: 200, json: async () => ({
       left: {artifact_id: 'A1', revision: 1}, right: {artifact_id: 'B1', revision: 1},
@@ -521,6 +537,47 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
   assert.equal(mobile.querySelector('[data-similar-feedback]').textContent, 'DENIED');
   assert.equal(mobileFind.disabled, false);
 
+  // A processing refresh must clear populated comparisons in both layouts.
+  for (const view of [root, mobile]) {
+    fetchQueue.push(suggestions, diff);
+    view.querySelector('[data-similar-find]').click();
+    await flush();
+    compare(view);
+    await flush();
+    assert.equal(view.querySelector('[data-similar-diff-body]').children.length, 1);
+  }
+  fetchQueue.push({ok: false, status: 401});
+  refresh.click();
+  await flush();
+  function assertCleared() {
+    for (const view of [root, mobile]) {
+      assert.equal(view.querySelector('[data-similar-list]').children.length, 0);
+      assert.equal(view.querySelector('[data-similar-diff-body]').children.length, 0);
+      assert.equal(view.querySelector('[data-similar-compare]').hidden, true);
+      assert.equal(view.querySelector('[data-similar-compare-meta]').textContent, '');
+      assert.equal(view.querySelector('[data-similar-feedback]').textContent, 'DENIED');
+    }
+  }
+  assertCleared();
+
+  // The headers arrived before access loss, but neither JSON body was ready.
+  fetchQueue.push(suggestions);
+  mobileFind.click();
+  await flush();
+  let finishSearch, finishCompare;
+  fetchQueue.push(
+    {...suggestions, json: () => new Promise(resolve => { finishSearch = resolve; })},
+    {...diff, json: () => new Promise(resolve => { finishCompare = resolve; })},
+  );
+  findBtn.click();
+  compare(mobile);
+  await flush();
+  document.dispatch('htmx:responseError', {xhr: {status: 403}});
+  finishSearch(await suggestions.json());
+  finishCompare(await diff.json());
+  await flush();
+  assertCleared();
+
   // Late response ignored after Scope switch clears results
   let resolveLate;
   fetchQueue.push(() => new Promise(res => { resolveLate = res; }));
@@ -547,10 +604,3 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
     )
     assert result.returncode == 0, result.stderr + result.stdout
     assert "ALL_SIMILAR_MEMORIES_JS_ASSERTIONS_PASSED" in result.stdout
-
-
-def test_revision_label_is_neutral_for_selected_history_view() -> None:
-    labels_en = Path("src/powercontext/server/dashboard/labels.en.json").read_text(encoding="utf-8")
-    labels_zh = Path("src/powercontext/server/dashboard/labels.json").read_text(encoding="utf-8")
-    assert '"current_revision": "Selected revision"' in labels_en
-    assert '"current_revision": "所选版本"' in labels_zh

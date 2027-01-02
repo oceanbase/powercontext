@@ -34,7 +34,7 @@
   "topic_inventory": "Topic Memory inventory",
   "select_topic": "Select a topic to inspect its exact revision",
   "select_topic_hint": "Full detail, publication state and source references appear here.",
-  "current_revision": "Selected revision",
+  "current_revision": "Current revision",
   "historical_revision": "Historical revision",
   "view_current_revision": "View current revision",
   "full_detail": "Full detail",
@@ -1254,6 +1254,6 @@
   "similar_identical": "Texts are identical.",
   "similar_diff_note": "Markers: = unchanged, - removed from current memory, + added in compared memory.",
   "similar_col_mark": "Mark",
-  "similar_col_left": "Current revision",
+  "similar_col_left": "Selected revision",
   "similar_col_right": "Compared revision"
 }
