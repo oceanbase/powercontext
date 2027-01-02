@@ -168,7 +168,49 @@ def test_context_preview_end_to_end_budgets_permissions_and_receipt_fallback(tmp
                 assert data_512["content_bytes"] <= 512
                 assert data_512["outcome"] in {"ready", "empty"}
 
-                # 5. Missing receipt still returns exact content without assuming omissions.
+                # 5. Core's actionable entry-limit envelope is mapped to a focused 422.
+                async def entry_limit(self, method, path, payload=None, headers=None):
+                    if method == "POST" and path == "/v1/context/prepare":
+                        assert isinstance(payload, dict)
+                        sections = payload.get("assembly", {}).get("sections", [])
+                        if len(sections) == 4:
+                            return httpx.Response(
+                                422,
+                                json={"error": {"details": {"reason": "context-assembly-entry-limit"}}},
+                            )
+                    return await original_send(self, method, path, payload, headers)
+
+                monkeypatch.setattr(DashboardAPI, "send", entry_limit)
+                limit = await browser.post(
+                    "/dashboard/context-preview",
+                    json={
+                        "scope_id": scope_id,
+                        "query": "How do we release this project?",
+                        "families": ["memory", "experience", "profile", "topic-memory"],
+                        "max_bytes": 4096,
+                    },
+                    headers={"Origin": _ORIGIN},
+                )
+                assert limit.status_code == 422
+                assert limit.json() == {
+                    "outcome": "validation_error",
+                    "field": "families",
+                    "code": "context_assembly_entry_limit",
+                }
+
+                memory_only = await browser.post(
+                    "/dashboard/context-preview",
+                    json={
+                        "scope_id": scope_id,
+                        "query": "How do we release this project?",
+                        "families": ["memory"],
+                        "max_bytes": 4096,
+                    },
+                    headers={"Origin": _ORIGIN},
+                )
+                assert memory_only.status_code == 200, memory_only.text
+
+                # 6. Missing receipt still returns exact content without assuming omissions.
                 async def drop_receipt(self, method, path, payload=None, headers=None):
                     response = await original_send(self, method, path, payload, headers)
                     if method == "POST" and path == "/v1/context/prepare" and response.status_code == 200:
