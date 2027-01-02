@@ -363,7 +363,11 @@ export function ScopeMenu({
   function handleKeyDown(event: KeyboardEvent<HTMLDivElement>) {
     if (event.defaultPrevented) return;
     const inSearch = event.target === searchInputRef.current;
-    if (event.nativeEvent.isComposing || (inSearch && event.key.length === 1)) {
+    if (
+      event.nativeEvent.isComposing ||
+      event.keyCode === 229 ||
+      (inSearch && event.key.length === 1)
+    ) {
       event.stopPropagation();
       return;
     }

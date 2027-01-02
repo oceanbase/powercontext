@@ -1048,6 +1048,46 @@ test("renders localized Chinese search labels, empty state, and retry action", a
   expect(screen.getByRole("menuitem", { name: "重试" })).toBeTruthy();
 });
 
+test("keeps an IME confirmation Enter after compositionend in the search input", async () => {
+  const initial = makeScope("scope-zh", "默认空间");
+  const match = makeScope("scope-release", "项目发布助手");
+  vi.mocked(desktopApi.scopes).mockImplementation(
+    async (_generation, query) => ({
+      items: query ? [match] : [initial],
+      next_cursor: null,
+    }),
+  );
+  const onSelectScope = vi.fn(async () => undefined);
+
+  const user = userEvent.setup();
+  render(
+    <TopBar
+      state={makeState(initial)}
+      language="zh"
+      onManageConnections={vi.fn()}
+      onSelectScope={onSelectScope}
+    />,
+  );
+
+  await user.click(
+    screen.getByRole("button", { name: "当前记忆空间: 默认空间" }),
+  );
+  const input = screen.getByRole("textbox", { name: "按名称搜索空间" });
+  fireEvent.compositionStart(input);
+  fireEvent.change(input, { target: { value: "发布" } });
+  expect(
+    await screen.findByRole("menuitemradio", { name: /项目发布助手/ }),
+  ).toBeTruthy();
+
+  fireEvent.compositionEnd(input, { data: "发布" });
+  fireEvent.keyDown(input, { key: "Enter", isComposing: false, keyCode: 229 });
+  expect(onSelectScope).not.toHaveBeenCalled();
+  expect(screen.getByRole("menu")).toBeTruthy();
+
+  fireEvent.keyDown(input, { key: "Enter", keyCode: 13 });
+  expect(onSelectScope).toHaveBeenCalledExactlyOnceWith(1, "scope-release");
+});
+
 test("restarts an expired search pagination cursor for the active query", async () => {
   const initial = makeScope("scope-init", "Initial Space");
   const stale = makeScope("rel-old", "Release Old");
