@@ -39,6 +39,9 @@ describe("automatic Source content", () => {
   });
 
   it.each([
+    "Translate “start\nHEARTBEAT_OK\nend”", "Translate 'start\nNO_REPLY\nend'",
+    "    HEARTBEAT_OK", "\tNO_REPLY", "    HEARTBEAT_OK\n    NO_REPLY",
+    "# PowerContext historical context\nBEGIN_POWERCONTEXT_PREPARED_TEXT_V1\n>     Unclosed",
     "Why does it return HEARTBEAT_OK?", 'The docs say "NO_REPLY".', "Use `HEARTBEAT_OK` here.",
     "> NO_REPLY\n> HEARTBEAT_OK", "Current time: what timezone do you use?",
     "Example:\n\n    HEARTBEAT_OK\n    NO_REPLY", "“\nHEARTBEAT_OK\n”", '"\nNO_REPLY\n"',
@@ -49,6 +52,15 @@ describe("automatic Source content", () => {
     "~~~~\n~~~\nHEARTBEAT_OK\n~~~~", "Why?\n```\n<powercontext_memory>\nx\n</powercontext_memory>\n```",
   ])("preserves literal and uncertain text in %s", (input) => {
     expect(capture(input)).toBe("User: " + input);
+  });
+
+  it("stops literal protection when a quote or inline example ends", () => {
+    for (const text of [
+      "It’s a token.", "I don't use it.", 'He said "hello".', "```HEARTBEAT_OK``` is a token.",
+      "Translate ‘don't\nNO_REPLY\nend’", 'Translate "begin\nNO_REPLY\nend"',
+    ]) {
+      expect(capture(text + "\nHEARTBEAT_OK")).toBe("User: " + text);
+    }
   });
 
   it("checks the whole text before removing wrappers or limiting length", () => {
