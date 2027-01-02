@@ -47,11 +47,14 @@ declare global {
 }
 const bridge = window.powercontextPluginClient();
 export class ApiError extends Error {
-  constructor(readonly status: number, message: string) {
+  readonly status: number;
+  constructor(status: number, message: string) {
     super(message);
+    this.status = status;
   }
 }
-export const isForbidden = (error: unknown) => error instanceof ApiError && error.status === 403;
+export const isForbidden = (error: unknown) =>
+  error instanceof ApiError && (error.status === 401 || error.status === 403);
 export const isUnavailable = (error: unknown) =>
   error instanceof ApiError && (error.status === 404 || error.status === 410);
 async function result<T>(request: Promise<Response>): Promise<T> {

@@ -26,6 +26,7 @@ import {
   formatRankSummary,
   hitLocation,
   hitMatchKey,
+  isForbiddenStatus,
   unavailableRevisionMessage,
 } from "../src/retrievalCompare.ts";
 
@@ -260,6 +261,29 @@ test("clears all results on 403 access denial and ignores late responses", async
   pending.hybrid.resolve({ hits: [makeHit("doc-late")] });
   await flush();
   assert.deepEqual(latest.modes.hybrid.hits, []);
+});
+
+test("document reads and comparisons distinguish access loss from unavailable revisions and transient errors", async () => {
+  let status;
+  const denied = async () => ({ ok: false, status, json: {} });
+  globalThis.window = { powercontextPluginClient: () => ({ request: denied, artifacts: denied }) };
+  try {
+    const { service, isForbidden, isUnavailable } = await import("../src/services.ts");
+    for (status of [401, 403, 404, 410, 503]) {
+      const lostAccess = status === 401 || status === 403;
+      for (const read of [() => service.head("kb", "doc"), () => service.chunk("kb", "doc", 1, "c1")]) {
+        await assert.rejects(read(), (error) => {
+          assert.equal(error.status, status);
+          assert.equal(isForbidden(error), lostAccess, `document status ${status}`);
+          assert.equal(isForbiddenStatus(error), lostAccess, `comparison status ${status}`);
+          assert.equal(isUnavailable(error), status === 404 || status === 410);
+          return true;
+        });
+      }
+    }
+  } finally {
+    delete globalThis.window;
+  }
 });
 
 test("a 401 during retry invalidates earlier hits and late results in all modes", async () => {
