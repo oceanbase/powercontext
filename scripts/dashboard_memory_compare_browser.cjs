@@ -77,6 +77,33 @@ async function main() {
     assert.deepEqual(await diff.locator('.note-text').allTextContents(), ['11', '12'].map(version =>
       'Release environment requires Python 3.' + version + '.\n部署区域：杭州。'));
     await snapshot('compare');
+
+    const processing = '**/dashboard/artifact-processing-status?*';
+    const refresh = page.locator('[data-processing-refresh]');
+    const denied = async () => {
+      await feedback.getByText(/Access was lost/).waitFor();
+      assert.equal(await matches.count(), 0);
+      assert.equal(await diff.count(), 0);
+    };
+    // 临时服务错误不等同于撤权。处理面板确认拒绝后必须同时清理两个视图。
+    for (const status of [503, 403]) {
+      await page.route(processing, route => route.fulfill({status}), {times: 1});
+      await refresh.click();
+      await page.waitForFunction(() => !document.querySelector('[data-processing-refresh]').disabled);
+      if (status === 503) assert(await diff.isVisible());
+      else await denied();
+    }
+    await find.click();
+    await compare(candidate).click();
+    await diff.waitFor();
+    const cookies = await page.context().cookies();
+    await page.context().clearCookies();
+    await refresh.click();
+    await denied();
+    await page.context().addCookies(cookies);
+    await find.click();
+    await compare(candidate).click();
+    await diff.waitFor();
     await close.click();
     assert(await compare(candidate).evaluate(button => button === document.activeElement));
     await compare(identical).click();
@@ -117,6 +144,23 @@ async function main() {
     assert.match(await matches.innerText(), /No similar memories/);
     assert.equal(await diff.count(), 0);
     assert(!(await root.innerText()).includes(candidate));
+
+    // 从另一个工作区返回，等会话失效后再后退。恢复失败时不得保留旧工作区的对比。
+    await page.locator('.scope-picker .ts-control').click();
+    await page.locator('.scope-picker [data-value="' + scope + '"]').first().click();
+    await page.waitForURL(url => url.searchParams.get('scope') === scope);
+    await page.locator('[data-memory-comparison][data-scope="' + scope + '"]:visible').waitFor();
+    await find.click();
+    await root.locator('[data-compare]').first().click();
+    await diff.waitFor();
+    await page.context().clearCookies();
+    const restored = page.waitForResponse(item => item.request().headers()['hx-history-restore-request'] === 'true');
+    await page.goBack();
+    assert.equal((await restored).status(), 401);
+    assert.equal(new URL(page.url()).searchParams.get('scope'), other);
+    assert.equal(await matches.count(), 0);
+    assert.equal(await diff.count(), 0);
+    await page.context().addCookies(cookies);
 
     await page.goto(detail('zh'));
     await find.click();

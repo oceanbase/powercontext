@@ -70,6 +70,10 @@ limitations under the License.
       if ([401, 403, 404].includes(response.status)) {
         await closeDrawer(root);
         if (!root.isConnected || state.controller !== controller || state.suspended) return;
+        // 通知当前页面里的其他面板，避免拒绝访问后仍能看到先前的内容。
+        root.dispatchEvent(new CustomEvent('dashboard:readDenied', {
+          bubbles: true, detail: {scope: root.dataset.scope, status: response.status},
+        }));
         result.replaceChildren();
         feedback.textContent = root.dataset.denied;
         return;

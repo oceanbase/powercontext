@@ -106,9 +106,21 @@ limitations under the License.
     if (button) void load(root, button);
   });
 
-  function clearAll(denied = false) {
-    document.querySelectorAll(selector).forEach(root => reset(root, denied ? root.dataset.denied : ''));
+  function clearAll(denied = false, scope = null) {
+    document.querySelectorAll(selector).forEach(root => {
+      if (scope === null || root.dataset.scope === scope) reset(root, denied ? root.dataset.denied : '');
+    });
   }
+
+  document.addEventListener('dashboard:readDenied', event => {
+    const {status, scope} = event.detail;
+    clearAll(true, status === 401 ? null : scope);
+  });
+  // 历史恢复不触发 beforeRequest。即使后续请求失败，也不能保留原页面的内容。
+  document.addEventListener('htmx:beforeHistorySave', () => clearAll());
+  document.addEventListener('htmx:historyCacheMissLoadError', event => {
+    if ([401, 403].includes(event.detail.xhr?.status)) clearAll(true);
+  });
 
   // 工作区和记忆列表都可能单独替换。在导航开始时就让旧请求失效。
   document.addEventListener('htmx:beforeRequest', event => {
