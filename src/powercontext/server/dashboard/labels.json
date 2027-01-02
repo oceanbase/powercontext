@@ -1255,6 +1255,8 @@
   "preview_err_invalid_budget": "字节预算必须是 512 到 32,768 之间的整数。",
   "preview_err_denied": "访问被拒绝：你没有权限为当前 Scope 准备上下文。",
   "preview_err_failed": "上下文预览失败：服务不可用或返回了错误。",
+  "preview_err_scope_mismatch": "Scope 正在切换。请等待所选 Scope 加载完成后再预览。",
+  "preview_err_assembly_limit": "所选内容类型超过了当前 Scope 的上下文条目上限，请减少选择后重试。",
   "preview_stale": "输入条件已变更，请重新提交以刷新预览结果。",
   "preview_bytes_label": "UTF-8 字节数 / 预算",
   "preview_copy": "复制原始文本",
