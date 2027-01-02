@@ -371,6 +371,274 @@ async def _replaced_scope_navigation(directory):
         await expect(page.locator("[data-preview-content]")).to_have_js_property("textContent", prepared["content"])
 
 
+def test_preview_simulated_history_restore_retains_latest_scope_and_draft(tmp_path):
+    asyncio.run(_history_restore_latest(tmp_path))
+
+
+async def _history_restore_latest(directory):
+    async with signed_in_preview(directory) as (client, page, expect, scope, second):
+        text = "Project release steps for the latest Scope after history navigation: run make test and publish a tag."
+        saved = await client.post("/v1/memory/remember", json={"scope_id": second, "kind": "fact", "text": text})
+        assert saved.status_code == 200, saved.text
+        await page.reload()
+        await expect(page.locator("[data-context-preview]")).to_have_attribute("data-scope", scope)
+        await expect(page.locator("[data-preview-submit]")).to_be_enabled()
+        await choose_scope(page, second)
+        await expect(page.locator("[data-context-preview]")).to_have_attribute("data-scope", second)
+        await expect(page.locator("[data-preview-submit]")).to_be_enabled()
+        started, release, finished = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+        async def hold_history_restore(route):
+            request = route.request
+            url = urlsplit(request.url)
+            requested = parse_qs(url.query).get("scope")
+            if (
+                url.path == "/dashboard/context-preview"
+                and request.headers.get("hx-history-restore-request") == "true"
+                and requested == [scope]
+            ):
+                response = await route.fetch()
+                started.set()
+                await release.wait()
+                try:
+                    await route.fulfill(response=response)
+                finally:
+                    finished.set()
+            else:
+                await route.continue_()
+
+        await page.route("**/dashboard/context-preview?**", hold_history_restore)
+        try:
+            await page.evaluate("history.back()")
+            await asyncio.wait_for(started.wait(), 10)
+            await expect(page.locator('[name="query"]')).to_be_disabled()
+            async with (
+                page.expect_event(
+                    "requestfailed",
+                    predicate=lambda request: (
+                        urlsplit(request.url).path == "/dashboard/context-preview"
+                        and parse_qs(urlsplit(request.url).query).get("scope") == [scope]
+                        and request.headers.get("hx-history-restore-request") == "true"
+                    ),
+                ),
+                page.expect_response(
+                    lambda response: (
+                        urlsplit(response.url).path == "/dashboard/context-preview"
+                        and parse_qs(urlsplit(response.url).query).get("scope") == [second]
+                        and response.request.headers.get("hx-history-restore-request") == "true"
+                    )
+                ),
+            ):
+                await page.evaluate("history.forward()")
+            await expect(page.locator("[data-context-preview]")).to_have_attribute("data-scope", second)
+            await expect(page.locator("[data-preview-submit]")).to_be_enabled()
+            await page.locator('[name="query"]').fill(QUESTION)
+            await page.locator('[name="max_bytes"]').fill("2048")
+            release.set()
+            await asyncio.wait_for(finished.wait(), 10)
+            await expect(page.locator("[data-context-preview]")).to_have_attribute("data-scope", second)
+            await expect(page.locator(".scope-form #scope")).to_have_value(second)
+            assert parse_qs(urlsplit(page.url).query)["scope"] == [second]
+            await expect(page.locator('[name="query"]')).to_have_value(QUESTION)
+            await expect(page.locator('[name="max_bytes"]')).to_have_value("2048")
+            await expect(page.locator("[data-preview-submit]")).to_be_enabled()
+            await expect(page.locator("[data-preview-result]")).to_be_hidden()
+            async with page.expect_response(
+                lambda response: urlsplit(response.url).path.endswith("/context-preview/run")
+            ) as pending:
+                await page.locator("[data-preview-submit]").click()
+            response = await pending.value
+            assert response.status == 200, await response.text()
+            assert response.request.post_data is not None
+            assert parse_qs(response.request.post_data)["scope"] == [second]
+            prepared = await response.json()
+            assert prepared["status"] == "ready"
+            assert text in prepared["content"]
+            assert prepared["receipt"]["selected"][0]["artifact_address"]["scope_id"] == second
+        finally:
+            release.set()
+            if started.is_set():
+                await asyncio.wait_for(finished.wait(), 10)
+
+
+def test_preview_simulated_history_restore_replaces_pending_workspace_request(tmp_path):
+    asyncio.run(_history_restore_replaces_workspace_request(tmp_path))
+
+
+async def _history_restore_replaces_workspace_request(directory):
+    async with signed_in_preview(directory) as (_client, page, expect, scope, second):
+        await page.reload()
+        await expect(page.locator("[data-context-preview]")).to_have_attribute("data-scope", scope)
+        await expect(page.locator("[data-preview-submit]")).to_be_enabled()
+        await choose_scope(page, second)
+        await expect(page.locator("[data-context-preview]")).to_have_attribute("data-scope", second)
+        await expect(page.locator("[data-preview-submit]")).to_be_enabled()
+        started, release, finished = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+        async def hold_workspace_request(route):
+            request = route.request
+            url = urlsplit(request.url)
+            if (
+                url.path == "/dashboard/context-preview"
+                and request.headers.get("hx-history-restore-request") != "true"
+                and parse_qs(url.query).get("scope") == [scope]
+            ):
+                response = await route.fetch()
+                started.set()
+                await release.wait()
+                try:
+                    await route.fulfill(response=response)
+                finally:
+                    finished.set()
+            else:
+                await route.continue_()
+
+        await page.route("**/dashboard/context-preview?**", hold_workspace_request)
+        try:
+            await choose_scope(page, scope)
+            await asyncio.wait_for(started.wait(), 10)
+            async with page.expect_event(
+                "requestfailed",
+                predicate=lambda request: (
+                    urlsplit(request.url).path == "/dashboard/context-preview"
+                    and request.headers.get("hx-history-restore-request") != "true"
+                ),
+            ):
+                await page.evaluate("history.back()")
+            await expect(page.locator("[data-context-preview]")).to_have_attribute("data-scope", scope)
+            await expect(page.locator("[data-preview-submit]")).to_be_enabled()
+            await expect(page.locator(".scope-form #scope")).to_have_value(scope)
+            assert parse_qs(urlsplit(page.url).query)["scope"] == [scope]
+            await page.locator('[name="query"]').fill(QUESTION)
+            release.set()
+            await asyncio.wait_for(finished.wait(), 10)
+            await expect(page.locator("[data-context-preview]")).to_have_attribute("data-scope", scope)
+            await expect(page.locator(".scope-form #scope")).to_have_value(scope)
+            await expect(page.locator('[name="query"]')).to_have_value(QUESTION)
+            await expect(page.locator("[data-preview-submit]")).to_be_enabled()
+        finally:
+            release.set()
+            if started.is_set():
+                await asyncio.wait_for(finished.wait(), 10)
+
+
+def test_preview_simulated_history_restore_retires_pending_restore_on_scope_change(tmp_path):
+    asyncio.run(_history_restore_retires_pending_restore(tmp_path))
+
+
+async def _history_restore_retires_pending_restore(directory):
+    async with signed_in_preview(directory) as (client, page, expect, scope, second):
+        third = await create_scope(client, "History restore replacement")
+        text = (
+            "Project release steps for the Scope that replaced a held history restore: run make test and publish a tag."
+        )
+        saved = await client.post("/v1/memory/remember", json={"scope_id": third, "kind": "fact", "text": text})
+        assert saved.status_code == 200, saved.text
+        await page.reload()
+        await expect(page.locator("[data-context-preview]")).to_have_attribute("data-scope", scope)
+        await expect(page.locator("[data-preview-submit]")).to_be_enabled()
+        await choose_scope(page, second)
+        await expect(page.locator("[data-context-preview]")).to_have_attribute("data-scope", second)
+        await expect(page.locator("[data-preview-submit]")).to_be_enabled()
+        started, release, finished = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+        async def hold_history_restore(route):
+            request = route.request
+            url = urlsplit(request.url)
+            if (
+                url.path == "/dashboard/context-preview"
+                and request.headers.get("hx-history-restore-request") == "true"
+                and parse_qs(url.query).get("scope") == [scope]
+            ):
+                response = await route.fetch()
+                started.set()
+                await release.wait()
+                try:
+                    await route.fulfill(response=response)
+                finally:
+                    finished.set()
+            else:
+                await route.continue_()
+
+        await page.route("**/dashboard/context-preview?**", hold_history_restore)
+        try:
+            await page.evaluate("history.back()")
+            await asyncio.wait_for(started.wait(), 10)
+            await expect(page.locator('[name="query"]')).to_be_disabled()
+            async with page.expect_event(
+                "requestfailed",
+                predicate=lambda request: (
+                    urlsplit(request.url).path == "/dashboard/context-preview"
+                    and request.headers.get("hx-history-restore-request") == "true"
+                    and parse_qs(urlsplit(request.url).query).get("scope") == [scope]
+                ),
+            ):
+                await choose_scope(page, third)
+            await expect(page.locator("[data-context-preview]")).to_have_attribute("data-scope", third)
+            await expect(page.locator("[data-preview-submit]")).to_be_enabled()
+            release.set()
+            await asyncio.wait_for(finished.wait(), 10)
+            await expect(page.locator("[data-context-preview]")).to_have_attribute("data-scope", third)
+            await expect(page.locator(".scope-form #scope")).to_have_value(third)
+            assert parse_qs(urlsplit(page.url).query)["scope"] == [third]
+            await page.locator('[name="query"]').fill(QUESTION)
+            await expect(page.locator('[name="query"]')).to_have_value(QUESTION)
+            async with page.expect_response(
+                lambda response: urlsplit(response.url).path.endswith("/context-preview/run")
+            ) as pending:
+                await page.locator("[data-preview-submit]").click()
+            response = await pending.value
+            assert response.status == 200, await response.text()
+            assert response.request.post_data is not None
+            assert parse_qs(response.request.post_data)["scope"] == [third]
+            assert text in (await response.json())["content"]
+        finally:
+            release.set()
+            if started.is_set():
+                await asyncio.wait_for(finished.wait(), 10)
+
+
+@pytest.mark.parametrize("failure", ["http", "network"])
+def test_preview_simulated_history_restore_failure_recovers(tmp_path, failure):
+    asyncio.run(_history_restore_failure(tmp_path, failure))
+
+
+async def _history_restore_failure(directory, failure):
+    async with signed_in_preview(directory) as (_client, page, expect, scope, second):
+        await page.reload()
+        await expect(page.locator("[data-context-preview]")).to_have_attribute("data-scope", scope)
+        await expect(page.locator("[data-preview-submit]")).to_be_enabled()
+        await choose_scope(page, second)
+        await expect(page.locator("[data-context-preview]")).to_have_attribute("data-scope", second)
+        await expect(page.locator("[data-preview-submit]")).to_be_enabled()
+
+        async def fail_history_restore(route):
+            request = route.request
+            url = urlsplit(request.url)
+            if (
+                url.path == "/dashboard/context-preview"
+                and request.headers.get("hx-history-restore-request") == "true"
+                and parse_qs(url.query).get("scope") == [scope]
+            ):
+                if failure == "http":
+                    await route.fulfill(
+                        status=503,
+                        content_type="application/json",
+                        body='{"error":{"code":"service_unavailable"}}',
+                    )
+                else:
+                    await route.abort("failed")
+            else:
+                await route.continue_()
+
+        await page.route("**/dashboard/context-preview?**", fail_history_restore)
+        await page.evaluate("history.back()")
+        await expect(page.locator("[data-preview-status]")).to_contain_text("Navigation did not complete")
+        await expect(page.locator("[data-preview-submit]")).to_be_enabled()
+        await expect(page.locator('[name="query"]')).to_be_enabled()
+        await expect(page.locator("[data-context-preview]")).to_have_attribute("data-scope", second)
+
+
 def test_preview_simulated_late_response_after_scope_change_and_return(tmp_path):
     asyncio.run(_late_navigation(tmp_path))
 

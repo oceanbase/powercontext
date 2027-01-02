@@ -33,6 +33,7 @@ limitations under the License.
       if (instances.has(root)) return;
       const labels = JSON.parse(root.querySelector('[data-preview-labels]').textContent);
       const form = root.querySelector('[data-preview-form]');
+      const fields = root.querySelector('[data-preview-fields]');
       const query = form.elements.query;
       const budget = form.elements.max_bytes;
       const submit = root.querySelector('[data-preview-submit]');
@@ -395,6 +396,7 @@ limitations under the License.
         state.suspended = true;
         state.viewVersion += 1;
         state.inputVersion += 1;
+        fields.disabled = true;
         form.reset();
         state.last = null;
         result.hidden = true;
@@ -412,6 +414,7 @@ limitations under the License.
       state.resume = (failed = true) => {
         state.navigation = null;
         state.suspended = false;
+        fields.disabled = false;
         if (failed) {
           state.navigationFailed = true;
           status.textContent = labels.preview_navigation_failed;
@@ -419,7 +422,7 @@ limitations under the License.
         availability();
         policy();
       };
-      root.querySelector('[data-preview-fields]').disabled = false;
+      fields.disabled = false;
       policy();
       availability();
     });
@@ -434,6 +437,23 @@ limitations under the License.
   document.addEventListener('htmx:beforeRequest', event => {
     for (const [root, state] of instances) {
       if (event.detail.target?.contains(root)) state.suspend(event.detail.xhr);
+    }
+  });
+  document.addEventListener('htmx:historyCacheMiss', event => {
+    const xhr = event.detail.xhr;
+    for (const [root, state] of instances) {
+      if (!root.isConnected || state.destroyed) continue;
+      state.suspend(xhr);
+      xhr.addEventListener('error', () => {
+        if (root.isConnected && !state.destroyed && state.suspended && state.navigation === xhr) state.resume();
+      }, {once: true});
+    }
+  });
+  document.addEventListener('htmx:historyCacheMissLoadError', event => {
+    for (const [root, state] of instances) {
+      if (root.isConnected && !state.destroyed && state.suspended && state.navigation === event.detail.xhr) {
+        state.resume();
+      }
     }
   });
   document.addEventListener('htmx:afterRequest', event => {
