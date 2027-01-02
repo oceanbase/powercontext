@@ -57,6 +57,7 @@ export type Chunk = {
 };
 export type ChunkPage = { items: Chunk[]; total: number; next_offset: number | null };
 export type Hit = {
+  relative_path?: string | null;
   scope_id: string;
   document: Ref;
   chunk_id: string;
