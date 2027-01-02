@@ -15,6 +15,7 @@
 """Keep a signed-in Skill package panel aligned with the access the browser has actually lost."""
 
 from typing import cast
+from urllib.parse import urljoin
 
 import pytest
 from fastapi import FastAPI
@@ -32,7 +33,7 @@ EN = CATALOGS["en"]
 DOWNLOAD = 'a[href^="/dashboard/skill-download"]'
 
 
-def sign_in(dashboard: TestClient, route) -> None:
+def sign_in(dashboard: TestClient, route, locations: list[str]) -> None:
     request = route.request
     response = dashboard.post(
         "/dashboard/session",
@@ -41,11 +42,8 @@ def sign_in(dashboard: TestClient, route) -> None:
         follow_redirects=False,
     )
     dashboard.cookies.clear()
-    headers = {
-        "location": response.headers["location"],
-        "set-cookie": "\n".join(response.headers.get_list("set-cookie")),
-    }
-    route.fulfill(status=response.status_code, headers=headers, body=response.content)
+    locations.append(response.headers["location"])
+    route.fulfill(status=200, headers={"set-cookie": "\n".join(response.headers.get_list("set-cookie"))})
 
 
 @pytest.fixture
@@ -71,11 +69,15 @@ def signed_in_skill(dashboard: TestClient, monkeypatch):
         try:
             page = browser.new_page()
             _route_dashboard_browser(page, dashboard)
-            # Return the sign-in redirect itself so the browser, not the test client, holds the session cookie.
-            page.route("http://testserver/dashboard/session", lambda route: sign_in(dashboard, route))
+            # Return the session cookie to the browser, not the test client, and follow the sign-in redirect here
+            # because Playwright does not route a redirect the browser follows.
+            locations: list[str] = []
+            page.route("http://testserver/dashboard/session", lambda route: sign_in(dashboard, route, locations))
             page.goto(f"http://testserver/dashboard/skill?scope={scope}&artifact={artifact}&revision=1&lang=en")
             page.locator("#token").fill(token.removeprefix("Bearer "))
-            page.get_by_role("button", name=EN["login"]).click()
+            with page.expect_response("http://testserver/dashboard/session"):
+                page.get_by_role("button", name=EN["login"]).click()
+            page.goto(urljoin("http://testserver", locations[0]))
             panel = page.locator("#skill-package")
             playwright.expect(panel).to_have_attribute("data-skill-package-revision", "1")
             playwright.expect(panel.locator('[data-skill-package-path="SKILL.md"]')).to_be_visible()
