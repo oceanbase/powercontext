@@ -655,7 +655,11 @@ def test_picker_session_expiry_clears_similar_results_and_cancels_pending_note(
             # The old session has already authorized a note read, but the result is still in flight.
             original_url = page.url
             pending = []
-            page.route("**/dashboard/notes?*", pending.append)
+
+            def capture_route(route) -> None:
+                pending.append(route)
+
+            page.route("**/dashboard/notes?*", capture_route)
             with page.expect_request("**/dashboard/notes?*") as read:
                 navigate.click()
             response = dashboard.get(read.value.url)
