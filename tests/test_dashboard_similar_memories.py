@@ -547,3 +547,10 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
     )
     assert result.returncode == 0, result.stderr + result.stdout
     assert "ALL_SIMILAR_MEMORIES_JS_ASSERTIONS_PASSED" in result.stdout
+
+
+def test_revision_label_is_neutral_for_selected_history_view() -> None:
+    labels_en = Path("src/powercontext/server/dashboard/labels.en.json").read_text(encoding="utf-8")
+    labels_zh = Path("src/powercontext/server/dashboard/labels.json").read_text(encoding="utf-8")
+    assert '"current_revision": "Selected revision"' in labels_en
+    assert '"current_revision": "所选版本"' in labels_zh
