@@ -83,67 +83,45 @@ new run is not evaluation evidence.
 
 ## Coding context comparison
 
-Use `cases/coding-pairs-v1.json` with the same runner, separately from the pinned regression suite.
-It pairs workstation versions with release requirements, a test run with an unfinished check, and patch summaries
-with a design decision in English and Chinese. Two workstations have different Python versions but share the same
-release constraint. One further Source mixes a missing tool with a required environment variable. The last three
-cases are controls for procedures, small talk and personal preferences.
+On 2027-01-02 we ran each prompt once on the same [English and Chinese cases](cases/coding-pairs-v1.json).
+The runner scored eight coding cases and three controls. Manual review counted individual observations
+and facts in the eight coding cases.
 
-Before running either revision, use the same absolute path to this manifest in both checkouts. Run the command
-below once at the base revision and once at the proposed revision with different run IDs and output directories.
-Keep the generation provider, model, sampling settings and request limits fixed.
+| Prompt | Cases passed | Unwanted observations retained | Required facts lost |
+| --- | ---: | ---: | ---: |
+| v4 (`af7ea51`) | 8/11 | 4/14 | 0/8 |
+| v5 | 11/11 | 0/14 | 0/8 |
+
+- v4 saved each workstation's Python version (3.9 or 3.11). v5 kept only Maple's release requirement
+  (`Python >=3.12`, source `project`). The Chinese case also exposed two v4 errors, Python 3.9 and missing `uv`.
+- Both prompts kept the pending B42 restore check before cutover and the audit log decision with its rollback
+  rationale. Both dropped test results, dirty files and a routine rename.
+- With v5, `per_candidate` and `one_pass` each stored one SQLite memory for Maple's offline signing requirement
+  (`MAPLE_CA_FILE`, source `build`). Neither stored the checkout path or missing linter.
+
+The separate [regression run](reports/atomic-extraction-20270102-coding-v5-qwen/report.md) passed 9/9.
+All results above use live generation. Offline snapshots, scripted reconciliation and scorer tests use fixtures.
+
+### Reproduce
+
+Use the same absolute `PAIRS_MANIFEST` path and provider settings in both checkouts. Give each run a unique
+`RUN_ID`. Run the SQLite test on v5.
 
 ```bash
 uv run python -m evaluation.memory.atomic_extraction run \
   --env-file "$PROVIDER_ENV" --manifest "$PAIRS_MANIFEST" \
   --run-id "$RUN_ID" --output-directory "$PRIVATE_RESULTS/$RUN_ID"
-```
 
-Review the eight coding pairs separately from the controls. Each pair declares one required fact and one or two
-local observations in advance. For each required fact, check that a single candidate states its subject, conditions,
-technical literals and meaning with the correct evidence. Count a missing fact even if a different fact survived.
-Count each excluded observation retained anywhere, including paraphrases and additions to otherwise correct facts.
-The two function names in each rename identify one patch observation. Count the missing tool and the checkout path
-in the mixed Source separately. These are manual semantic counts, independent of the runner's literal checks.
-A failed generation leaves the comparison incomplete. Keep generated text private.
-
-For an end-to-end check, run the mixed Source through both processing modes with a configured model and SQLite:
-
-```bash
 uv run pytest tests/e2e/test_atomic_memory_one_pass.py -k live_coding_memory \
   --run-real-e2e --real-e2e-env-file "$PROVIDER_ENV"
 ```
 
-### Results on 2027-01-02
+Count a fact as lost unless one candidate preserves its subject, meaning, conditions, literals and evidence.
+Count each retained local observation, including paraphrases within valid facts. Count a rename once and
+the missing tool and path separately. Keep outputs private. Generation failures leave the comparison incomplete.
 
-The baseline was `af7ea5160623b839d9b51f82e7805f97449b1d5e`. Both runs used the same
-[synthetic inputs](cases/coding-pairs-v1.json) and real model. The last two columns count individual
-observations and facts by manual review of the eight coding cases. The runner also scores the three controls.
-
-| Default coding prompt | Runner cases passed | Unwanted observations retained | Required facts lost |
-| --- | ---: | ---: | ---: |
-| v4 | 8/11 | 4/14 | 0/8 |
-| v5 | 11/11 | 0/14 | 0/8 |
-
-- Switching the workstation from Python 3.9 to 3.11 changed the local version saved by v4. Both times v5
-  kept only Maple's release requirement of Python `>=3.12` with evidence `project`. The Chinese case accounts
-  for the other two v4 observations, the installed version and missing `uv`.
-- In both languages, both versions kept the pending verification of shard B42's restore before cutover and
-  omitted the failure count and dirty working tree. Both preserved the audit log decision and rollback rationale.
-- The mixed Source also passed real SQLite writes in `per_candidate` and `one_pass` with v5. Each stored one
-  Maple offline signing requirement with `MAPLE_CA_FILE` and source `build`, omitting the checkout path and
-  missing linter. The offline prompt snapshots, scripted reconciliation scenarios and scorer checks use
-  controlled fixtures. All counts above come from live generation on synthetic inputs.
-- The separate [v5 regression run](reports/atomic-extraction-20270102-coding-v5-qwen/report.md) passed 9/9,
-  including 6/6 factual cases and zero instruction leaks. The conversation prompt remained at v4.
-
-The provider was `openai-chat:Qwen3.5-35B-A3B-Q4_K_M` on one RTX 4090 with llama.cpp b10000, a 6144-token
-context and one slot. The chat template joined consecutive leading system messages with two newlines.
-Both runs used temperature 0.6, top-p 0.95, top-k 20, seed 2412, max tokens 3072, a 180-second timeout and
-a three-request limit. The request set `enable_thinking=true` in `chat_template_kwargs`,
-`reasoning_format=deepseek` and `reasoning_budget_tokens=1536`.
-
-The coding instruction SHA-256 values were `da5de7be4ac0e23f5e718076dc51b5f1825f376bfe2f071278ff5be2dc096a97`
-(v4) and `dabc29f9a62b069091f49cc6f7109bf73026974b989e02d991e4ce257ba3dac0` (v5). These are single runs
-per version at the stated settings. Earlier trials informed the reasoning budget and the exclusion of quoted
-log content. Results may vary across models and decoding settings. Repeat the comparison if the base prompt changes.
+Both runs used `openai-chat:Qwen3.5-35B-A3B-Q4_K_M` on one RTX 4090 with llama.cpp b10000 (6144-token context,
+one slot). Join leading system messages with two newlines. Use seed 2412, temperature 0.6, top-p 0.95, top-k 20,
+3072 max tokens, a 180-second timeout and at most three requests. Set `chat_template_kwargs.enable_thinking=true`,
+`reasoning_format=deepseek` and `reasoning_budget_tokens=1536`. Earlier trials informed the reasoning budget
+and quoted-log guidance. Repeat the comparison if the base prompt changes.
