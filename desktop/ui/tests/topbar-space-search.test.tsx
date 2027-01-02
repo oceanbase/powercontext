@@ -442,7 +442,7 @@ test("keeps the menu open for WebKit IME completion Enter", async () => {
       onSelectScope={onSelectScope}
     />,
   );
-  await user.click(screen.getByRole("button", { name: /Current memory space/ }));
+  await user.click(screen.getByRole("button", { name: /当前记忆空间|Current memory space/ }));
   const input = await screen.findByRole("searchbox");
   await user.type(input, "发布");
   await screen.findByText(target.scope_id);
