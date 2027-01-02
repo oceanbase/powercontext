@@ -24,170 +24,80 @@ export type CompareValidationError =
   | { code: "blank_query" }
   | { code: "empty_scopes" }
   | { code: "too_many_scopes"; count: number; max: number };
-
-export type ModeStatus = "idle" | "loading" | "success" | "error";
-
-export type ModeColumnState = {
-  status: ModeStatus;
-  hits: Hit[];
-  error: unknown;
-};
-
+export type ModeColumnState = { status: "idle" | "loading" | "success" | "error"; hits: Hit[]; error: unknown };
 export type CompareModesState = Record<CompareMode, ModeColumnState>;
-
-export type CompareMatchKind = "all" | "shared" | "exclusive" | "pending";
-
+type Ranks = Partial<Record<CompareMode, number>>;
 export type HitComparison = {
   key: string;
   hit: Hit;
   rank: number;
-  ranks: Partial<Record<CompareMode, number>>;
+  ranks: Ranks;
   matchedModes: CompareMode[];
-  kind: CompareMatchKind;
+  kind: "all" | "shared" | "exclusive" | "pending";
 };
+export type CompareAnalysis = ReturnType<typeof analyzeCompareModes>;
 
-export type CompareSummary = {
-  totalUnique: number;
-  allThreeCount: number;
-  twoModesCount: number;
-  exclusiveCounts: Record<CompareMode, number> | null;
-};
-
-export type CompareAnalysis = {
-  allSucceeded: boolean;
-  isLoadingAny: boolean;
-  columns: Record<CompareMode, HitComparison[]>;
-  summary: CompareSummary;
-};
-
-/**
- * Exact 4-tuple composite identity: (knowledge base scope, document ID, revision, chunk ID).
- * Uses JSON serialization so delimiters inside IDs can never collide and revisions stay distinct.
- */
-export function hitIdentityKey(
-  hit: Pick<Hit, "scope_id" | "chunk_id"> & { document: Pick<Hit["document"], "artifact_id" | "revision"> },
-): string {
-  return JSON.stringify([hit.scope_id, hit.document.artifact_id, hit.document.revision, hit.chunk_id]);
-}
+// Exact (scope, document, revision, chunk) identity; JSON keeps delimiters inside IDs from colliding.
+export const hitIdentityKey = (hit: Hit) =>
+  JSON.stringify([hit.scope_id, hit.document.artifact_id, hit.document.revision, hit.chunk_id]);
 
 export function validateCompareInput(query: string, scopes: readonly string[]): CompareValidationError | null {
   if (!query.trim()) return { code: "blank_query" };
-  if (scopes.length === 0) return { code: "empty_scopes" };
-  if (scopes.length > MAX_COMPARE_SCOPES) {
-    return { code: "too_many_scopes", count: scopes.length, max: MAX_COMPARE_SCOPES };
-  }
+  if (!scopes.length) return { code: "empty_scopes" };
+  if (scopes.length > MAX_COMPARE_SCOPES) return { code: "too_many_scopes", count: scopes.length, max: MAX_COMPARE_SCOPES };
   return null;
 }
 
-export function createIdleCompareState(): CompareModesState {
-  return {
-    fts: { status: "idle", hits: [], error: null },
-    vector: { status: "idle", hits: [], error: null },
-    hybrid: { status: "idle", hits: [], error: null },
-  };
-}
+export const createCompareModes = (status: ModeColumnState["status"]): CompareModesState => ({
+  fts: { status, hits: [], error: null },
+  vector: { status, hits: [], error: null },
+  hybrid: { status, hits: [], error: null },
+});
+export const createIdleCompareState = () => createCompareModes("idle");
 
-export function createLoadingCompareState(): CompareModesState {
-  return {
-    fts: { status: "loading", hits: [], error: null },
-    vector: { status: "loading", hits: [], error: null },
-    hybrid: { status: "loading", hits: [], error: null },
-  };
-}
-
-/**
- * Computes per-column 1-based rankings and cross-mode overlap strictly by 4-tuple identity.
- * Raw scores are never read or compared across modes.
- * Exclusive labels and counts are withheld until all three searches succeed.
- */
-export function analyzeCompareModes(state: CompareModesState): CompareAnalysis {
+// Ranks come only from each mode's own order; raw scores are never compared across modes.
+// "Exclusive" needs all three modes to have succeeded, otherwise a single-mode hit stays "pending".
+export function analyzeCompareModes(state: CompareModesState) {
   const allSucceeded = COMPARE_MODES.every((mode) => state[mode].status === "success");
-  const isLoadingAny = COMPARE_MODES.some((mode) => state[mode].status === "loading");
-
-  const ranksByKey = new Map<string, Partial<Record<CompareMode, number>>>();
-  for (const mode of COMPARE_MODES) {
-    if (state[mode].status !== "success") continue;
+  const succeeded = COMPARE_MODES.filter((mode) => state[mode].status === "success");
+  const ranksByKey = new Map<string, Ranks>();
+  for (const mode of succeeded)
     state[mode].hits.forEach((hit, index) => {
-      const key = hitIdentityKey(hit);
-      let entry = ranksByKey.get(key);
-      if (!entry) {
-        entry = {};
-        ranksByKey.set(key, entry);
-      }
-      if (entry[mode] === undefined) {
-        entry[mode] = index + 1;
-      }
+      const ranks = ranksByKey.get(hitIdentityKey(hit)) ?? {};
+      ranks[mode] ??= index + 1;
+      ranksByKey.set(hitIdentityKey(hit), ranks);
     });
-  }
-
-  const columns: Record<CompareMode, HitComparison[]> = {
-    fts: [],
-    vector: [],
-    hybrid: [],
+  const matched = (ranks: Ranks) => COMPARE_MODES.filter((mode) => ranks[mode] !== undefined);
+  const compare = (hit: Hit, index: number): HitComparison => {
+    const key = hitIdentityKey(hit);
+    const ranks = ranksByKey.get(key)!;
+    const matchedModes = matched(ranks);
+    const kind = matchedModes.length === 3 ? "all" : matchedModes.length > 1 ? "shared" : allSucceeded ? "exclusive" : "pending";
+    return { key, hit, rank: index + 1, ranks, matchedModes, kind };
   };
-
-  for (const mode of COMPARE_MODES) {
-    if (state[mode].status !== "success") continue;
-    columns[mode] = state[mode].hits.map((hit, index) => {
-      const key = hitIdentityKey(hit);
-      const ranks = ranksByKey.get(key) ?? { [mode]: index + 1 };
-      const matchedModes = COMPARE_MODES.filter((candidate) => ranks[candidate] !== undefined);
-      let kind: CompareMatchKind;
-      if (matchedModes.length === COMPARE_MODES.length) {
-        kind = "all";
-      } else if (matchedModes.length > 1) {
-        kind = "shared";
-      } else {
-        kind = allSucceeded ? "exclusive" : "pending";
-      }
-      return {
-        key,
-        hit,
-        rank: index + 1,
-        ranks,
-        matchedModes,
-        kind,
-      };
-    });
-  }
-
-  let allThreeCount = 0;
-  let twoModesCount = 0;
-  const exclusiveCounts: Record<CompareMode, number> = { fts: 0, vector: 0, hybrid: 0 };
-
-  for (const ranks of ranksByKey.values()) {
-    const matched = COMPARE_MODES.filter((mode) => ranks[mode] !== undefined);
-    if (matched.length === 3) {
-      allThreeCount += 1;
-    } else if (matched.length === 2) {
-      twoModesCount += 1;
-    } else if (matched.length === 1 && allSucceeded) {
-      exclusiveCounts[matched[0]] += 1;
-    }
-  }
-
+  const columns = Object.fromEntries(
+    COMPARE_MODES.map((mode) => [mode, succeeded.includes(mode) ? state[mode].hits.map(compare) : []]),
+  ) as Record<CompareMode, HitComparison[]>;
+  const groups = [...ranksByKey.values()].map(matched);
+  const count = (predicate: (modes: CompareMode[]) => boolean) => groups.filter(predicate).length;
+  const exclusiveCounts = Object.fromEntries(
+    COMPARE_MODES.map((mode) => [mode, count((modes) => modes.length === 1 && modes[0] === mode)]),
+  ) as Record<CompareMode, number>;
   return {
     allSucceeded,
-    isLoadingAny,
+    isLoadingAny: COMPARE_MODES.some((mode) => state[mode].status === "loading"),
     columns,
     summary: {
-      totalUnique: ranksByKey.size,
-      allThreeCount,
-      twoModesCount,
+      totalUnique: groups.length,
+      allThreeCount: count((modes) => modes.length === 3),
+      twoModesCount: count((modes) => modes.length === 2),
       exclusiveCounts: allSucceeded ? exclusiveCounts : null,
     },
   };
 }
 
-export function extractHitDocumentName(hit: Hit, headTitle: string | undefined, fallback: string): string {
-  const title = headTitle?.trim();
-  if (title) return title;
-  const relativePath = hit.relative_path?.trim();
-  if (relativePath) {
-    const basename = relativePath.split(/[\\/]/).filter(Boolean).at(-1);
-    if (basename) return basename;
-  }
-  const heading = hit.heading_path.at(-1)?.trim();
-  if (heading) return heading;
-  return fallback;
-}
+export const extractHitDocumentName = (hit: Hit, headTitle: string | undefined, fallback: string) =>
+  headTitle?.trim() ||
+  hit.relative_path?.split(/[\\/]/).filter(Boolean).at(-1)?.trim() ||
+  hit.heading_path.at(-1)?.trim() ||
+  fallback;

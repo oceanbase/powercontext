@@ -184,94 +184,11 @@ body {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.compare-panel {
-  min-width: 0;
-}
-.compare-summary-bar {
-  padding: var(--ob-space-300) var(--ob-space-400);
-  background: var(--ob-color-bg-default);
-  border: 1px solid var(--ob-color-divider);
-  border-radius: var(--ob-radius-md, 6px);
-}
-.compare-grid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: var(--ob-space-400);
-  align-items: start;
-}
-.compare-column {
-  min-width: 0;
-}
-.compare-column-card {
-  height: 100%;
-}
-.compare-column-state {
-  padding: var(--ob-space-600) var(--ob-space-300);
-  min-height: 180px;
-}
-.compare-column-error {
-  padding: var(--ob-space-200) 0;
-}
-.compare-hit-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: var(--ob-space-300);
-}
-.compare-hit-item {
-  min-width: 0;
-}
-.compare-hit-card {
-  transition: border-color 0.15s ease, box-shadow 0.15s ease;
-}
-.compare-hit-card--highlighted {
-  border-color: var(--ob-color-primary, #1677ff);
-  box-shadow: 0 0 0 2px rgba(22, 119, 255, 0.14);
-}
-.compare-hit-header {
-  min-width: 0;
-  overflow: hidden;
-}
-.compare-rank-badge {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 28px;
-  height: 22px;
-  padding: 0 6px;
-  border-radius: 4px;
-  background: var(--ob-color-bg-secondary);
-  color: var(--ob-color-text-default);
-  font-size: 12px;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-  flex-shrink: 0;
-}
-.compare-hit-title-btn {
-  padding: 0;
-  height: auto;
-  text-align: left;
+.compare-hit-card .ant-card-head-title {
   white-space: normal;
-  overflow-wrap: anywhere;
-  font-weight: 500;
 }
-.compare-hit-meta {
-  font-size: 12px;
-  overflow-wrap: anywhere;
-}
-.compare-match-row {
-  margin-top: 2px;
-}
-.compare-hit-snippet .markdown-body {
+.compare-hit-card .markdown-body {
   min-height: 0;
   max-height: 150px;
   overflow: auto;
-  font-size: 13px;
-}
-@media (max-width: 960px) {
-  .compare-grid {
-    grid-template-columns: minmax(0, 1fr);
-  }
 }

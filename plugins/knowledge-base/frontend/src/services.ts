@@ -39,69 +39,36 @@ type Response = { ok: boolean; status: number; json: any };
 declare global {
   interface Window {
     powercontextPluginClient(): {
-      context(): Promise<{ scopeId: string | null; language?: string; theme?: string }>;
+      context(): Promise<{ scopeId: string | null; language?: string }>;
       request(method: string, path: string, options?: Options): Promise<Response>;
       artifacts(method: string, path: string, options?: Options): Promise<Response>;
     };
   }
 }
-type PluginBridge = ReturnType<Window["powercontextPluginClient"]>;
-let cachedFactory: Window["powercontextPluginClient"] | undefined;
-let cachedBridge: PluginBridge | undefined;
-function getBridge(): PluginBridge {
-  const factory = window.powercontextPluginClient;
-  if (cachedBridge && cachedFactory === factory) return cachedBridge;
-  cachedFactory = factory;
-  cachedBridge = factory();
-  return cachedBridge;
-}
+// `window` is absent only under the Node unit-test runner, which never calls the bridge.
+const bridge = globalThis.window?.powercontextPluginClient();
 export class ApiError extends Error {
   constructor(readonly status: number, message: string) {
     super(message);
   }
 }
-export const isUnauthorized = (error: unknown) => error instanceof ApiError && error.status === 401;
 export const isForbidden = (error: unknown) => error instanceof ApiError && error.status === 403;
-export const isAccessDenied = (error: unknown) =>
-  error instanceof ApiError && (error.status === 401 || error.status === 403);
-export const isNotFound = (error: unknown) =>
-  error instanceof ApiError && (error.status === 404 || error.status === 410);
-function createAbortError() {
-  return typeof DOMException !== "undefined" ? new DOMException("Aborted", "AbortError") : new Error("Aborted");
-}
-function withAbortSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
-  if (!signal) return promise;
-  if (signal.aborted) return Promise.reject(createAbortError());
-  return new Promise<T>((resolve, reject) => {
-    const onAbort = () => reject(createAbortError());
-    signal.addEventListener("abort", onAbort, { once: true });
-    promise.then(
-      (value) => {
-        signal.removeEventListener("abort", onAbort);
-        resolve(value);
-      },
-      (error) => {
-        signal.removeEventListener("abort", onAbort);
-        reject(error);
-      },
-    );
-  });
-}
-async function result<T>(request: Promise<Response>, signal?: AbortSignal): Promise<T> {
-  const response = await withAbortSignal(request, signal);
+export const isAccessDenied = (error: unknown) => error instanceof ApiError && [401, 403].includes(error.status);
+export const isNotFound = (error: unknown) => error instanceof ApiError && [404, 410].includes(error.status);
+async function result<T>(request: Promise<Response>): Promise<T> {
+  const response = await request;
   if (!response.ok) throw new ApiError(response.status, `${response.status}：${response.json?.error?.message || "请求失败，请刷新后重试"}`);
   return response.json as T;
 }
-const api = <T>(method: string, path: string, options?: Options, signal?: AbortSignal) =>
-  result<T>(getBridge().request(method, path, options), signal);
+const api = <T>(method: string, path: string, options?: Options) => result<T>(bridge.request(method, path, options));
 const artifact = <T>(scope: string, id: string, suffix = "", options: Options = {}, method = "GET") =>
-  result<T>(getBridge().artifacts(method, `/${id}${suffix}`, { ...options, scopeId: scope }));
+  result<T>(bridge.artifacts(method, `/${id}${suffix}`, { ...options, scopeId: scope }));
 const chunks = (scope: string, id: string, revision: number) =>
   `/scopes/${scope}/documents/${id}/revisions/${revision}/chunks`;
 export const service = {
-  context: () => getBridge().context(),
+  context: () => bridge.context(),
   library: async (scope: string) => {
-    const response = await getBridge().request("GET", `/scopes/${encodeURIComponent(scope)}/settings`);
+    const response = await bridge.request("GET", `/scopes/${encodeURIComponent(scope)}/settings`);
     if (response.status === 404 || response.status === 403) return null;
     return result<KB>(Promise.resolve(response));
   },
@@ -166,20 +133,8 @@ export const service = {
     api("POST", `/scopes/${scope}/imports/${request}/retry`, {
       json: { idempotency_key: key, manual_edits_policy: replace ? "replace" : "reject" },
     }),
-  retrieve: (
-    space: string,
-    scopes: string[],
-    query: string,
-    mode: string,
-    limit = 10,
-    options?: { signal?: AbortSignal },
-  ) =>
-    api<{ hits: Hit[] }>(
-      "POST",
-      "/retrieve",
-      {
-        json: { space_scope_id: space, scope_ids: scopes, query, mode, limit },
-      },
-      options?.signal,
-    ),
+  retrieve: (space: string, scopes: string[], query: string, mode: string, limit = 10) =>
+    api<{ hits: Hit[] }>("POST", "/retrieve", {
+      json: { space_scope_id: space, scope_ids: scopes, query, mode, limit },
+    }),
 };

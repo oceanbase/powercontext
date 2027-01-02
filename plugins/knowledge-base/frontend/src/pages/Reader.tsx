@@ -19,17 +19,16 @@ import { PageContainer } from "@oceanbase/ui";
 import {
   useChunk,
   useChunks,
+  useCopy,
   useDocuments,
   useGovernance,
   useHead,
-  useHostContext,
   useRevisions,
   useProcessingRequests,
   trackProcessing,
 } from "../hooks";
 import { useQueryClient } from "@tanstack/react-query";
-import { getRetrievalCopy, resolveLocale } from "../i18n";
-import { isAccessDenied, isNotFound, isUnauthorized } from "../services";
+import { isAccessDenied, isNotFound } from "../services";
 import type { Location } from "../types";
 import { Failure } from "../components/Feedback";
 import { Markdown } from "../components/Markdown";
@@ -44,8 +43,7 @@ export function Reader({
   onBack(): void;
 }) {
   const { scope, id } = location;
-  const host = useHostContext();
-  const copy = getRetrievalCopy(resolveLocale(host.data?.language));
+  const copy = useCopy();
   const client = useQueryClient();
   const documents = useDocuments(scope);
   const lastRequest = documents.data?.pages[0]?.requests.find((item) => item.document_id === id);
@@ -75,25 +73,16 @@ export function Reader({
         : chunks[0]?.chunk_id || "";
   const body = useChunk(scope, id, revision, selectedId);
   if ([documents, head, governance, history, directory, body].some((query) => isAccessDenied(query.error))) {
-    const unauthorized = [documents, head, governance, history, directory, body].some((query) =>
-      isUnauthorized(query.error),
-    );
     return (
       <PageContainer className="kb-page reader-page" title="文档详情" onBack={onBack}>
-        <Alert type="warning" showIcon message={unauthorized ? copy.reader.unauthorized : copy.reader.accessDenied} />
+        <Alert type="warning" showIcon message={copy.reader.accessDenied} />
       </PageContainer>
     );
   }
   const requestedExactRevision = location.revision !== undefined && revision === location.revision;
-  const revisionUnavailable =
-    requestedExactRevision && (isNotFound(directory.error) || isNotFound(head.error));
+  const revisionUnavailable = requestedExactRevision && (isNotFound(directory.error) || isNotFound(head.error));
   const chunkUnavailable =
-    requestedExactRevision &&
-    !revisionUnavailable &&
-    !!directory.data &&
-    !!location.chunk &&
-    selectedId === location.chunk &&
-    isNotFound(body.error);
+    requestedExactRevision && !revisionUnavailable && !!directory.data && selectedId === location.chunk && isNotFound(body.error);
   const active = governance.data?.lifecycle_state === "active";
   const editable = !!head.data && active && revision === head.data.revision && !pending;
   const checked = selection.revision === revision ? selection.ids : [];
@@ -148,10 +137,7 @@ export function Reader({
               style={{ minWidth: 155 }}
               options={versions.map((v) => ({
                 value: v,
-                label:
-                  revisionUnavailable && v === location.revision
-                    ? copy.reader.revisionUnavailableOption(v)
-                    : `v${v}${v === head.data?.revision ? " · 当前版本" : " · 历史版本"}`,
+                label: `v${v}${v === head.data?.revision ? " · 当前版本" : " · 历史版本"}`,
               }))}
               onChange={(value) => {
                 setSelection({ revision: value, ids: [] });
@@ -168,12 +154,7 @@ export function Reader({
           </Space>
         </Flex>
         {revisionUnavailable ? (
-          <Alert
-            type="error"
-            showIcon
-            message={copy.reader.revisionUnavailableTitle(location.revision!)}
-            description={copy.reader.revisionUnavailableDescription}
-          />
+          <Alert type="error" showIcon message={copy.reader.revisionUnavailableTitle(revision)} description={copy.reader.notLatest} />
         ) : (
           <Failure error={head.error || governance.error || directory.error || history.error} />
         )}
@@ -323,12 +304,7 @@ export function Reader({
             }
           >
             {chunkUnavailable ? (
-              <Alert
-                type="error"
-                showIcon
-                message={copy.reader.chunkUnavailableTitle(location.revision!)}
-                description={copy.reader.chunkUnavailableDescription}
-              />
+              <Alert type="error" showIcon message={copy.reader.chunkUnavailableTitle(revision)} description={copy.reader.notLatest} />
             ) : (
               !revisionUnavailable && !(requestedExactRevision && directory.isPending) && <Failure error={body.error} />
             )}

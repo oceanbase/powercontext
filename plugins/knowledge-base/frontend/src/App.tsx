@@ -17,8 +17,7 @@ import { useState, type ReactNode } from "react";
 import { Alert, Button, Dropdown, Empty, Flex, Space, Spin, Typography } from "@oceanbase/design";
 import { ReloadOutlined, SwapOutlined } from "@oceanbase/icons";
 import { PageContainer } from "@oceanbase/ui";
-import { useDefault, useHostContext, useLibrary, useLibraries, useRefresh, useSetDefault, useSpaces } from "./hooks";
-import { resolveLocale } from "./i18n";
+import { useDefault, useHostContext, useLibrary, useLibraries, useLocale, useRefresh, useSetDefault, useSpaces } from "./hooks";
 import { ProcessingWatcher } from "./components/ProcessingWatcher";
 import { Failure } from "./components/Feedback";
 import * as Actions from "./actions";
@@ -38,8 +37,7 @@ function Workspace({
   navigation: ReactNode;
   actions: ReactNode;
 }) {
-  const host = useHostContext();
-  const locale = resolveLocale(host.data?.language);
+  const locale = useLocale();
   const libraries = useLibraries(space);
   const [selected, setSelected] = useState(initialScope);
   const [tab, setTab] = useState("documents");

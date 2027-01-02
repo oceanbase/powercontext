@@ -16,67 +16,15 @@ limitations under the License.
 import type { CompareMode, CompareValidationError } from "./retrievalCompare";
 
 export type Locale = "zh" | "en";
+export const resolveLocale = (language?: string | null): Locale =>
+  language?.toLowerCase().startsWith("en") ? "en" : "zh";
 
-export function resolveLocale(language?: string | null): Locale {
-  return language?.toLowerCase().startsWith("en") ? "en" : "zh";
-}
-
-type RetrievalCopy = {
-  cardTitle: string;
-  description: string;
-  kbSelectLabel: string;
-  kbSelectPlaceholder: string;
-  queryLabel: string;
-  queryPlaceholder: string;
-  modeLabel: string;
-  searchButton: string;
-  compareButton: string;
-  scopeLimitHint: string;
-  criteriaChangedNotice: string;
-  accessDeniedNotice: string;
-  singleHitCount: (count: number) => string;
-  singleNoMatches: string;
-  singleEmptyPrompt: string;
-  documentFallback: string;
-  locateChunk: string;
-  manuallyModified: string;
-  modeNames: Record<CompareMode, string>;
-  modeShortNames: Record<CompareMode, string>;
-  validation: (error: CompareValidationError) => string;
-  compare: {
-    heading: string;
-    topFiveHint: string;
-    searching: string;
-    statusLoading: string;
-    statusFailed: string;
-    statusHits: (count: number) => string;
-    noMatchesTitle: string;
-    noMatchesDescription: string;
-    retryMode: string;
-    retryModeAria: (mode: CompareMode) => string;
-    allThreeBadge: string;
-    sharedTwoBadge: string;
-    exclusiveBadge: (mode: CompareMode) => string;
-    exclusiveWithheldNote: string;
-    summaryUnique: (count: number) => string;
-    summaryAllThree: (count: number) => string;
-    summaryTwoModes: (count: number) => string;
-    rankSummaryLabel: (mode: CompareMode, rank: number) => string;
-  };
-  reader: {
-    accessDenied: string;
-    unauthorized: string;
-    revisionUnavailableTitle: (revision: number) => string;
-    revisionUnavailableDescription: string;
-    chunkUnavailableTitle: (revision: number) => string;
-    chunkUnavailableDescription: string;
-    revisionUnavailableOption: (revision: number) => string;
-  };
-};
-
-const ZH: RetrievalCopy = {
+const zhModes = { fts: "全文检索", vector: "向量检索", hybrid: "混合检索" };
+const zhShort = { fts: "全文", vector: "向量", hybrid: "混合" };
+const ZH = {
   cardTitle: "检索测试",
-  description: "选择当前空间内的知识库，检查哪些分块能回答你的问题；可单模式检索，或点击「对比」并排比较全文、向量与混合检索前 5 条结果。仅展示检索结果，不生成回答。",
+  description:
+    "选择当前空间内的知识库，检查哪些分块能回答你的问题；点击「对比」可并排查看全文、向量与混合检索的前 5 条结果。仅展示检索结果，不生成回答。",
   kbSelectLabel: "检索知识库",
   kbSelectPlaceholder: "选择知识库",
   queryLabel: "检索问题",
@@ -87,62 +35,47 @@ const ZH: RetrievalCopy = {
   scopeLimitHint: "最多选择 20 个知识库；未选择时不会搜索其他知识库。",
   criteriaChangedNotice: "内容或检索条件已变化，请重新检索。",
   accessDeniedNotice: "访问权限已变更或登录失效，已清空先前的检索结果。",
-  singleHitCount: (count) => `找到 ${count} 个相关分块`,
+  singleHitCount: (count: number) => `找到 ${count} 个相关分块`,
   singleNoMatches: "没有匹配结果，请调整关键词或知识库范围",
   singleEmptyPrompt: "输入问题，验证知识库的召回效果",
   documentFallback: "文档",
   locateChunk: "定位分块",
   manuallyModified: "人工修改",
-  modeNames: {
-    fts: "全文检索",
-    vector: "向量检索",
-    hybrid: "混合检索",
-  },
-  modeShortNames: {
-    fts: "全文",
-    vector: "向量",
-    hybrid: "混合",
-  },
-  validation: (error) => {
-    if (error.code === "blank_query") return "请输入检索问题后再进行对比。";
-    if (error.code === "empty_scopes") return "请至少选择一个知识库后再进行对比。";
-    return `最多选择 ${error.max} 个知识库（当前已选 ${error.count} 个），请减少选择后再试。`;
-  },
+  modeNames: zhModes,
+  validation: (error: CompareValidationError) =>
+    error.code === "blank_query"
+      ? "请输入检索问题后再进行对比。"
+      : error.code === "empty_scopes"
+        ? "请至少选择一个知识库后再进行对比。"
+        : `最多选择 ${error.max} 个知识库（当前已选 ${error.count} 个），请减少选择后再试。`,
   compare: {
     heading: "三路检索对比（每模式前 5 条）",
     topFiveHint: "按知识库、文档、版本与分块 ID 精确匹配跨模式重合，不跨模式比较原始分数。",
-    searching: "正在检索前 5 条结果…",
     statusLoading: "检索中",
     statusFailed: "检索失败",
-    statusHits: (count) => `${count} 条`,
-    noMatchesTitle: "无匹配结果",
-    noMatchesDescription: "该检索方式未命中相关分块",
-    retryMode: "重试此模式",
-    retryModeAria: (mode) => `重试${ZH.modeNames[mode]}`,
+    statusHits: (count: number) => `${count} 条`,
+    noMatches: "无匹配结果",
+    retryMode: (mode: CompareMode) => `重试${zhModes[mode]}`,
     allThreeBadge: "三路共有",
     sharedTwoBadge: "两路共有",
-    exclusiveBadge: (mode) => `仅${ZH.modeNames[mode]}`,
+    exclusiveBadge: (mode: CompareMode) => `仅${zhModes[mode]}`,
     exclusiveWithheldNote: "全部三种模式检索成功后，才会标记某模式独占的结果。",
-    summaryUnique: (count) => `去重分块 ${count}`,
-    summaryAllThree: (count) => `三路共有 ${count}`,
-    summaryTwoModes: (count) => `两路共有 ${count}`,
-    rankSummaryLabel: (mode, rank) => `${ZH.modeShortNames[mode]} #${rank}`,
+    summaryUnique: (count: number) => `去重分块 ${count}`,
+    rankSummaryLabel: (mode: CompareMode, rank: number) => `${zhShort[mode]} #${rank}`,
   },
   reader: {
     accessDenied: "无权查看此文档",
-    unauthorized: "登录已失效或无权查看此文档",
-    revisionUnavailableTitle: (revision) => `请求的文档版本 v${revision} 不可用`,
-    revisionUnavailableDescription: "该版本可能已被删除或移除；系统不会自动打开最新版本，请返回或手动选择其他可用版本。",
-    chunkUnavailableTitle: (revision) => `无法在版本 v${revision} 中打开指定分块`,
-    chunkUnavailableDescription: "该分块在所请求版本中不可用；系统不会自动切换到最新版本。",
-    revisionUnavailableOption: (revision) => `v${revision} · 不可用`,
+    revisionUnavailableTitle: (revision: number) => `请求的文档版本 v${revision} 不可用`,
+    chunkUnavailableTitle: (revision: number) => `无法在版本 v${revision} 中打开指定分块`,
+    notLatest: "该版本或分块可能已被删除；系统不会自动打开最新版本，请返回或手动选择其他可用版本。",
   },
 };
 
-const EN: RetrievalCopy = {
+const enModes = { fts: "Full-text", vector: "Vector", hybrid: "Hybrid" };
+const EN: typeof ZH = {
   cardTitle: "Retrieval test",
   description:
-    "Select knowledge bases in this space to inspect matching chunks. Run a single-mode search or click Compare to inspect the top 5 results from full-text, vector, and hybrid search side by side. Results only, no generated answer.",
+    "Select knowledge bases in this space to inspect matching chunks. Click Compare to see the top 5 full-text, vector, and hybrid results side by side. Results only, no generated answer.",
   kbSelectLabel: "Knowledge bases",
   kbSelectPlaceholder: "Select knowledge bases",
   queryLabel: "Question",
@@ -159,55 +92,34 @@ const EN: RetrievalCopy = {
   documentFallback: "Document",
   locateChunk: "Open chunk",
   manuallyModified: "Edited",
-  modeNames: {
-    fts: "Full-text",
-    vector: "Vector",
-    hybrid: "Hybrid",
-  },
-  modeShortNames: {
-    fts: "FTS",
-    vector: "Vector",
-    hybrid: "Hybrid",
-  },
-  validation: (error) => {
-    if (error.code === "blank_query") return "Enter a question before comparing.";
-    if (error.code === "empty_scopes") return "Select at least one knowledge base before comparing.";
-    return `Select at most ${error.max} knowledge bases (${error.count} selected).`;
-  },
+  modeNames: enModes,
+  validation: (error) =>
+    error.code === "blank_query"
+      ? "Enter a question before comparing."
+      : error.code === "empty_scopes"
+        ? "Select at least one knowledge base before comparing."
+        : `Select at most ${error.max} knowledge bases (${error.count} selected).`,
   compare: {
     heading: "Side-by-side comparison (top 5 per mode)",
-    topFiveHint:
-      "Matches across modes use exact knowledge base, document, revision, and chunk identity without comparing raw scores.",
-    searching: "Searching top 5 results...",
+    topFiveHint: "Overlap uses exact knowledge base, document, revision, and chunk identity; raw scores are never compared.",
     statusLoading: "Searching",
     statusFailed: "Failed",
     statusHits: (count) => `${count} ${count === 1 ? "hit" : "hits"}`,
-    noMatchesTitle: "No matches",
-    noMatchesDescription: "No matching chunks were returned in this mode.",
-    retryMode: "Retry mode",
-    retryModeAria: (mode) => `Retry ${EN.modeNames[mode]}`,
+    noMatches: "No matches",
+    retryMode: (mode) => `Retry ${enModes[mode]}`,
     allThreeBadge: "All 3 modes",
     sharedTwoBadge: "2 modes",
-    exclusiveBadge: (mode) => `${EN.modeNames[mode]} only`,
+    exclusiveBadge: (mode) => `${enModes[mode]} only`,
     exclusiveWithheldNote: "Exclusive labels are withheld until all three searches succeed.",
     summaryUnique: (count) => `${count} unique`,
-    summaryAllThree: (count) => `All 3: ${count}`,
-    summaryTwoModes: (count) => `2 modes: ${count}`,
-    rankSummaryLabel: (mode, rank) => `${EN.modeShortNames[mode]} #${rank}`,
+    rankSummaryLabel: (mode, rank) => `${enModes[mode]} #${rank}`,
   },
   reader: {
     accessDenied: "You do not have permission to view this document.",
-    unauthorized: "Your session expired or you do not have permission to view this document.",
     revisionUnavailableTitle: (revision) => `Requested document revision v${revision} is unavailable`,
-    revisionUnavailableDescription:
-      "This revision may have been deleted or removed. The latest revision was not opened automatically.",
     chunkUnavailableTitle: (revision) => `Requested chunk is unavailable in revision v${revision}`,
-    chunkUnavailableDescription:
-      "This chunk could not be found in the requested revision. The latest revision was not opened automatically.",
-    revisionUnavailableOption: (revision) => `v${revision} · Unavailable`,
+    notLatest: "It may have been deleted. The latest revision was not opened automatically.",
   },
 };
 
-export function getRetrievalCopy(locale: Locale): RetrievalCopy {
-  return locale === "en" ? EN : ZH;
-}
+export const getRetrievalCopy = (locale: Locale) => (locale === "en" ? EN : ZH);

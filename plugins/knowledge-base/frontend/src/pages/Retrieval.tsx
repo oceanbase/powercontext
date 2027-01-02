@@ -16,16 +16,14 @@ limitations under the License.
 import { useState } from "react";
 import { Alert, Button, Card, Empty, Flex, Input, Select, Typography } from "@oceanbase/design";
 import { SearchOutlined, SwapOutlined } from "@oceanbase/icons";
-import { useDocumentChanges, useHostContext, useRetrieve } from "../hooks";
-import { getRetrievalCopy, resolveLocale } from "../i18n";
+import { useCopy, useDocumentChanges, useRetrieve } from "../hooks";
 import { MAX_COMPARE_SCOPES } from "../retrievalCompare";
 import { isAccessDenied } from "../services";
 import { useRetrievalCompare } from "../useRetrievalCompare";
 import type { KB, Location } from "../types";
+import { SearchHit } from "../components/SearchHit";
 import { Failure } from "../components/Feedback";
 import { RetrievalComparePanel } from "../components/RetrievalComparePanel";
-import { SearchHit } from "../components/SearchHit";
-
 export function Retrieval({
   space,
   libraries,
@@ -37,63 +35,42 @@ export function Retrieval({
   initialScope?: string;
   onOpen(location: Location): void;
 }) {
-  const host = useHostContext();
-  const locale = resolveLocale(host.data?.language);
-  const copy = getRetrievalCopy(locale);
-
+  const copy = useCopy();
   const [scopes, setScopes] = useState<string[]>(initialScope ? [initialScope] : libraries.map((k) => k.scope_id));
   const [query, setQuery] = useState("");
   const [mode, setMode] = useState("hybrid");
-  const [view, setView] = useState<"single" | "compare">("single");
+  const [comparing, setComparing] = useState(false);
   const [submitted, setSubmitted] = useState("");
   const [generation, setGeneration] = useState(0);
   const mutation = useRetrieve();
   const changes = useDocumentChanges(scopes);
-  const documentChangeSignature = JSON.stringify(changes);
+  const compare = useRetrievalCompare(JSON.stringify(changes));
   const signature = JSON.stringify({ space, scopes, query, mode, generation, changes });
-  const hits = view === "single" && submitted === signature ? mutation.data?.hits : undefined;
-
-  const compare = useRetrievalCompare({
-    space,
-    scopes,
-    query,
-    documentChangeSignature,
-  });
-
-  const invalidateSingle = () => {
+  const current = !comparing && submitted === signature;
+  const hits = current ? mutation.data?.hits : undefined;
+  const error = current ? mutation.error : null;
+  const denied = [error, compare.accessDeniedError].find(isAccessDenied) as Error | undefined;
+  const stale = comparing ? compare.staleNotice && !compare.validationError : submitted && submitted !== signature;
+  const invalidate = () => {
     setGeneration((value) => value + 1);
     mutation.reset();
   };
-
-  const invalidateAll = (showStaleNotice = true) => {
-    invalidateSingle();
-    compare.clear({ showStaleNotice });
+  const invalidateAll = () => {
+    invalidate();
+    compare.clear({ showStaleNotice: true });
   };
-
-  const runSingleSearch = () => {
+  const search = () => {
     if (!query.trim() || !scopes.length || scopes.length > MAX_COMPARE_SCOPES || mutation.isPending) return;
-    setView("single");
-    compare.clear({ showStaleNotice: false });
+    setComparing(false);
+    compare.clear();
     setSubmitted(signature);
     mutation.mutate({ space, scopes, query, mode });
   };
-
   const runCompare = () => {
-    invalidateSingle();
-    setSubmitted("");
-    setView("compare");
-    compare.runCompare();
+    mutation.reset();
+    setComparing(true);
+    compare.runCompare(space, scopes, query);
   };
-
-  const singleError = view === "single" && submitted === signature ? mutation.error : null;
-  const accessDeniedError = singleError || compare.accessDeniedError;
-  const accessDenied = isAccessDenied(singleError) || isAccessDenied(compare.accessDeniedError);
-  const scopeLimitWarning =
-    scopes.length > MAX_COMPARE_SCOPES
-      ? copy.validation({ code: "too_many_scopes", count: scopes.length, max: MAX_COMPARE_SCOPES })
-      : null;
-  const inlineValidation = compare.validationError ? copy.validation(compare.validationError) : scopeLimitWarning;
-
   return (
     <Flex vertical gap="middle">
       <Card title={copy.cardTitle}>
@@ -106,7 +83,7 @@ export function Retrieval({
             value={scopes}
             onChange={(value) => {
               setScopes(value);
-              invalidateAll(true);
+              invalidateAll();
             }}
             placeholder={copy.kbSelectPlaceholder}
             options={libraries.map((k) => ({ value: k.scope_id, label: k.value.title }))}
@@ -120,9 +97,9 @@ export function Retrieval({
               value={query}
               onChange={(e) => {
                 setQuery(e.target.value);
-                invalidateAll(true);
+                invalidateAll();
               }}
-              onPressEnter={runSingleSearch}
+              onPressEnter={search}
             />
             <Select
               aria-label={copy.modeLabel}
@@ -130,76 +107,49 @@ export function Retrieval({
               style={{ minWidth: 130 }}
               onChange={(value) => {
                 setMode(value);
-                invalidateSingle();
+                invalidate();
               }}
-              options={[
-                { value: "hybrid", label: copy.modeNames.hybrid },
-                { value: "fts", label: copy.modeNames.fts },
-                { value: "vector", label: copy.modeNames.vector },
-              ]}
+              options={(["hybrid", "fts", "vector"] as const).map((value) => ({ value, label: copy.modeNames[value] }))}
             />
             <Button
               type="primary"
               icon={<SearchOutlined aria-hidden />}
               loading={mutation.isPending}
               disabled={!query.trim() || !scopes.length || scopes.length > MAX_COMPARE_SCOPES}
-              onClick={runSingleSearch}
+              onClick={search}
             >
               {copy.searchButton}
             </Button>
-            <Button
-              icon={<SwapOutlined aria-hidden />}
-              loading={view === "compare" && compare.analysis.isLoadingAny}
-              onClick={runCompare}
-            >
+            <Button icon={<SwapOutlined aria-hidden />} loading={comparing && compare.analysis.isLoadingAny} onClick={runCompare}>
               {copy.compareButton}
             </Button>
           </Flex>
           <Typography.Text type="secondary">{copy.scopeLimitHint}</Typography.Text>
-          {inlineValidation && <Alert type="warning" showIcon message={inlineValidation} />}
+          {compare.validationError && <Alert type="warning" showIcon message={copy.validation(compare.validationError)} />}
         </Flex>
       </Card>
-
-      {accessDenied ? (
-        <Alert
-          type="error"
-          showIcon
-          message={copy.accessDeniedNotice}
-          description={accessDeniedError instanceof Error ? accessDeniedError.message : String(accessDeniedError)}
-        />
+      {denied ? (
+        <Alert type="error" showIcon message={copy.accessDeniedNotice} description={denied.message} />
       ) : (
-        <Failure error={singleError} />
+        <Failure error={error} />
       )}
-
-      {view === "single" && submitted && submitted !== signature && (
-        <Alert type="info" showIcon message={copy.criteriaChangedNotice} />
-      )}
-      {view === "compare" && compare.staleNotice && !compare.active && !inlineValidation && (
-        <Alert type="info" showIcon message={copy.criteriaChangedNotice} />
-      )}
-
-      {view === "single" && (
-        <>
-          {hits && <Typography.Text type="secondary">{copy.singleHitCount(hits.length)}</Typography.Text>}
-          {hits?.map((hit) => (
-            <SearchHit
-              key={`${hit.scope_id}:${hit.document.artifact_id}:${hit.document.revision}:${hit.chunk_id}`}
-              hit={hit}
-              library={libraries.find((k) => k.scope_id === hit.scope_id)?.value.title}
-              onOpen={onOpen}
-            />
-          ))}
-          {hits?.length === 0 && <Empty description={copy.singleNoMatches} />}
-          {!submitted && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={copy.singleEmptyPrompt} />}
-        </>
-      )}
-
-      {view === "compare" && compare.active && (
+      {stale && <Alert type="info" showIcon message={copy.criteriaChangedNotice} />}
+      {hits && <Typography.Text type="secondary">{copy.singleHitCount(hits.length)}</Typography.Text>}
+      {hits?.map((hit) => (
+        <SearchHit
+          key={`${hit.scope_id}:${hit.document.artifact_id}:${hit.document.revision}:${hit.chunk_id}`}
+          hit={hit}
+          library={libraries.find((k) => k.scope_id === hit.scope_id)?.value.title}
+          onOpen={onOpen}
+        />
+      ))}
+      {hits?.length === 0 && <Empty description={copy.singleNoMatches} />}
+      {!comparing && !submitted && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={copy.singleEmptyPrompt} />}
+      {comparing && compare.active && (
         <RetrievalComparePanel
           analysis={compare.analysis}
           modes={compare.modes}
           libraries={libraries}
-          locale={locale}
           onRetry={compare.retryMode}
           onOpen={onOpen}
         />

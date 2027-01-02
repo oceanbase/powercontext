@@ -33,21 +33,13 @@ or WebP images. PDF, Office, and EPUB files are not parsed in this release.
    the raw `chunk_id`. Full-text queries do not call an embedding model; document processing and hybrid or vector queries
    do. The result is a matching passage, not a generated answer.
 
-### Side-by-side mode comparison
+### Compare retrieval modes
 
-On the **Retrieval test** tab, keep the existing single-mode **Search** for normal inspection, or click **Compare**
-(**对比**) to run full-text (`fts`), vector (`vector`), and hybrid (`hybrid`) search side by side for the same question,
-space, and selected knowledge bases (top 5 hits per mode, at most 20 knowledge bases).
-
-- **Exact 4-tuple overlap without score comparison**: Each column preserves the exact 1-based ranking returned by its mode.
-  Cross-mode overlap and exclusive labels match strictly by `(knowledge base scope, document ID, revision, chunk ID)`—chunks
-  from different revisions stay separate even when titles match, and raw scores are never compared across modes.
-- **Exact revision navigation**: Clicking any result opens the exact document revision at the matching chunk. If that
-  revision is unavailable, the reader displays an explicit error without silently falling back to the latest revision.
-- **Partial failure & scope safety**: If one mode fails, the other two columns remain visible and you can retry only the
-  failed mode. Exclusive labels ("only in X") are withheld until all three searches succeed, empty results are shown
-  distinctly from failed searches, late responses from superseded requests are ignored, and results clear automatically on
-  access denial (`401`/`403`) or scope/space changes.
+On **Retrieval test**, click **Compare** to run full-text (`fts`), vector (`vector`), and hybrid (`hybrid`) search side by
+side for the same question and knowledge bases (top 5 per mode, at most 20 knowledge bases). Each column keeps its own
+1-based ranking. Overlap is matched by knowledge base, document ID, revision, and chunk ID; raw scores are never compared.
+"Only in X" labels appear only after all three searches succeed, and a failed mode can be retried on its own. Clicking a
+hit opens that exact revision and chunk, or shows an error instead of falling back to the latest revision.
 
 ## Enable on an existing Server
 
