@@ -22,6 +22,29 @@ limitations under the License.
   <p class="small text-secondary mb-2">{{ scope }} · {{ processing_family|artifact_family_label(t) }}<br>{{ t.ps_scope }}</p>
   <p class="text-secondary mb-0" data-processing-feedback role="status">{{ t.ps_loading }}</p>
   <div data-processing-result></div>
+  {% if processing_family == 'atomic-memory' %}
+  <div class="mt-3 pt-2 border-top" data-batch-tracker
+       data-state-tracking="{{ t.ps_batch_state_tracking }}"
+       data-state-complete="{{ t.ps_batch_state_complete }}"
+       data-state-complete-newer="{{ t.ps_batch_state_complete_newer }}"
+       data-state-last-known="{{ t.ps_batch_last_known }}">
+    <div class="d-flex align-items-center flex-wrap gap-2">
+      <button type="button" class="btn btn-sm" data-batch-track disabled>{{ t.ps_batch_track }}</button>
+      <button type="button" class="btn btn-sm" data-batch-reset hidden disabled>{{ t.ps_batch_reset }}</button>
+      <button type="button" class="btn btn-sm" data-batch-cancel hidden>{{ t.ps_batch_cancel }}</button>
+    </div>
+    <div class="small mt-2" data-batch-status hidden>
+      <p class="mb-1">
+        <strong>{{ t.ps_batch_cursor }}{{ t.ps_label_separator }}</strong><span data-batch-cursor></span> ·
+        <strong>{{ t.ps_batch_target }}{{ t.ps_label_separator }}</strong><span data-batch-target></span> ·
+        <strong>{{ t.ps_batch_head }}{{ t.ps_label_separator }}</strong><span data-batch-head></span>
+      </p>
+      <p class="mb-1" data-batch-state role="status"></p>
+      <p class="text-warning mb-1" data-batch-last-known hidden></p>
+      <p class="text-secondary mb-0" data-batch-note>{{ t.ps_batch_note }}</p>
+    </div>
+  </div>
+  {% endif %}
   <noscript>{{ t.ps_no_script }}</noscript>
 </section>
 {% endif %}
