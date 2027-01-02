@@ -17,6 +17,8 @@
 
 import { createHash, type Hash } from "node:crypto";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { filterCaptureText } from "./capture-text.js";
+import { containsSecret } from "./prompt-privacy.js";
 
 function textBlocks(message: unknown): { role: string; text: string } | undefined {
   const record = asOptionalRecord(message);
@@ -55,14 +57,15 @@ export function latestUserText(messages: unknown[], fallback?: string): string |
   return value || undefined;
 }
 
-export function captureTranscript(messages: unknown[], maxChars: number): string | undefined {
+export function captureTranscript(messages: unknown[], maxChars: number, token?: string): string | undefined {
+  // Select the turn before extracting text. A tool-only or empty user turn supersedes older questions.
   for (let index = messages.length - 1; index >= 0; index--) {
-    const part = textBlocks(messages[index]);
-    if (!part || part.role !== "user") {
-      continue;
-    }
-    const value = `User: ${part.text}`;
-    return value.length > maxChars ? value.slice(0, maxChars) : value;
+    if (asOptionalRecord(messages[index])?.role !== "user") continue;
+    const text = textBlocks(messages[index])?.text;
+    // A credential could be inside a wrapper or beyond the capture limit.
+    if (!text || containsSecret(text, token)) return undefined;
+    const cleaned = filterCaptureText(text);
+    return cleaned ? `User: ${cleaned}`.slice(0, maxChars) : undefined;
   }
   return undefined;
 }
