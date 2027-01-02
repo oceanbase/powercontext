@@ -21,6 +21,7 @@ import type { PluginRuntime } from '../src/recall.ts'
 
 function runtime(fetch: typeof globalThis.fetch, resolveScope = async () => 'scope:demo'): PluginRuntime {
   return {
+    pausedCaptureSessions: new Set(),
     client: new PowerContextClient({
       baseUrl: 'http://127.0.0.1:8000',
       requestTimeoutMs: 1000,
@@ -62,7 +63,7 @@ describe('/pc command', () => {
         ? { feature_contracts: { 'memory.explicit': { version: { major: 1, minor: 0 } } } } : { items: [] })
     }
     const context = {
-      cwd: '/workspace/repo',
+      cwd: '/workspace/repo', sessionManager: { getSessionId: () => 'demo' },
       hasUI: true,
       ui: {
         confirm: async () => true,
@@ -93,7 +94,7 @@ describe('/pc command', () => {
     const log = vi.spyOn(console, 'log').mockImplementation(() => undefined)
     const fetch = vi.fn(async () => new Response(JSON.stringify({ entry: { text: 'remembered' } })))
     const context = {
-      cwd: '/workspace/repo',
+      cwd: '/workspace/repo', sessionManager: { getSessionId: () => 'demo' },
       hasUI: false,
       ui: {
         confirm: async () => true,
@@ -115,7 +116,7 @@ describe('/pc command', () => {
   it('reports an unavailable command instead of throwing when scope resolution fails', async () => {
     const notifications: Array<{ message: string; level: 'info' | 'error' }> = []
     const context = {
-      cwd: '/workspace/repo',
+      cwd: '/workspace/repo', sessionManager: { getSessionId: () => 'demo' },
       hasUI: true,
       ui: {
         confirm: async () => true,
@@ -137,7 +138,7 @@ describe('/pc command', () => {
   it('reports an unavailable /pc doctor instead of throwing when scope resolution fails', async () => {
     const notifications: Array<{ message: string; level: 'info' | 'error' }> = []
     const context = {
-      cwd: '/workspace/repo',
+      cwd: '/workspace/repo', sessionManager: { getSessionId: () => 'demo' },
       hasUI: true,
       ui: {
         confirm: async () => true,
@@ -162,7 +163,7 @@ it.each([undefined, { version: { major: 2, minor: 0 } }])('Pi Doctor rejects inc
   const messages: string[] = []
   const fetch = async (url: string | URL | Request) => Response.json(new URL(String(url)).pathname === '/v1/server-info'
     ? { feature_contracts: { 'memory.explicit': memory } } : { status: 'ok' })
-  await handlePcCommand('doctor', runtime(fetch), { cwd: '/workspace/repo', hasUI: true,
+  await handlePcCommand('doctor', runtime(fetch), { cwd: '/workspace/repo', sessionManager: { getSessionId: () => 'demo' }, hasUI: true,
     ui: { notify: message => messages.push(message), confirm: async () => true } })
   expect(JSON.parse(messages[0])).toMatchObject({ ok: false, memory: {
     code: 'memory_protocol_mismatch', recovery: expect.stringContaining('powercontext setup pi'),

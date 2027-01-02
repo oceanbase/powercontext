@@ -67,6 +67,7 @@ function createRuntime(): PluginRuntime {
   return {
     client,
     config,
+    pausedCaptureSessions: new Set(),
     resolveScope(cwd) {
       return resolveScopeId(client, cwd, config.scopeId)
     },
