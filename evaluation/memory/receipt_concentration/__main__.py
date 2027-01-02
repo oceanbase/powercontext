@@ -34,6 +34,12 @@ def _share(value):
     return "n/a" if value is None else f"{value:.2f}%"
 
 
+def _shift(value):
+    if value is None:
+        return "n/a"
+    return f"{value:+.3g} pp" if 0 < abs(value) < 0.01 else f"{value:+.2f} pp"
+
+
 def _counts(name, row):
     return (
         f"| {name} | {row['selections']} | {row['requests']} | {row['rendered_bytes']} "
@@ -84,7 +90,7 @@ def markdown(data):
             "| --- | --- | ---: | ---: | ---: | ---: |",
         ])
         for row in data["comparison"]:
-            delta = "n/a" if row["delta_pp"] is None else f"{row['delta_pp']:+.2f} pp"
+            delta = _shift(row["delta_pp"])
             lines.append(
                 f"| {row['source']} / {row['memory']} | {row['presence']} "
                 f"| {row['before_bytes']} B ({_share(row['before_share_pct'])}) "

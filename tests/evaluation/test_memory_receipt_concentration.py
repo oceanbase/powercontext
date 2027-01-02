@@ -227,3 +227,21 @@ def test_redacted_local_server_fixture(tmp_path):
     assert (first["requests"], first["selections"], first["rendered_bytes"]) == (3, 6, 1943)
     assert (second["requests"], second["selections"], second["rendered_bytes"], second["truncated"]) == (2, 2, 531, 1)
     assert "-908 B | -8.55 pp" in md and "-504 B | +8.55 pp" in md
+
+
+def test_independent_windows_reusing_receipt_id_do_not_round_a_real_shift_to_zero(tmp_path):
+    first = save(tmp_path, "before", [row(1, item("A", 33333), item("B", 66667))])
+    second = save(tmp_path, "after", [row(1, item("A", 33334, revision=2), item("B", 66666))])
+    data, md = run(tmp_path / "reports", first, second)
+    assert [window["requests"] for window in data["windows"]] == [1, 1]
+    assert [row["delta_bytes"] for row in data["comparison"]] == [1, -1]
+    assert [row["delta_pp"] for row in data["comparison"]] == [0.001, -0.001]
+    assert "+0.001 pp" in md and "-0.001 pp" in md
+
+
+def test_equal_proportions_with_different_byte_totals_are_unchanged(tmp_path):
+    first = save(tmp_path, "before", [row(1, item("A", 1), item("B", 2))])
+    second = save(tmp_path, "after", [row(2, item("A", 111), item("B", 222))])
+    data, md = run(tmp_path / "reports", first, second)
+    assert [row["delta_pp"] for row in data["comparison"]] == [0, 0]
+    assert md.count("+0.00 pp") == 2

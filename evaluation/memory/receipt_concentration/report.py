@@ -196,10 +196,11 @@ def _measure(window, scopes, aliases):
 def _compare(before, after, aliases, scopes):
     left, right = ({row["memory"]: row["rendered_bytes"] for row in w["memories"]} for w in (before, after))
     changes = []
+    first_total, second_total = before["rendered_bytes"], after["rendered_bytes"]
     for key, name in aliases.items():
         first, second = left.get(name, 0), right.get(name, 0)
-        a = _percent(first, before["rendered_bytes"])
-        b = _percent(second, after["rendered_bytes"])
+        # 先用整数通分再计算差值。两个相近的百分比直接相减会丢失精度。
+        change = _percent(second * first_total - first * second_total, first_total * second_total)
         changes.append({
             "source": scopes[key[0]],
             "memory": name,
@@ -207,9 +208,9 @@ def _compare(before, after, aliases, scopes):
             "before_bytes": first,
             "after_bytes": second,
             "delta_bytes": second - first,
-            "before_share_pct": a,
-            "after_share_pct": b,
-            "delta_pp": b - a if a is not None and b is not None else None,
+            "before_share_pct": _percent(first, first_total),
+            "after_share_pct": _percent(second, second_total),
+            "delta_pp": change,
         })
     return changes
 
