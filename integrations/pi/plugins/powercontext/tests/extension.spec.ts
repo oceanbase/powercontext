@@ -69,14 +69,17 @@ function captureSession(sessionId = 'session-42', extension: typeof powercontext
   const context = {
     cwd: '/workspace/repo',
     hasUI: true,
+    isIdle: vi.fn(() => true),
     ui: { notify: vi.fn(), confirm: vi.fn() },
     sessionManager: { getSessionId: vi.fn(() => sessionId), getBranch: () => [] },
   }
   return {
     context,
     pc: (args: string) => commands.get('pc')!(args, context),
+    input: (text: string, options: { source?: 'interactive' | 'rpc' | 'extension'; streamingBehavior?: 'steer' | 'followUp' } = {}) =>
+      handlers.get('input')!({ type: 'input', text, source: options.source ?? 'rpc', streamingBehavior: options.streamingBehavior }, context),
     prompt: (prompt: string) => handlers.get('before_agent_start')!({ prompt, systemPrompt: 'Base' }, context),
-    emit: (event: string) => handlers.get(event)!({}, context),
+    emit: (event: string) => handlers.get(event)?.({}, context),
   }
 }
 
@@ -760,6 +763,130 @@ describe('PowerContext Pi extension', () => {
 
     expect(captured).toEqual([wednesday, friday])
     expect(flushed).toEqual([1, 2])
+  })
+
+  it('retains the capture decision latched at input receipt across pre-prompt auto-compaction', async () => {
+    vi.stubEnv('POWERCONTEXT_PI_CAPTURE_PROMPTS', 'true')
+    const recalled: string[] = []
+    const captured: string[] = []
+    vi.stubGlobal('fetch', scopeAwareFetch(async (url, init) => {
+      if (url.endsWith('/v1/context/prepare')) {
+        recalled.push(JSON.parse(String(init?.body)).query)
+        return Response.json({
+          schema: 'powercontext.prepared-context.v1', status: 'ready', content: 'Prior', content_bytes: 5,
+        })
+      }
+      if (url.endsWith('/v1/sources/content')) {
+        captured.push(JSON.parse(String(init?.body)).content)
+        return Response.json({ position: captured.length }, { status: 202 })
+      }
+      if (url.endsWith('/v1/memory/flush')) {
+        return Response.json(flushProgress(captured.length))
+      }
+      throw new Error(`unexpected request: ${url}`)
+    }))
+    const { pc, input, prompt, emit } = captureSession()
+    const promptA = 'Prompt A before pause'
+    const promptB = 'Prompt B submitted while paused before auto-compaction'
+    const promptC = 'Prompt C after resume'
+
+    // A: submitted while active.
+    expect(await input(promptA)).toEqual({ action: 'continue' })
+    await prompt(promptA)
+    await emit('agent_end')
+
+    // Pause, submit B, then resume during pre-prompt compaction before before_agent_start runs.
+    await pc('capture pause')
+    expect(await input(promptB)).toEqual({ action: 'continue' })
+    await emit('session_before_compact')
+    await pc('capture resume')
+    await pc('capture status')
+    await emit('session_compact')
+    expect(await prompt(`${promptB} (expanded)`)).toMatchObject({ systemPrompt: expect.stringContaining('Prior') })
+    await emit('agent_end')
+
+    // C: submitted after resume.
+    expect(await input(promptC)).toEqual({ action: 'continue' })
+    await prompt(promptC)
+    await emit('agent_end')
+
+    // Symmetric case: D submitted while active, paused during compaction -> D still captures, E is skipped.
+    const promptD = 'Prompt D submitted while active before compaction'
+    const promptE = 'Prompt E submitted after pause'
+    expect(await input(promptD)).toEqual({ action: 'continue' })
+    await emit('session_before_compact')
+    await pc('capture pause')
+    await emit('session_compact')
+    await prompt(promptD)
+    await emit('agent_end')
+
+    expect(await input(promptE)).toEqual({ action: 'continue' })
+    await prompt(promptE)
+    await emit('agent_end')
+
+    expect(recalled).toEqual([promptA, `${promptB} (expanded)`, promptC, promptD, promptE])
+    expect(captured).toEqual([promptA, promptC, promptD])
+  })
+
+  it('keeps latched input capture decisions hygienic across streaming inputs, aborts, and session switches', async () => {
+    vi.stubEnv('POWERCONTEXT_PI_PROMPT_RECALL', 'false')
+    const captured: Array<{ content: string; sessionId: string }> = []
+    vi.stubGlobal('fetch', scopeAwareFetch(async (url, init) => {
+      if (url.endsWith('/v1/sources/content')) {
+        const body = JSON.parse(String(init?.body)) as { content: string; metadata: { session_id: string } }
+        captured.push({ content: body.content, sessionId: body.metadata.session_id })
+        return Response.json({ position: captured.length }, { status: 202 })
+      }
+      if (url.endsWith('/v1/memory/flush')) {
+        return Response.json(flushProgress(captured.length))
+      }
+      throw new Error(`unexpected request: ${url}`)
+    }))
+    const { context, pc, input, prompt, emit } = captureSession('session-1')
+
+    // Streaming steer/followUp inputs must not latch a stale paused decision for a later idle turn.
+    await pc('capture pause')
+    context.isIdle.mockReturnValue(false)
+    expect(await input('queued steer while paused', { streamingBehavior: 'steer' })).toEqual({ action: 'continue' })
+    expect(await input('rejected prompt while streaming')).toEqual({ action: 'continue' })
+    context.isIdle.mockReturnValue(true)
+    await pc('capture resume')
+    // Direct before_agent_start without an idle input sees live active state (not the ignored streaming input).
+    await prompt('after resume direct')
+    expect(captured).toEqual([{ content: 'after resume direct', sessionId: 'session-1' }])
+
+    // A dangling input that never reaches before_agent_start is cleared on agent_end, session_start, and session_shutdown.
+    await pc('capture pause')
+    await input('aborted before agent start 1')
+    await pc('capture resume')
+    await emit('agent_end')
+    await prompt('after agent_end cleanup')
+
+    await pc('capture pause')
+    await input('aborted before agent start 2')
+    await pc('capture resume')
+    await emit('session_shutdown')
+    await prompt('after session_shutdown cleanup')
+
+    await pc('capture pause')
+    await input('aborted before agent start 3')
+    await pc('capture resume')
+    await emit('session_start')
+    await prompt('after session_start cleanup')
+
+    // A latched paused decision for session-1 never leaks when sessionManager switches to session-2.
+    await pc('capture pause')
+    await input('paused on session-1')
+    context.sessionManager.getSessionId.mockReturnValue('session-2')
+    await prompt('active on session-2')
+
+    expect(captured).toEqual([
+      { content: 'after resume direct', sessionId: 'session-1' },
+      { content: 'after agent_end cleanup', sessionId: 'session-1' },
+      { content: 'after session_shutdown cleanup', sessionId: 'session-1' },
+      { content: 'after session_start cleanup', sessionId: 'session-1' },
+      { content: 'active on session-2', sessionId: 'session-2' },
+    ])
   })
 
   it('keeps search and interactive save confirmation available while paused', async () => {

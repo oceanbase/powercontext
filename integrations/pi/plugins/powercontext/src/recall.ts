@@ -62,6 +62,32 @@ export function promptCaptureState(runtime: PluginRuntime, value: string): 'disa
   return pausedCaptureSessions().has(sessionId(value)) ? 'paused' : 'active'
 }
 
+type LatchedCaptureDecision = {
+  sessionId: string
+  shouldCapture: boolean
+}
+
+const latchedCaptureDecisions = new WeakMap<PluginRuntime, LatchedCaptureDecision>()
+
+export function latchPromptCapture(runtime: PluginRuntime, value: string): boolean {
+  const id = sessionId(value)
+  const shouldCapture = promptCaptureState(runtime, id) === 'active'
+  latchedCaptureDecisions.set(runtime, { sessionId: id, shouldCapture })
+  return shouldCapture
+}
+
+export function clearLatchedPromptCapture(runtime: PluginRuntime): void {
+  latchedCaptureDecisions.delete(runtime)
+}
+
+function consumePromptCaptureDecision(runtime: PluginRuntime, value: string): boolean {
+  const id = sessionId(value)
+  const latched = latchedCaptureDecisions.get(runtime)
+  latchedCaptureDecisions.delete(runtime)
+  if (latched && latched.sessionId === id) return latched.shouldCapture
+  return promptCaptureState(runtime, id) === 'active'
+}
+
 export interface BeforeAgentStartInput {
   prompt: string
   systemPrompt: string
@@ -93,8 +119,9 @@ export function formatUntrustedContext(content: string): string {
 export async function recallBeforeAgentStart(input: BeforeAgentStartInput): Promise<{ systemPrompt: string } | undefined> {
   const prompt = input.prompt.trim()
   const { promptRecall } = input.runtime.config
-  // A pause or resume during Scope resolution or recall only affects subsequent turns.
-  const shouldCapture = promptCaptureState(input.runtime, input.sessionId) === 'active'
+  // Use the decision latched when Pi received the input (before pre-prompt compaction), or live state when called directly.
+  // A pause or resume during compaction, Scope resolution, or recall only affects subsequent inputs.
+  const shouldCapture = consumePromptCaptureDecision(input.runtime, input.sessionId)
   if (!prompt || (!promptRecall && !shouldCapture)) return undefined
 
   let scopeId: string

@@ -84,12 +84,51 @@ class FlushOutage:
         await send({"type": "http.response.body", "body": body})
 
 
+class CompactionSummaryGate:
+    """Hold Pi's compaction summary completion until the test releases it."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+        self.armed = False
+        self.reached = threading.Event()
+        self.released = threading.Event()
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if not self.armed or scope["type"] != "http" or scope["path"] != "/v1/chat/completions":
+            await self.app(scope, receive, send)
+            return
+        chunks: list[dict[str, Any]] = []
+        body = bytearray()
+        while True:
+            message = await receive()
+            chunks.append(dict(message))
+            if message["type"] == "http.request":
+                body.extend(message.get("body", b""))
+                if not message.get("more_body", False):
+                    break
+        payload = json.loads(body) if body else {}
+        if payload.get("model") != "memory-fixture" and not payload.get("tools"):
+            self.armed = False
+            self.reached.set()
+            await asyncio.to_thread(self.released.wait, 60)
+        pending = iter(chunks)
+
+        async def replay() -> Any:
+            chunk = next(pending, None)
+            if chunk is not None:
+                return chunk
+            return await receive()
+
+        await self.app(scope, replay, send)
+
+
 @dataclass
 class PiStack:
     node: str
     workspace: Path
     environment: dict[str, str]
     model: HostModelFixture
+    summary_gate: CompactionSummaryGate
     wire: WireEvidence
     outage: FlushOutage
     server: httpx.Client
@@ -158,9 +197,11 @@ def pi_stack(tmp_path: Path) -> Iterator[PiStack]:
     for directory in (workspace, agent, home):
         directory.mkdir()
     model = HostModelFixture()
+    summary_gate = CompactionSummaryGate(model.app)
     wire = WireEvidence()
     with ExitStack() as stack:
-        model_url = stack.enter_context(serve(model.app))
+        model_url = stack.enter_context(serve(summary_gate))
+        stack.callback(summary_gate.released.set)
         settings = ServerSettings(
             _env_file=None,  # ty: ignore[unknown-argument] BaseSettings runtime option.
             workspace=workspace,
@@ -220,7 +261,7 @@ def pi_stack(tmp_path: Path) -> Iterator[PiStack]:
             POWERCONTEXT_PI_SCOPE_ID=scope_id,
             POWERCONTEXT_PI_DIAGNOSTICS=str(diagnostics),
         )
-        yield PiStack(node, workspace, environment, model, wire, outage, server, scope_id, diagnostics)
+        yield PiStack(node, workspace, environment, model, summary_gate, wire, outage, server, scope_id, diagnostics)
 
 
 def test_pi_prompt_is_recalled_in_a_later_pi_session(pi_stack: PiStack) -> None:
@@ -286,6 +327,50 @@ def test_pi_capture_pause_skips_only_paused_inputs_even_after_compaction(pi_stac
     ]
     assert [r["request"]["content"] for r in requests if r["path"] == "/v1/sources/content"] == [wednesday, friday]
     assert sorted(pi_stack.sources()) == sorted([wednesday, friday])
+
+
+def test_pi_capture_pause_retains_decision_when_resumed_during_pre_prompt_compaction(pi_stack: PiStack) -> None:
+    prompt_a = "Alpha prompt submitted before pause"
+    prompt_b = "Beta prompt submitted while paused before automatic compaction"
+    prompt_c = "Gamma prompt submitted after resume"
+    pi_stack.model.streamed_prompt_tokens = 60_000
+    host = pi_stack.open()
+    try:
+        host.prompt(prompt_a)
+        host.request("set_auto_compaction", enabled=True)
+        host.request("prompt", message="/pc capture pause")
+
+        # Hold the compaction summary triggered by prompt B so we can resume capture at compaction_start.
+        pi_stack.summary_gate.armed = True
+        before_b = len(host.events)
+        prompt_b_id = "prompt-b-compaction"
+        host.send({"id": prompt_b_id, "type": "prompt", "message": prompt_b})
+        deadline = time.monotonic() + 90
+        while not any(event.get("type") == "compaction_start" for event in host.events[before_b:]):
+            host.next(deadline)
+        assert pi_stack.summary_gate.reached.wait(timeout=30), "compaction_summary_gate_not_reached"
+
+        # Resume capture while compaction is still in flight, before releasing the summary.
+        host.request("prompt", message="/pc capture resume")
+        pi_stack.model.streamed_prompt_tokens = None
+        pi_stack.summary_gate.released.set()
+
+        while not any(event.get("type") == "agent_end" for event in host.events[before_b:]):
+            host.next(deadline)
+        assert any(event.get("type") == "compaction_end" for event in host.events[before_b:])
+
+        host.prompt(prompt_c)
+    finally:
+        host.close()
+
+    requests = pi_stack.wire.arrivals
+    assert [r["request"]["query"] for r in requests if r["path"] == "/v1/context/prepare"] == [
+        prompt_a,
+        prompt_b,
+        prompt_c,
+    ]
+    assert [r["request"]["content"] for r in requests if r["path"] == "/v1/sources/content"] == [prompt_a, prompt_c]
+    assert sorted(pi_stack.sources()) == sorted([prompt_a, prompt_c])
 
 
 def test_pi_capture_pause_persists_across_session_switch_in_same_process(pi_stack: PiStack) -> None:
