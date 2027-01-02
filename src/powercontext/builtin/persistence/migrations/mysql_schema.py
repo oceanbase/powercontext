@@ -39,6 +39,8 @@ _LEXEME = re.compile(
 )
 
 _CONTROL_TABLE = "pc_schema_revision"
+# Admission table, conversation table and expiry index already exist on v1.6.5.
+_GATEWAY_RELEASED_PREFIX = 3
 _PHYSICAL_VALUES = frozenset({
     "row_format",
     "compression",
@@ -167,6 +169,7 @@ class MySQLSchema:
         self.optional_table_options = {}
         self.affected_objects = bundle.affected_objects
         self.vector_tables: dict[str, str] = {}
+        self._gateway_alters: dict[tuple[str, str], dict[str, Any]] = {}
         self._removed_tables: set[str] = set()
         self._removed_columns: dict[str, set[str]] = {}
         if "mysql_state_layouts" in manifest:
@@ -250,15 +253,12 @@ class MySQLSchema:
         for revision in self.bundle.revisions:
             entry = registered["revisions"][revision]
             statements, changes = entry["statements"], entry["changes"]
-            if self.bundle.gateway_state and "gateway_state" in entry:
-                for statement in entry["gateway_state"]:
-                    name, table = _parse_table(statement)
-                    statements.append(statement)
-                    changes.append({name: table})
-                    if name not in self.affected_objects:
-                        self.affected_objects = (*self.affected_objects, name)
+            if replay := entry.get("gateway_replay"):
+                # The optional ALTER reaches the same layout as fresh provisioning
+                # without adding Gateway DDL to the mandatory Server chain.
+                self._gateway_alters[revision, replay["alter"]] = replay["changes"][_GATEWAY_RELEASED_PREFIX - 1]
             if (
-                (not statements and "gateway_state" not in entry)
+                (not statements and "gateway_replay" not in entry)
                 or len(statements) != len(changes)
                 or any(not isinstance(sql, str) or not sql.strip() for sql in statements)
             ):
@@ -288,6 +288,40 @@ class MySQLSchema:
             self._statements[revision] = tuple(selected)
             self._prefixes[revision] = prefixes
             self._schemas[revision] = _layout_snapshot(inventory)
+
+    def replay_recovery(self, inventory: dict[str, Any], *, active: bool) -> MySQLRecovery:
+        """Only resume an exact prefix under the original active maintenance intent."""
+        registration = self.bundle.gateway_replay
+        revision = registration["revision"]
+        path = self.bundle.snapshot_directory / registration["mysql"]
+        entry = json.loads(path.read_text(encoding="utf-8"))["revisions"][revision]["gateway_replay"]
+        statements = tuple(entry["statements"])
+        changes = entry["changes"]
+        if not statements or len(changes) != len(statements):
+            raise MigrationError("invalid_bundle", "Each Gateway DDL statement requires a schema transition.")
+        names = {name for change in changes for name in change}
+        observed = {
+            "tables": {name: table for name, table in inventory["tables"].items() if name in names},
+            "views": [name for name in inventory["views"] if name in names],
+            "triggers": [item for item in inventory["triggers"] if item.get("Table") in names],
+        }
+        expected = _empty_inventory()
+        if observed == expected:
+            return MySQLRecovery(revision, statements)
+        source = self.bundle.snapshot_directory / entry["source_schema"]
+        released = json.loads(source.read_text(encoding="utf-8"))["revisions"]["v1_6_5"]["gateway_state"]
+        legacy = _empty_inventory()
+        legacy["tables"] = dict(_parse_table(sql) for sql in released)
+        if _matches(observed, legacy):
+            # Adding the snapshot column reaches the indexed conversation layout.
+            return MySQLRecovery(revision, (entry["alter"], *statements[_GATEWAY_RELEASED_PREFIX:]))
+        for position, change in enumerate(changes, 1):
+            expected["tables"].update(change)
+            if _matches(observed, expected):
+                if position < len(statements) and not active:
+                    raise MigrationError("recovery_required", "Partial Gateway DDL requires its maintenance intent.")
+                return MySQLRecovery(revision, statements[position:])
+        raise MigrationError("incompatible_schema", "Gateway replay storage has an unregistered layout.")
 
     def execute(self, connection: Connection, statement: str, configuration: dict[str, Any], *, revision: str) -> None:
         if statement.startswith("@"):
@@ -325,8 +359,11 @@ class MySQLSchema:
             return statement
         if len(_parts(tokens[5:])) != 1:
             return statement
-        position = self._statements[revision].index(statement) + 1
-        expected = self._prefixes[revision][position]["tables"][tokens[2]]["columns"][tokens[5]]
+        tables = self._gateway_alters.get((revision, statement))
+        if tables is None:
+            position = self._statements[revision].index(statement) + 1
+            tables = self._prefixes[revision][position]["tables"]
+        expected = tables[tokens[2]]["columns"][tokens[5]]
         declared = _column(tokens[5:], {"charset": None, "collation": None})
         options = ""
         for option, keyword in (("charset", "CHARACTER SET"), ("collation", "COLLATE")):

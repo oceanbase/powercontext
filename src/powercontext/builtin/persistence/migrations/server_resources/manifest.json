@@ -72,6 +72,10 @@
     "v1_6_5": [
       "schemas/sqlite-v1_6_5.json",
       "schemas/mysql-v1_6_5.json"
+    ],
+    "000": [
+      "schemas/sqlite-000.json",
+      "schemas/mysql-000.json"
     ]
   },
   "sqlite_vector_upgrades": [
@@ -134,6 +138,9 @@
       "a756eb998a68645131db2d1ad7f0d48cb74a1af4bbd59fad4f7e845b2c3dc08c"
     ],
     "v1_6_5": [
+      "a28b28efe84918a60d2e3f00508a83343cda2e12d926dae01622b115e79aa075"
+    ],
+    "000": [
       "a28b28efe84918a60d2e3f00508a83343cda2e12d926dae01622b115e79aa075"
     ]
   },
@@ -486,6 +493,11 @@
       "vector_backfill",
       "portable_storage",
       "atomic_memory_evidence_projection"
+    ],
+    "000": [
+      "vector_backfill",
+      "portable_storage",
+      "atomic_memory_evidence_projection"
     ]
   },
   "retained_fingerprints": {
@@ -513,10 +525,22 @@
     "schemas/mysql-v1_5_0_006.json",
     "schemas/mysql-v1_6_3.json",
     "schemas/mysql-v1_6_4.json",
-    "schemas/mysql-v1_6_5.json"
+    "schemas/mysql-v1_6_5.json",
+    "schemas/mysql-000.json"
   ],
   "mysql_history": "mysql",
   "mysql_schema_extensions": {
     "seekdb_code": "profiles/seekdb-code.json"
+  },
+  "gateway_replay": {
+    "revision": "000",
+    "objects": [
+      "ix_pc_gateway_expiry",
+      "ix_pc_gateway_replay_blocks_order",
+      "pc_gateway_conversations",
+      "pc_gateway_replay_blocks"
+    ],
+    "sqlite": "schemas/sqlite-000.json",
+    "mysql": "schemas/mysql-000.json"
   }
 }

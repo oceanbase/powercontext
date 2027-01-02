@@ -83,7 +83,7 @@ class ServerVectorProfile:
             "profile": profile.model_dump(mode="json"),
         })
 
-    def sqlite_layouts(self, directory: Path, *, gateway_state: bool = False) -> dict[str, list[list[Any]]]:
+    def sqlite_layouts(self, directory: Path) -> dict[str, list[list[Any]]]:
         from alembic import command
 
         from powercontext.builtin.runtime.config import BuiltinConfig
@@ -95,14 +95,13 @@ class ServerVectorProfile:
         resources = MigrationBundle._read_resources(directory)
         key = digest({
             "profile": self.checksum,
-            "gateway_state": gateway_state,
             "resources": {name: hashlib.sha256(value).hexdigest() for name, value in resources.items()},
         })
         with ALEMBIC_CONTEXT_LOCK:
             if key not in _SQLITE_LAYOUTS:
                 # Replay released schema definitions, including any later feature
                 # revisions. No version-specific suffix needs adding here.
-                base = MigrationBundle(directory, gateway_state=gateway_state)
+                base = MigrationBundle(directory)
                 layouts = {}
                 with reference([]) as connection:
                     load_sqlite_vector_extension(connection)

@@ -59,7 +59,7 @@ from powercontext.builtin.runtime.config import BuiltinConfig, RuntimeConfig
 from powercontext.builtin.runtime.processing_registry import canonical_processing_manifest
 from powercontext.cli.app import create_cli
 from powercontext.server.cli import app
-from powercontext.server.settings import ServerSettings
+from powercontext.server.settings import BearerAuthConfig, HttpConfig, ServerSettings
 
 
 def test_pool_tuning_preserves_migration_plans(tmp_path: Path) -> None:
@@ -287,6 +287,162 @@ def test_mysql_topic_bundle_refuses_managed_server_storage(backend: _BackendTarg
     after = backend.connections().run(snapshot)
     assert after == before
     assert not list(backend.evidence_directory.rglob("topic-memory-recovery.json"))
+
+
+def test_server_resumes_gateway_ddl_after_revision_commit(backend: _BackendTarget, short_tmp_path: Path) -> None:
+    _load_full_server_baseline(backend)
+    settings = ServerSettings(
+        database=backend.config,
+        http=HttpConfig(uds=short_tmp_path / "gateway.sock"),
+        auth=BearerAuthConfig(enabled=True, token=SecretStr("core-token")),
+        gateway_state_token=SecretStr("state-token"),
+    )
+
+    def server_runner(pending: str | None = None) -> MySQLMigrationRunner:
+        runner = deployment_runner(
+            settings,
+            bundle="server",
+            evidence_dir=backend.evidence_directory,
+            lock_coordination="single-host" if isinstance(backend.config, OceanBaseConfig) else None,
+            acknowledge_previous_run=pending,
+        )
+        assert isinstance(runner, MySQLMigrationRunner)
+        return runner
+
+    runner = server_runner()
+    _interrupt_after_ddl(runner, "CREATE TABLE pc_gateway_conversations")
+    recovery = runner.plan(backup_policy="manual")
+    assert recovery.state == "recovery_required" and recovery.source_revision == runner.bundle.head
+    resumed = server_runner((recovery.coordination or {}).get("pending_run_id"))
+    assert _apply(resumed, policy="manual").changed
+    assert resumed.verify().state == "ready"
+
+
+def test_resume_released_gateway_upgrade(backend: _BackendTarget) -> None:
+    _load_full_server_baseline(backend)
+
+    def runner(pending: str | None = None) -> MySQLMigrationRunner:
+        selected = deployment_runner(
+            ServerSettings(database=backend.config),
+            bundle="gateway-state",
+            evidence_dir=backend.evidence_directory,
+            lock_coordination="single-host" if isinstance(backend.config, OceanBaseConfig) else None,
+            acknowledge_previous_run=pending,
+        )
+        assert isinstance(selected, MySQLMigrationRunner)
+        return selected
+
+    initial = runner()
+
+    def seed(connection: Connection | None, _identity: BackendIdentity, _guard: Callable[[], None]) -> None:
+        assert connection is not None
+        resource = initial.bundle.snapshot_directory / "schemas/mysql-v1_6_5.json"
+        for ddl in json.loads(resource.read_text())["revisions"]["v1_6_5"]["gateway_state"]:
+            execute_registered_ddl(connection, ddl)
+        connection.exec_driver_sql(
+            "INSERT INTO pc_gateway_conversations "
+            "(handle,session_key,establishment_reference,compatibility,lifecycle,expires_at,updated_at,"
+            "execution_state,process_generation,version) VALUES ('session','key','first','chat',"
+            "'active',2000,1000,'idle','process',4)"
+        )
+        connection.commit()
+
+    backend.connections().run(seed, writable=True)
+    alter = "ALTER TABLE pc_gateway_conversations ADD COLUMN snapshot_revision"
+
+    def stop_before_alter(_connection, _cursor, statement, _parameters, _context, _executemany):
+        if statement.startswith(alter):
+            raise _InterruptedDDL
+
+    event.listen(Engine, "before_cursor_execute", stop_before_alter)
+    try:
+        with pytest.raises(_InterruptedDDL):
+            _apply(initial, policy="manual")
+    finally:
+        event.remove(Engine, "before_cursor_execute", stop_before_alter)
+
+    def resume(interrupted: MySQLMigrationRunner) -> MySQLMigrationRunner:
+        plan = interrupted.plan(backup_policy="manual")
+        assert plan.state == "recovery_required" and plan.source_revision == interrupted.bundle.head
+        return runner((plan.coordination or {}).get("pending_run_id"))
+
+    retry = resume(initial)
+    _interrupt_after_ddl(retry, alter)
+    recovered = resume(retry)
+    assert _apply(recovered, policy="manual").changed
+    assert recovered.verify().state == "ready"
+    assert not _apply(runner(), policy="manual").changed
+
+    def verify_session(connection: Connection | None, _identity: BackendIdentity, _guard: Callable[[], None]) -> None:
+        assert connection is not None
+        assert connection.exec_driver_sql(
+            "SELECT handle, version, snapshot_revision FROM pc_gateway_conversations"
+        ).one() == ("session", 4, 0)
+
+    backend.connections().run(verify_session, writable=False)
+
+
+def test_gateway_startup_requires_replay_storage(backend: _BackendTarget, short_tmp_path: Path) -> None:
+    from powercontext.builtin.persistence.migrations.server_readiness import prepare_server_storage
+
+    _load_full_server_baseline(backend)
+    _apply(_full_server_runner(backend), policy="manual")
+    prepare_server_storage(ServerSettings(database=backend.config))
+    enabled = ServerSettings(
+        database=backend.config,
+        http=HttpConfig(uds=short_tmp_path / "gateway.sock"),
+        auth=BearerAuthConfig(enabled=True, token=SecretStr("core-token")),
+        gateway_state_token=SecretStr("state-token"),
+    )
+    with pytest.raises(MigrationError, match="apply --bundle gateway-state"):
+        prepare_server_storage(enabled)
+
+
+def test_mysql_gateway_replay_upgrade(backend: _BackendTarget) -> None:
+    from powercontext.builtin.persistence.gateway_sessions import (
+        GatewayReplayBlock,
+        GatewaySessionRepository,
+    )
+    from powercontext.builtin.persistence.oceanbase import OceanBaseProfile
+    from powercontext.builtin.persistence.seekdb import SeekDBProfile
+
+    _load_full_server_baseline(backend)
+    runner = deployment_runner(
+        ServerSettings(database=backend.config),
+        bundle="gateway-state",
+        evidence_dir=backend.evidence_directory,
+        lock_coordination="single-host" if isinstance(backend.config, OceanBaseConfig) else None,
+    )
+    assert isinstance(runner, MySQLMigrationRunner)
+    assert _apply(runner, policy="manual").changed
+    assert runner.verify().state == "ready"
+
+    async def scenario():
+        opened = (
+            OceanBaseProfile.open(backend.config, tables=())
+            if isinstance(backend.config, OceanBaseConfig)
+            else SeekDBProfile.open(backend.config, tables=())
+        )
+        async with opened as profile:
+            from powercontext.server.gateway_epochs import EpochSpec, EpochStore, Session
+
+            store = EpochStore(profile.database, clock=lambda: 1000)
+            await store.initialize()
+            repository = GatewaySessionRepository(store)
+            identity = Session("deployment", "api_key:owner", "scope", "history")
+            epoch = await store.open(
+                identity, EpochSpec(establishment_reference="first", expires_at=2000, compatibility="chat")
+            )
+            execution = await store.acquire(identity, epoch.handle, epoch.version, "writer")
+            block = GatewayReplayBlock("message", 1, 0, 2**31 - 1, b"\x00\xffexact", b"binding", b"metadata")
+            async with profile.database.engine.begin() as connection:
+                assert await repository.put_block(connection, identity, execution, block)
+            async with profile.database.engine.connect() as connection:
+                assert await repository.blocks_page(connection, identity, epoch.handle) == (block,)
+                assert await repository.blocks_page(connection, identity, epoch.handle, after=(0, 2**31 - 1, 1)) == ()
+
+    asyncio.run(scenario())
+    assert not _apply(runner, policy="manual").changed
 
 
 def test_mysql_managed_identity_initialization_requires_no_ddl(backend: _BackendTarget) -> None:

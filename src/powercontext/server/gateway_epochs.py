@@ -29,16 +29,8 @@ from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import (
-    BigInteger,
-    Column,
     ColumnElement,
-    Index,
-    Integer,
     LargeBinary,
-    MetaData,
-    String,
-    Table,
-    UniqueConstraint,
     case,
     cast,
     delete,
@@ -56,39 +48,15 @@ from powercontext._logging import log_safely
 from powercontext.builtin.persistence.database import AsyncDatabase
 from powercontext.builtin.persistence.errors import PersistenceError
 from powercontext.builtin.persistence.schema import create_tables
+from powercontext.builtin.persistence.tables import GATEWAY_CONVERSATIONS_TABLE as EPOCHS
+from powercontext.builtin.persistence.tables import GATEWAY_EPOCH_ADMISSION_TABLE as EPOCH_ADMISSION
+from powercontext.builtin.persistence.tables import GATEWAY_PERSISTENCE_TABLES
 
 if TYPE_CHECKING:
     from powercontext.server.metrics import ServerMetrics
 
 logger = logging.getLogger(__name__)
 
-EPOCHS = Table(
-    "pc_gateway_conversations",
-    MetaData(),
-    Column("handle", String(64), primary_key=True),
-    Column("session_key", String(64), nullable=False),
-    Column("active_key", String(64), unique=True),
-    Column("establishment_reference", String(128), nullable=False),
-    Column("compatibility", String(1024), nullable=False),
-    Column("lifecycle", String(16), nullable=False),
-    Column("expires_at", BigInteger, nullable=False),
-    Column("updated_at", BigInteger, nullable=False),
-    Column("execution_state", String(24), nullable=False),
-    Column("owner", String(128)),
-    Column("process_generation", String(64), nullable=False),
-    Column("version", BigInteger, nullable=False),
-    Column("last_transition_id", String(128)),
-    Column("request_hash", String(64)),
-    Column("result_version", BigInteger),
-    UniqueConstraint("session_key", "establishment_reference"),
-    UniqueConstraint("session_key", "last_transition_id"),
-    Index("ix_pc_gateway_expiry", "owner", "expires_at"),
-)
-EPOCH_ADMISSION = Table(
-    "pc_gateway_epoch_admission",
-    EPOCHS.metadata,
-    Column("singleton", Integer, primary_key=True, autoincrement=False),
-)
 RECOVERY_SECONDS = 86400
 CLEANUP_LIMIT = 100
 # Fixed row metadata covers the bounded owner field and indexes; variable
@@ -226,9 +194,9 @@ class EpochStore:
     async def initialize(self) -> None:
         async with self.database.transaction() as connection:
             if connection.dialect.name == "sqlite":
-                await create_tables(connection, (EPOCHS,))
+                await create_tables(connection, GATEWAY_PERSISTENCE_TABLES)
             else:
-                await create_tables(connection, (EPOCH_ADMISSION, EPOCHS))
+                await create_tables(connection, (EPOCH_ADMISSION, *GATEWAY_PERSISTENCE_TABLES))
                 seed = mysql_insert(EPOCH_ADMISSION).values(singleton=1)
                 await connection.execute(seed.on_duplicate_key_update(singleton=EPOCH_ADMISSION.c.singleton))
         await self.start_generation()
@@ -564,6 +532,20 @@ class EpochStore:
             if result.rowcount != 1:
                 raise EpochConflict
         return execution
+
+    async def assert_active(self, connection: AsyncConnection, session: Session, handle: str) -> None:
+        """Only expose replay data in this session's live epoch."""
+        self._check_generation(session)
+        columns = EPOCHS.c
+        if not await connection.scalar(
+            select(columns.handle).where(
+                columns.handle == handle,
+                columns.active_key == session.key,
+                columns.process_generation == self.generation,
+                columns.expires_at > int(self.clock()),
+            )
+        ):
+            raise EpochConflict
 
     def _execution_conditions(self, session: Session, execution: Execution, step: Step) -> list[ColumnElement[bool]]:
         self._check_generation(session)

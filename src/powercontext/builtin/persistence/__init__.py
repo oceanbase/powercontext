@@ -38,6 +38,10 @@ from powercontext.builtin.persistence.errors import (
     StoredPayloadConflictError,
 )
 from powercontext.builtin.persistence.external_skills import ExternalSkillRepository
+from powercontext.builtin.persistence.gateway_sessions import (
+    GatewayReplayBlock,
+    GatewaySessionRepository,
+)
 from powercontext.builtin.persistence.recurrence import RecurrenceRepository
 from powercontext.builtin.persistence.skill_packages import SkillPackageRepository
 from powercontext.builtin.persistence.skill_publications import (
@@ -81,6 +85,8 @@ __all__ = (
     "DatabaseClosedError",
     "DecisionObservationRepository",
     "ExternalSkillRepository",
+    "GatewayReplayBlock",
+    "GatewaySessionRepository",
     "GenerationConflictError",
     "IdentityMismatchError",
     "InvalidRepositoryArgumentError",

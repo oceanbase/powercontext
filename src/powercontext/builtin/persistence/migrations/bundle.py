@@ -50,7 +50,6 @@ class MigrationBundle:
         directory: Path,
         *,
         embedding_profile: EmbeddingProfile | None = None,
-        gateway_state: bool = False,
         source_directory: Path | None = None,
     ) -> None:
         self.directory = directory.resolve()
@@ -97,16 +96,11 @@ class MigrationBundle:
         self.source_release = manifest.get("source_release")
         if self.source_revision is not None and self.source_revision != self.revisions[0]:
             raise MigrationError("invalid_bundle", "A registered source must start its linear revision chain.")
-        self.gateway_state = gateway_state
-        if gateway_state:
-            gateway_revision = manifest["gateway_state"]["revision"]
-            manifest["sqlite_fingerprints"][gateway_revision] = [manifest["gateway_state"]["sqlite_fingerprint"]]
-            manifest["affected_objects"].extend(("pc_gateway_conversations", "ix_pc_gateway_expiry"))
         self.vector_profile = (
             ServerVectorProfile(self.snapshot_directory, embedding_profile) if embedding_profile is not None else None
         )
         if self.vector_profile is not None:
-            layouts = self.vector_profile.sqlite_layouts(self.snapshot_directory, gateway_state=gateway_state)
+            layouts = self.vector_profile.sqlite_layouts(self.snapshot_directory)
             manifest["sqlite_fingerprints"] = {revision: [digest(rows)] for revision, rows in layouts.items()}
             source_revision = manifest.get("source_revision", "s1300")
             manifest["sqlite_baselines"] = {digest(layouts[source_revision]): source_revision}
@@ -131,6 +125,11 @@ class MigrationBundle:
         self.readiness_scope = manifest.get("readiness_scope", "registered_bundle")
         self.mysql_wrappers = self._mysql_wrappers(manifest, resources)
         self.affected_objects = tuple(manifest.get("affected_objects", ()))
+        self._gateway_replay = manifest.get("gateway_replay")
+        if self._gateway_replay and self._gateway_replay["revision"] in self.revisions:
+            owned = manifest["revision_resources"][self._gateway_replay["revision"]]
+            if not {self._gateway_replay["sqlite"], self._gateway_replay["mysql"]} <= set(owned):
+                raise MigrationError("invalid_bundle", "Gateway replay layouts must belong to the registered revision.")
         self.retained_objects = tuple(manifest.get("retained_objects", ()))
         self.retained_fingerprints = manifest.get("retained_fingerprints", {})
         self.retained_revisions = manifest.get("retained_revisions", {})
@@ -160,6 +159,30 @@ class MigrationBundle:
                 inputs["server_vector_profile"] = self.vector_profile.checksum
             self.checksums[item.revision] = digest(inputs)
         self.checksum = digest(self.resources)
+
+    @property
+    def gateway_replay(self) -> dict[str, Any]:
+        """Resolve optional storage for provisioning and startup checks."""
+        registration = self._gateway_replay
+        if not registration or registration["revision"] not in self.revisions:
+            raise MigrationError("invalid_bundle", "This Server chain does not register Gateway replay storage.")
+        return registration
+
+    def sqlite_replay_statements(self, inventory: list[list[Any]]) -> tuple[str, ...]:
+        """Return DDL for absent storage and reject partial or drifted layouts."""
+        registration = self.gateway_replay
+        resource = self.snapshot_directory / registration["sqlite"]
+        schema = json.loads(resource.read_text(encoding="utf-8"))
+        names = registration["objects"]
+        rows = [row for row in inventory if row[1] in names or row[2] in names]
+        if not rows:
+            return tuple(schema["gateway_replay"])
+        fingerprint = digest(rows)
+        if fingerprint == schema["gateway_source_fingerprint"]:
+            return (schema["gateway_alter"], *schema["gateway_replay"][2:])
+        if fingerprint not in (schema["gateway_replay_fingerprint"], schema["gateway_upgraded_fingerprint"]):
+            raise MigrationError("incompatible_schema", "Gateway replay storage does not match its registered layout.")
+        return ()
 
     def _mysql_wrappers(self, manifest: dict[str, Any], resources: dict[str, bytes]) -> dict[str, str]:
         wrappers = manifest.get("mysql_wrappers", {})
@@ -193,7 +216,6 @@ class MigrationBundle:
         config = Config()
         config.set_main_option("script_location", str(self.snapshot_directory).replace("%", "%%"))
         config.attributes["connection"] = connection
-        config.attributes["gateway_state"] = self.gateway_state
         return config
 
     def pending(self, revision: str | None) -> tuple[str, ...]:

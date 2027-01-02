@@ -17,8 +17,22 @@ The design follows [RFC #1771](https://github.com/oceanbase/powercontext/pull/17
 The full Server framework uses two normalization checkpoints before its shared migration chain for the PowerContext
 1.6.5 target (stored compatibility IDs shown below):
 
-- **1.3.0:** `s1300 → s1400 → s1401 → s1402 → v1_4_1_004 → v1_4_1_005 → v1_4_1_006 → v1_5_0_001 → v1_5_0_002 → v1_5_0_003 → v1_5_0_004 → v1_5_0_005 → v1_5_0_006 → v1_6_0 → v1_6_3 → v1_6_4 → v1_6_5`.
-- **1.4.0:** `r1400 → s1400 → s1401 → s1402 → v1_4_1_004 → v1_4_1_005 → v1_4_1_006 → v1_5_0_001 → v1_5_0_002 → v1_5_0_003 → v1_5_0_004 → v1_5_0_005 → v1_5_0_006 → v1_6_0 → v1_6_3 → v1_6_4 → v1_6_5` through a separate frozen source bridge.
+- **1.3.0:** `s1300 → s1400 → s1401 → s1402 → v1_4_1_004 → v1_4_1_005 → v1_4_1_006 → v1_5_0_001 → v1_5_0_002 → v1_5_0_003 → v1_5_0_004 → v1_5_0_005 → v1_5_0_006 → v1_6_0 → v1_6_3 → v1_6_4 → v1_6_5 → 000`.
+- **1.4.0:** `r1400 → s1400 → s1401 → s1402 → v1_4_1_004 → v1_4_1_005 → v1_4_1_006 → v1_5_0_001 → v1_5_0_002 → v1_5_0_003 → v1_5_0_004 → v1_5_0_005 → v1_5_0_006 → v1_6_0 → v1_6_3 → v1_6_4 → v1_6_5 → 000` through a separate frozen source bridge.
+
+The shared revision `000` follows `v1_6_5` on both paths. The Server migration provisions Gateway session and replay storage when upgrading to `000` with `POWERCONTEXT_SERVER_GATEWAY_STATE_TOKEN` configured. Without the token, the default migration leaves Gateway storage unchanged. If the database already reached `000` without replay storage, explicitly provision it before enabling the token. To provision replay storage, use `--bundle gateway-state` for every step, including verification. This runs the full Server migration and can also add the component to a database already at the Server head. Stop writers and follow the same backup and coordination requirements as for Server maintenance. Existing 1.6.5 Gateway sessions are preserved. Their snapshot revision starts at zero.
+
+```bash
+powercontext server db-migrate plan --bundle gateway-state --env-file .env
+powercontext server db-migrate apply --bundle gateway-state --env-file .env
+powercontext server db-migrate verify --bundle gateway-state --env-file .env
+```
+
+The component verifies `pc_gateway_conversations` and `pc_gateway_replay_blocks`, including the Epoch expiry and replay ordering indexes. MySQL also uses a singleton row in `pc_gateway_epoch_admission` to serialize capacity checks even when no Epoch exists. Running the default bundle later leaves these tables and their contents in place. Provisioning storage does not enable a model route or the development IPC interface.
+
+No production component writes to `pc_gateway_replay_blocks` yet. This version stores recalled text without encryption and imposes no cumulative storage limit.
+
+On seekDB and OceanBase, the Server revision can advance before Gateway provisioning finishes. If maintenance stops before or after adding `snapshot_revision`, keep writers stopped. Use the original configuration, bundle, evidence directory and backup policy. Confirm the previous operation has stopped, follow the maintenance acknowledgement procedure when required, then run `plan`, `apply` and `verify` again. Recovery checks the actual layout and resumes at the first missing operation. Do not edit the revision table or discard the maintenance journal.
 
 Application release numbers and schema revisions are distinct. The 1.4.0 release is not the `s1400` checkpoint:
 its existing Candidate schema is current, but its Topic attempt storage still needs the registered bridge.
@@ -184,6 +198,7 @@ literal mutable draft ID `000`. The registered revisions are:
 | `v1_6_3` | 1.6.3 | — | `v1_6_3` | Indexed pending markers for Processing intents |
 | `v1_6_4` | 1.6.4 | — | `v1_6_4` | Processing claims, reports and database queue |
 | `v1_6_5` | 1.6.5 | — | `v1_6_5` | Dream and access relationship indexes, optional vector backfill and Gateway state tables |
+| `000` | — | — | `000` | Optional Gateway replay storage |
 
 Revision `v1_6_3` adds `is_requested` and `is_dirty` to `pc_artifact_processing_intents` and indexes each
 marker with `binding_name` and `pending_sequence`. The migration derives the markers from the existing
@@ -201,8 +216,12 @@ Revision `v1_6_5` adds three indexes to all managed databases and preserves exis
   `pc_access_relationships` support authorization checks and listing bindings by Scope.
 
 With vector storage enabled, the migration also creates `pc_vector_backfill_state` to track historical vector backfill.
-With Gateway session state enabled, it creates `pc_gateway_conversations` and its `ix_pc_gateway_expiry` index.
-MySQL-compatible backends also create `pc_gateway_epoch_admission` in this configuration.
+
+Release 1.6.5 could provision Gateway sessions without replay storage. When upgrading from 1.6.4 with Gateway
+session state enabled, revision `000` creates `pc_gateway_conversations` and its `ix_pc_gateway_expiry` index.
+MySQL-compatible backends also create `pc_gateway_epoch_admission`. If the 1.6.5 session table already exists,
+`000` preserves its rows and adds `snapshot_revision` with a default of zero. In both cases, `000` creates
+`pc_gateway_replay_blocks` and its `ix_pc_gateway_replay_blocks_order` index.
 Disabling Gateway session state leaves existing tables in place.
 
 Existing managed databases require the full offline Server migration even when both vectors and Gateway session state are disabled.
@@ -214,8 +233,8 @@ Do not mix node versions because older nodes can miss Scope-level revocations.
 Both registered source paths reach `v1_6_5` after `v1_6_4`. CI selects the 1.3.0 baseline for upgrade acceptance.
 
 ```text
-1.3.0: v1_3_0_000 -> v1_4_1_001 -> v1_4_1_002 -> v1_4_1_003 -> v1_4_1_004 -> v1_4_1_005 -> v1_4_1_006 -> v1_5_0_001 -> v1_5_0_002 -> v1_5_0_003 -> v1_5_0_004 -> v1_5_0_005 -> v1_5_0_006 -> v1_6_0 -> v1_6_3 -> v1_6_4 -> v1_6_5
-1.4.0: v1_4_0_000 -> v1_4_1_001 -> v1_4_1_002 -> v1_4_1_003 -> v1_4_1_004 -> v1_4_1_005 -> v1_4_1_006 -> v1_5_0_001 -> v1_5_0_002 -> v1_5_0_003 -> v1_5_0_004 -> v1_5_0_005 -> v1_5_0_006 -> v1_6_0 -> v1_6_3 -> v1_6_4 -> v1_6_5
+1.3.0: v1_3_0_000 -> v1_4_1_001 -> v1_4_1_002 -> v1_4_1_003 -> v1_4_1_004 -> v1_4_1_005 -> v1_4_1_006 -> v1_5_0_001 -> v1_5_0_002 -> v1_5_0_003 -> v1_5_0_004 -> v1_5_0_005 -> v1_5_0_006 -> v1_6_0 -> v1_6_3 -> v1_6_4 -> v1_6_5 -> 000
+1.4.0: v1_4_0_000 -> v1_4_1_001 -> v1_4_1_002 -> v1_4_1_003 -> v1_4_1_004 -> v1_4_1_005 -> v1_4_1_006 -> v1_5_0_001 -> v1_5_0_002 -> v1_5_0_003 -> v1_5_0_004 -> v1_5_0_005 -> v1_5_0_006 -> v1_6_0 -> v1_6_3 -> v1_6_4 -> v1_6_5 -> 000
 ```
 
 `status` and `plan` show `source_migration`, `target_migration` and `pending_migrations`
