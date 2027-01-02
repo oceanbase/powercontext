@@ -282,3 +282,27 @@ Proposal 包含名称、发现描述、instructions、validation 及精确 Sourc
 
 - **Readiness 状态码**：所有检查通过时 `/health/ready` 返回 HTTP `200 ready`；必选检查通过但已配置的推理检查失败或本地 Artifact Processing Supervisor 降级时返回 HTTP `200 degraded`；Runtime、数据库或已启用的认证/访问控制提供方不可用时返回 HTTP `503 not_ready`。数据库和推理检查使用 `ready`、`unavailable`、`timeout` 或 `misconfigured`；刻意不绑定 Runtime 时，`runtime` 检查返回 `not_ready`。
 - **临时上下文准备**：`POST /v1/context/prepare` 及对应 Python Client 方法返回有界的临时 `PreparedContext`（schema 为 `powercontext.prepared-context.v1`）。Runtime 召回 active Memory 与 approved Experience head 并统一控制总输出预算，Experience 条目内携带精确 Artifact 引用。该操作不提供 MCP 工具。
+
+### 估算已导出的 MCP 工具清单大小
+
+在开发仓库中先导出一次本地清单。进程内辅助函数会列出全部工具，包括可选的 Handoff 报告工具，无需调用任何工具。
+对已部署的 Server，请使用获授权客户端的完整响应。按 `nextCursor` 取完所有页，依次合并并移除合并结果中的游标。
+工具描述和示例可能含敏感信息，请妥善保管导出文件。
+
+```sh
+uv run python - <<'PY'
+import json
+from pathlib import Path
+from scripts.mcp_catalog import server_mcp_tools
+
+tools = [t.model_dump(mode="json", by_alias=True, exclude_none=True) for t in server_mcp_tools()]
+Path("catalog.json").write_text(json.dumps({"result": {"tools": tools}}, ensure_ascii=False), encoding="utf-8")
+PY
+python scripts/mcp_catalog_report.py catalog.json
+python scripts/mcp_catalog_report.py catalog.json --exclude get_artifact_revision --json
+```
+
+后续离线分析只需要 Python 标准库。可重复使用 `--exclude 名称` 预览精简后的清单。名称精确匹配，重复项只计一次，
+未知名称单独列出。报告计算紧凑 UTF-8 工具数组中所有字段和分隔符的字节数（`[]` 占两个字节），再对保留的数组重新计量。
+按字节数列出原清单中最大的十个工具定义，同大小按名称排序。估算 token 数时将字节数除以四并向上取整。
+实际上下文用量取决于宿主加载方式、格式和分词方式。预览不衡量模型用量或费用，也不会更改导出文件、Server 注册或权限。
