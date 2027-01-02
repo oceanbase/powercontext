@@ -304,6 +304,73 @@ async def _navigation_recovery(directory):
         await expect(page.locator('[name="query"]')).to_have_value("")
 
 
+def test_preview_simulated_replaced_scope_navigation_preserves_latest_choice(tmp_path):
+    asyncio.run(_replaced_scope_navigation(tmp_path))
+
+
+async def _replaced_scope_navigation(directory):
+    async with signed_in_preview(directory) as (client, page, expect, scope, second):
+        third = await create_scope(client, "Latest preview")
+        text = "Project release steps for the latest Scope: run make test and publish a signed tag."
+        saved = await client.post("/v1/memory/remember", json={"scope_id": third, "kind": "fact", "text": text})
+        assert saved.status_code == 200, saved.text
+        # Reload so the real picker's discovery includes all three Scopes.
+        await page.reload()
+        await expect(page.locator("[data-context-preview]")).to_have_attribute("data-scope", scope)
+        started, release, finished = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        navigations = []
+
+        async def hold_navigation(route):
+            requested = parse_qs(urlsplit(route.request.url).query).get("scope")
+            navigations.append(requested)
+            if requested == [second]:
+                # Delay a real B response while the user selects C through the shared picker.
+                response = await route.fetch()
+                started.set()
+                await release.wait()
+                try:
+                    await route.fulfill(response=response)
+                finally:
+                    finished.set()
+            else:
+                await route.continue_()
+
+        await page.route("**/dashboard/context-preview?**", hold_navigation)
+        try:
+            await choose_scope(page, second)
+            await asyncio.wait_for(started.wait(), 10)
+            async with page.expect_event(
+                "requestfailed",
+                predicate=lambda request: parse_qs(urlsplit(request.url).query).get("scope") == [second],
+            ):
+                await choose_scope(page, third)
+            await expect(page.locator("[data-context-preview]")).to_have_attribute("data-scope", third)
+            await expect(page.locator(".scope-form #scope")).to_have_value(third)
+            assert navigations == [[second], [third]]
+            await expect(page.locator("[data-preview-result]")).to_be_hidden()
+            await expect(page.locator('[name="query"]')).to_have_value("")
+            await page.locator('[name="query"]').fill(QUESTION)
+            async with page.expect_response(
+                lambda response: urlsplit(response.url).path.endswith("/context-preview/run")
+            ) as pending:
+                await page.locator("[data-preview-submit]").click()
+            response = await pending.value
+            assert response.request.post_data is not None
+            assert parse_qs(response.request.post_data)["scope"] == [third]
+            assert response.status == 200, await response.text()
+            prepared = await response.json()
+            assert text in prepared["content"]
+            await expect(page.locator("[data-preview-content]")).to_have_js_property("textContent", prepared["content"])
+        finally:
+            release.set()
+            if started.is_set():
+                await asyncio.wait_for(finished.wait(), 10)
+        # Delivering B late must leave C and its newly prepared result intact.
+        await expect(page.locator("[data-context-preview]")).to_have_attribute("data-scope", third)
+        await expect(page.locator(".scope-form #scope")).to_have_value(third)
+        await expect(page.locator("[data-preview-content]")).to_have_js_property("textContent", prepared["content"])
+
+
 def test_preview_simulated_late_response_after_scope_change_and_return(tmp_path):
     asyncio.run(_late_navigation(tmp_path))
 

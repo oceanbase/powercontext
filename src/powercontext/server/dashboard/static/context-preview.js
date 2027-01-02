@@ -412,9 +412,6 @@ limitations under the License.
       state.resume = (failed = true) => {
         state.navigation = null;
         state.suspended = false;
-        const scope = root.closest('#workspace')?.querySelector('.scope-form select[name="scope"]');
-        if (scope?.tomselect) scope.tomselect.setValue(root.dataset.scope, true);
-        else if (scope) scope.value = root.dataset.scope;
         if (failed) {
           state.navigationFailed = true;
           status.textContent = labels.preview_navigation_failed;
