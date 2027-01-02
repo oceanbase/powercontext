@@ -16,6 +16,7 @@ Start with the operational task you need:
 | Inspect logs, metrics, and traces | [Observability](observability.md) |
 | Send traces to an analysis service | [Phoenix](trace-with-phoenix.md), [Langfuse](trace-with-langfuse.md) |
 | Diagnose failures and restore service or data | [Troubleshoot](troubleshoot.md) |
+| Measure MCP tool catalog size and preview exclusions offline | [Measure MCP tool catalog size](mcp-catalog-size.md) |
 | Look up defaults and environment variables | [Configuration](configuration.md) |
 
 The native personal service uses systemd on Linux, LaunchAgent on macOS, and Task Scheduler on Windows.
