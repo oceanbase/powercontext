@@ -274,7 +274,7 @@ def _revision_param(value: str | None) -> int | None:
     return None if value is None else positive_revision(value)
 
 
-async def _can_replace(request: Request, api: DashboardAPI, scope: str, family: str, artifact_id: str) -> bool:
+async def replace_allowed(request: Request, api: DashboardAPI, scope: str, family: str, artifact_id: str) -> bool:
     # Disabled mode has no access check. Treating that 503 as a denial hides rollback
     # from the local deployment that is otherwise allowed to write.
     if request.app.state.access_mode == "disabled":
@@ -291,11 +291,10 @@ async def _can_replace(request: Request, api: DashboardAPI, scope: str, family: 
                 "selector": None,
             },
         }
-    try:
-        result = await api.read("/v1/access/check", {"match": "all", "requirements": [requirement]})
-    except ReadError:
-        return False
-    return result.get("allowed") is True
+    result = await api.read("/v1/access/check", {"match": "all", "requirements": [requirement]})
+    if not isinstance(result.get("allowed"), bool):
+        raise ReadError(503, "service_unavailable")
+    return result["allowed"]
 
 
 def _text_row(name: str, left: object, right: object) -> dict[str, Any]:
@@ -309,3 +308,10 @@ def _text_row(name: str, left: object, right: object) -> dict[str, Any]:
             kind = {"+": "add", "-": "remove"}.get(line[:1], "same")
             diff.append({"kind": kind, "text": line[2:] if line[:2] in {"+ ", "- ", "  "} else line})
     return {"name": name, "diff": diff, "changed": left_text != right_text}
+
+
+async def _can_replace(request, api, scope, family, artifact_id):
+    try:
+        return await replace_allowed(request, api, scope, family, artifact_id)
+    except ReadError:
+        return False

@@ -414,3 +414,78 @@ External processing and unavailable built-in inspection are separate deployment 
 The status read has a five-second limit. It performs no model calls, readiness probes, processing activation, retry, budget reset, cursor/intent creation, or business/processing writes. Existing authorization and audit behavior stays at its owning boundary. The section does not call the full statistics overview or recovery status operations that can flush usage or materialize diagnostics. No storage schema or public HTTP contract is added.
 
 Controlled SQLite Dashboard tests cover pending and caught-up inputs, a cursor ahead of the head, outstanding and acknowledged request generations, independent bindings, Profile review, configured/unconfigured/unknown capabilities, bilingual output, failed queries, authentication failure, timeout cancellation, public-read fallback, empty Experience collections and missing detail selections, fresh/stale observations, unavailable local execution, loss of local observation after restart, Scope switching, permission revocation, exact-record shares, and repeated passive refresh. An optional OceanBase test, enabled with `POWERCONTEXT_TEST_OCEANBASE_URL` pointing to a dedicated test database, checks durable progress through an API-only Runtime. The controlled fixtures and API-only test do not establish live provider calls or actual remote-worker execution; the optional backend must be run before claiming backend acceptance.
+
+## Select memories for session startup
+
+In **Memories**, open a memory detail and use **Session startup**. The panel reads the selected
+memory's tags and editing permission independently. A failed tag read is not an unselected memory;
+a failed permission check does not erase a known selection. Only the current active revision is editable.
+
+Choose **Add to startup candidates…** or **Remove startup selection…**, review the confirmation,
+and confirm. Cancel sends no write request. The Dashboard uses its signed-in session; credentials
+are not placed in page scripts. Selection changes only `bootstrap-context`, preserves other tags
+and their display spelling, and creates no content revision. It follows future revisions of the
+same logical memory. Tags shown on historical pages are current logical tags, not historical metadata.
+
+Selection belongs to the owning Scope. Opted-in sessions with sufficient Scope access may consume
+it directly or through a direct Context Reference. Selection does not enable the host and does not
+guarantee injection: Runtime kind filters, candidate limits and byte budgets still apply. Secret
+kinds cannot be added through this panel; an existing selection can be removed under normal permissions
+and tag limits. Kind filtering is not a review of the text's safety.
+
+Removal affects newly created bootstrap events. Previously prepared pending events may still reconstruct
+their original exact references, and already delivered context is not withdrawn. Use fresh event IDs
+when checking selection changes.
+
+Updates use the tag GET's opaque ETag in `If-Match`. A conflict preserves the other operation's labels
+and requires a reload and new confirmation. Content revision and lifecycle state-version checks are
+separate from the tag transaction. They do not form a joint snapshot or exclude changes between reads.
+Tags may already be saved when readback detects a changed memory; the Dashboard never rolls them back.
+Tag ETags describe content, so changing tags and then restoring them can restore the original ETag.
+This does not provide exactly-once execution or detection of every intervening edit.
+
+Success requires an explicit successful write and verification of the complete tag set, current revision,
+active state and state version. A timeout or lost response is not retried automatically. Reload reports
+current state without claiming which operation caused it. If a write was accepted but verification failed,
+the panel says so. Login recovery returns to a safe GET and does not replay the write.
+
+The resulting complete set must satisfy the deployment's tag limit. Adding never discards ordinary labels.
+If the administrator lowered the limit, even removing the startup tag may be rejected when the remaining
+labels still exceed it; clean up tags through the existing tag workflow. Reloading the panel preserves the
+surrounding search and pagination. **Open current version** navigates both the URL and the displayed content.
+
+The startup form reads at most 8 KiB, or the smaller deployment HTTP body limit, while streaming.
+Its body read has a five-second deadline; the complete handler budget is twenty seconds, including
+form ingestion and verification. These handler budgets exclude authentication and admission before
+routing. Startup form input is not prebuffered by the generic body middleware. A malformed tag response
+is not adopted as a readable selection. The browser validates the returned component and requires a
+fresh read after a lost or malformed response. Search, filters and paging are retained through login
+using validated local return destinations. Editing remains governed by Artifact ownership; Scope and
+Server administrative roles are management permissions, not implicit content-editing roles.
+
+The fragment preserves the validated current Notes destination, so **Open current version** resolves the
+current revision while retaining search, filter and pagination parameters; comparison and revision-cursor
+parameters tied to the old revision are removed. A standalone `/dashboard/notes/startup-page` view serves
+the same status and form without scripts, shares the fragment's submission and readback implementation,
+and is linked from the detail page's `<noscript>` fallback. It uses the same streamed 8 KiB body ceiling
+and handler deadlines.
+
+The standalone page shows the authorized Scope, memory identity, reviewed revision and an escaped preview
+of at most 2000 text characters. Both middleware and handler authentication failures return to its safe GET;
+neither replays a POST. **Reload status** uses GET, while a browser refresh of a POST result may resubmit
+the old form after confirmation. Content-based tag ETags do not make that form single-use.
+
+Notes return destinations remain bounded to 16 KiB. A standalone destination allows up to three times
+that size plus 4 KiB for identity and presentation fields, accounting for nested percent encoding.
+A validated Notes list or search destination without an explicit record is preserved as the standalone
+page's return context. The login form allows at least the ordinary 32 KiB envelope; larger bodies use
+the bound needed to encode the validated `next` destination at up to three times its length plus a
+4096-character credential and field overhead, capped by the standalone destination envelope. The smaller
+deployment HTTP body limit still applies. Other return paths and pagination history limits are unchanged.
+
+A conditional PUT conflict discards the preceding tag read while retaining the definite write rejection;
+the response remains 412 and does not retry. Both layout copies show an unverified selection until reload.
+Successful and failed fragment replacement restore owned focus to feedback in the visible copy, while
+focus moved elsewhere during the request is preserved. A standalone-page link lives outside the replaced
+fragment and remains usable after errors. Return validation removes invalid nested destinations and
+rejects duplicate query parameters before projecting the fields used for login recovery.

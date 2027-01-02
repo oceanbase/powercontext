@@ -994,6 +994,20 @@ def _profile_prompt_saved_url(
     return _profile_prompt_url(request, ctx, scope=submission.scope, saved=True, revision=revision)
 
 
+@router.api_route("/notes/startup", methods=["GET", "POST"])
+async def startup_selection(request: Request) -> Response:
+    from powercontext.server.dashboard.startup_selection import endpoint
+
+    return await endpoint(request)
+
+
+@router.api_route("/notes/startup-page", methods=["GET", "POST"])
+async def startup_selection_page(request: Request) -> Response:
+    from powercontext.server.dashboard.startup_selection import page_endpoint
+
+    return await page_endpoint(request)
+
+
 @router.get("/{page}")
 async def screen(request: Request, page: str) -> HTMLResponse:  # noqa: C901 -- Keep page loading, recovery and final rendering explicit.
     ctx = initial_context(request, page if page in PAGES else "home")

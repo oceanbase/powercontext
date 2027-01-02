@@ -141,6 +141,11 @@ both accept `kind`, `tags` and `tag_match: "all" | "any"`, with limits of 1–10
 [Artifact tag API](manage-artifact-tags.md) with `{type: "artifact", family: "atomic-memory", artifact_id: "M"}`
 for new targets.
 
+An active Atomic Memory can also be added to or removed from session startup in the Dashboard; see
+[Select memories for session startup](manage-artifact-tags.md#select-memories-for-session-startup).
+The selection is a candidate that follows later revisions, preserves content and ordinary tags, and
+remains subject to host opt-in, permissions, item limits and byte budgets.
+
 ## Merge and restore
 
 `POST /v1/atomic-memory/merges` requires at least two exact active input references and state versions, plus result content:

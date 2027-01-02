@@ -227,14 +227,23 @@ def test_public_bodyless_route_keeps_the_declared_body_limit() -> None:
     assert reads == 0
 
 
-def test_dashboard_login_stops_reading_at_its_body_limit() -> None:
+@pytest.mark.parametrize("deployment_limit", [32768, None])
+def test_dashboard_login_stops_reading_at_its_body_limit(deployment_limit: int | None) -> None:
+    from powercontext.server.dashboard.session import DASHBOARD_SESSION_MAX_BODY_BYTES
+
+    max_body = deployment_limit or HttpConfig().max_request_body_bytes
+    limit = min(max_body, DASHBOARD_SESSION_MAX_BODY_BYTES)
     app = create_server_app(
-        settings=ServerSettings(dashboard=DashboardConfig(enabled=True), mcp=McpConfig(enabled=False))
+        settings=ServerSettings(
+            dashboard=DashboardConfig(enabled=True),
+            mcp=McpConfig(enabled=False),
+            http=HttpConfig(max_request_body_bytes=max_body),
+        )
     )
     output, reads = asyncio.run(
         _invoke(
             app,
-            [b"x" * 32768, b"y", b"unused"],
+            [b"x" * limit, b"y", b"unused"],
             headers=[(b"host", b"localhost"), (b"origin", b"http://localhost")],
             path="/dashboard/session",
         )

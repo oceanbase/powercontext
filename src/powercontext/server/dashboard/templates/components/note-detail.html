@@ -19,6 +19,23 @@ limitations under the License.
 <article class="document-view note-detail-grid">
   <div class="document-meta mb-3"><span>{{ t.get(item.kind,item.kind) }}</span><span class="badge {{ 'bg-blue-lt' if item.is_current else 'bg-secondary-lt' }}">{{ t.revision }} {{ item.revision }} · {{ t.current_revision if item.is_current else t.historical_revision }}</span></div>
   <section aria-label="{{ t.note_body }}" class="result-lead"><h2 class="visually-hidden">{{ t.note_body }}</h2><p class="note-text note-body">{{ item.text }}</p></section>
+  {% if reading_return %}{% set startup_query = {'scope': scope, 'artifact': item.artifact_id, 'revision': item.revision, 'lang': language, 'return_to': reading_return} %}{% else %}{% set startup_query = {'scope': scope, 'artifact': item.artifact_id, 'revision': item.revision, 'lang': language} %}{% endif %}
+  <div hx-boost="false" data-startup-section>
+    <div data-startup-root data-scope="{{ scope }}" data-artifact="{{ item.artifact_id }}" data-revision="{{ item.revision }}" data-recovery="{{ t.startup_recovery }}" data-reload-label="{{ t.startup_reload }}" data-url="/dashboard/notes/startup?{{ startup_query|urlencode }}">
+      <div data-startup-js>
+        <p role="status">{{ t.startup_loading }}</p>
+        <button type="button" class="btn btn-sm mt-2" data-startup-reload>{{ t.startup_reload }}</button>
+      </div>
+      <noscript>
+        <div class="card mb-4"><div class="card-body">
+          <h2 class="h3">{{ t.startup_title }}</h2>
+          <p>{{ t.startup_no_script }}</p>
+          <a class="btn btn-sm" href="/dashboard/notes/startup-page?{{ startup_query|urlencode }}">{{ t.startup_open_page }}</a>
+        </div></div>
+      </noscript>
+    </div>
+    <p class="small mt-2" data-startup-js><a href="/dashboard/notes/startup-page?{{ startup_query|urlencode }}" data-startup-page-link>{{ t.startup_open_page }}</a></p>
+  </div>
   <section aria-label="{{ t.note_version_record }}" class="mb-4">
     <h2 class="visually-hidden">{{ t.note_version_record }}</h2>
     {% include 'components/memory-metadata.html' %}

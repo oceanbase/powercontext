@@ -121,7 +121,9 @@ Size them for available memory: 64 requests retaining 16 MiB each already repres
 parsing and application overhead; replay briefly copies each accepted body once before releasing its input buffer.
 
 Public routes that do not use a request body, such as health probes and enabled Dashboard assets, still check a
-declared `Content-Length` and skip buffering. Dashboard login uses the smaller of the configured limit and 32 KiB.
+declared `Content-Length` and skip buffering. Dashboard login uses the smaller of the configured limit and a
+destination-bounded envelope: 32 KiB for ordinary targets, growing with the encoded validated destination up to
+172,064 bytes for a standalone destination.
 Remote Skill enrollment accepts only `POST`. Before reading the JSON body, the Server requires HTTPS or a loopback
 peer unless `POWERCONTEXT_SERVER_ALLOW_INSECURE_HTTP` is enabled. The enrollment body limit is the smaller of
 8 KiB and the configured request body limit.

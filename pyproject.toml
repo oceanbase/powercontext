@@ -324,7 +324,7 @@ missing-override-decorator = "ignore"
 
 [tool.pytest.ini_options]
 testpaths = ["tests", "evaluation/memory/atomic_extraction/tests"]
-pythonpath = ["integrations/pydantic-ai/src", "scripts"]
+pythonpath = ["src", "integrations/pydantic-ai/src", "scripts"]
 markers = [
     "native_service: mutates a disposable matching-platform current-user service manager",
     "real_e2e: uses real Codex, external model providers, and the configured database",

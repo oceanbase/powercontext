@@ -286,6 +286,29 @@ class DashboardAPI:
             "is_current": ref == state["artifact"],
         }
 
+    async def artifact_tags(self, scope: str, family: str, artifact_id: str) -> httpx.Response:
+        """Read one Artifact's tags, preserving the response headers for its ETag precondition."""
+
+        return await self.send("GET", _artifact_tags_path(scope, family, artifact_id))
+
+    async def replace_artifact_tags(
+        self,
+        scope: str,
+        family: str,
+        artifact_id: str,
+        tags: list[str],
+        *,
+        expected_etag: str,
+    ) -> httpx.Response:
+        """Replace one Artifact's complete tag set only when the reviewed ETag still matches."""
+
+        return await self.send(
+            "PUT",
+            _artifact_tags_path(scope, family, artifact_id),
+            {"tags": tags},
+            {"If-Match": expected_etag},
+        )
+
     def artifact_record(self, value: dict[str, Any]) -> dict[str, Any]:
         return {
             **value["content"],
@@ -471,6 +494,10 @@ class DashboardAPI:
             ],
             "next_cursor": next_cursor,
         }
+
+
+def _artifact_tags_path(scope: str, family: str, artifact_id: str) -> str:
+    return f"/v1/scopes/{segment(scope)}/artifacts/{segment(family)}/{segment(artifact_id)}/tags"
 
 
 def _builtin_runtime(request):
