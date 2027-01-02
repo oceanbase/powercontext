@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+import { Alert, AlertTitle } from "@/components/ui/alert";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
   Field,
@@ -36,6 +37,7 @@ import {
   ArrowUp,
   ChevronRight,
   CircleCheck,
+  CircleX,
   Info,
   Maximize2,
   Minimize2,
@@ -73,6 +75,7 @@ import { ActionNotification } from "@/components/ui/action-notification";
 import { PageFeedback } from "@/components/ui/feedback";
 import { ErrorFeedback } from "./ErrorFeedback";
 import {
+  connectionError,
   connectionErrorCode,
   connectionMessages,
   operationRestriction,
@@ -171,6 +174,18 @@ function nativeMemoryItem(
   };
 }
 
+function transientReadFailure(error: unknown) {
+  switch (connectionErrorCode(error)) {
+    case "timeout":
+    case "network":
+    case "server":
+    case "busy":
+      return true;
+    default:
+      return false;
+  }
+}
+
 const copy = {
   zh: {
     title: "记忆",
@@ -187,6 +202,10 @@ const copy = {
     loadingMore: "正在加载更多记忆…",
     loaded: (count: number) => `已加载 ${count} 条记忆`,
     retry: "重试",
+    retrySearch: "在当前空间重新搜索相同的关键词。",
+    retryDetail: (revision: number) => `重新读取选中的第 ${revision} 版。`,
+    revisionUnavailable: (revision: number) =>
+      `无法读取记忆的第 ${revision} 版`,
     restartInventory: "从第一页重新读取",
     inventoryUnavailable: "此连接未提供记忆列表",
     savedHere: (count: number) => `本次录入 ${count} 条记忆`,
@@ -298,6 +317,11 @@ const copy = {
     loaded: (count: number) =>
       count === 1 ? "1 memory loaded" : `${count} memories loaded`,
     retry: "Retry",
+    retrySearch: "Search again with the same query in this space.",
+    retryDetail: (revision: number) =>
+      `Read the selected revision (${revision}) again.`,
+    revisionUnavailable: (revision: number) =>
+      `Memory revision ${revision} is unavailable`,
     restartInventory: "Start from the first page",
     inventoryUnavailable: "Memory browsing is unavailable for this connection",
     savedHere: (count: number) =>
@@ -404,6 +428,51 @@ const copy = {
     backToTop: "Back to top",
   },
 } as const;
+
+function MemoryReadError({
+  error,
+  language,
+  revision,
+  onRetry,
+}: {
+  error: unknown;
+  language: Language;
+  revision?: number;
+  onRetry?: () => void;
+}) {
+  const t = copy[language];
+  if (!onRetry || !transientReadFailure(error)) {
+    const missing =
+      revision !== undefined && connectionErrorCode(error) === "not_found";
+    return (
+      <ErrorFeedback
+        error={error}
+        language={language}
+        title={missing ? t.revisionUnavailable(revision) : undefined}
+      />
+    );
+  }
+  const hint = revision === undefined ? t.retrySearch : t.retryDetail(revision);
+  return (
+    <Alert
+      variant="destructive"
+      className="grid-cols-[auto_minmax(0,1fr)_auto] items-center [&>svg]:mt-0"
+    >
+      <CircleX aria-hidden="true" />
+      <AlertTitle>{connectionError(error, language)}</AlertTitle>
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        aria-description={hint}
+        title={hint}
+        onClick={onRetry}
+      >
+        {t.retry}
+      </Button>
+    </Alert>
+  );
+}
 
 function formatDate(value: string, language: Language) {
   return new Intl.DateTimeFormat(language === "zh" ? "zh-CN" : "en-US", {
@@ -1072,6 +1141,7 @@ export function MemoryWorkspaceContent({
   // Search errors belong to their query. This is the feedback for a detail read.
   const [readAccessError, setReadAccessError] = useState<unknown>(null);
   const [searchRetry, setSearchRetry] = useState(0);
+  const [detailRetry, setDetailRetry] = useState(0);
   // Responses started before access was denied cannot restore private results.
   const readAccessVersion = useRef(0);
   const searchVersion = useRef(0);
@@ -1559,6 +1629,7 @@ export function MemoryWorkspaceContent({
     };
   }, [
     canRead,
+    detailRetry,
     generation,
     refreshAfterReadFailure,
     selectedArtifact,
@@ -2304,7 +2375,18 @@ export function MemoryWorkspaceContent({
             searchTerm &&
             search?.term === searchTerm &&
             search.error ? (
-            <ErrorFeedback error={search.error} language={language} />
+            <MemoryReadError
+              error={search.error}
+              language={language}
+              onRetry={
+                canSearch
+                  ? () => {
+                      setSearch(undefined);
+                      setSearchRetry((attempt) => attempt + 1);
+                    }
+                  : undefined
+              }
+            />
           ) : native &&
             searchTerm &&
             canSearch &&
@@ -2546,9 +2628,14 @@ export function MemoryWorkspaceContent({
                   <section className="memory-detail-section">
                     <h4>{t.memoryContent}</h4>
                     {currentDetail && "error" in currentDetail ? (
-                      <ErrorFeedback
+                      <MemoryReadError
                         error={currentDetail.error}
                         language={language}
+                        revision={selectedRevision}
+                        onRetry={() => {
+                          setDetail(undefined);
+                          setDetailRetry((attempt) => attempt + 1);
+                        }}
                       />
                     ) : native ? (
                       <PageFeedback compact kind="loading" title={t.reading} />
