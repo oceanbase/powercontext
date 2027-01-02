@@ -1,0 +1,101 @@
+<!--
+Copyright (c) 2026 OceanBase.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+-->
+{% from 'components/page-heading.html' import page_heading %}
+{{ page_heading(t['context-preview'], t.preview_description) }}
+  {% set max_entries = preview_max_entries if preview_max_entries is defined else none %}
+  {% set default_memory_limit = 1 if max_entries is not none and max_entries < 2 else 2 %}
+<section data-context-preview data-scope="{{ scope }}" data-language="{{ language }}" data-max-entries="{{ max_entries if max_entries is not none else '' }}">
+  <style>
+    me .preview-text { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 32rem; overflow: auto; margin: 0; }
+    me [data-preview-snapshot] { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 6rem; overflow: auto; }
+    me [hidden] { display: none !important; }
+  </style>
+  {% set messages = {} %}{% for key, value in t.items() if key.startswith('preview_') %}{% set _ = messages.update({key: value}) %}{% endfor %}
+  <script type="application/json" data-preview-labels>{{ messages|tojson }}</script>
+  <form data-preview-form method="post" action="/dashboard/context-preview/run" hx-boost="false" autocomplete="off" novalidate>
+    <fieldset data-preview-fields disabled class="card mb-3"><div class="card-body">
+      <div class="mb-3">
+        <label class="form-label" for="preview-question">{{ t.preview_question }}</label>
+        <textarea class="form-control" id="preview-question" name="query" rows="3" aria-describedby="preview-query-error"></textarea>
+        <div class="text-danger small" id="preview-query-error" data-preview-validation="query" role="status"></div>
+      </div>
+      <fieldset class="mb-3" aria-describedby="preview-families-error preview-limits-error">
+        <legend class="form-label">{{ t.preview_families }}</legend>
+        <div class="row g-2">
+          {% for family, cap in preview_family_limits.items() %}
+          <div class="col-sm-6">
+            <div class="d-flex align-items-center gap-2 mb-1">
+              <label class="form-check mb-0 flex-grow-1">
+                <input class="form-check-input" name="families" type="checkbox" value="{{ family }}" {% if family == 'memory' %}checked{% endif %}>
+                <span class="form-check-label">{{ t['preview_family_' ~ family] }}</span>
+              </label>
+              <label class="visually-hidden" for="preview-limit-{{ family }}">{{ t['preview_limit_' ~ family] }}</label>
+              <select class="form-select form-select-sm w-auto" id="preview-limit-{{ family }}" name="limit_{{ family }}" data-preview-limit="{{ family }}" aria-describedby="preview-limits-error" {% if family != 'memory' %}disabled{% endif %}>
+                {% for value in range(1, cap + 1) %}
+                <option value="{{ value }}" {% if (family == 'memory' and value == default_memory_limit) or (family != 'memory' and value == 1) %}selected{% endif %}>{{ value }}</option>
+                {% endfor %}
+              </select>
+            </div>
+          </div>
+          {% endfor %}
+        </div>
+        <div class="text-danger small" id="preview-families-error" data-preview-validation="families" role="status"></div>
+        <div class="text-danger small" id="preview-limits-error" data-preview-validation="limits" role="status"></div>
+      </fieldset>
+      <div class="row">
+        <div class="col-sm-7 mb-3">
+          <label class="form-label" for="preview-budget">{{ t.preview_budget }}</label>
+          <div class="input-group"><input class="form-control" id="preview-budget" name="max_bytes" type="number" min="512" max="32768" step="1" value="4096" aria-describedby="preview-budget-error">
+            <button class="btn" type="button" data-preview-budget="4096">4096</button><button class="btn" type="button" data-preview-budget="512">512</button></div>
+          <div class="text-danger small" id="preview-budget-error" data-preview-validation="max_bytes" role="status"></div>
+        </div>
+      </div>
+      <p class="small text-secondary" data-preview-policy></p>
+      <p class="small text-secondary" data-preview-policy-hint hidden>{{ t.preview_policy_hint }}</p>
+      <div class="mb-3"><button class="btn btn-sm" type="button" data-preview-adapt hidden></button></div>
+      <p class="small" id="preview-notice">{{ t.preview_notice }}</p>
+      <button class="btn btn-primary" type="submit" data-preview-submit aria-describedby="preview-notice">{{ t.preview_submit }}</button>
+      <button class="btn" type="button" data-preview-stop aria-describedby="preview-stop-hint" hidden>{{ t.preview_stop }}</button>
+      <p class="small mt-2" id="preview-stop-hint" data-preview-stop-hint hidden>{{ t.preview_stop_hint }}</p>
+    </div></fieldset>
+  </form>
+  <noscript><p>{{ t.preview_script_required }}</p></noscript>
+  <p data-preview-status role="status" aria-live="polite"></p>
+  <div class="alert alert-warning" data-preview-error role="alert" hidden><span data-preview-error-text></span> <a data-preview-login hx-boost="false" hidden>{{ t.preview_signin }}</a></div>
+  <section class="card" data-preview-result aria-labelledby="preview-result-heading" hidden>
+    <div class="card-header"><h2 class="card-title" id="preview-result-heading">{{ t.preview_result }}</h2></div>
+    <div class="card-body">
+      <p class="alert alert-warning" data-preview-stale role="status" hidden>{{ t.preview_stale }}</p>
+      <p class="small text-secondary" data-preview-snapshot></p>
+      <p data-preview-bytes></p>
+      <p data-preview-empty hidden>{{ t.preview_empty }}</p>
+      <pre class="preview-text mb-3" data-preview-content tabindex="0" aria-label="{{ t.preview_result }}"></pre>
+      <button class="btn" type="button" data-preview-copy>{{ t.preview_copy }}</button>
+      <span class="small ms-2" data-preview-copy-status role="status"></span>
+      <div class="mt-3" data-preview-receipt-status role="status"></div>
+      <div data-preview-receipt hidden>
+        <h3 class="h4 mt-4">{{ t.preview_selected }}</h3>
+        <p data-preview-no-selected hidden>{{ t.preview_no_selected }}</p>
+        <div class="table-responsive"><table class="table" data-preview-selected><thead><tr>
+          <th>{{ t.preview_kind }}</th><th>{{ t.preview_source }}</th><th>{{ t.preview_revision }}</th><th>{{ t.preview_truncation }}</th><th>{{ t.preview_item_bytes }}</th>
+        </tr></thead><tbody></tbody></table></div>
+        <h3 class="h4 mt-4">{{ t.preview_omitted }}</h3>
+        <p data-preview-no-omitted hidden>{{ t.preview_no_omitted }}</p>
+        <div class="table-responsive"><table class="table" data-preview-omitted><thead><tr><th>{{ t.preview_kind }}</th><th>{{ t.preview_reason }}</th><th>{{ t.preview_count }}</th></tr></thead><tbody></tbody></table></div>
+      </div>
+    </div>
+  </section>
+</section>

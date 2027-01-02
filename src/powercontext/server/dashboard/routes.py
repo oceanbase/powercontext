@@ -81,6 +81,7 @@ PAGES = {
     "observability",
     "context-diagnostics",
     "context-diagnostic-detail",
+    "context-preview",
     "entry",
     *RECORDS,
 }
@@ -994,6 +995,24 @@ def _profile_prompt_saved_url(
     return _profile_prompt_url(request, ctx, scope=submission.scope, saved=True, revision=revision)
 
 
+@router.post("/context-preview/run")
+async def context_preview_run(request: Request) -> JSONResponse:
+    from powercontext.server.dashboard.context_preview import prepare_preview
+
+    api = DashboardAPI(request)
+    try:
+        result = await prepare_preview(api, request)
+        return JSONResponse(result, headers={"Cache-Control": "no-store"})
+    except ReadError as error:
+        return JSONResponse(
+            {"error": {"code": error.code}},
+            status_code=error.status,
+            headers={"Cache-Control": "no-store"},
+        )
+    finally:
+        await api.client.aclose()
+
+
 @router.get("/{page}")
 async def screen(request: Request, page: str) -> HTMLResponse:  # noqa: C901 -- Keep page loading, recovery and final rendering explicit.
     ctx = initial_context(request, page if page in PAGES else "home")
@@ -1023,6 +1042,11 @@ async def screen(request: Request, page: str) -> HTMLResponse:  # noqa: C901 -- 
                 await load_history(api, request, ctx)
             else:
                 await load_detail(api, request, ctx)
+        if page == "context-preview":
+            from powercontext.server.dashboard.context_preview import FAMILY_LIMITS, configured_entry_limit
+
+            ctx["preview_max_entries"] = configured_entry_limit(request)
+            ctx["preview_family_limits"] = FAMILY_LIMITS
         if page in {"notes", "profile", "methods", "experience"}:
             from powercontext.server.dashboard.processing import load_source_consumption
 

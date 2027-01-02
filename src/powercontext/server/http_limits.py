@@ -32,16 +32,27 @@ _REMOTE_ENROLLMENT_MAX_BODY_BYTES = 8 * 1024
 
 
 class HttpAdmissionMiddleware:
-    """Bound concurrent external response lifetimes."""
+    """Bound concurrent external business responses; packaged Dashboard assets use no slot."""
 
-    def __init__(self, app: ASGIApp, *, max_concurrent_requests: int) -> None:
+    def __init__(self, app: ASGIApp, *, max_concurrent_requests: int, dashboard_enabled: bool = False) -> None:
         self.app = app
         self._max_requests = max_concurrent_requests
         self._active = 0
+        self._dashboard_enabled = dashboard_enabled
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        # MCP's trusted in-process HTTP projection belongs to its admitted request.
-        if scope["type"] != "http" or is_internal_bridge():
+        # Trusted in-process projections (MCP bridge and Dashboard subrequests) share the outer slot.
+        # Dashboard subrequests still pass through body limits, authentication, and authorization.
+        if scope["type"] != "http" or is_internal_bridge() or scope.get("powercontext.dashboard_subrequest"):
+            await self.app(scope, receive, send)
+            return
+        # A browser fetches packaged scripts/styles concurrently, including during sign-in.
+        # Exclude only this static mount, not public health routes, plugin APIs or Dashboard reads.
+        if (
+            self._dashboard_enabled
+            and scope["method"] in {"GET", "HEAD"}
+            and scope["path"].startswith("/dashboard/static/")
+        ):
             await self.app(scope, receive, send)
             return
         if self._active >= self._max_requests:

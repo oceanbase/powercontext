@@ -137,6 +137,73 @@ def test_blocked_outward_response_holds_server_capacity_until_sent() -> None:
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("method", ["GET", "HEAD"])
+def test_dashboard_assets_load_while_business_capacity_is_full(method: str) -> None:
+    async def scenario() -> None:
+        sending, release = asyncio.Event(), asyncio.Event()
+        app = create_server_app(
+            settings=ServerSettings(
+                http=HttpConfig(max_request_body_bytes=8, max_concurrent_requests=1),
+                dashboard=DashboardConfig(enabled=True),
+                mcp=McpConfig(enabled=False),
+            )
+        )
+
+        async def blocked_send(message: Message) -> None:
+            if message["type"] == "http.response.body":
+                sending.set()
+                await release.wait()
+
+        first = asyncio.create_task(_invoke(app, response_send=blocked_send, path="/health/live", method="GET"))
+        try:
+            await asyncio.wait_for(sending.wait(), timeout=2)
+            asset, _ = await _invoke(app, path="/dashboard/static/context-preview.js", method=method)
+            assert asset[0]["status"] == 200
+            oversized, _ = await _invoke(
+                app, headers=[(b"content-length", b"9")], path="/dashboard/static/layout.css", method=method
+            )
+            assert oversized[0]["status"] == 413
+            # Neither a similarly named header nor nearby dynamic routes bypass admission.
+            for path, verb in (
+                ("/dashboard/context-preview", "GET"),
+                ("/dashboard/context-preview/run", "POST"),
+                ("/dashboard/plugins/_client.js", "GET"),
+                ("/dashboard/static/context-preview.js", "POST"),
+                ("/v1/context/prepare", "POST"),
+            ):
+                rejected, _ = await _invoke(
+                    app, path=path, method=verb, headers=[(b"powercontext.dashboard_subrequest", b"true")]
+                )
+                assert rejected[0]["status"] == 503
+        finally:
+            release.set()
+            await first
+
+    asyncio.run(scenario())
+
+
+def test_disabled_dashboard_does_not_exempt_static_paths() -> None:
+    async def scenario() -> None:
+        sending, release = asyncio.Event(), asyncio.Event()
+        app = _server(Response(status_code=204))
+
+        async def blocked_send(message: Message) -> None:
+            if message["type"] == "http.response.body":
+                sending.set()
+                await release.wait()
+
+        first = asyncio.create_task(_invoke(app, response_send=blocked_send))
+        try:
+            await asyncio.wait_for(sending.wait(), timeout=2)
+            rejected, _ = await _invoke(app, path="/dashboard/static/layout.css", method="GET")
+            assert rejected[0]["status"] == 503
+        finally:
+            release.set()
+            await first
+
+    asyncio.run(scenario())
+
+
 def test_unauthenticated_stalled_body_does_not_hold_server_capacity() -> None:
     async def scenario() -> None:
         app = create_server_app(

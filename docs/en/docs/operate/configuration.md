@@ -109,7 +109,10 @@ Each Server process admits at most 64 concurrent external HTTP requests, includi
 requests. A request occupies a slot while its body is read and until its response finishes, including streaming
 responses. Saturation returns `503` with error code `server_overloaded` and `Retry-After: 1` immediately, without
 queueing or reading the rejected request body. Exceptions and cancellation release the slot. Trusted in-process
-MCP-to-HTTP projections reuse the external request's admission.
+MCP-to-HTTP projections and Dashboard API forwards reuse the external request's admission. When Dashboard is enabled,
+GET/HEAD requests under its packaged `/dashboard/static/` mount do not occupy a business request slot, so concurrent
+script and stylesheet loading works even with a one-request limit. Dynamic Dashboard routes, plugin routes, API calls
+and health probes remain subject to admission; body limits still apply to packaged assets.
 
 Before downstream parsing, the Server checks the actual body against a 16 MiB limit, including chunked uploads.
 An oversized declared `Content-Length` is rejected early; an absent or smaller declared length cannot bypass the
