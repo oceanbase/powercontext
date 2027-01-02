@@ -13,13 +13,19 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 */
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Alert, Button, Card, Empty, Flex, Input, Select, Typography } from "@oceanbase/design";
-import { SearchOutlined } from "@oceanbase/icons";
-import { useDocumentChanges, useRetrieve } from "../hooks";
+import { SearchOutlined, SwapOutlined } from "@oceanbase/icons";
+import { useDocumentChanges, useHostContext, useRetrieve } from "../hooks";
+import { getRetrievalCopy, resolveLocale } from "../i18n";
+import { MAX_COMPARE_SCOPES } from "../retrievalCompare";
+import { isAccessDenied } from "../services";
+import { useRetrievalCompare } from "../useRetrievalCompare";
 import type { KB, Location } from "../types";
-import { SearchHit } from "../components/SearchHit";
 import { Failure } from "../components/Feedback";
+import { RetrievalComparePanel } from "../components/RetrievalComparePanel";
+import { SearchHit } from "../components/SearchHit";
+
 export function Retrieval({
   space,
   libraries,
@@ -31,99 +37,187 @@ export function Retrieval({
   initialScope?: string;
   onOpen(location: Location): void;
 }) {
+  const host = useHostContext();
+  const locale = resolveLocale(host.data?.language);
+  const copy = getRetrievalCopy(locale);
+
   const [scopes, setScopes] = useState<string[]>(initialScope ? [initialScope] : libraries.map((k) => k.scope_id));
   const [query, setQuery] = useState("");
   const [mode, setMode] = useState("hybrid");
+  const [view, setView] = useState<"single" | "compare">("single");
   const [submitted, setSubmitted] = useState("");
   const [generation, setGeneration] = useState(0);
   const mutation = useRetrieve();
   const changes = useDocumentChanges(scopes);
+  const documentChangeSignature = JSON.stringify(changes);
   const signature = JSON.stringify({ space, scopes, query, mode, generation, changes });
-  const hits = submitted === signature ? mutation.data?.hits : undefined;
-  const invalidate = () => {
+  const hits = view === "single" && submitted === signature ? mutation.data?.hits : undefined;
+
+  const compare = useRetrievalCompare({
+    space,
+    scopes,
+    query,
+    documentChangeSignature,
+  });
+
+  const prevSpaceRef = useRef(space);
+  useEffect(() => {
+    if (prevSpaceRef.current !== space) {
+      prevSpaceRef.current = space;
+      setScopes(initialScope ? [initialScope] : libraries.map((k) => k.scope_id));
+      setSubmitted("");
+      setGeneration((value) => value + 1);
+      mutation.reset();
+    }
+  }, [space, initialScope, libraries, mutation]);
+
+  const invalidateSingle = () => {
     setGeneration((value) => value + 1);
     mutation.reset();
   };
+
+  const invalidateAll = (showStaleNotice = true) => {
+    invalidateSingle();
+    compare.clear({ showStaleNotice });
+  };
+
+  const runSingleSearch = () => {
+    if (!query.trim() || !scopes.length || scopes.length > MAX_COMPARE_SCOPES || mutation.isPending) return;
+    setView("single");
+    compare.clear({ showStaleNotice: false });
+    setSubmitted(signature);
+    mutation.mutate({ space, scopes, query, mode });
+  };
+
+  const runCompare = () => {
+    invalidateSingle();
+    setSubmitted("");
+    setView("compare");
+    compare.runCompare();
+  };
+
+  const singleError = view === "single" && submitted === signature ? mutation.error : null;
+  const accessDenied = isAccessDenied(singleError) || isAccessDenied(compare.accessDeniedError);
+  const scopeLimitWarning =
+    scopes.length > MAX_COMPARE_SCOPES
+      ? copy.validation({ code: "too_many_scopes", count: scopes.length, max: MAX_COMPARE_SCOPES })
+      : null;
+  const inlineValidation = compare.validationError ? copy.validation(compare.validationError) : scopeLimitWarning;
+
   return (
     <Flex vertical gap="middle">
-      <Card title="检索测试">
+      <Card title={copy.cardTitle}>
         <Flex vertical gap="middle">
-          <Typography.Text type="secondary">
-            选择当前空间内的知识库，检查哪些分块能回答你的问题。仅展示检索结果，不生成回答。
-          </Typography.Text>
+          <Typography.Text type="secondary">{copy.description}</Typography.Text>
           <Select
-            aria-label="检索知识库"
+            aria-label={copy.kbSelectLabel}
             mode="multiple"
+            optionFilterProp="label"
             value={scopes}
             onChange={(value) => {
               setScopes(value);
-              invalidate();
+              invalidateAll(true);
             }}
-            placeholder="选择知识库"
+            placeholder={copy.kbSelectPlaceholder}
             options={libraries.map((k) => ({ value: k.scope_id, label: k.value.title }))}
           />
-          <Flex gap="small">
+          <Flex gap="small" wrap>
             <Input
-              aria-label="检索问题"
-              placeholder="例如：重启数据库前需要检查什么？"
+              aria-label={copy.queryLabel}
+              placeholder={copy.queryPlaceholder}
               maxLength={2000}
+              style={{ flex: 1, minWidth: 220 }}
               value={query}
               onChange={(e) => {
                 setQuery(e.target.value);
-                invalidate();
+                invalidateAll(true);
               }}
-              onPressEnter={() => {
-                if (query.trim() && scopes.length && scopes.length <= 20 && !mutation.isPending) {
-                  setSubmitted(signature);
-                  mutation.mutate({ space, scopes, query, mode });
-                }
-              }}
+              onPressEnter={runSingleSearch}
             />
             <Select
-              aria-label="检索方式"
+              aria-label={copy.modeLabel}
               value={mode}
               style={{ minWidth: 130 }}
               onChange={(value) => {
                 setMode(value);
-                invalidate();
+                invalidateSingle();
               }}
               options={[
-                { value: "hybrid", label: "混合检索" },
-                { value: "fts", label: "全文检索" },
-                { value: "vector", label: "向量检索" },
+                { value: "hybrid", label: copy.modeNames.hybrid },
+                { value: "fts", label: copy.modeNames.fts },
+                { value: "vector", label: copy.modeNames.vector },
               ]}
             />
             <Button
               type="primary"
               icon={<SearchOutlined aria-hidden />}
               loading={mutation.isPending}
-              disabled={!query.trim() || !scopes.length || scopes.length > 20}
-              onClick={() => {
-                setSubmitted(signature);
-                mutation.mutate({ space, scopes, query, mode });
-              }}
+              disabled={!query.trim() || !scopes.length || scopes.length > MAX_COMPARE_SCOPES}
+              onClick={runSingleSearch}
             >
-              检索
+              {copy.searchButton}
+            </Button>
+            <Button
+              icon={<SwapOutlined aria-hidden />}
+              loading={view === "compare" && compare.analysis.isLoadingAny}
+              onClick={runCompare}
+            >
+              {copy.compareButton}
             </Button>
           </Flex>
-          <Typography.Text type="secondary">最多选择 20 个知识库；未选择时不会搜索其他知识库。</Typography.Text>
+          <Typography.Text type="secondary">{copy.scopeLimitHint}</Typography.Text>
+          {inlineValidation && <Alert type="warning" showIcon message={inlineValidation} />}
         </Flex>
       </Card>
-      <Failure error={submitted === signature ? mutation.error : null} />
-      {submitted && submitted !== signature && (
-        <Alert type="info" showIcon message="内容或检索条件已变化，请重新检索。" />
+
+      {accessDenied ? (
+        <Alert
+          type="error"
+          showIcon
+          message={copy.accessDeniedNotice}
+          description={
+            (singleError || compare.accessDeniedError) instanceof Error
+              ? (singleError || compare.accessDeniedError as Error).message
+              : String(singleError || compare.accessDeniedError)
+          }
+        />
+      ) : (
+        <Failure error={singleError} />
       )}
-      {hits && <Typography.Text type="secondary">找到 {hits.length} 个相关分块</Typography.Text>}
-      {hits?.map((hit) => (
-        <SearchHit
-          key={`${hit.scope_id}:${hit.document.artifact_id}:${hit.document.revision}:${hit.chunk_id}`}
-          hit={hit}
-          library={libraries.find((k) => k.scope_id === hit.scope_id)?.value.title}
+
+      {view === "single" && submitted && submitted !== signature && (
+        <Alert type="info" showIcon message={copy.criteriaChangedNotice} />
+      )}
+      {view === "compare" && compare.staleNotice && !compare.active && !inlineValidation && (
+        <Alert type="info" showIcon message={copy.criteriaChangedNotice} />
+      )}
+
+      {view === "single" && (
+        <>
+          {hits && <Typography.Text type="secondary">{copy.singleHitCount(hits.length)}</Typography.Text>}
+          {hits?.map((hit) => (
+            <SearchHit
+              key={`${hit.scope_id}:${hit.document.artifact_id}:${hit.document.revision}:${hit.chunk_id}`}
+              hit={hit}
+              library={libraries.find((k) => k.scope_id === hit.scope_id)?.value.title}
+              onOpen={onOpen}
+            />
+          ))}
+          {hits?.length === 0 && <Empty description={copy.singleNoMatches} />}
+          {!submitted && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={copy.singleEmptyPrompt} />}
+        </>
+      )}
+
+      {view === "compare" && compare.active && (
+        <RetrievalComparePanel
+          analysis={compare.analysis}
+          modes={compare.modes}
+          libraries={libraries}
+          locale={locale}
+          onRetry={compare.retryMode}
           onOpen={onOpen}
         />
-      ))}
-      {hits?.length === 0 && <Empty description="没有匹配结果，请调整关键词或知识库范围" />}
-      {!submitted && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="输入问题，验证知识库的召回效果" />}
+      )}
     </Flex>
   );
 }

@@ -574,3 +574,412 @@ def test_dashboard_retries_only_uncertain_upload_with_original_key_and_bytes(tmp
             assert [r["request_id"] for r in records if r["relative_path"] == "lost.md"] == request_ids[:1]
 
     asyncio.run(scenario())
+
+
+def test_dashboard_retrieval_compare_validation_ranks_revisions_and_reader_errors(tmp_path):
+    async def scenario():
+        async with dashboard(tmp_path) as (call, page, frame, origin, expect):
+            space = (await call("GET", "/me/default-space"))["space_scope_id"]
+            kb_a = await library(call, "Compare A", space)
+            kb_b = await library(call, "Compare B", space)
+            rec_a = await upload(call, tmp_path, kb_a, "runbook.md", "# Checklist\n\nquartz alpha backup verification")
+            rec_b = await upload(call, tmp_path, kb_b, "recovery.md", "# Recovery\n\nquartz beta failover steps")
+            rec_c = await upload(call, tmp_path, kb_b, "vector-only.md", "# Semantic\n\nquartz gamma cluster notes")
+
+            # Create v2 of runbook.md so v1 and v2 share the same document title but differ by revision.
+            chunks_a_v1 = (
+                await call("GET", f"/scopes/{kb_a['scope_id']}/documents/{rec_a['document_id']}/revisions/1/chunks")
+            )["items"]
+            chunks_b_v1 = (
+                await call("GET", f"/scopes/{kb_b['scope_id']}/documents/{rec_b['document_id']}/revisions/1/chunks")
+            )["items"]
+            chunks_c_v1 = (
+                await call("GET", f"/scopes/{kb_b['scope_id']}/documents/{rec_c['document_id']}/revisions/1/chunks")
+            )["items"]
+            edit_res = await page.context.request.put(
+                f"{origin}/v1/scopes/{kb_a['scope_id']}/artifacts/document/{rec_a['document_id']}",
+                headers={"Authorization": f"Bearer {ADMIN_AUTHORIZATION_VALUE}", "If-Match": '"revision:1"'},
+                data={
+                    "content": {
+                        "operation": "edit_chunk",
+                        "chunk_id": chunks_a_v1[0]["chunk_id"],
+                        "text": "quartz alpha updated v2 verification",
+                    }
+                },
+            )
+            assert edit_res.status == 200, await edit_res.text()
+
+            await page.goto(origin + "/dashboard/plugins/knowledge-base")
+            await select_library(frame, "Compare A")
+            await frame.get_by_role("tab", name="检索测试", exact=True).click()
+
+            # AC 1: Blank question -> inline validation, 0 /retrieve requests
+            retrieve_requests = []
+            page.on(
+                "request",
+                lambda req: (
+                    retrieve_requests.append(req.post_data_json)
+                    if req.method == "POST" and req.url.endswith("/retrieve")
+                    else None
+                ),
+            )
+            await frame.get_by_role("button", name="对比", exact=True).click()
+            await expect(frame.get_by_role("alert")).to_contain_text("请输入检索问题后再进行对比")
+            assert len(retrieve_requests) == 0
+
+            # AC 1: Empty KB selection -> inline validation, 0 /retrieve requests
+            await frame.get_by_role("textbox", name="检索问题").fill("quartz")
+            await frame.locator(".ant-select-selection-item-remove").first.click()
+            await frame.get_by_role("button", name="对比", exact=True).click()
+            await expect(frame.get_by_role("alert")).to_contain_text("请至少选择一个知识库后再进行对比")
+            assert len(retrieve_requests) == 0
+
+            # Re-select Compare A and Compare B and run real Compare -> 3 limit=5 requests (fts, vector, hybrid)
+            kb_select = frame.get_by_role("combobox", name="检索知识库")
+            await kb_select.press("ArrowDown")
+            await frame.get_by_text("Compare A", exact=True).last.click()
+            await frame.get_by_text("Compare B", exact=True).last.click()
+            await kb_select.press("Escape")
+
+            await frame.get_by_role("button", name="对比", exact=True).click()
+            fts_col = frame.locator('[data-compare-mode="fts"]')
+            vec_col = frame.locator('[data-compare-mode="vector"]')
+            hyb_col = frame.locator('[data-compare-mode="hybrid"]')
+            await expect(fts_col).to_be_visible()
+            await expect(vec_col).to_be_visible()
+            await expect(hyb_col).to_be_visible()
+            await expect(fts_col.get_by_text("条")).to_be_visible()
+            await expect(vec_col.get_by_text("条")).to_be_visible()
+            await expect(hyb_col.get_by_text("条")).to_be_visible()
+            assert len(retrieve_requests) == 3
+            assert {r["mode"] for r in retrieve_requests} == {"fts", "vector", "hybrid"}
+            assert all(r["limit"] == 5 for r in retrieve_requests)
+            assert all(set(r["scope_ids"]) == {kb_a["scope_id"], kb_b["scope_id"]} for r in retrieve_requests)
+
+            # AC 2 & AC 3: Canonical [A, B] / [B, C] / [B, A] + same-title different-revision separation + no raw scores
+            hit_a_v1 = {
+                "scope_id": kb_a["scope_id"],
+                "document": {"artifact_id": rec_a["document_id"], "revision": 1, "scope_id": kb_a["scope_id"]},
+                "relative_path": "runbook.md",
+                "chunk_id": chunks_a_v1[0]["chunk_id"],
+                "text": "quartz alpha backup verification",
+                "heading_path": ["Checklist"],
+                "locator": {"line_start": 1, "line_end": 3},
+                "manually_modified": False,
+                "score": 9.87654,
+            }
+            hit_a_v2 = {
+                **hit_a_v1,
+                "document": {"artifact_id": rec_a["document_id"], "revision": 2, "scope_id": kb_a["scope_id"]},
+                "text": "quartz alpha updated v2 verification",
+                "score": 8.76543,
+            }
+            hit_b = {
+                "scope_id": kb_b["scope_id"],
+                "document": {"artifact_id": rec_b["document_id"], "revision": 1, "scope_id": kb_b["scope_id"]},
+                "relative_path": "recovery.md",
+                "chunk_id": chunks_b_v1[0]["chunk_id"],
+                "text": "quartz beta failover steps",
+                "heading_path": ["Recovery"],
+                "locator": {"line_start": 1, "line_end": 3},
+                "manually_modified": False,
+                "score": 0.91234,
+            }
+            hit_c = {
+                "scope_id": kb_b["scope_id"],
+                "document": {"artifact_id": rec_c["document_id"], "revision": 1, "scope_id": kb_b["scope_id"]},
+                "relative_path": "vector-only.md",
+                "chunk_id": chunks_c_v1[0]["chunk_id"],
+                "text": "quartz gamma cluster notes",
+                "heading_path": ["Semantic"],
+                "locator": {"line_start": 1, "line_end": 3},
+                "manually_modified": False,
+                "score": 0.74321,
+            }
+
+            async def canonical_route(route):
+                payload = route.request.post_data_json
+                mode = payload["mode"]
+                hits = {
+                    "fts": [hit_a_v1, hit_b],
+                    "vector": [hit_b, hit_c, hit_a_v2],
+                    "hybrid": [hit_b, hit_a_v1],
+                }[mode]
+                await route.fulfill(
+                    status=200,
+                    json={"space_scope_id": space, "scope_ids": payload["scope_ids"], "hits": hits},
+                )
+
+            await page.route("**/api/retrieve", canonical_route)
+            await frame.get_by_role("button", name="对比", exact=True).click()
+
+            # Verify ranks and overlap badges
+            await expect(fts_col.locator(".compare-hit-card").nth(0)).to_contain_text("#1")
+            await expect(fts_col.locator(".compare-hit-card").nth(0)).to_contain_text("两路共有")
+            await expect(fts_col.locator(".compare-hit-card").nth(0)).to_contain_text("全文 #1")
+            await expect(fts_col.locator(".compare-hit-card").nth(0)).to_contain_text("混合 #2")
+
+            await expect(fts_col.locator(".compare-hit-card").nth(1)).to_contain_text("#2")
+            await expect(fts_col.locator(".compare-hit-card").nth(1)).to_contain_text("三路共有")
+            await expect(fts_col.locator(".compare-hit-card").nth(1)).to_contain_text("全文 #2")
+            await expect(fts_col.locator(".compare-hit-card").nth(1)).to_contain_text("向量 #1")
+            await expect(fts_col.locator(".compare-hit-card").nth(1)).to_contain_text("混合 #1")
+
+            await expect(vec_col.locator(".compare-hit-card").nth(0)).to_contain_text("#1")
+            await expect(vec_col.locator(".compare-hit-card").nth(0)).to_contain_text("三路共有")
+            await expect(vec_col.locator(".compare-hit-card").nth(1)).to_contain_text("#2")
+            await expect(vec_col.locator(".compare-hit-card").nth(1)).to_contain_text("仅向量检索")
+            # Different revision (v2) with same title runbook.md stays separate and exclusive to vector
+            await expect(vec_col.locator(".compare-hit-card").nth(2)).to_contain_text("#3")
+            await expect(vec_col.locator(".compare-hit-card").nth(2)).to_contain_text("v2")
+            await expect(vec_col.locator(".compare-hit-card").nth(2)).to_contain_text("仅向量检索")
+
+            # Raw scores must never appear in the comparison panel
+            panel_text = await frame.locator(".compare-panel").inner_text()
+            for raw_score in ("9.87654", "8.76543", "0.91234", "0.74321"):
+                assert raw_score not in panel_text
+
+            # AC 4: Click hit_a_v1 -> opens exact revision v1 at matching chunk (not latest v2!)
+            await fts_col.locator(".compare-hit-card").nth(0).get_by_role("button", name="定位分块", exact=True).click()
+            await expect(frame.locator(".reader-content .markdown-body")).to_contain_text(
+                "quartz alpha backup verification"
+            )
+            await expect(frame.locator(".reader-content .markdown-body")).not_to_contain_text("updated v2")
+            await frame.get_by_role("button", name="back", exact=True).click()
+
+            # AC 4: Unavailable revision (v99 -> 404) shows clear message without silently opening latest v2
+            hit_missing_rev = {
+                **hit_a_v1,
+                "document": {"artifact_id": rec_a["document_id"], "revision": 99, "scope_id": kb_a["scope_id"]},
+            }
+            await page.unroute("**/api/retrieve")
+            await page.route(
+                "**/api/retrieve",
+                lambda route: route.fulfill(
+                    status=200,
+                    json={
+                        "space_scope_id": space,
+                        "scope_ids": route.request.post_data_json["scope_ids"],
+                        "hits": [hit_missing_rev],
+                    },
+                ),
+            )
+            await frame.get_by_role("button", name="对比", exact=True).click()
+            await expect(fts_col.locator(".compare-hit-card").first).to_contain_text("v99")
+            await fts_col.locator(".compare-hit-card").first.get_by_role("button", name="定位分块", exact=True).click()
+            await expect(frame.get_by_role("alert").first).to_contain_text("请求的文档版本 v99 不可用")
+            await expect(frame.get_by_role("alert").first).to_contain_text("不会自动打开最新版本")
+            await expect(frame.locator(".reader-content .markdown-body")).to_have_count(0)
+            await frame.get_by_role("button", name="back", exact=True).click()
+
+            # AC 1: More than 20 selected KBs -> inline validation, 0 /retrieve requests
+            await page.unroute("**/api/retrieve")
+            many_kbs = [
+                {
+                    **kb_a,
+                    "scope_id": f"kb-extra-{i}",
+                    "value": {**kb_a["value"], "title": f"Extra KB {i}"},
+                }
+                for i in range(1, 22)
+            ]
+            await page.route(
+                "**/api/knowledge-bases?*",
+                lambda route: route.fulfill(status=200, json={"items": many_kbs}),
+            )
+            await page.reload()
+            await select_library(frame, "Extra KB 1")
+            await frame.get_by_role("tab", name="检索测试", exact=True).click()
+            await frame.get_by_role("textbox", name="检索问题").fill("quartz")
+            select_box = frame.get_by_role("combobox", name="检索知识库")
+            await select_box.press("ArrowDown")
+            for i in range(2, 22):
+                await select_box.fill(f"Extra KB {i}")
+                await frame.get_by_text(f"Extra KB {i}", exact=True).last.click()
+            await select_box.press("Escape")
+            before_count = len(retrieve_requests)
+            await frame.get_by_role("button", name="对比", exact=True).click()
+            await expect(frame.get_by_role("alert")).to_contain_text("最多选择 20 个知识库")
+            assert len(retrieve_requests) == before_count
+
+    asyncio.run(scenario())
+
+
+def test_dashboard_retrieval_compare_partial_failure_retry_empty_access_denial_and_late_responses(tmp_path):
+    async def scenario():
+        async with dashboard(tmp_path) as (call, page, frame, origin, expect):
+            space = (await call("GET", "/me/default-space"))["space_scope_id"]
+            kb_a = await library(call, "Retry A", space)
+            kb_b = await library(call, "Retry B", space)
+            rec_a = await upload(call, tmp_path, kb_a, "alpha.md", "# Alpha\n\nquartz alpha passage")
+            rec_b = await upload(call, tmp_path, kb_b, "beta.md", "# Beta\n\nquartz beta passage")
+            chunks_a = (
+                await call("GET", f"/scopes/{kb_a['scope_id']}/documents/{rec_a['document_id']}/revisions/1/chunks")
+            )["items"]
+            chunks_b = (
+                await call("GET", f"/scopes/{kb_b['scope_id']}/documents/{rec_b['document_id']}/revisions/1/chunks")
+            )["items"]
+
+            hit_a = {
+                "scope_id": kb_a["scope_id"],
+                "document": {"artifact_id": rec_a["document_id"], "revision": 1, "scope_id": kb_a["scope_id"]},
+                "relative_path": "alpha.md",
+                "chunk_id": chunks_a[0]["chunk_id"],
+                "text": "quartz alpha passage",
+                "heading_path": ["Alpha"],
+                "locator": {"line_start": 1, "line_end": 3},
+                "manually_modified": False,
+                "score": 1.0,
+            }
+            hit_b = {
+                "scope_id": kb_b["scope_id"],
+                "document": {"artifact_id": rec_b["document_id"], "revision": 1, "scope_id": kb_b["scope_id"]},
+                "relative_path": "beta.md",
+                "chunk_id": chunks_b[0]["chunk_id"],
+                "text": "quartz beta passage",
+                "heading_path": ["Beta"],
+                "locator": {"line_start": 1, "line_end": 3},
+                "manually_modified": False,
+                "score": 0.8,
+            }
+
+            await page.goto(origin + "/dashboard/plugins/knowledge-base")
+            await select_library(frame, "Retry A")
+            await frame.get_by_role("tab", name="检索测试", exact=True).click()
+            kb_select = frame.get_by_role("combobox", name="检索知识库")
+            await kb_select.press("ArrowDown")
+            await frame.get_by_text("Retry B", exact=True).last.click()
+            await kb_select.press("Escape")
+            await frame.get_by_role("textbox", name="检索问题").fill("quartz")
+
+            # AC 5: Partial failure (vector 504 timeout), withheld exclusive labels, single-mode retry
+            mode_calls = []
+            vector_fails = {"remaining": 1}
+
+            async def partial_failure_route(route):
+                payload = route.request.post_data_json
+                mode = payload["mode"]
+                mode_calls.append(mode)
+                if mode == "vector" and vector_fails["remaining"] > 0:
+                    vector_fails["remaining"] -= 1
+                    await route.fulfill(status=504, json={"error": {"message": "Vector search timed out"}})
+                    return
+                hits = {"fts": [hit_a, hit_b], "vector": [hit_b], "hybrid": [hit_b]}[mode]
+                await route.fulfill(
+                    status=200,
+                    json={"space_scope_id": space, "scope_ids": payload["scope_ids"], "hits": hits},
+                )
+
+            await page.route("**/api/retrieve", partial_failure_route)
+            await frame.get_by_role("button", name="对比", exact=True).click()
+
+            fts_col = frame.locator('[data-compare-mode="fts"]')
+            vec_col = frame.locator('[data-compare-mode="vector"]')
+            hyb_col = frame.locator('[data-compare-mode="hybrid"]')
+
+            await expect(fts_col.locator(".compare-hit-card")).to_have_count(2)
+            await expect(hyb_col.locator(".compare-hit-card")).to_have_count(1)
+            await expect(vec_col.get_by_role("alert")).to_contain_text("Vector search timed out")
+            # Exclusive labels MUST be withheld while vector failed
+            await expect(frame.locator(".compare-panel")).to_contain_text("才会标记某模式独占的结果")
+            await expect(fts_col).not_to_contain_text("仅全文检索")
+            await expect(hyb_col).not_to_contain_text("仅混合检索")
+            assert len(mode_calls) == 3
+
+            # Retry ONLY failed vector mode -> sends exactly 1 request
+            await vec_col.get_by_role("button", name="重试向量检索", exact=True).click()
+            await expect(vec_col.locator(".compare-hit-card")).to_have_count(1)
+            assert mode_calls == ["fts", "vector", "hybrid", "vector"] or (
+                len(mode_calls) == 4 and mode_calls[-1] == "vector"
+            )
+            # Now all 3 succeeded -> exclusive label appears on hit_a in fts, and all-3 badge appears on hit_b
+            await expect(fts_col.locator(".compare-hit-card").nth(0)).to_contain_text("仅全文检索")
+            await expect(fts_col.locator(".compare-hit-card").nth(1)).to_contain_text("三路共有")
+
+            # AC 5: Distinguish zero matches (fts empty success) from failed search (vector 500)
+            await page.unroute("**/api/retrieve")
+
+            async def empty_vs_error_route(route):
+                payload = route.request.post_data_json
+                mode = payload["mode"]
+                if mode == "vector":
+                    await route.fulfill(status=500, json={"error": {"message": "Vector backend crashed"}})
+                    return
+                hits = [] if mode == "fts" else [hit_b]
+                await route.fulfill(
+                    status=200,
+                    json={"space_scope_id": space, "scope_ids": payload["scope_ids"], "hits": hits},
+                )
+
+            await page.route("**/api/retrieve", empty_vs_error_route)
+            await frame.get_by_role("button", name="对比", exact=True).click()
+            await expect(fts_col).to_contain_text("无匹配结果")
+            await expect(fts_col.get_by_role("button", name="重试全文检索")).to_have_count(0)
+            await expect(vec_col).to_contain_text("检索失败")
+            await expect(vec_col.get_by_role("button", name="重试向量检索")).to_be_visible()
+
+            # AC 5: Late response from an earlier request is ignored
+            await page.unroute("**/api/retrieve")
+            hold_old = asyncio.Event()
+            old_started = asyncio.Event()
+            stale_hit = {**hit_a, "text": "STALE_LATE_RESPONSE_TEXT"}
+            fresh_hit = {**hit_b, "text": "FRESH_CURRENT_RESPONSE_TEXT"}
+
+            async def late_response_route(route):
+                payload = route.request.post_data_json
+                if payload["query"] == "old-query":
+                    if payload["mode"] == "fts":
+                        old_started.set()
+                        await hold_old.wait()
+                    await route.fulfill(
+                        status=200,
+                        json={"space_scope_id": space, "scope_ids": payload["scope_ids"], "hits": [stale_hit]},
+                    )
+                    return
+                await route.fulfill(
+                    status=200,
+                    json={"space_scope_id": space, "scope_ids": payload["scope_ids"], "hits": [fresh_hit]},
+                )
+
+            await page.route("**/api/retrieve", late_response_route)
+            await frame.get_by_role("textbox", name="检索问题").fill("old-query")
+            await frame.get_by_role("button", name="对比", exact=True).click()
+            await old_started.wait()
+
+            # Change query & run fresh compare while old-query fts is still in flight
+            await frame.get_by_role("textbox", name="检索问题").fill("new-query")
+            await frame.get_by_role("button", name="对比", exact=True).click()
+            await expect(fts_col).to_contain_text("FRESH_CURRENT_RESPONSE_TEXT")
+
+            # Release late response from old-query -> must NOT overwrite new-query results!
+            hold_old.set()
+            await page.wait_for_timeout(300)
+            await expect(fts_col).to_contain_text("FRESH_CURRENT_RESPONSE_TEXT")
+            await expect(fts_col).not_to_contain_text("STALE_LATE_RESPONSE_TEXT")
+
+            # AC 5: Scope change clears old compare results immediately
+            await frame.locator(".ant-select-selection-item-remove").first.click()
+            await expect(frame.locator(".compare-panel")).to_have_count(0)
+            await expect(frame.get_by_role("alert")).to_contain_text("请重新检索")
+
+            # AC 5: Access denial (403) clears old/sibling compare results immediately
+            await page.unroute("**/api/retrieve")
+            await page.route(
+                "**/api/retrieve",
+                lambda route: (
+                    route.fulfill(status=403, json={"error": {"message": "Scope access revoked"}})
+                    if route.request.post_data_json["mode"] == "vector"
+                    else route.fulfill(
+                        status=200,
+                        json={
+                            "space_scope_id": space,
+                            "scope_ids": route.request.post_data_json["scope_ids"],
+                            "hits": [fresh_hit],
+                        },
+                    )
+                ),
+            )
+            await frame.get_by_role("button", name="对比", exact=True).click()
+            await expect(frame.locator(".compare-panel")).to_have_count(0)
+            await expect(frame.get_by_role("alert").first).to_contain_text("访问权限已变更或登录失效")
+
+    asyncio.run(scenario())

@@ -18,6 +18,7 @@ import { Alert, Button, Dropdown, Empty, Flex, Space, Spin, Typography } from "@
 import { ReloadOutlined, SwapOutlined } from "@oceanbase/icons";
 import { PageContainer } from "@oceanbase/ui";
 import { useDefault, useHostContext, useLibrary, useLibraries, useRefresh, useSetDefault, useSpaces } from "./hooks";
+import { resolveLocale } from "./i18n";
 import { ProcessingWatcher } from "./components/ProcessingWatcher";
 import { Failure } from "./components/Feedback";
 import * as Actions from "./actions";
@@ -37,6 +38,8 @@ function Workspace({
   navigation: ReactNode;
   actions: ReactNode;
 }) {
+  const host = useHostContext();
+  const locale = resolveLocale(host.data?.language);
   const libraries = useLibraries(space);
   const [selected, setSelected] = useState(initialScope);
   const [tab, setTab] = useState("documents");
@@ -85,7 +88,7 @@ function Workspace({
       <main className="workspace-main">
         {location && (
           <Reader
-            key={`${location.scope}:${location.id}`}
+            key={`${location.scope}:${location.id}:${location.revision ?? ""}:${location.chunk ?? ""}`}
             location={location}
             libraryTitle={displayedLibrary?.value.title}
             onBack={() => setLocation(undefined)}
@@ -99,9 +102,9 @@ function Workspace({
               tabActiveKey={tab}
               onTabChange={setTab}
               tabList={[
-                { key: "documents", tab: "文档" },
-                { key: "retrieval", tab: "检索测试" },
-                { key: "settings", tab: "设置" },
+                { key: "documents", tab: locale === "en" ? "Documents" : "文档" },
+                { key: "retrieval", tab: locale === "en" ? "Retrieval test" : "检索测试" },
+                { key: "settings", tab: locale === "en" ? "Settings" : "设置" },
               ]}
             >
               {tab === "documents" && <Documents key={kb.scope_id} kb={kb} onOpen={setLocation} />}
