@@ -360,9 +360,12 @@ def test_unrelated_denial_keeps_comparison(dashboard: TestClient, denial: str) -
             root.locator(f'[data-similar-compare][data-right-artifact="{ids["P"]}"]').click()
             playwright.expect(root.locator("[data-similar-comparison] ins")).to_have_text("3.12")
             if denial == "scope_options":
+                # The picker caches its preloaded empty query, so only a new query is sent after the revoke.
+                page.locator(".scope-picker .ts-control").click()
+                page.wait_for_function("document.querySelector('#scope').tomselect.loading === 0")
                 _revoke_observer(dashboard)
-                with page.expect_response("**/dashboard/scope-options?**") as denied:
-                    page.locator(".scope-picker .ts-control").click()
+                with page.expect_response("**/dashboard/scope-options?**query=Similar**") as denied:
+                    page.locator(".scope-picker .dropdown-input").fill("Similar")
             else:
                 _revoke_scope(dashboard, ids["B"])
                 url = f"/dashboard/artifact-processing-status?scope={ids['B']}&family=atomic-memory&lang=en"
