@@ -614,6 +614,20 @@ async def download_handoff(request: Request) -> Response:
     return render(request, ctx)
 
 
+@router.post("/notes/related")
+async def related_memories(request: Request) -> Response:
+    from powercontext.server.dashboard.related_memories import related
+
+    return await related(request, compare=False)
+
+
+@router.post("/notes/compare")
+async def compare_memories(request: Request) -> Response:
+    from powercontext.server.dashboard.related_memories import related
+
+    return await related(request, compare=True)
+
+
 @router.post("/rollback")
 async def rollback_revision(request: Request) -> Response:
     if not same_origin(request):
