@@ -15,6 +15,7 @@
  */
 
 import { createExtensionRuntime, ExtensionRunner } from '@earendil-works/pi-coding-agent'
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -182,28 +183,32 @@ describe('PowerContext Pi extension', () => {
       sessionManager: { getSessionId: () => id, getBranch: () => [] },
     })
     const pc = register.mock.calls.find(([name]) => name === 'pc')![1]
-    const command = (args: string) => pc.handler(args, context('one'))
+    const first = context('one')
+    const command = (args: string) => pc.handler(args, first)
     const images = [{ type: 'image', data: 'YQ==', mimeType: 'image/png' }]
+    // Pi gives concurrent prompt() calls separate async continuations.
     const submit = async () => {
-      const result = await hooks.get('input')!({ text: 'same', images }, context('one')) as { images: unknown[] }
-      expect(result).toMatchObject({ text: 'same', images })
-      return result.images
+      const result = await hooks.get('input')!({ text: 'same', images }, first)
+      expect(result).toEqual({ action: 'continue' })
+      const resume = AsyncLocalStorage.snapshot()
+      return (prompt: string, attachments = images, ctx = first) =>
+        resume(() => hooks.get('before_agent_start')!({ prompt, images: attachments, systemPrompt: 'Base' }, ctx))
     }
-    const deliver = (prompt: string, attachments: unknown[], id = 'one') =>
-      hooks.get('before_agent_start')!({ prompt, images: attachments, systemPrompt: 'Base' }, context(id))
 
     await submit() // Handled by a later extension. It never starts a turn.
     const earlier = await submit()
     await command('capture pause')
     const paused = await submit()
-    await deliver('expanded before pause', earlier)
+    const delayed = await submit()
+    await paused('reused deferred attachments', images)
+    await earlier('expanded before pause')
     await command('capture resume')
-    await deliver('expanded while paused', paused)
-    await deliver('copied attachments', [...paused])
-    await deliver('different session', await submit(), 'two')
+    await delayed('expanded while paused', [...images])
+    await delayed('duplicate paused callback')
+    await (await submit())('different session', images, context('two'))
     const resumed = await submit()
-    await deliver('expanded after resume', resumed)
-    await deliver('duplicate callback', resumed)
+    await resumed('expanded after resume', [...images])
+    await resumed('duplicate callback')
     expect(writes).toEqual(['expanded before pause', 'expanded after resume'])
   })
 
@@ -220,17 +225,20 @@ describe('PowerContext Pi extension', () => {
       sessionManager: { getSessionId: () => 'release', getBranch: () => [] },
     }
     const original = installExtension()
-    const submit = async () => await original.get('input')!({ text: 'same' }, ctx) as { images: unknown[] }
+    const submit = async () => {
+      const result = await original.get('input')!({ text: 'same' }, ctx) as { images?: unknown[] }
+      const resume = AsyncLocalStorage.snapshot()
+      return (hooks: typeof original, prompt: string) =>
+        resume(() => hooks.get('before_agent_start')!({ prompt, images: result.images, systemPrompt: 'Base' }, ctx))
+    }
     const active = await submit()
     await captureSession().command('capture pause')
     const paused = await submit()
     const replacement = installExtension()
     await captureSession().command('capture resume')
-    const deliver = (hooks: typeof original, prompt: string, input: { images: unknown[] }) =>
-      hooks.get('before_agent_start')!({ prompt, images: input.images, systemPrompt: 'Base' }, ctx)
-    await deliver(replacement, 'resumed before delivery', paused)
-    await deliver(replacement, 'accepted before reload', active)
-    await deliver(original, 'already consumed', active)
+    await paused(replacement, 'resumed before delivery')
+    await active(replacement, 'accepted before reload')
+    await active(original, 'already consumed')
     expect(writes).toEqual(['accepted before reload'])
   })
 

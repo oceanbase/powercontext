@@ -19,7 +19,10 @@ Use `/pc capture pause`, `/pc capture status`, and `/pc capture resume` for auto
 A pause survives extension reload and switching away and back in this process. New sessions and a restarted Pi
 start from configuration, including when the restarted process opens a saved session.
 Status and `/pc help` work offline. The setting is checked at Pi input time, before expansion and compaction.
-If another extension replaces the attachment list between input and turn start, automatic capture skips that turn.
+Load PowerContext first among Pi 0.82 input handlers so it can track prompts even when images are reused.
+If an earlier handler breaks that association, the plugin skips unidentified turns with an image list while a
+paused input may be waiting. This clears when every input starts a turn, which a consuming extension can prevent.
+For text-only RPC prompts, omit the optional `images` field instead of sending an empty list.
 Previously accepted writes can finish. Paused turns are never backfilled. Resume respects
 `POWERCONTEXT_PI_CAPTURE_PROMPTS=false`. Recall, explicit saves, Pi history, model requests and Gateway capture are independent.
 

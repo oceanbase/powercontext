@@ -14,7 +14,8 @@
  * limitations under the License.
  */
 
-import type { ExtensionAPI } from '@earendil-works/pi-coding-agent'
+import { AsyncLocalStorage } from 'node:async_hooks'
+import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent'
 import { PowerContextClient } from '../src/client.ts'
 import { registerCommands } from '../src/commands.ts'
 import { resolveConfig } from '../src/config.ts'
@@ -49,7 +50,53 @@ const GATEWAY_REQUEST_MARKER = 'x-powercontext-pi-gateway-request'
 const CAPTURE_STATE = Symbol.for('powercontext.pi.capture.v1')
 interface CaptureState {
   paused: Set<string>
-  admitted?: WeakMap<readonly unknown[], string>
+  inputs?: CaptureInputs
+}
+
+type Session = ExtensionContext['sessionManager']
+interface PendingInputs {
+  sessionId: string
+  total: number
+  paused: number
+}
+
+// Pi 0.82 has no common event ID. An extension may handle one input without
+// starting a turn, then reuse its attachments on another prompt. Bind each
+// decision to the prompt's async continuation and never to its images or text.
+class CaptureInputs {
+  private readonly current = new AsyncLocalStorage<{ group: PendingInputs; paused: boolean; used: boolean }>()
+  private readonly pending = new WeakMap<Session, PendingInputs>()
+
+  begin(session: Session, paused: boolean): void {
+    const sessionId = session.getSessionId()
+    let group = this.pending.get(session)
+    if (!group || group.sessionId !== sessionId) {
+      group = { sessionId, total: 0, paused: 0 }
+      this.pending.set(session, group)
+    }
+    group.total++
+    if (paused) group.paused++
+    this.current.enterWith({ group, paused, used: false })
+  }
+
+  consume(session: Session, images: readonly unknown[] | undefined): boolean {
+    const input = this.current.getStore()
+    const group = this.pending.get(session)
+    if (!group || group.sessionId !== session.getSessionId()) return false
+    if (input && (input.used || input.group !== group)) return false
+    // Each input can start at most once. After all starts, even ambiguous
+    // pauses cannot affect the next group of overlapping prompts.
+    if (--group.total === 0) this.pending.delete(session)
+    if (!input) {
+      // An earlier handler can make Pi await input outside our async context.
+      // Pi preserves a supplied list across transforms (images ?? previousImages),
+      // so a list-free prompt can never be one of our paused inputs.
+      return !images || group.paused === 0
+    }
+    input.used = true
+    if (input.paused) group.paused--
+    return !input.paused
+  }
 }
 
 function createRuntime(capture: CaptureState): PluginRuntime {
@@ -120,17 +167,16 @@ export default function powercontextPi(pi: ExtensionAPI): void {
   // the next prompt and every request of one prompt's tool loop uses the same Scope.
   let gatewayScope: { cwd: string; scopeId: Promise<string | undefined> } | undefined
 
-  // Pi 0.82 passes the same attachment array from input through template
-  // expansion and compaction to before_agent_start. A fresh shallow copy
-  // gives even identical text-only inputs distinct identities. Never put
-  // markers in the prompt, attachments, session history, or model request.
   if (runtime?.config.capturePrompts) {
     pi.on('input', (event, ctx) => {
       const sessionId = ctx.sessionManager.getSessionId()
-      const images = event.images?.slice() ?? []
-      capture.admitted ??= new WeakMap()
-      if (!capture.paused.has(sessionId)) capture.admitted.set(images, sessionId)
-      return { action: 'transform', text: event.text, images }
+      const paused = capture.paused.has(sessionId)
+      capture.inputs ??= new CaptureInputs()
+      capture.inputs.begin(ctx.sessionManager, paused)
+      // Preserve text and attachments. Only a paused text-only input needs
+      // an empty list for the conservative fallback in consume().
+      if (paused && !event.images) return { action: 'transform', text: event.text, images: [] }
+      return { action: 'continue' }
     })
   }
 
@@ -139,14 +185,7 @@ export default function powercontextPi(pi: ExtensionAPI): void {
     if (!runtime) return undefined
     const systemPrompt = `${event.systemPrompt}\n\n${GUIDANCE}`
     const sessionId = ctx.sessionManager.getSessionId()
-    // Hosts without input events use the turn-start state. Once input events
-    // are observed, a later extension replacing the array loses permission.
-    const { admitted } = capture
-    let captureAtInput: boolean | undefined
-    if (admitted) {
-      captureAtInput = !!event.images && admitted.get(event.images) === sessionId
-      if (event.images) admitted.delete(event.images)
-    }
+    const captureAtInput = capture.inputs?.consume(ctx.sessionManager, event.images)
     const recalled = await recallBeforeAgentStart({
       prompt: event.prompt,
       systemPrompt,

@@ -394,6 +394,82 @@ export default function (pi) {
     assert len(pi_stack.sources()) == 2
 
 
+@pytest.mark.parametrize("preceding_hook", [False, True])
+def test_handled_input_cannot_authorize_a_paused_prompt_via_its_images(
+    pi_stack: PiStack, tmp_path: Path, preceding_hook: bool
+) -> None:
+    plugin = tmp_path / "plugin"
+    (plugin / "extensions").mkdir(parents=True)
+    (plugin / "extensions/powercontext.ts").write_text(
+        f"import install from {json.dumps(str(PI_PLUGIN / 'extensions/powercontext.ts'))}\n"
+        + f"const preceding = {json.dumps(preceding_hook)}\n"
+        + """
+export default function (pi) {
+  if (preceding) pi.on('input', async () => { await Promise.resolve() })
+  install(pi)
+  let deferred
+  pi.on('input', event => {
+    if (event.text === '!defer' && event.images?.length) {
+      deferred = event.images
+      return { action: 'handled' }
+    }
+    if (event.text.startsWith('!send ') && deferred) {
+      return { action: 'transform', text: event.text.slice(6), images: deferred }
+    }
+  })
+}
+""",
+        encoding="utf-8",
+    )
+    image = {
+        "type": "image",
+        "mimeType": "image/png",
+        "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+    }
+    host = PiHost(pi_stack.node, PI_CLI, plugin, pi_stack.workspace, pi_stack.environment)
+    try:
+        host.prompt("Wednesday")
+        host.request("prompt", message="!defer", images=[image])
+        host.request("prompt", message="/pc capture pause")
+        host.prompt("!send What if we moved to Thursday?")
+        before_resume = pi_stack.sources()
+        host.request("prompt", message="/pc capture resume")
+        # Reuse the very same list again. With a known continuation the new
+        # prompt is eligible. In either order the next plain input must work.
+        host.prompt("!send Confirmed with image")
+        host.prompt("Friday")
+        # No input goes missing in the next session. Even with an earlier
+        # async handler, a completed pause must not suppress future images.
+        assert host.request("new_session") == {"cancelled": False}
+        host.request("prompt", message="/pc capture pause")
+        host.prompt("Another draft")
+        host.request("prompt", message="/pc capture resume")
+        before = len(host.events)
+        host.request("prompt", message="New image", images=[image])
+        deadline = time.monotonic() + 30
+        while not any(event.get("type") == "agent_end" for event in host.events[before:]):
+            host.next(deadline)
+    finally:
+        host.close()
+
+    requests = pi_stack.wire.records
+    assert [r["request"]["query"] for r in requests if r["path"] == "/v1/context/prepare"] == [
+        "Wednesday",
+        "What if we moved to Thursday?",
+        "Confirmed with image",
+        "Friday",
+        "Another draft",
+        "New image",
+    ]
+    expected = ["Wednesday"]
+    if not preceding_hook:
+        expected.append("Confirmed with image")
+    expected.extend(["Friday", "New image"])
+    assert before_resume == ["Wednesday"]
+    assert [r["request"]["content"] for r in requests if r["path"] == "/v1/sources/content"] == expected
+    assert pi_stack.sources() == expected
+
+
 def test_pi_compaction_checkpoints_a_pending_prompt_source(pi_stack: PiStack) -> None:
     with _pending_prompt(pi_stack) as host:
         pi_stack.outage.mode = "off"

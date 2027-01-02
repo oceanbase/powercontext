@@ -93,9 +93,15 @@ while paused are never queued for later capture. For example, submit “We norma
 Wednesday”, pause, submit “What if we moved to Thursday?”, resume and submit “Friday is confirmed
 for the release”. With capture enabled only the Wednesday and Friday prompts become Sources.
 
-Pi 0.82 passes the same attachment list between input and turn start, even for text-only prompts
-after the plugin supplies an empty list. If a later extension replaces that list, the plugin
-cannot associate the turn with its original input and skips automatic capture for that turn.
+When combining Pi 0.82 extensions, load PowerContext before other input handlers. It can then
+follow each prompt through async work even if another extension handles a prompt and reuses
+its images on a later turn. Reusing images never grants permission to capture a prompt.
+
+An earlier input handler may break that association. While a paused input could still be
+waiting, the plugin skips automatic capture of unidentified turns with an image list, even
+an empty one. Normal image capture resumes once all inputs have started turns. If an
+extension consumes an input without starting a turn, the ambiguity can last for the rest
+of the session. For text-only RPC prompts, omit the optional `images` field. Recall still works.
 
 **Privacy boundary.** Configured recall still sends a query to the Server. You can still use
 `/pc search` and explicitly confirm `/pc remember`. Pi history, model requests and independent
