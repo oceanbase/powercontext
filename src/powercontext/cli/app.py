@@ -147,8 +147,11 @@ def create_cli(commands: Iterable[typer.Typer] | None = None) -> typer.Typer:
         )
 
     registered_names = register_commands(cli)
+    from powercontext.cli.mcp_catalog import mcp_catalog_report
     from powercontext.source_agent import source_agent
 
+    cli.command(name="mcp-catalog-report")(mcp_catalog_report)
+    registered_names.add("mcp-catalog-report")
     cli.command(name="source-agent")(source_agent)
     registered_names.add("source-agent")
 
