@@ -257,8 +257,11 @@ class MySQLSchema:
                     changes.append({name: table})
                     if name not in self.affected_objects:
                         self.affected_objects = (*self.affected_objects, name)
+            data_only = entry.get("data_only") is True
+            if data_only and (statements or changes or "gateway_state" in entry):
+                raise MigrationError("invalid_bundle", "A data-only MySQL revision cannot declare schema transitions.")
             if (
-                (not statements and "gateway_state" not in entry)
+                (not data_only and not statements and "gateway_state" not in entry)
                 or len(statements) != len(changes)
                 or any(not isinstance(sql, str) or not sql.strip() for sql in statements)
             ):
