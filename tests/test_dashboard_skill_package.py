@@ -306,3 +306,11 @@ emit('beforeRequest', {target: {id: 'workspace'}});
 assert.equal(pending.aborted, true);
 """
     subprocess.run([node, "-e", harness, str(script)], check=True)
+
+
+def test_download_script_replaces_stale_panel_on_access_loss() -> None:
+    script = Path("src/powercontext/server/dashboard/static/skill-package.js").read_text(encoding="utf-8")
+    assert "fetch(link.href" in script
+    assert "response.status === 401 || response.status === 403" in script
+    assert "showPackageMessage(panel, panel?.dataset.denied" in script
+    assert "download.click()" in script
