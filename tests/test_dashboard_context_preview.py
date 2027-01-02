@@ -651,12 +651,14 @@ def test_preview_clears_content_and_copy_on_picker_session_expiry(dashboard: Tes
 
 def test_context_assembly_entry_limit_accepts_core_error_envelope() -> None:
     assert _is_context_assembly_entry_limit(
-        {"error": {"details": {"reason": "context-assembly-entry-limit"}}}
+        httpx.Response(422, json={"error": {"details": {"reason": "context-assembly-entry-limit"}}})
     )
     assert _is_context_assembly_entry_limit(
-        {"details": {"reason": "context-assembly-entry-limit"}}
+        httpx.Response(422, json={"details": {"reason": "context-assembly-entry-limit"}})
     )
-    assert _is_context_assembly_entry_limit({"reason": "context-assembly-entry-limit"})
+    assert _is_context_assembly_entry_limit(
+        httpx.Response(422, json={"reason": "context-assembly-entry-limit"})
+    )
     assert not _is_context_assembly_entry_limit(
-        {"error": {"details": {"reason": "other"}}}
+        httpx.Response(422, json={"error": {"details": {"reason": "other"}}})
     )
