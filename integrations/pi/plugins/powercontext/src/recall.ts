@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-import { captureUserPrompt } from './capture.ts'
+import { captureUserPrompt, type SessionCaptureControl } from './capture.ts'
 import { combineSignals, createTimeoutSignal, type PowerContextClient } from './client.ts'
 import type { ResolvedConfig } from './config.ts'
 import type { DiagnosticEvent } from './diagnostics.ts'
@@ -27,6 +27,7 @@ export interface PluginRuntime {
   client: PowerContextClient
   config: ResolvedConfig
   resolveScope: (cwd: string) => Promise<string>
+  capture: SessionCaptureControl
   recordCapture?: (scopeId: string, position: number) => void
   flushPending?: (lifecycleEvent: string, signal?: AbortSignal) => Promise<PendingFlushResult>
   diagnostic?: (event: string, error: unknown, extra?: Record<string, unknown>) => void
@@ -39,6 +40,7 @@ export interface BeforeAgentStartInput {
   cwd: string
   sessionId: string
   branch: unknown
+  shouldCapture: boolean
   signal?: AbortSignal
   runtime: PluginRuntime
 }
@@ -63,8 +65,9 @@ export function formatUntrustedContext(content: string): string {
 
 export async function recallBeforeAgentStart(input: BeforeAgentStartInput): Promise<{ systemPrompt: string } | undefined> {
   const prompt = input.prompt.trim()
-  const { promptRecall, capturePrompts } = input.runtime.config
-  if (!prompt || (!promptRecall && !capturePrompts)) return undefined
+  const { promptRecall } = input.runtime.config
+  const { shouldCapture } = input
+  if (!prompt || (!promptRecall && !shouldCapture)) return undefined
 
   let scopeId: string
   try {
@@ -83,7 +86,7 @@ export async function recallBeforeAgentStart(input: BeforeAgentStartInput): Prom
     if (input.signal) signals.push(input.signal)
     const signal = combineSignals(signals)
     const safePrompt = scrubSecrets(prompt, input.runtime.config.authorization)
-    if (safePrompt !== prompt) {
+    if (shouldCapture && safePrompt !== prompt) {
       try {
         input.runtime.observe?.({ event: 'capture_source', outcome: 'skipped', reason: 'sensitive_content' })
       } catch {
@@ -115,20 +118,22 @@ export async function recallBeforeAgentStart(input: BeforeAgentStartInput): Prom
       }
     }
 
-    const position = await captureUserPrompt({
-      client: input.runtime.client,
-      config: input.runtime.config,
-      scopeId,
-      prompt,
-      cwd: input.cwd,
-      sessionId: sessionId(input.sessionId),
-      turnId: nextTurnId(input.branch),
-      signal,
-      onFlushFailure: (position) => input.runtime.recordCapture?.(scopeId, position),
-      onFailure: (event, error) => input.runtime.diagnostic?.(event, error),
-    })
-    if (position !== undefined && !input.runtime.config.flushOnCapture) {
-      input.runtime.recordCapture?.(scopeId, position)
+    if (shouldCapture) {
+      const position = await captureUserPrompt({
+        client: input.runtime.client,
+        config: input.runtime.config,
+        scopeId,
+        prompt,
+        cwd: input.cwd,
+        sessionId: sessionId(input.sessionId),
+        turnId: nextTurnId(input.branch),
+        signal,
+        onFlushFailure: (position) => input.runtime.recordCapture?.(scopeId, position),
+        onFailure: (event, error) => input.runtime.diagnostic?.(event, error),
+      })
+      if (position !== undefined && !input.runtime.config.flushOnCapture) {
+        input.runtime.recordCapture?.(scopeId, position)
+      }
     }
 
     return content ? { systemPrompt: `${input.systemPrompt}\n\n${formatUntrustedContext(content)}` } : undefined

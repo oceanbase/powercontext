@@ -15,6 +15,7 @@
  */
 
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent'
+import { createSessionCaptureControl } from '../src/capture.ts'
 import { PowerContextClient } from '../src/client.ts'
 import { registerCommands } from '../src/commands.ts'
 import { resolveConfig } from '../src/config.ts'
@@ -63,6 +64,7 @@ function createRuntime(): PluginRuntime {
       })
     }
   }
+  const capture = createSessionCaptureControl(config.capturePrompts)
   const flusher = createPendingSourceFlusher(client, config, diagnostic)
   return {
     client,
@@ -70,6 +72,7 @@ function createRuntime(): PluginRuntime {
     resolveScope(cwd) {
       return resolveScopeId(client, cwd, config.scopeId)
     },
+    capture,
     recordCapture: (scopeId, position) => flusher.record(scopeId, position),
     flushPending: (lifecycleEvent, signal) => flusher.flush(lifecycleEvent, signal),
     diagnostic,
@@ -95,9 +98,25 @@ export default function powercontextPi(pi: ExtensionAPI): void {
     })
   }
 
+  // Pi keeps the input's image array through expansion and preflight, then spreads only its contents into the
+  // user message. A fresh array identifies one submission without retaining prompt text or rejected inputs. An input
+  // that capture does not allow ends the eligibility of every earlier submission, so a paused turn cannot reuse the
+  // attachment array of an earlier allowed submission.
+  let eligible = new WeakSet<unknown[]>()
   if (runtime) {
-    registerTools(pi, runtime)
-    registerCommands(pi, runtime)
+    const active = runtime
+    registerTools(pi, active)
+    registerCommands(pi, active)
+    pi.on('input', (event, ctx) => {
+      const interactive = ctx.mode === 'tui' && event.source === 'interactive'
+      if (!active.capture.allowsInput(ctx.sessionManager.getSessionId(), interactive)) {
+        eligible = new WeakSet()
+        return
+      }
+      const images = [...(event.images ?? [])]
+      eligible.add(images)
+      return { action: 'transform', text: event.text, images }
+    })
   }
 
   // Compaction and branch summaries are standalone model requests inside the Pi session. They are not turns of the
@@ -114,6 +133,7 @@ export default function powercontextPi(pi: ExtensionAPI): void {
     const systemPrompt = `${event.systemPrompt}\n\n${GUIDANCE}`
     const recalled = await recallBeforeAgentStart({
       prompt: event.prompt,
+      shouldCapture: event.images !== undefined && eligible.delete(event.images),
       systemPrompt,
       cwd: ctx.cwd,
       sessionId: ctx.sessionManager.getSessionId(),
@@ -199,9 +219,6 @@ export default function powercontextPi(pi: ExtensionAPI): void {
     pi.on('turn_start', () => {
       summarizing = false
     })
-    pi.on('session_compact', () => {
-      summarizing = false
-    })
     pi.on('session_before_tree', () => {
       summarizing = true
     })
@@ -214,7 +231,18 @@ export default function powercontextPi(pi: ExtensionAPI): void {
     void runtime?.flushPending?.('agent_end', ctx.signal)
   })
 
-  pi.on('session_before_compact', async (event, _ctx) => {
+  pi.on('session_compact', (_event, ctx) => {
+    summarizing = false
+    if (ctx.mode === 'tui') runtime?.capture.setCompacting(ctx.sessionManager.getSessionId(), false)
+  })
+
+  pi.on('session_before_compact', async (event, ctx) => {
+    if (runtime && ctx.mode === 'tui') {
+      const { capture } = runtime
+      const sessionId = ctx.sessionManager.getSessionId()
+      capture.setCompacting(sessionId, !event.signal.aborted)
+      event.signal.addEventListener('abort', () => capture.setCompacting(sessionId, false), { once: true })
+    }
     summarizing = true
     await runtime?.flushPending?.('session_before_compact', event.signal)
   })
@@ -224,6 +252,7 @@ export default function powercontextPi(pi: ExtensionAPI): void {
   })
 
   pi.on('session_shutdown', async (_event, ctx) => {
+    runtime?.capture.dispose()
     await runtime?.flushPending?.('session_shutdown', ctx.signal)
   })
 }
