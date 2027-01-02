@@ -24,6 +24,7 @@ import shutil
 import subprocess
 import zipfile
 from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, cast
 
@@ -40,8 +41,9 @@ from powercontext.server.dashboard.skill_package import (
     group_manifest_files,
     safe_archive_filename,
 )
-from tests.test_dashboard import create_scope
+from tests.test_dashboard import capture_source, create_scope, create_skill
 from tests.test_dashboard import dashboard as dashboard
+from tests.test_dashboard_profile_handoff import _put_content
 
 STATIC_SCRIPT = (
     Path(__file__).resolve().parents[1]
@@ -154,8 +156,10 @@ def test_package_classification_and_grouping_helpers() -> None:
         },
     ])
     assert [group["directory"] for group in groups] == [".", "references/指南", "scripts/部署"]
+    assert groups[0]["files"][0]["name"] == "SKILL.md"
     assert groups[0]["files"][0]["category"] == "instructions"
     assert groups[1]["files"][0]["category"] == "reference"
+    assert groups[2]["files"][0]["name"] == "检查.sh"
     assert groups[2]["files"][0]["category"] == "script"
     assert groups[2]["files"][0]["executable"] is True
 
@@ -547,137 +551,31 @@ for (const buf of [
 assert.equal(formatBytes(512), '512 B');
 assert.equal(formatBytes(2048), '2.0 KB (2,048 B)');
 
-// Minimal DOM harness for full interaction testing of skill-package.js.
-function makeEl(tag, attrs = {}) {
-  const listeners = new Map();
-  const children = [];
-  const classSet = new Set();
-  const el = {
-    tagName: tag.toUpperCase(),
-    dataset: {},
-    attributes: {},
-    hidden: false,
-    disabled: false,
-    href: '',
-    download: '',
-    rel: '',
-    id: attrs.id || '',
-    isConnected: true,
-    parentNode: null,
-    children,
-    _text: '',
-    get textContent() {
-      if (children.length) return children.map(c => c.textContent).join('');
-      return this._text;
-    },
-    set textContent(v) {
-      children.length = 0;
-      this._text = String(v);
-    },
-    get className() { return Array.from(classSet).join(' '); },
-    set className(v) { classSet.clear(); String(v).split(/\s+/).filter(Boolean).forEach(c => classSet.add(c)); },
-    classList: {
-      add: (...cs) => cs.forEach(c => classSet.add(c)),
-      remove: (...cs) => cs.forEach(c => classSet.delete(c)),
-      contains: c => classSet.has(c),
-    },
-    setAttribute(k, v) { this.attributes[k] = String(v); if (k.startsWith('data-')) {
-      const camel = k.slice(5).replace(/-([a-z])/g, (_, ch) => ch.toUpperCase());
-      this.dataset[camel] = String(v);
-    }},
-    getAttribute(k) { return this.attributes[k] ?? null; },
-    removeAttribute(k) { delete this.attributes[k]; if (k === 'href') this.href = ''; },
-    append(...nodes) {
-      for (const n of nodes) {
-        n.parentNode = this;
-        children.push(n);
-      }
-    },
-    replaceChildren(...nodes) {
-      children.length = 0;
-      this._text = '';
-      this.append(...nodes);
-    },
-    remove() {
-      if (!this.parentNode) return;
-      const idx = this.parentNode.children.indexOf(this);
-      if (idx >= 0) this.parentNode.children.splice(idx, 1);
-      this.parentNode = null;
-    },
-    contains(target) {
-      if (target === this) return true;
-      return children.some(c => c.contains && c.contains(target));
-    },
-    querySelectorAll(sel) {
-      const parts = sel.split(',').map(s => s.trim()).map(s => {
-        const m = s.match(/^\[([^\]]+)\]$/);
-        return m ? m[1] : null;
-      }).filter(Boolean);
-      const out = [];
-      const walk = node => {
-        for (const c of node.children || []) {
-          if (parts.some(p => Object.prototype.hasOwnProperty.call(c.attributes, p))) out.push(c);
-          walk(c);
-        }
-      };
-      walk(this);
-      return out;
-    },
-    querySelector(sel) {
-      const parts = sel.split(',').map(s => s.trim());
-      const out = [];
-      const walk = node => {
-        for (const c of node.children || []) {
-          for (const part of parts) {
-            const m = part.match(/^\[([^\]]+)\]$/);
-            if (m && Object.prototype.hasOwnProperty.call(c.attributes, m[1])) out.push(c);
-          }
-          walk(c);
-        }
-      };
-      walk(this);
-      return out[0] || null;
-    },
-    addEventListener(type, fn) {
-      if (!listeners.has(type)) listeners.set(type, []);
-      listeners.get(type).push(fn);
-    },
-    dispatchEvent(evt) {
-      for (const fn of listeners.get(evt.type) || []) fn(evt);
-    },
-    closest(sel) {
-      const m = sel.match(/^\[([^\]]+)\]$/);
-      let node = this;
-      while (node) {
-        if (m && Object.prototype.hasOwnProperty.call(node.attributes || {}, m[1])) return node;
-        node = node.parentNode;
-      }
-      return null;
-    },
-    click() {
-      this._clicked = (this._clicked || 0) + 1;
-      const evt = {type: 'click', target: this, defaultPrevented: false, preventDefault() { this.defaultPrevented = true; }};
-      this.dispatchEvent(evt);
-      if (this._doc) this._doc.dispatchRaw(evt);
-      return evt;
-    },
-  };
-  for (const [k, v] of Object.entries(attrs)) {
-    if (k === 'id') el.id = v;
-    else el.setAttribute(k, v);
+// Exercise late promises even when the simulated transport ignores cancellation.
+class Element extends EventTarget {
+  constructor(tag, dataset = {}) {
+    super();
+    this.tagName = tag.toUpperCase();
+    this.dataset = dataset;
+    this.attributes = new Map();
+    this.classList = new Set();
+    this.classList.remove = this.classList.delete;
+    this.children = [];
+    this.isConnected = true;
   }
-  return el;
+  get textContent() { return this.children.map(c => c.textContent).join('') || this.text || ''; }
+  set textContent(value) { this.replaceChildren(); this.text = String(value); }
+  append(...nodes) { this.children.push(...nodes); }
+  replaceChildren(...nodes) { this.children = nodes; this.text = ''; }
+  setAttribute(key, value) { this.attributes.set(key, String(value)); }
+  getAttribute(key) { return this.attributes.get(key) ?? null; }
+  removeAttribute(key) { this.attributes.delete(key); }
+  click() { this.dispatchEvent(new Event('click', {cancelable: true})); }
+  remove() { this.isConnected = false; }
 }
 
-function makeResponse({status = 200, headers = {}, jsonBody = null, bufferBody = null}) {
-  const lower = Object.fromEntries(Object.entries(headers).map(([k, v]) => [k.toLowerCase(), String(v)]));
-  return {
-    status,
-    ok: status >= 200 && status < 300,
-    headers: {get: name => lower[name.toLowerCase()] ?? null},
-    async json() { return jsonBody; },
-    async arrayBuffer() { return bufferBody.buffer.slice(bufferBody.byteOffset, bufferBody.byteOffset + bufferBody.byteLength); },
-  };
+function makeResponse({status = 200, headers, jsonBody, bufferBody}) {
+  return new Response(bufferBody ?? JSON.stringify(jsonBody), {status, headers});
 }
 
 function deferred() {
@@ -691,140 +589,57 @@ async function flush() {
 }
 
 function runScenario({cryptoSubtle, fetchHandler, initialRevision = 2}) {
-  const docListeners = new Map();
-  const winListeners = new Map();
   const savedDownloads = [];
-
-  const body = makeEl('body');
-  const workspace = makeEl('div', {id: 'workspace'});
-  body.append(workspace);
-
-  const root = makeEl('section', {
-    'data-skill-package': '',
-    'data-scope': 'sc-1',
-    'data-artifact': 'sk-1',
-    'data-revision': String(initialRevision),
-    'data-has-package': '1',
-    'data-manifest-url': '/dashboard/skill-package/manifest',
-    'data-download-url': '/dashboard/skill-package/download',
-    'data-label-revision': 'Revision',
-    'data-label-file-count': 'Files',
-    'data-label-archive-size': 'Archive size',
-    'data-label-unpacked-size': 'Unpacked size',
-    'data-label-root-dir': 'Package root (.)',
-    'data-label-col-path': 'Path',
-    'data-label-col-kind': 'Type',
-    'data-label-col-executable': 'Executable',
-    'data-label-col-size': 'Size',
-    'data-label-cat-instructions': 'Instructions',
-    'data-label-cat-reference': 'Reference',
-    'data-label-cat-script': 'Script',
-    'data-label-cat-other': 'Asset',
-    'data-label-executable-yes': 'Executable',
-    'data-label-executable-no': 'Not executable',
-    'data-label-instruction-only': 'Instructions only',
-    'data-label-loading': 'Loading...',
-    'data-label-downloading': 'Downloading...',
-    'data-label-downloaded': 'Downloaded {filename}',
-    'data-label-denied': 'Access denied',
-    'data-label-unavailable': 'Unavailable revision',
-    'data-label-integrity-failed': 'Integrity failed',
-    'data-label-transfer-failed': 'Transfer failed',
-    'data-label-navigation-failed': 'Navigation failed',
-    'data-label-reload': 'Reload',
-    'data-label-reload-page': 'Reload current page',
-    'data-label-sign-in': 'Sign in',
+  const locationObj = {href: 'http://10.0.0.5:8000/dashboard/skill?revision=2', pathname: '/dashboard/skill'};
+  const root = new Element('section', {
+    scope: 'sc-1', artifact: 'sk-1', revision: String(initialRevision), hasPackage: '1',
+    manifestUrl: '/dashboard/skill-package/manifest', downloadUrl: '/dashboard/skill-package/download',
+    labelRevision: 'Revision', labelDownloaded: 'Downloaded {filename}', labelDenied: 'Access denied',
+    labelIntegrityFailed: 'Integrity failed', labelTransferFailed: 'Transfer failed', labelSignIn: 'Sign in',
+    labelNavigationFailed: 'Navigation failed', labelReloadPage: 'Reload current page',
+    labelUnavailable: 'Unavailable revision', labelInstructionOnly: 'Instructions only',
   });
-  const revBadge = makeEl('span', {'data-package-revision-badge': ''});
-  const summaryEl = makeEl('div', {'data-package-summary': ''});
-  const filesEl = makeEl('div', {'data-package-files': ''});
-  const statusEl = makeEl('div', {'data-package-status': ''});
-  const emptyEl = makeEl('p', {'data-package-empty': ''});
-  const downloadEl = makeEl('a', {'data-package-download': '', 'data-revision': String(initialRevision)});
-  const reloadEl = makeEl('button', {'data-package-reload': ''});
-  root.append(revBadge, summaryEl, filesEl, statusEl, emptyEl, downloadEl, reloadEl);
-
-  const histPreviewR1 = makeEl('button', {'data-history-package-preview': '', 'data-scope': 'sc-1', 'data-artifact': 'sk-1', 'data-revision': '1'});
-  const histDownloadR1 = makeEl('a', {'data-history-package-download': '', 'data-scope': 'sc-1', 'data-artifact': 'sk-1', 'data-revision': '1'});
-  const histPreviewR2 = makeEl('button', {'data-history-package-preview': '', 'data-scope': 'sc-1', 'data-artifact': 'sk-1', 'data-revision': '2'});
-  const histDownloadR2 = makeEl('a', {'data-history-package-download': '', 'data-scope': 'sc-1', 'data-artifact': 'sk-1', 'data-revision': '2'});
-  workspace.append(root, histPreviewR1, histDownloadR1, histPreviewR2, histDownloadR2);
-
-  const documentObj = {
-    body,
-    createElement(tag) {
-      const el = makeEl(tag);
-      if (tag === 'a') {
-        const origClick = el.click.bind(el);
-        el.click = () => {
-          if (el.download) savedDownloads.push({download: el.download, href: el.href});
-          return origClick();
-        };
-      }
-      return el;
-    },
-    querySelector: sel => workspace.querySelector(sel),
-    querySelectorAll: sel => workspace.querySelectorAll(sel),
-    addEventListener(type, fn) {
-      if (!docListeners.has(type)) docListeners.set(type, []);
-      docListeners.get(type).push(fn);
-    },
-    dispatch(type, detail = {}) {
-      for (const fn of docListeners.get(type) || []) fn({type, detail, target: detail.target});
-    },
-    dispatchRaw(evt) {
-      for (const fn of docListeners.get(evt.type) || []) fn(evt);
-    },
+  const fields = {
+    'revision-badge': new Element('span'), summary: new Element('div'), files: new Element('div'),
+    status: new Element('div'), empty: new Element('p'), download: new Element('a'), reload: new Element('button'),
   };
-  for (const el of [root, downloadEl, reloadEl, histPreviewR1, histDownloadR1, histPreviewR2, histDownloadR2]) {
-    el._doc = documentObj;
+  root.querySelector = selector => fields[selector.slice('[data-package-'.length, -1)];
+  const documentObj = new EventTarget();
+  const history = {};
+  function historyAction(type, revision) {
+    const selector = '[data-history-package-' + type + ']';
+    const el = new Element(type === 'preview' ? 'button' : 'a', {scope: 'sc-1', artifact: 'sk-1', revision});
+    el.closest = name => name === selector ? el : null;
+    el.addEventListener('click', event => {
+      const click = new Event('click', {cancelable: true});
+      Object.defineProperty(click, 'target', {value: el});
+      documentObj.dispatchEvent(click);
+      if (!click.defaultPrevented && type === 'download') savedDownloads.push({download: 'unverified'});
+    });
+    (history[selector] ??= []).push(el);
+    return el;
   }
-  const windowObj = {
-    addEventListener(type, fn) {
-      if (!winListeners.has(type)) winListeners.set(type, []);
-      winListeners.get(type).push(fn);
-    },
-    dispatch(type) {
-      for (const fn of winListeners.get(type) || []) fn({type});
-    },
+  const histPreviewR1 = historyAction('preview', '1'), histPreviewR2 = historyAction('preview', '2');
+  const histDownloadR1 = historyAction('download', '1'), histDownloadR2 = historyAction('download', '2');
+  documentObj.body = new Element('body');
+  documentObj.querySelector = selector => selector === '[data-skill-package]' ? root : null;
+  documentObj.querySelectorAll = selector => history[selector] || [];
+  documentObj.createElement = tag => {
+    const el = new Element(tag);
+    if (tag === 'a') el.addEventListener('click', () => {
+      if (el.download) savedDownloads.push({download: el.download, href: el.href});
+    });
+    return el;
   };
-  const locationObj = {
-    href: `http://10.0.0.5:8000/dashboard/skill?scope=sc-1&artifact=sk-1&revision=${initialRevision}`,
-    pathname: '/dashboard/skill',
-    assign(url) { this.assigned = url; },
-  };
-  const URLCtor = class extends URL {
-    static createObjectURL(blob) { return `blob:mock-${blob.size}`; }
-    static revokeObjectURL() {}
-  };
-  const BlobCtor = class {
-    constructor(parts, opts) {
-      this.parts = parts;
-      this.type = opts?.type || '';
-      this.size = parts.reduce((acc, p) => acc + p.byteLength, 0);
-    }
-  };
-
-  const sandbox = {
-    document: documentObj,
-    window: windowObj,
-    location: locationObj,
-    fetch: fetchHandler,
-    AbortController,
-    URL: URLCtor,
-    Blob: BlobCtor,
-    Uint8Array, Uint32Array, DataView, ArrayBuffer, Array, Number, String, RegExp, Math, Map, Set, Promise, Error,
-    setTimeout, clearTimeout,
-    crypto: cryptoSubtle ? {subtle: crypto.webcrypto.subtle} : {},
-  };
-  sandbox.globalThis = sandbox;
-  vm.runInNewContext(code, sandbox);
-  documentObj.dispatch('DOMContentLoaded');
-
+  vm.runInNewContext(code, {
+    document: documentObj, location: locationObj, fetch: fetchHandler,
+    AbortController, URL, Blob, setTimeout, crypto: cryptoSubtle ? crypto.webcrypto : {},
+  });
+  documentObj.dispatchEvent(new Event('DOMContentLoaded'));
   return {
-    root, workspace, revBadge, summaryEl, filesEl, statusEl, emptyEl, downloadEl, reloadEl,
-    histPreviewR1, histDownloadR1, histPreviewR2, histDownloadR2,
-    documentObj, windowObj, locationObj, savedDownloads,
+    root, revBadge: fields['revision-badge'], filesEl: fields.files, statusEl: fields.status, emptyEl: fields.empty,
+    downloadEl: fields.download, reloadEl: fields.reload, histPreviewR1, histDownloadR1, histPreviewR2, histDownloadR2,
+    documentObj, locationObj, savedDownloads,
   };
 }
 
@@ -939,8 +754,8 @@ function manifestPayload(rev, overrides = {}) {
     assert.equal(ctx.downloadEl.dataset.revision, '1');
   }
 
-  // Scenario D: Browser Back/Forward (htmx:historyCacheMiss) failing with 401 or 503 clears old files and never reactivates r1!
-  for (const status of [401, 503]) {
+  // Failed history restores, including a network disconnect, cannot reactivate the previous revision.
+  for (const status of [0, 401, 503]) {
     const ctx = runScenario({
       cryptoSubtle: true,
       initialRevision: 1,
@@ -949,11 +764,17 @@ function manifestPayload(rev, overrides = {}) {
     await flush();
     assert.ok(ctx.filesEl.textContent.includes('SKILL.md'));
     ctx.locationObj.href = 'http://10.0.0.5:8000/dashboard/skill?scope=sc-1&artifact=sk-1&revision=2';
-    ctx.documentObj.dispatch('htmx:historyCacheMiss');
+    const xhr = Object.assign(new EventTarget(), {status});
+    ctx.documentObj.dispatchEvent(Object.assign(new Event('htmx:historyCacheMiss'), {detail: {xhr}}));
     assert.equal(ctx.filesEl.children.length, 0);
     assert.equal(ctx.downloadEl.hidden, true);
-    ctx.documentObj.dispatch('htmx:historyCacheMissLoadError', {xhr: {status}});
-    await flush();
+    if (status) {
+      ctx.documentObj.dispatchEvent(Object.assign(new Event('htmx:historyCacheMissLoadError'), {detail: {xhr}}));
+    } else {
+      xhr.dispatchEvent(new Event('error'));
+    }
+    xhr.dispatchEvent(new Event('loadend'));
+    await new Promise(resolve => setTimeout(resolve, 0));
     assert.equal(ctx.filesEl.children.length, 0);
     assert.equal(ctx.downloadEl.hidden, true);
     assert.equal(ctx.histDownloadR1.getAttribute('aria-disabled'), 'true');
@@ -992,28 +813,7 @@ function manifestPayload(rev, overrides = {}) {
     assert.equal(ctx.downloadEl.hidden, false);
   }
 
-  // Scenario F: Hard XHR network error during htmx:historyCacheMiss clears old files and offers page reload.
-  {
-    const ctx = runScenario({
-      cryptoSubtle: true,
-      initialRevision: 1,
-      fetchHandler: async () => makeResponse({jsonBody: manifestPayload(1)}),
-    });
-    await flush();
-    assert.ok(ctx.filesEl.textContent.includes('SKILL.md'));
-    const xhrListeners = [];
-    const mockXhr = {addEventListener(type, fn) { if (type === 'error') xhrListeners.push(fn); }};
-    ctx.locationObj.href = 'http://10.0.0.5:8000/dashboard/skill?scope=sc-1&artifact=sk-1&revision=2';
-    ctx.documentObj.dispatch('htmx:historyCacheMiss', {xhr: mockXhr});
-    assert.equal(ctx.filesEl.children.length, 0);
-    for (const fn of xhrListeners) fn();
-    await flush();
-    assert.ok(ctx.statusEl.textContent.includes('Navigation failed'));
-    assert.ok(ctx.statusEl.textContent.includes('Reload current page'));
-    assert.equal(ctx.savedDownloads.length, 0);
-  }
-
-  // Scenario G: Switching r2 -> r1 while slow r2 download is in flight never saves r2's ZIP.
+  // Scenario F: Switching r2 -> r1 while slow r2 download is in flight never saves r2's ZIP.
   {
     const slowDownload = deferred();
     const ctx = runScenario({
@@ -1052,24 +852,54 @@ function manifestPayload(rev, overrides = {}) {
 
 
 @pytest.fixture
-def skill_history_browser(dashboard: TestClient) -> Iterator[tuple[Any, Any]]:
+def skill_browser(dashboard: TestClient) -> Iterator[tuple[Any, Any]]:
     from tests.test_dashboard_profile_prompts import _launch_playwright_browser, _route_dashboard_browser
 
     playwright = pytest.importorskip("playwright.sync_api")
-    scope = create_scope(dashboard, "Skill revision history")["scope_id"]
-    first, _ = _two_revisions(dashboard, scope)
-    url = f"http://testserver/dashboard/skill?scope={scope}&artifact={first['artifact_id']}&lang=en&revision=2"
     with playwright.sync_playwright() as runtime:
         browser = _launch_playwright_browser(playwright, runtime)
         try:
             page = browser.new_page(accept_downloads=True)
             _route_dashboard_browser(page, dashboard)
-            page.goto(url)
-            page.locator('[data-file-path="scripts/部署/检查.sh"]').wait_for()
-            page.locator("#revision-history > summary").click()
             yield page, playwright.expect
         finally:
             browser.close()
+
+
+@pytest.fixture
+def skill_history_browser(dashboard: TestClient, skill_browser: tuple[Any, Any]) -> tuple[Any, Any]:
+    page, _ = skill_browser
+    scope = create_scope(dashboard, "Skill revision history")["scope_id"]
+    first, _ = _two_revisions(dashboard, scope)
+    page.goto(f"http://testserver/dashboard/skill?scope={scope}&artifact={first['artifact_id']}&lang=en&revision=2")
+    page.locator('[data-file-path="scripts/部署/检查.sh"]').wait_for()
+    page.locator("#revision-history > summary").click()
+    return skill_browser
+
+
+@pytest.fixture
+def sourced_skill_browser(dashboard: TestClient, skill_browser: tuple[Any, Any]) -> tuple[Any, Any]:
+    page, _ = skill_browser
+    scope = create_scope(dashboard, "Skill with evidence")["scope_id"]
+    source = capture_source(dashboard, scope, "Check the release report.")
+    skill = create_skill(dashboard, scope, source, "release-report")
+    _put_content(
+        dashboard,
+        scope,
+        "skill",
+        skill,
+        {
+            "name": "release-report",
+            "description": "Review the report",
+            "instructions": "Read the new report.",
+            "validation": ["Check the report."],
+        },
+    )
+    page.goto(f"http://testserver/dashboard/skill?scope={scope}&artifact={skill}&lang=en&revision=2")
+    page.locator('[data-file-path="SKILL.md"]').wait_for()
+    page.get_by_text("Source references", exact=True).click()
+    page.locator("#revision-history > summary").click()
+    return skill_browser
 
 
 def _assert_revision_one_download(page: Any, expect: Any) -> None:
@@ -1082,29 +912,117 @@ def _assert_revision_one_download(page: Any, expect: Any) -> None:
         assert sorted(archive.namelist()) == ["SKILL.md", "references/指南/检查清单.md"]
 
 
-def test_pending_comparison_suspends_package_actions(skill_history_browser: tuple[Any, Any]) -> None:
-    """Compare keeps the page revision but replaces the package panel and history controls."""
-    page, expect = skill_history_browser
-    preview = page.locator('[data-history-package-preview][data-revision="1"]')
-    history_download = page.locator('[data-history-package-download][data-revision="1"]')
+@contextmanager
+def _pending_compare(page: Any) -> Iterator[None]:
     comparison = "**/dashboard/skill?*compare=1*"
     held = []
     page.route(comparison, lambda route: held.append(route), times=1)
     with page.expect_request(comparison):
         page.get_by_role("link", name="Compare", exact=True).click()
     try:
+        yield
+    finally:
+        held[0].fallback()
+
+
+def test_pending_comparison_suspends_package_actions(skill_history_browser: tuple[Any, Any]) -> None:
+    """Compare keeps the page revision but replaces the package panel and history controls."""
+    page, expect = skill_history_browser
+    preview = page.locator('[data-history-package-preview][data-revision="1"]')
+    history_download = page.locator('[data-history-package-download][data-revision="1"]')
+    with _pending_compare(page):
         expect(preview).to_be_disabled()
         expect(history_download).to_have_attribute("aria-disabled", "true")
         assert history_download.get_attribute("href") is None
         expect(page.locator("[data-package-download]")).to_be_hidden()
         expect(page.locator("[data-package-reload]")).to_be_disabled()
-    finally:
-        held[0].fallback()
 
     page.locator("#revision-history h3").wait_for()
     page.locator('[data-file-path="scripts/部署/检查.sh"]').wait_for()
     preview.click()
     _assert_revision_one_download(page, expect)
+
+
+def test_read_source_cancelling_compare_offers_a_clean_reload(sourced_skill_browser: tuple[Any, Any]) -> None:
+    page, expect = sourced_skill_browser
+    with _pending_compare(page):
+        page.get_by_role("link", name="Read source 1").click()
+        expect(page.locator("#evidence-content")).to_contain_text("Read the new report.")
+        expect(page.locator("[data-package-status] a")).to_have_text("Reload current page")
+    page.get_by_role("button", name="Close source material").click()
+    expect(page.locator("#evidence")).to_be_hidden()
+    expect(page.locator("[data-file-path]")).to_have_count(0)
+    expect(page.locator("[data-package-download]")).to_be_hidden()
+    page.get_by_role("link", name="Reload current page").click()
+    page.locator('[data-file-path="SKILL.md"]').wait_for()
+    page.locator("#revision-history > summary").click()
+    page.locator('[data-history-package-preview][data-revision="1"]').click()
+    expect(page.locator("[data-package-download]")).to_have_attribute("data-revision", "1")
+    with page.expect_download() as saved:
+        page.locator("[data-package-download]").click()
+    assert saved.value.suggested_filename == "release-report-r1.zip"
+    with zipfile.ZipFile(saved.value.path()) as archive:
+        assert b"Keep the documented limits." in archive.read("SKILL.md")
+        assert b"Read the new report." not in archive.read("SKILL.md")
+
+
+def test_new_revision_takes_over_cancelled_comparison(skill_history_browser: tuple[Any, Any]) -> None:
+    page, expect = skill_history_browser
+    held = []
+    revision = "**/dashboard/skill?*revision=1*"
+    with _pending_compare(page):
+        page.route(revision, lambda route: held.append(route), times=1)
+        with page.expect_request(revision):
+            page.get_by_role("link", name="Revision 1", exact=True).click()
+    try:
+        expect(page.locator("[data-package-reload]")).to_be_disabled()
+        expect(page.locator("[data-package-status]")).to_be_hidden()
+        expect(page.locator("[data-package-download]")).to_be_hidden()
+    finally:
+        held[0].fallback()
+    _assert_revision_one_download(page, expect)
+
+
+@pytest.mark.parametrize("failure", ["disconnect", "no_content"])
+def test_compare_without_swap_offers_page_reload(skill_history_browser: tuple[Any, Any], failure: str) -> None:
+    page, expect = skill_history_browser
+    page.route(
+        "**/dashboard/skill?*compare=1*",
+        lambda route: route.abort() if failure == "disconnect" else route.fulfill(status=204),
+        times=1,
+    )
+    page.get_by_role("link", name="Compare", exact=True).click()
+    expect(page.locator("[data-package-status] a")).to_have_text("Reload current page")
+    expect(page.locator("[data-package-reload]")).to_be_enabled()
+    expect(page.locator("[data-file-path]")).to_have_count(0)
+    expect(page.locator("[data-history-package-download][href]")).to_have_count(0)
+
+
+@pytest.mark.parametrize("action", ["scope", "source", "manifest", "download"])
+def test_session_expiry_clears_files_and_actions(
+    dashboard: TestClient, sourced_skill_browser: tuple[Any, Any], action: str
+) -> None:
+    page, expect = sourced_skill_browser
+    del dashboard.headers["Authorization"]
+    if action == "scope":
+        page.locator(".scope-picker .ts-control").click()
+        with page.expect_response("**/dashboard/scope-options?*query=Other*") as response:
+            page.locator(".scope-picker .dropdown-input").fill("Other")
+        page.keyboard.press("Escape")
+    elif action == "source":
+        with page.expect_response("**/dashboard/evidence/**") as response:
+            page.get_by_role("link", name="Read source 1").click()
+        page.keyboard.press("Escape")
+    else:
+        control = "reload" if action == "manifest" else "download"
+        with page.expect_response(f"**/dashboard/skill-package/{action}?*") as response:
+            page.locator(f"[data-package-{control}]").click()
+    assert response.value.status == 401
+    expect(page.locator("[data-file-path]")).to_have_count(0)
+    expect(page.locator("[data-package-download]")).to_be_hidden()
+    expect(page.locator("[data-history-package-download][href]")).to_have_count(0)
+    expect(page.locator("[data-history-package-preview]:enabled")).to_have_count(0)
+    expect(page.locator("[data-package-status] a")).to_have_text("Sign in")
 
 
 def test_late_history_restore_cannot_replace_the_selected_skill_download(

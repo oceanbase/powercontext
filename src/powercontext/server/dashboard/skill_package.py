@@ -21,7 +21,6 @@ import binascii
 import hashlib
 import re
 from collections import defaultdict
-from pathlib import PurePosixPath
 from typing import Any
 
 from fastapi import Request
@@ -31,7 +30,7 @@ from powercontext.server.dashboard.api import DashboardAPI, ReadError
 from powercontext.server.dashboard.navigation import positive_revision
 from powercontext.server.dashboard.session import login_response
 
-_HEX_SHA256 = re.compile(r"^[0-9a-f]{64}$")
+_HEX_SHA256 = re.compile(r"[0-9a-fA-F]{64}")
 _SAFE_FILENAME_PART = re.compile(r"[^a-z0-9]+")
 _NO_STORE_HEADERS = {
     "Cache-Control": "no-store",
@@ -69,13 +68,12 @@ def group_manifest_files(files: list[dict[str, Any]]) -> list[dict[str, Any]]:
     grouped: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for entry in files:
         path = str(entry["path"])
-        posix = PurePosixPath(path)
-        parent = posix.parent.as_posix()
-        directory = "." if parent in {"", "."} else parent
+        parent, _, name = path.rpartition("/")
+        directory = parent or "."
         executable = bool(entry["executable"])
         grouped[directory].append({
             "path": path,
-            "name": posix.name,
+            "name": name,
             "directory": directory,
             "size": int(entry["size"]),
             "media_type": str(entry["media_type"]),
@@ -84,7 +82,7 @@ def group_manifest_files(files: list[dict[str, Any]]) -> list[dict[str, Any]]:
             "category": classify_package_file(path, executable=executable),
         })
 
-    directories = sorted(grouped.keys(), key=lambda value: (value != ".", value))
+    directories = sorted(grouped, key=lambda value: (value != ".", value))
     return [
         {
             "directory": directory,
@@ -92,6 +90,10 @@ def group_manifest_files(files: list[dict[str, Any]]) -> list[dict[str, Any]]:
         }
         for directory in directories
     ]
+
+
+def _valid_digest(value: object) -> bool:
+    return isinstance(value, str) and _HEX_SHA256.fullmatch(value) is not None
 
 
 def validate_manifest_payload(payload: dict[str, Any]) -> dict[str, Any]:
@@ -111,8 +113,6 @@ def validate_manifest_payload(payload: dict[str, Any]) -> dict[str, Any]:
     archive_size = package.get("archive_size")
     uncompressed_size = package.get("uncompressed_size")
     file_count = package.get("file_count")
-    archive_digest = package.get("archive_digest")
-    tree_digest = package.get("tree_digest")
     if (
         type(archive_size) is not int
         or archive_size < 1
@@ -120,10 +120,8 @@ def validate_manifest_payload(payload: dict[str, Any]) -> dict[str, Any]:
         or uncompressed_size < 1
         or type(file_count) is not int
         or file_count < 1
-        or not isinstance(archive_digest, str)
-        or not _HEX_SHA256.fullmatch(archive_digest.lower())
-        or not isinstance(tree_digest, str)
-        or not _HEX_SHA256.fullmatch(tree_digest.lower())
+        or not _valid_digest(package.get("archive_digest"))
+        or not _valid_digest(package.get("tree_digest"))
     ):
         raise ArchiveIntegrityError("invalid_manifest")
 
@@ -137,8 +135,7 @@ def validate_manifest_payload(payload: dict[str, Any]) -> dict[str, Any]:
             or entry["size"] < 0
             or type(entry.get("executable")) is not bool
             or not isinstance(entry.get("media_type"), str)
-            or not isinstance(entry.get("digest"), str)
-            or not _HEX_SHA256.fullmatch(entry["digest"].lower())
+            or not _valid_digest(entry.get("digest"))
         ):
             raise ArchiveIntegrityError("invalid_manifest")
         total_size += entry["size"]
@@ -214,18 +211,16 @@ async def _fetch_manifest_or_instruction_only(
     content = record.get("content") if isinstance(record, dict) else None
     if not isinstance(content, dict):
         raise ArchiveIntegrityError("invalid_manifest")
-    record_name = content.get("name")
-    skill_name = record_name if isinstance(record_name, str) else None
     recorded_package = content.get("package")
     if recorded_package is None:
-        return None, skill_name
+        name = content.get("name")
+        return None, name if isinstance(name, str) else None
 
     manifest = await api.read("/v1/skill/package/manifest", _artifact_payload(scope, artifact, revision))
     validate_manifest_payload(manifest)
     if manifest.get("package") != recorded_package:
         raise ArchiveIntegrityError("package_reference_mismatch")
-    name = manifest.get("name")
-    return manifest, name if isinstance(name, str) else skill_name
+    return manifest, manifest["name"]
 
 
 async def skill_package_manifest(request: Request) -> JSONResponse:
@@ -239,32 +234,22 @@ async def skill_package_manifest(request: Request) -> JSONResponse:
     api = DashboardAPI(request)
     try:
         manifest, skill_name = await _fetch_manifest_or_instruction_only(api, scope, artifact, revision)
-        if manifest is None:
-            return JSONResponse(
-                {
-                    "scope_id": scope,
-                    "artifact_id": artifact,
-                    "revision": revision,
-                    "has_package": False,
-                    "name": skill_name,
-                },
-                headers=_NO_STORE_HEADERS,
+        payload: dict[str, Any] = {
+            "scope_id": scope,
+            "artifact_id": artifact,
+            "revision": revision,
+            "has_package": manifest is not None,
+            "name": skill_name,
+        }
+        if manifest is not None:
+            groups = group_manifest_files(manifest["files"])
+            payload.update(
+                filename=safe_archive_filename(skill_name, revision),
+                package=manifest["package"],
+                groups=groups,
+                files=[item for group in groups for item in group["files"]],
             )
-        groups = group_manifest_files(manifest["files"])
-        return JSONResponse(
-            {
-                "scope_id": scope,
-                "artifact_id": artifact,
-                "revision": revision,
-                "has_package": True,
-                "name": manifest["name"],
-                "filename": safe_archive_filename(manifest.get("name"), revision),
-                "package": manifest["package"],
-                "groups": groups,
-                "files": [item for group in groups for item in group["files"]],
-            },
-            headers=_NO_STORE_HEADERS,
-        )
+        return JSONResponse(payload, headers=_NO_STORE_HEADERS)
     except ArchiveIntegrityError as error:
         return _json_error(409, str(error))
     except ReadError as error:
@@ -327,8 +312,7 @@ async def skill_package_download(request: Request) -> Response:
             media_type="application/zip",
             headers={
                 "Content-Disposition": f'attachment; filename="{filename}"',
-                "Cache-Control": "no-store",
-                "X-Content-Type-Options": "nosniff",
+                **_NO_STORE_HEADERS,
                 "X-Skill-Revision": str(revision),
                 "X-Skill-Archive-Size": str(package_ref["archive_size"]),
                 "X-Skill-Archive-Digest": str(package_ref["archive_digest"]).lower(),

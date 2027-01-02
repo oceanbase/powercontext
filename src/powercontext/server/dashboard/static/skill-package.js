@@ -102,540 +102,311 @@ limitations under the License.
     return fallbackName;
   }
 
-  function buildPackageUrl(basePath, scope, artifact, revision) {
-    const url = new URL(basePath, location.href);
-    url.searchParams.set('scope', scope);
-    url.searchParams.set('artifact', artifact);
-    url.searchParams.set('revision', String(revision));
-    return url.toString();
-  }
-
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = {sha256Hex, sha256HexPure, formatBytes, parseFilename};
   }
   if (typeof document === 'undefined') return;
 
-  const instances = new Map();
-
-  function clearStatus(state) {
-    state.statusEl.replaceChildren();
-    state.statusEl.className = 'small mt-2';
-    state.statusEl.hidden = true;
+  function element(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined) node.textContent = text;
+    return node;
   }
 
-  function showStatus(state, message, tone, {retry = false, reloadPage = false, signIn = false} = {}) {
-    state.statusEl.replaceChildren();
-    const classes = ['mt-3'];
-    if (tone === 'danger') classes.push('alert', 'alert-danger', 'mb-0');
-    else if (tone === 'warning') classes.push('alert', 'alert-warning', 'mb-0');
-    else if (tone === 'success') classes.push('alert', 'alert-success', 'mb-0');
-    else if (tone === 'info') classes.push('alert', 'alert-info', 'mb-0');
-    else classes.push('text-secondary', 'small');
-    state.statusEl.className = classes.join(' ');
-    const text = document.createElement('span');
-    text.textContent = message;
-    state.statusEl.append(text);
-    if (signIn) {
-      const link = document.createElement('a');
-      link.className = 'btn btn-sm ms-2';
-      link.setAttribute('hx-boost', 'false');
-      link.href = location.href;
-      link.textContent = state.root.dataset.labelSignIn;
-      state.statusEl.append(link);
-    } else if (reloadPage) {
-      const link = document.createElement('a');
-      link.className = 'btn btn-sm ms-2';
-      link.setAttribute('hx-boost', 'false');
-      link.href = location.href;
-      link.textContent = state.root.dataset.labelReloadPage;
-      state.statusEl.append(link);
-    }
-    if (retry && !state.navigationFailed) {
-      const button = document.createElement('button');
+  function showStatus(state, message, tone, action) {
+    const {statusEl, labels} = state;
+    statusEl.replaceChildren();
+    statusEl.hidden = !message;
+    if (!message) return;
+    statusEl.className = tone ? `mt-3 alert alert-${tone} mb-0` : 'mt-3 text-secondary small';
+    statusEl.append(element('span', '', message));
+    if (!action) return;
+    if (action === 'retry') {
+      const button = element('button', 'btn btn-sm ms-2', labels.labelReload);
       button.type = 'button';
-      button.className = 'btn btn-sm ms-2';
       button.setAttribute('data-package-retry', '');
-      button.textContent = state.root.dataset.labelReload;
-      button.addEventListener('click', () => void loadManifest(state, state.selectedRevision));
-      state.statusEl.append(button);
-    }
-    state.statusEl.hidden = false;
-  }
-
-  function disableHistoryActions() {
-    document.querySelectorAll('[data-history-package-preview], [data-history-package-download]').forEach(el => {
-      if (el.tagName === 'BUTTON') {
-        el.disabled = true;
-      } else {
-        el.removeAttribute('href');
-        el.setAttribute('aria-disabled', 'true');
-        el.classList.add('disabled');
-      }
-    });
-  }
-
-  function setRevisionBadge(state, revision) {
-    if (state.revisionBadgeEl) {
-      state.revisionBadgeEl.textContent = `${state.root.dataset.labelRevision} ${revision}`;
+      button.addEventListener('click', () => loadPackage(state, state.revision));
+      statusEl.append(button);
+    } else {
+      const link = element('a', 'btn btn-sm ms-2', action === 'signIn' ? labels.labelSignIn : labels.labelReloadPage);
+      link.setAttribute('hx-boost', 'false');
+      link.href = location.href;
+      statusEl.append(link);
     }
   }
 
-  function updateDownloadControl(state, revision, visible, filename) {
-    if (!state.downloadEl) return;
-    if (!visible) {
-      state.downloadEl.hidden = true;
-      state.downloadEl.setAttribute('aria-disabled', 'true');
-      state.downloadEl.classList.add('disabled');
-      state.downloadEl.removeAttribute('href');
-      return;
-    }
-    state.downloadEl.hidden = false;
-    state.downloadEl.removeAttribute('aria-disabled');
-    state.downloadEl.classList.remove('disabled');
-    state.downloadEl.dataset.revision = String(revision);
-    if (filename) state.downloadEl.dataset.filename = filename;
-    state.downloadEl.href = buildPackageUrl(
-      state.root.dataset.downloadUrl,
-      state.scope,
-      state.artifact,
-      revision,
-    );
+  function disableDownload(link) {
+    link.removeAttribute('href');
+    link.setAttribute('aria-disabled', 'true');
+    link.classList.add('disabled');
   }
 
-  function clearPackageData(state) {
+  function clearFiles(state) {
     state.manifest = null;
-    state.manifestRevision = null;
     state.filesEl.replaceChildren();
     state.summaryEl.replaceChildren();
     state.summaryEl.hidden = true;
-    if (state.emptyEl) state.emptyEl.hidden = true;
-    updateDownloadControl(state, state.selectedRevision, false);
+    state.emptyEl.hidden = true;
+    state.downloadEl.hidden = true;
+    disableDownload(state.downloadEl);
   }
 
-  function invalidate(state, {clearDom = true, suspend = false} = {}) {
-    state.epoch += 1;
-    state.root.removeAttribute('aria-busy');
-    for (const controller of state.controllers) {
-      controller.abort();
+  function packageUrl(state, path) {
+    const url = new URL(path, location.href);
+    url.searchParams.set('scope', state.labels.scope);
+    url.searchParams.set('artifact', state.labels.artifact);
+    url.searchParams.set('revision', String(state.revision));
+    return url.toString();
+  }
+
+  function categoryBadge(labels, category) {
+    if (category === 'instructions') return element('span', 'badge bg-blue-lt', labels.labelCatInstructions);
+    if (category === 'reference') return element('span', 'badge bg-azure-lt', labels.labelCatReference);
+    if (category === 'script') return element('span', 'badge bg-orange-lt', labels.labelCatScript);
+    return element('span', 'badge bg-secondary-lt', labels.labelCatOther);
+  }
+
+  function renderGroup(labels, group) {
+    const section = element('div', 'skill-package-group mb-3');
+    section.dataset.packageDir = group.directory;
+    const title = group.directory === '.' ? labels.labelRootDir : `${group.directory}/`;
+    const wrap = element('div', 'table-responsive');
+    const table = element('table', 'table table-sm table-vcenter mb-0');
+    const head = element('thead');
+    const headings = element('tr');
+    for (const label of [labels.labelColPath, labels.labelColKind, labels.labelColExecutable, labels.labelColSize]) {
+      headings.append(element('th', '', label));
     }
-    state.controllers.clear();
-    if (suspend) state.suspended = true;
-    if (clearDom) clearPackageData(state);
-    return state.epoch;
-  }
-
-  function isCurrent(state, epoch) {
-    return state.root.isConnected && !state.suspended && !state.navigationFailed && state.epoch === epoch;
-  }
-
-  function trackController(state) {
-    const controller = new AbortController();
-    state.controllers.add(controller);
-    return controller;
-  }
-
-  function releaseController(state, controller) {
-    state.controllers.delete(controller);
-  }
-
-  function renderSummary(state, manifest) {
-    const pkg = manifest.package;
-    state.summaryEl.replaceChildren();
-    const metrics = [
-      [state.root.dataset.labelRevision, String(manifest.revision)],
-      [state.root.dataset.labelFileCount, String(pkg.file_count)],
-      [state.root.dataset.labelArchiveSize, formatBytes(pkg.archive_size)],
-      [state.root.dataset.labelUnpackedSize, formatBytes(pkg.uncompressed_size)],
-    ];
-    for (const [label, value] of metrics) {
-      const item = document.createElement('div');
-      item.className = 'skill-package-metric';
-      const dt = document.createElement('span');
-      dt.className = 'text-secondary small d-block';
-      dt.textContent = label;
-      const dd = document.createElement('strong');
-      dd.textContent = value;
-      item.append(dt, dd);
-      state.summaryEl.append(item);
+    head.append(headings);
+    const body = element('tbody');
+    for (const file of group.files) {
+      const row = element('tr');
+      row.dataset.filePath = file.path;
+      row.dataset.fileCategory = file.category;
+      row.dataset.fileExecutable = String(file.executable);
+      const executable = file.executable
+        ? element('span', 'badge bg-yellow-lt', labels.labelExecutableYes)
+        : element('span', 'badge bg-secondary-lt', labels.labelExecutableNo);
+      for (const content of [element('code', '', file.path), categoryBadge(labels, file.category), executable]) {
+        const cell = element('td');
+        cell.append(content);
+        row.append(cell);
+      }
+      const size = element('td', 'text-nowrap', formatBytes(file.size));
+      size.dataset.fileSize = String(file.size);
+      row.append(size);
+      body.append(row);
     }
-    state.summaryEl.hidden = false;
-  }
-
-  function categoryInfo(root, category) {
-    if (category === 'instructions') return {label: root.dataset.labelCatInstructions, cls: 'bg-blue-lt'};
-    if (category === 'reference') return {label: root.dataset.labelCatReference, cls: 'bg-azure-lt'};
-    if (category === 'script') return {label: root.dataset.labelCatScript, cls: 'bg-orange-lt'};
-    return {label: root.dataset.labelCatOther, cls: 'bg-secondary-lt'};
+    table.append(head, body);
+    wrap.append(table);
+    section.append(element('h3', 'h5 mb-2 text-secondary', title), wrap);
+    return section;
   }
 
   function renderManifest(state, manifest) {
+    const {labels, summaryEl, downloadEl} = state;
+    const pkg = manifest.package;
+    const metrics = [
+      [labels.labelRevision, manifest.revision],
+      [labels.labelFileCount, pkg.file_count],
+      [labels.labelArchiveSize, formatBytes(pkg.archive_size)],
+      [labels.labelUnpackedSize, formatBytes(pkg.uncompressed_size)],
+    ];
+    for (const [label, value] of metrics) {
+      const item = element('div', 'skill-package-metric');
+      item.append(element('span', 'text-secondary small d-block', label), element('strong', '', value));
+      summaryEl.append(item);
+    }
+    summaryEl.hidden = false;
+    state.filesEl.replaceChildren(...manifest.groups.map(group => renderGroup(labels, group)));
+    downloadEl.hidden = false;
+    downloadEl.removeAttribute('aria-disabled');
+    downloadEl.classList.remove('disabled');
+    downloadEl.dataset.revision = String(state.revision);
+    downloadEl.dataset.filename = manifest.filename;
+    downloadEl.href = packageUrl(state, labels.downloadUrl);
     state.manifest = manifest;
-    state.manifestRevision = manifest.revision;
-    state.selectedRevision = manifest.revision;
-    setRevisionBadge(state, manifest.revision);
-    if (state.emptyEl) state.emptyEl.hidden = true;
-    renderSummary(state, manifest);
-    updateDownloadControl(state, manifest.revision, true, manifest.filename);
-
-    state.filesEl.replaceChildren();
-    const groups = Array.isArray(manifest.groups) ? manifest.groups : [];
-    for (const group of groups) {
-      const section = document.createElement('div');
-      section.className = 'skill-package-group mb-3';
-      section.dataset.packageDir = group.directory;
-
-      const heading = document.createElement('h3');
-      heading.className = 'h5 mb-2 text-secondary';
-      heading.textContent = group.directory === '.'
-        ? state.root.dataset.labelRootDir
-        : `${group.directory}/`;
-      section.append(heading);
-
-      const tableWrap = document.createElement('div');
-      tableWrap.className = 'table-responsive';
-      const table = document.createElement('table');
-      table.className = 'table table-sm table-vcenter mb-0';
-      const thead = document.createElement('thead');
-      const headRow = document.createElement('tr');
-      for (const title of [
-        state.root.dataset.labelColPath,
-        state.root.dataset.labelColKind,
-        state.root.dataset.labelColExecutable,
-        state.root.dataset.labelColSize,
-      ]) {
-        const th = document.createElement('th');
-        th.textContent = title;
-        headRow.append(th);
-      }
-      thead.append(headRow);
-      table.append(thead);
-
-      const tbody = document.createElement('tbody');
-      for (const file of group.files) {
-        const row = document.createElement('tr');
-        row.dataset.filePath = file.path;
-        row.dataset.fileCategory = file.category;
-        row.dataset.fileExecutable = file.executable ? 'true' : 'false';
-
-        const pathCell = document.createElement('td');
-        const code = document.createElement('code');
-        code.textContent = file.path;
-        pathCell.append(code);
-
-        const kindCell = document.createElement('td');
-        const cat = categoryInfo(state.root, file.category);
-        const catBadge = document.createElement('span');
-        catBadge.className = `badge ${cat.cls}`;
-        catBadge.textContent = cat.label;
-        kindCell.append(catBadge);
-
-        const execCell = document.createElement('td');
-        const execBadge = document.createElement('span');
-        execBadge.className = file.executable ? 'badge bg-yellow-lt' : 'badge bg-secondary-lt';
-        execBadge.textContent = file.executable
-          ? state.root.dataset.labelExecutableYes
-          : state.root.dataset.labelExecutableNo;
-        execCell.append(execBadge);
-
-        const sizeCell = document.createElement('td');
-        sizeCell.className = 'text-nowrap';
-        sizeCell.dataset.fileSize = String(file.size);
-        sizeCell.textContent = formatBytes(file.size);
-
-        row.append(pathCell, kindCell, execCell, sizeCell);
-        tbody.append(row);
-      }
-      table.append(tbody);
-      tableWrap.append(table);
-      section.append(tableWrap);
-      state.filesEl.append(section);
-    }
   }
 
-  function renderInstructionOnly(state, revision) {
-    clearPackageData(state);
-    state.selectedRevision = revision;
-    setRevisionBadge(state, revision);
-    clearStatus(state);
-    if (state.emptyEl) {
-      state.emptyEl.textContent = state.root.dataset.labelInstructionOnly;
-      state.emptyEl.hidden = false;
-    } else {
-      showStatus(state, state.root.dataset.labelInstructionOnly, 'info');
-    }
+  function saveArchive(buffer, filename) {
+    const objectUrl = URL.createObjectURL(new Blob([buffer], {type: 'application/zip'}));
+    const link = element('a');
+    link.href = objectUrl;
+    link.download = filename;
+    link.rel = 'noopener';
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
   }
 
-  function handleAccessLoss(state, status) {
-    // Invalidate all outstanding reads so an earlier slow response can never restore stale files.
-    invalidate(state, {clearDom: true, suspend: false});
-    showStatus(state, state.root.dataset.labelDenied, 'danger', {
-      retry: status !== 401,
-      signIn: status === 401,
+  function showInstructions(state) {
+    clearFiles(state);
+    showStatus(state);
+    state.emptyEl.textContent = state.labels.labelInstructionOnly;
+    state.emptyEl.hidden = false;
+  }
+
+  function isCurrent(state, controller) {
+    return state.root.isConnected && state.controller === controller && !controller.signal.aborted;
+  }
+
+  async function readPackage(state, controller, download) {
+    const {labels} = state;
+    const path = download ? labels.downloadUrl : labels.manifestUrl;
+    const accept = download ? 'application/zip, application/json' : 'application/json';
+    const response = await fetch(packageUrl(state, path), {
+      credentials: 'same-origin',
+      cache: 'no-store',
+      redirect: 'error',
+      headers: {'X-Skill-Package-Client': '1', 'Accept': accept},
+      signal: controller.signal,
     });
-  }
-
-  async function fetchManifestData(state, revision, epoch) {
-    const controller = trackController(state);
-    try {
-      const url = buildPackageUrl(
-        state.root.dataset.manifestUrl,
-        state.scope,
-        state.artifact,
-        revision,
-      );
-      const response = await fetch(url, {
-        credentials: 'same-origin',
-        cache: 'no-store',
-        redirect: 'error',
-        headers: {'X-Skill-Package-Client': '1', 'Accept': 'application/json'},
-        signal: controller.signal,
-      });
-      if (!isCurrent(state, epoch)) return {cancelled: true};
-      if (response.status === 401 || response.status === 403) {
-        handleAccessLoss(state, response.status);
-        return {handled: true};
-      }
-      if (response.status === 404) {
-        invalidate(state, {clearDom: true});
-        showStatus(state, state.root.dataset.labelUnavailable, 'warning', {retry: true});
-        return {handled: true};
-      }
-      if (response.status === 409) {
-        invalidate(state, {clearDom: true});
-        showStatus(state, state.root.dataset.labelIntegrityFailed, 'danger', {retry: true});
-        return {handled: true};
-      }
-      if (!response.ok) {
-        throw new Error(`manifest_status_${response.status}`);
-      }
-      const data = await response.json();
-      if (!isCurrent(state, epoch)) return {cancelled: true};
-      if (
-        !data
-        || data.scope_id !== state.scope
-        || data.artifact_id !== state.artifact
-        || Number(data.revision) !== Number(revision)
-      ) {
-        throw new Error('manifest_identity_mismatch');
-      }
-      return {data};
-    } finally {
-      releaseController(state, controller);
+    if (!isCurrent(state, controller)) return;
+    if (response.ok) return response;
+    if (response.status === 401) {
+      sessionExpired(state);
+    } else if (response.status === 403) {
+      clearFiles(state);
+      showStatus(state, labels.labelDenied, 'danger', 'retry');
+    } else if (response.status === 404) {
+      const body = download ? await response.json().catch(() => null) : null;
+      if (!isCurrent(state, controller)) return;
+      if (body?.error?.code === 'no_package') return showInstructions(state);
+      clearFiles(state);
+      showStatus(state, labels.labelUnavailable, 'warning', 'retry');
+    } else if (response.status === 409) {
+      showStatus(state, labels.labelIntegrityFailed, 'danger', 'retry');
+    } else {
+      throw new Error(`package_status_${response.status}`);
     }
   }
 
-  async function loadManifest(state, revision) {
-    if (!state.root.isConnected || state.suspended || state.navigationFailed) return;
-    const targetRevision = Number(revision);
-    if (!Number.isInteger(targetRevision) || targetRevision < 1) return;
-    const epoch = invalidate(state, {clearDom: true, suspend: false});
-    state.selectedRevision = targetRevision;
-    setRevisionBadge(state, targetRevision);
-    showStatus(state, state.root.dataset.labelLoading, 'muted');
+  async function downloadArchive(state, controller) {
+    const {manifest, labels, revision} = state;
+    const expectedSize = Number(manifest.package.archive_size);
+    const expectedDigest = String(manifest.package.archive_digest || '').toLowerCase();
+    const failed = () => showStatus(state, labels.labelIntegrityFailed, 'danger', 'retry');
+    if (!Number.isInteger(expectedSize) || expectedSize < 1 || !/^[0-9a-f]{64}$/.test(expectedDigest)) return failed();
+
+    const response = await readPackage(state, controller, true);
+    if (!response || !isCurrent(state, controller)) return;
+    const contentType = (response.headers.get('content-type') || '').toLowerCase();
+    const responseRevision = response.headers.get('x-skill-revision');
+    if (!contentType.startsWith('application/zip') || (responseRevision !== null && Number(responseRevision) !== revision)) {
+      return failed();
+    }
+    const buffer = await response.arrayBuffer();
+    if (!isCurrent(state, controller)) return;
+    if (buffer.byteLength !== expectedSize) return failed();
+    const actualDigest = await sha256Hex(buffer);
+    if (!isCurrent(state, controller)) return;
+    if (actualDigest !== expectedDigest) return failed();
+
+    const fallback = manifest.filename || `skill-r${revision}.zip`;
+    const filename = parseFilename(response.headers.get('content-disposition'), fallback);
+    saveArchive(buffer, filename);
+    showStatus(state, labels.labelDownloaded.replace('{filename}', filename), 'success');
+  }
+
+  async function loadPackage(state, revision, download = false) {
+    if (!state.root.isConnected || state.suspended || !Number.isInteger(revision) || revision < 1) return;
+    // A preview and its optional ZIP share a single lifetime, including async digest verification.
+    state.controller?.abort();
+    const controller = new AbortController();
+    state.controller = controller;
+    const {labels} = state;
+    if (!download || state.manifest?.revision !== revision) clearFiles(state);
+    state.revision = revision;
+    state.revisionBadgeEl.textContent = `${labels.labelRevision} ${revision}`;
+    showStatus(state, download ? labels.labelDownloading : labels.labelLoading);
     state.root.setAttribute('aria-busy', 'true');
     try {
-      const result = await fetchManifestData(state, targetRevision, epoch);
-      if (result.cancelled || result.handled || !isCurrent(state, epoch)) return;
-      const manifest = result.data;
-      if (!manifest.has_package) {
-        renderInstructionOnly(state, targetRevision);
-        return;
-      }
-      renderManifest(state, manifest);
-      clearStatus(state);
-    } catch {
-      if (!isCurrent(state, epoch)) return;
-      clearPackageData(state);
-      showStatus(state, state.root.dataset.labelTransferFailed, 'warning', {retry: true});
-    } finally {
-      if (state.root.isConnected && state.epoch === epoch) {
-        state.root.removeAttribute('aria-busy');
-      }
-    }
-  }
-
-  async function downloadRevision(state, revision) {
-    if (!state.root.isConnected || state.suspended || state.navigationFailed) return;
-    const targetRevision = Number(revision);
-    if (!Number.isInteger(targetRevision) || targetRevision < 1) return;
-
-    const reuseManifest = (
-      state.manifest
-      && state.manifest.has_package
-      && Number(state.manifestRevision) === targetRevision
-      && state.manifest.scope_id === state.scope
-      && state.manifest.artifact_id === state.artifact
-    ) ? state.manifest : null;
-
-    // Cancel any outstanding preview or prior download so a slow response cannot race access loss.
-    const epoch = invalidate(state, {clearDom: !reuseManifest, suspend: false});
-    if (reuseManifest) {
-      state.manifest = reuseManifest;
-      state.manifestRevision = targetRevision;
-    }
-    state.selectedRevision = targetRevision;
-    setRevisionBadge(state, targetRevision);
-    showStatus(state, state.root.dataset.labelDownloading, 'muted');
-    state.root.setAttribute('aria-busy', 'true');
-
-    let controller = null;
-    try {
-      let manifest = reuseManifest;
-      if (!manifest) {
-        const result = await fetchManifestData(state, targetRevision, epoch);
-        if (result.cancelled || result.handled || !isCurrent(state, epoch)) return;
-        manifest = result.data;
-        if (!manifest.has_package) {
-          renderInstructionOnly(state, targetRevision);
-          return;
+      if (!state.manifest) {
+        const response = await readPackage(state, controller, false);
+        if (!response || !isCurrent(state, controller)) return;
+        const manifest = await response.json();
+        if (!isCurrent(state, controller)) return;
+        if (
+          manifest.scope_id !== labels.scope || manifest.artifact_id !== labels.artifact
+          || Number(manifest.revision) !== revision
+        ) {
+          throw new Error('manifest_identity_mismatch');
         }
+        if (!manifest.has_package) return showInstructions(state);
         renderManifest(state, manifest);
       }
-
-      const expectedSize = Number(manifest.package.archive_size);
-      const expectedDigest = String(manifest.package.archive_digest || '').toLowerCase();
-      if (!Number.isInteger(expectedSize) || expectedSize < 1 || !/^[0-9a-f]{64}$/.test(expectedDigest)) {
-        showStatus(state, state.root.dataset.labelIntegrityFailed, 'danger', {retry: true});
-        return;
-      }
-
-      controller = trackController(state);
-      const downloadUrl = buildPackageUrl(
-        state.root.dataset.downloadUrl,
-        state.scope,
-        state.artifact,
-        targetRevision,
-      );
-      const response = await fetch(downloadUrl, {
-        credentials: 'same-origin',
-        cache: 'no-store',
-        redirect: 'error',
-        headers: {'X-Skill-Package-Client': '1', 'Accept': 'application/zip, application/json'},
-        signal: controller.signal,
-      });
-      if (!isCurrent(state, epoch)) return;
-      if (response.status === 401 || response.status === 403) {
-        handleAccessLoss(state, response.status);
-        return;
-      }
-      if (response.status === 404) {
-        let code = '';
-        try {
-          const body = await response.json();
-          code = body?.error?.code || '';
-        } catch {
-          code = '';
-        }
-        if (!isCurrent(state, epoch)) return;
-        if (code === 'no_package') {
-          renderInstructionOnly(state, targetRevision);
-        } else {
-          invalidate(state, {clearDom: true});
-          showStatus(state, state.root.dataset.labelUnavailable, 'warning', {retry: true});
-        }
-        return;
-      }
-      if (response.status === 409) {
-        showStatus(state, state.root.dataset.labelIntegrityFailed, 'danger', {retry: true});
-        return;
-      }
-      if (!response.ok) {
-        throw new Error(`download_status_${response.status}`);
-      }
-
-      const contentType = (response.headers.get('content-type') || '').toLowerCase();
-      const responseRevision = response.headers.get('x-skill-revision');
-      const buffer = await response.arrayBuffer();
-      if (!isCurrent(state, epoch)) return;
-
-      if (
-        !contentType.startsWith('application/zip')
-        || (responseRevision !== null && Number(responseRevision) !== targetRevision)
-        || buffer.byteLength === 0
-        || buffer.byteLength !== expectedSize
-      ) {
-        showStatus(state, state.root.dataset.labelIntegrityFailed, 'danger', {retry: true});
-        return;
-      }
-
-      const actualDigest = await sha256Hex(buffer);
-      if (!isCurrent(state, epoch)) return;
-      if (actualDigest !== expectedDigest) {
-        showStatus(state, state.root.dataset.labelIntegrityFailed, 'danger', {retry: true});
-        return;
-      }
-
-      const fallbackName = manifest.filename || `skill-r${targetRevision}.zip`;
-      const filename = parseFilename(response.headers.get('content-disposition'), fallbackName);
-      const blob = new Blob([buffer], {type: 'application/zip'});
-      const objectUrl = URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = objectUrl;
-      link.download = filename;
-      link.rel = 'noopener';
-      document.body.append(link);
-      link.click();
-      link.remove();
-      setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
-      showStatus(state, state.root.dataset.labelDownloaded.replace('{filename}', filename), 'success');
+      if (download) await downloadArchive(state, controller);
+      else showStatus(state);
     } catch {
-      if (!isCurrent(state, epoch)) return;
-      showStatus(state, state.root.dataset.labelTransferFailed, 'warning', {retry: true});
+      if (!isCurrent(state, controller)) return;
+      if (!state.manifest) clearFiles(state);
+      showStatus(state, labels.labelTransferFailed, 'warning', 'retry');
     } finally {
-      if (controller) releaseController(state, controller);
-      if (state.root.isConnected && state.epoch === epoch) {
+      if (state.controller === controller) {
+        state.controller = null;
         state.root.removeAttribute('aria-busy');
       }
     }
   }
 
-  function suspendForNavigation(state, xhr, {history = false} = {}) {
-    invalidate(state, {clearDom: true, suspend: true});
-    state.navigationXhr = xhr || null;
-    state.historyNavigation = history;
-    disableHistoryActions();
-    if (state.reloadEl) state.reloadEl.disabled = true;
-    clearStatus(state);
+  let panel = null;
+  let pendingRestore = null;
+
+  function suspend(state) {
+    state.suspended = true;
+    state.controller?.abort();
+    state.root.removeAttribute('aria-busy');
+    clearFiles(state);
+    showStatus(state);
+    state.reloadEl.disabled = true;
+    document.querySelectorAll('[data-history-package-preview]').forEach(button => { button.disabled = true; });
+    document.querySelectorAll('[data-history-package-download]').forEach(disableDownload);
   }
 
-  function handleNavigationFailure(state, status) {
-    state.navigationFailed = true;
-    invalidate(state, {clearDom: true, suspend: true});
-    disableHistoryActions();
-    if (state.reloadEl) state.reloadEl.disabled = false;
-    const isAuth = status === 401 || status === 403;
-    showStatus(
-      state,
-      isAuth ? state.root.dataset.labelDenied : state.root.dataset.labelNavigationFailed,
-      isAuth ? 'danger' : 'warning',
-      {retry: false, reloadPage: !isAuth, signIn: isAuth},
-    );
+  function offerRecovery(state, status) {
+    state.navigation = null;
+    state.reloadEl.disabled = false;
+    if (status === 401 || status === 403) {
+      showStatus(state, state.labels.labelDenied, 'danger', 'signIn');
+    } else {
+      showStatus(state, state.labels.labelNavigationFailed, 'warning', 'reload');
+    }
+  }
+
+  function sessionExpired(state) {
+    suspend(state);
+    offerRecovery(state, 401);
+  }
+
+  function trackNavigation(state, xhr) {
+    suspend(state);
+    state.navigation = xhr;
+    // loadend also covers abort, timeout, 204 and history restores outside HTMX's normal request queue.
+    xhr.addEventListener('loadend', () => {
+      // hx-sync aborts the previous request before it starts the replacement in the same turn.
+      setTimeout(() => {
+        if (!state.root.isConnected || state.navigation !== xhr) return;
+        offerRecovery(state, xhr.status);
+      }, 0);
+    }, {once: true});
   }
 
   function mount() {
-    for (const [root, state] of instances) {
-      if (!root.isConnected) {
-        invalidate(state, {clearDom: false, suspend: true});
-        instances.delete(root);
-      }
-    }
     const root = document.querySelector('[data-skill-package]');
-    if (!root || instances.has(root)) return;
-
+    if (root === (panel?.root ?? null)) return;
+    panel?.controller?.abort();
+    panel = null;
+    if (!root) return;
     const state = {
       root,
-      scope: root.dataset.scope || '',
-      artifact: root.dataset.artifact || '',
-      selectedRevision: Number(root.dataset.revision || '0'),
-      pageUrl: location.href,
-      epoch: 0,
-      controllers: new Set(),
+      labels: root.dataset,
+      revision: Number(root.dataset.revision),
+      controller: null,
       manifest: null,
-      manifestRevision: null,
       suspended: false,
-      navigationFailed: false,
-      navigationXhr: null,
-      historyNavigation: false,
+      navigation: null,
       revisionBadgeEl: root.querySelector('[data-package-revision-badge]'),
       summaryEl: root.querySelector('[data-package-summary]'),
       filesEl: root.querySelector('[data-package-files]'),
@@ -644,165 +415,62 @@ limitations under the License.
       downloadEl: root.querySelector('[data-package-download]'),
       reloadEl: root.querySelector('[data-package-reload]'),
     };
-    instances.set(root, state);
-
-    if (state.downloadEl) {
-      state.downloadEl.addEventListener('click', event => {
-        if (state.suspended || state.navigationFailed) {
-          event.preventDefault();
-          return;
-        }
-        event.preventDefault();
-        const rev = Number(state.downloadEl.dataset.revision || state.selectedRevision);
-        void downloadRevision(state, rev);
-      });
-    }
-    if (state.reloadEl) {
-      state.reloadEl.addEventListener('click', () => {
-        if (state.navigationFailed) {
-          location.assign(location.href);
-          return;
-        }
-        if (state.suspended) return;
-        void loadManifest(state, state.selectedRevision);
-      });
-    }
-
-    if (root.dataset.hasPackage === '1') {
-      void loadManifest(state, state.selectedRevision);
-    }
-  }
-
-  function activeState() {
-    for (const [root, state] of instances) {
-      if (root.isConnected) return state;
-    }
-    return null;
+    panel = state;
+    state.downloadEl.addEventListener('click', event => {
+      event.preventDefault();
+      void loadPackage(state, state.revision, true);
+    });
+    state.reloadEl.addEventListener('click', () => {
+      if (state.suspended) location.assign(location.href);
+      else void loadPackage(state, state.revision);
+    });
+    if (root.dataset.hasPackage === '1') void loadPackage(state, state.revision);
   }
 
   document.addEventListener('click', event => {
-    const target = event.target;
-    const previewButton = target?.closest?.('[data-history-package-preview]');
-    if (previewButton) {
-      const state = activeState();
-      if (!state || state.suspended || state.navigationFailed) return;
-      if (previewButton.dataset.scope !== state.scope || previewButton.dataset.artifact !== state.artifact) return;
-      void loadManifest(state, Number(previewButton.dataset.revision));
-      state.root.scrollIntoView?.({behavior: 'smooth', block: 'nearest'});
-      return;
-    }
-    const downloadLink = target?.closest?.('[data-history-package-download]');
-    if (downloadLink) {
-      event.preventDefault();
-      const state = activeState();
-      if (!state || state.suspended || state.navigationFailed) return;
-      if (downloadLink.dataset.scope !== state.scope || downloadLink.dataset.artifact !== state.artifact) return;
-      void downloadRevision(state, Number(downloadLink.dataset.revision));
-    }
+    const download = event.target.closest('[data-history-package-download]');
+    const action = download || event.target.closest('[data-history-package-preview]');
+    if (!action) return;
+    event.preventDefault();
+    if (!panel || panel.suspended) return;
+    if (action.dataset.scope !== panel.labels.scope || action.dataset.artifact !== panel.labels.artifact) return;
+    void loadPackage(panel, Number(action.dataset.revision), Boolean(download));
+    if (!download) panel.root.scrollIntoView?.({behavior: 'smooth', block: 'nearest'});
   });
 
-  document.addEventListener('change', event => {
-    if (event.target?.id !== 'scope') return;
-    for (const state of instances.values()) {
-      suspendForNavigation(state, null, {history: false});
-    }
+  document.addEventListener('dashboard:sessionExpired', () => {
+    if (panel) sessionExpired(panel);
   });
 
-  document.addEventListener('submit', event => {
-    if (!event.target?.classList?.contains('scope-form')) return;
-    for (const state of instances.values()) {
-      suspendForNavigation(state, null, {history: false});
-    }
+  document.addEventListener('htmx:beforeSwap', event => {
+    const {xhr, target} = event.detail;
+    if (panel && xhr.status === 401 && target.id === 'evidence-content') sessionExpired(panel);
   });
 
-  window.addEventListener('popstate', () => {
-    for (const state of instances.values()) {
-      suspendForNavigation(state, null, {history: true});
-    }
+  document.addEventListener('htmx:beforeSend', event => {
+    const {target, xhr} = event.detail;
+    if (target.id === 'workspace') pendingRestore?.abort();
+    if (panel && target.contains(panel.root)) trackNavigation(panel, xhr);
   });
-
-  // HTMX restores history outside the workspace's hx-sync queue. A late restore
-  // can replace the whole page, including a newer revision's download control.
-  let pendingRestore = null;
-
-  function cancelRestore() {
-    pendingRestore?.abort();
-    pendingRestore = null;
-  }
 
   document.addEventListener('htmx:historyCacheMiss', event => {
-    cancelRestore();
-    if (!activeState() && location.pathname !== '/dashboard/skill') return;
-    const xhr = event.detail?.xhr;
-    for (const state of instances.values()) {
-      suspendForNavigation(state, xhr, {history: true});
-    }
-    if (xhr && typeof xhr.addEventListener === 'function') {
-      pendingRestore = xhr;
-      xhr.addEventListener('loadend', () => {
-        if (pendingRestore === xhr) pendingRestore = null;
-      }, {once: true});
-      xhr.addEventListener('error', () => {
-        if (pendingRestore !== xhr) return;
-        for (const state of instances.values()) {
-          if (!state.root.isConnected) continue;
-          handleNavigationFailure(state, 0);
-        }
-      }, {once: true});
-    }
-  });
-
-  for (const eventName of ['htmx:historyCacheMissLoadError', 'htmx:historyCacheMissError']) {
-    document.addEventListener(eventName, event => {
-      const status = event.detail?.xhr?.status || 0;
-      for (const state of instances.values()) {
-        if (!state.root.isConnected) continue;
-        handleNavigationFailure(state, status);
-      }
-    });
-  }
-
-  document.addEventListener('htmx:beforeRequest', event => {
-    const target = event.detail?.target;
-    if (target?.id === 'workspace') cancelRestore();
-    // Compare replaces the whole panel even when the page revision stays the same.
-    for (const [root, state] of instances) {
-      if (target?.contains(root)) {
-        suspendForNavigation(state, event.detail.xhr, {history: false});
-      }
-    }
-  });
-
-  for (const eventName of ['htmx:responseError', 'htmx:sendError']) {
-    document.addEventListener(eventName, event => {
-      const xhr = event.detail?.xhr;
-      const status = xhr?.status || 0;
-      for (const [root, state] of instances) {
-        if (!root.isConnected || !state.suspended) continue;
-        if (
-          state.historyNavigation
-          || state.navigationXhr === xhr
-          || location.href !== state.pageUrl
-          || event.detail?.target?.contains?.(root)
-        ) {
-          handleNavigationFailure(state, status);
-        }
-      }
-    });
-  }
-
-  document.addEventListener('htmx:beforeHistorySave', () => {
-    for (const state of instances.values()) {
-      suspendForNavigation(state, null, {history: true});
+    pendingRestore?.abort();
+    if (!panel && location.pathname !== '/dashboard/skill') return;
+    const {xhr} = event.detail;
+    pendingRestore = xhr;
+    xhr.addEventListener('loadend', () => {
+      if (pendingRestore === xhr) pendingRestore = null;
+    }, {once: true});
+    if (panel) {
+      panel.navigation?.abort();
+      trackNavigation(panel, xhr);
     }
   });
 
   document.addEventListener('htmx:beforeCleanupElement', event => {
-    for (const [root, state] of instances) {
-      if (event.detail.elt !== root && !event.detail.elt.contains(root)) continue;
-      invalidate(state, {clearDom: true, suspend: true});
-      instances.delete(root);
-    }
+    if (!panel || !event.detail.elt.contains(panel.root)) return;
+    panel.controller?.abort();
+    panel = null;
   });
 
   document.addEventListener('htmx:historyRestore', mount);
