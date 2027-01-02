@@ -19,6 +19,112 @@ limitations under the License.
 const assert = require('node:assert/strict');
 const { chromium } = require('playwright');
 
+async function checkBatchTracking(page, fragment, root, refresh) {
+  const track = root.getByRole('button', {name: 'Track up to here'});
+  const reset = root.getByRole('button', {name: 'Reset', exact: true});
+  const cancel = root.getByRole('button', {name: 'Cancel', exact: true});
+  const batch = root.locator('[data-processing-batch]');
+  const positions = async (...expected) => assert.deepEqual(await batch.locator('strong').allTextContents(), expected);
+  // 复用真实页面片段，固定游标和输入位置，不触发服务器写入。
+  const original = await root.locator('[data-processing-snapshot]').evaluate(node => node.outerHTML);
+  const snapshot = original.replace(/ data-source-(cursor|head)="[^"]*"/g, '');
+  let reading;
+  const at = (cursor, head) => snapshot.replace('data-processing-snapshot',
+    `data-source-cursor="${cursor}" data-source-head="${head}" data-processing-snapshot`);
+  await page.route(fragment, async route => {
+    const result = await reading;
+    if (typeof result === 'number') await route.fulfill({status: result});
+    else await route.fulfill({contentType: 'text/html', body: result});
+  });
+  const show = async value => {
+    reading = value;
+    await refresh();
+  };
+  await show(at(40, 60));
+  await track.click();
+  await positions('40', '60', '60');
+  assert(!(await batch.innerText()).includes('complete'));
+  const second = await page.context().newPage();
+  try {
+    await second.goto(page.url());
+    await second.locator('[data-processing-snapshot]').waitFor();
+    assert(await second.getByRole('button', {name: 'Track up to here'}).isVisible());
+    assert(await second.locator('[data-processing-batch]').isHidden());
+  } finally {
+    await second.close();
+  }
+
+  await show(at(50, 70));
+  await positions('50', '60', '70');
+  assert((await batch.innerText()).includes('Newer inputs'));
+  const note = page.locator('.note-selector:not(.active)').first();
+  if (await note.count()) {
+    // 同一页面选择另一条记忆时，整个处理面板会被替换。首轮读失败也要保留上次有效位置。
+    reading = 503;
+    const next = new URL(await note.getAttribute('href'), page.url());
+    const loaded = page.waitForResponse(fragment);
+    await note.click();
+    await page.waitForURL(next.href);
+    await loaded;
+    await page.waitForFunction(() => !document.querySelector('[data-processing-refresh]').disabled);
+    await positions('50', '60', '70');
+    assert((await batch.innerText()).includes('last known'));
+    assert(await reset.isDisabled());
+  }
+  await show(at(50, 70).replace(/(data-processing-executor="">)[^<]*/g, '$1Waiting for retry backoff when observed.'));
+  assert((await root.innerText()).includes('Waiting for retry backoff'));
+  assert(!(await batch.innerText()).includes('blocked'));
+  for (const invalid of [snapshot, at(80, 70), at(60, 65), at('', 80), 503]) {
+    await show(invalid);
+    await positions('50', '60', '70');
+    assert((await batch.innerText()).includes('last known'));
+    assert(!(await batch.innerText()).includes('complete'));
+    assert(await reset.isDisabled());
+  }
+  await show(at(60, 70));
+  await positions('60', '60', '70');
+  assert((await batch.innerText()).includes('Original batch complete.'));
+  assert((await batch.innerText()).includes('Newer inputs'));
+  await reset.click();
+  await positions('60', '70', '70');
+  await show(503);
+  assert((await batch.innerText()).includes('last known'));
+  await show(at(70, 70));
+  await positions('70', '70', '70');
+  assert((await batch.innerText()).includes('Original batch complete.'));
+  await show(at(71, 73));
+  await positions('71', '70', '73');
+  assert((await batch.innerText()).includes('Original batch complete.'));
+
+  // 刷新时取消，迟到的结果只能更新普通面板。
+  const delayed = Promise.withResolvers();
+  reading = delayed.promise;
+  const started = page.waitForRequest(fragment);
+  const pending = refresh();
+  await started;
+  await cancel.click();
+  delayed.resolve(at(74, 74));
+  await pending;
+  assert(await batch.isHidden());
+  await track.click();
+  assert((await batch.innerText()).includes('Original batch complete.'));
+  await show(403);
+  assert(await batch.isHidden());
+  await positions('', '', '');
+  assert(await track.isDisabled());
+  await show(at('9007199254740992', '9007199254740993'));
+  await track.click();
+  assert(!(await batch.innerText()).includes('complete'));
+  await cancel.click();
+  await show(at(0, 0));
+  await track.click();
+  assert((await batch.innerText()).includes('Original batch complete.'));
+  await cancel.click();
+  await page.unroute(fragment);
+  await refresh();
+  assert(await batch.isHidden());
+}
+
 async function main() {
   const [base, scope, other] = process.argv.slice(2);
   assert(base && scope && other && scope !== other, 'Provide a Server URL and two distinct readable Scope IDs');
@@ -84,6 +190,7 @@ async function main() {
 
     await page.setViewportSize({width: 1440, height: 1000});
     await open();
+    await checkBatchTracking(page, fragment, root, refresh);
     const previous = await snapshot.innerText();
     const location = page.url();
     await page.route(fragment, route => route.fulfill({status: 503, body: ''}));
@@ -127,6 +234,7 @@ async function main() {
     assert.equal(requests, 2);
 
     // Hold the destination page until a late Memory refresh has finished.
+    await root.getByRole('button', {name: 'Track up to here'}).click();
     const topics = '**/dashboard/topics?*';
     const destinationReady = Promise.withResolvers();
     const releaseDestination = Promise.withResolvers();
@@ -152,6 +260,7 @@ async function main() {
     releaseRefresh.resolve();
     await refreshFinished.promise;
     assert.equal(await snapshot.count(), 0, 'Navigation retained the outgoing Memory snapshot');
+    assert(await root.locator('[data-processing-batch]').isHidden());
     await page.unroute(fragment);
     releaseDestination.resolve();
     await settled();
@@ -237,6 +346,7 @@ async function main() {
     await page.unroute(options);
 
     // Changing the Scope while a refresh is delayed must discard that response.
+    await root.getByRole('button', {name: 'Track up to here'}).click();
     await page.route(fragment, async route => {
       const response = await route.fetch();
       if (new URL(route.request().url()).searchParams.get('scope') === scope) {
@@ -251,6 +361,8 @@ async function main() {
     await settled();
     await page.waitForTimeout(1000);
     assert.equal(await snapshot.getAttribute('data-scope'), other);
+    assert(await root.locator('[data-processing-batch]').isHidden());
+    assert(await root.getByRole('button', {name: 'Track up to here'}).isVisible());
     assert.equal(await page.locator('.offcanvas-backdrop').count(), 0);
     assert.equal(await page.locator('body').evaluate(node => node.style.overflow), '');
     await page.unroute(fragment);
@@ -289,6 +401,7 @@ async function main() {
       assert.equal(page.url(), selected, 'Status refresh changed the selected memory');
       assert.equal(await root.count(), 1, 'Replacing notes-browser duplicated the status component');
     }
+    await root.getByRole('button', {name: 'Track up to here'}).click();
     await root.locator('[data-processing-details]').click();
     await page.locator('[data-processing-drawer].show').waitFor();
     await page.locator('[data-processing-drawer] a[href*="record_type=dreams"]').last().click();
@@ -296,10 +409,11 @@ async function main() {
     await page.goBack();
     await page.waitForURL(url => url.pathname.endsWith('/notes'));
     await settled();
+    assert(await root.locator('[data-processing-batch]').isHidden());
     assert.equal(await page.locator('[data-processing-drawer][aria-modal]').count(), 0);
     assert.equal(await page.locator('.offcanvas-backdrop').count(), 0);
     assert.deepEqual(errors, []);
-    console.log('Processing status browser acceptance passed: families, themes, mobile, focus, errors, expiry, Scope races, tabs and history.');
+    console.log('Processing status browser acceptance passed: batches, families, themes, mobile, focus, errors, expiry, Scope races, tabs and history.');
   } finally {
     await browser.close();
   }

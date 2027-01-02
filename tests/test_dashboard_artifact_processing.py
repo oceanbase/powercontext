@@ -72,6 +72,7 @@ def test_empty_artifact_pages_offer_independent_status(dashboard, page, params, 
     assert response.status_code == 200, response.text
     assert f'data-family="{family}"' in response.text
     assert "data-artifact-processing" in response.text
+    assert ("Track up to here" in response.text) == (family == "atomic-memory")
     status = dashboard.get(
         "/dashboard/artifact-processing-status", params={"scope": scope, "family": family, "lang": "en"}
     )
@@ -81,6 +82,8 @@ def test_empty_artifact_pages_offer_independent_status(dashboard, page, params, 
     assert "No associated operation records found" in status.text
     assert "data-processing-drawer" in status.text
     assert "Dream operations: " in status.text
+    if family == "atomic-memory":
+        assert 'data-source-cursor="0"' in status.text and 'data-source-head="0"' in status.text
 
 
 @pytest.mark.parametrize(
@@ -234,6 +237,7 @@ def test_source_changes_and_requested_invocations_have_distinct_labels(tmp_path)
                         )
                         fragment.raise_for_status()
                         summary, drawer = fragment.text.split("data-processing-drawer", 1)
+                        assert 'data-source-cursor="0"' in summary and 'data-source-head="1"' in summary
                         expected, other = (dirty, pending) if state == "dirty" else (pending, dirty)
                         assert expected in summary and expected in drawer
                         assert other not in fragment.text
@@ -886,6 +890,7 @@ def test_drawer_shows_unavailable_progress_when_cursor_exceeds_head(tmp_path):
                 assert html.status_code == 200, html.text
                 drawer = html.text.split("data-processing-drawer", maxsplit=1)[1]
                 assert "Input progress is unavailable" in drawer
+                assert "data-source-cursor=" not in html.text and "data-source-head=" not in html.text
                 assert "Consumed through 5; input head is 0." in drawer
 
     asyncio.run(scenario())
