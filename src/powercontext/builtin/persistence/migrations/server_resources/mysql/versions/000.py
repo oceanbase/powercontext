@@ -12,12 +12,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Add Dream and access indexes, optional Gateway state, vector backfill state and Experience vectors."""
+"""Extend vector backfill to Experience and install its native vector index."""
 
 from alembic import context
 
 revision = "000"
-down_revision = "v1_6_4"
+down_revision = "v1_6_5"
 
 
 def upgrade() -> None:

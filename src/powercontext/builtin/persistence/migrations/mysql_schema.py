@@ -166,7 +166,7 @@ class MySQLSchema:
         manifest = json.loads((bundle.snapshot_directory / "manifest.json").read_text())
         self.optional_table_options = {}
         self.affected_objects = bundle.affected_objects
-        self.vector_tables: dict[str, str] = {}
+        self.vector_operations: list[tuple[str, dict[str, Any]]] = []
         self._removed_tables: set[str] = set()
         self._removed_columns: dict[str, set[str]] = {}
         if "mysql_state_layouts" in manifest:
@@ -269,7 +269,7 @@ class MySQLSchema:
                 if len(change) == 1 and (name := next(iter(change))) in entry.get("vector_tables", ()):
                     if self.bundle.vector_profile is None:
                         continue
-                    self.vector_tables[name] = statement
+                    self.vector_operations.append((statement, change))
                 selected.append(statement)
                 for name, table in change.items():
                     if table is None:

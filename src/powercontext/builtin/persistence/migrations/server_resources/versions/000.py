@@ -12,22 +12,13 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Add Dream and access indexes, optional Gateway state, vector backfill state and Experience vectors."""
-
-import json
-from pathlib import Path
-
-from alembic import context, op
+"""Extend vector backfill to Experience and install its SQLite vector index."""
 
 revision = "000"
-down_revision = "v1_6_4"
+down_revision = "v1_6_5"
 
 
-def upgrade():
-    resource = Path(__file__).parents[1] / "schemas/sqlite-000.json"
-    payload = json.loads(resource.read_text(encoding="utf-8"))
-    for statement in payload["statements"]:
-        op.get_bind().exec_driver_sql(statement)
-    if context.config.attributes.get("gateway_state"):
-        for statement in payload["gateway_state"]:
-            op.get_bind().exec_driver_sql(statement)
+def upgrade() -> None:
+    # Only vector-enabled databases change. The vector profile also replays
+    # these operations when embeddings are enabled after a text-only upgrade.
+    pass

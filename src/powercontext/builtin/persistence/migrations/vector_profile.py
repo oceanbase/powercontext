@@ -64,8 +64,8 @@ class ServerVectorProfile:
         manifest = json.loads((directory / "manifest.json").read_text(encoding="utf-8"))
         self.source_revision = manifest.get("source_revision", "s1300")
         # Keep additions in their owning revision, outside the released profile checksum.
-        self._sqlite_additions = {
-            revision: json.loads((directory / name).read_text(encoding="utf-8"))["vector_statements"]
+        self._sqlite_upgrades = {
+            revision: json.loads((directory / name).read_text(encoding="utf-8"))
             for revision, resources in manifest["revision_resources"].items()
             for name in resources
             if name in manifest.get("sqlite_vector_upgrades", ())
@@ -137,8 +137,14 @@ class ServerVectorProfile:
         if revision in operations:
             for statement in self.layout["sqlite"][operations[revision]]:
                 connection.exec_driver_sql(statement)
-        for statement in self._sqlite_additions.get(revision, ()):
+        upgrade = self._sqlite_upgrades.get(revision, {})
+        for statement in upgrade.get("vector_statements", ()):
             connection.exec_driver_sql(statement)
+        for name, ddl in upgrade.get("vector_rebuilds", {}).items():
+            from .sqlite_compatibility import rebuild_table, reference, table_contract
+
+            with reference([["table", name, name, ddl]]) as target:
+                rebuild_table(connection, name, ddl, table_contract(connection, name), table_contract(target, name))
         for statement in self.revision_layouts.get(revision, {}).get("sqlite", ()):
             connection.exec_driver_sql(statement)
 

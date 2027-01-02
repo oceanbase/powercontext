@@ -59,7 +59,7 @@ the website lists stable releases only. `make docs-test` also runs this check as
 | `release/upgrade-support.json` | Target release version; source versions and the support policy require compatibility review. |
 | `src/powercontext/http/_generated/` | `API_VERSION` in `operations.py` and `info.version` in `schema.py`, regenerated through `make api-generate`. |
 | `README.md`, `README_CN.md`, `README_JP.md` | Current release prose, pinned package installation commands, and matching Agent integration tag. |
-| `docs/en/docs/get-started/quickstart.md`, `docs/zh/docs/get-started/quickstart.md` | Current release and matching installation/tag instructions. |
+| `docker/.env.example`, `docker/README.md` | Matching Compose image version and Gateway build example. Rollback examples retain their original versions. |
 | `docs/en/docs/get-started/manual-start.md`, `docs/zh/docs/get-started/manual-start.md` | CLI/Server and Python Client installation pins, and the matching Agent integration tag. |
 | `docs/en/docs/get-started/install-and-run.md`, `docs/zh/docs/get-started/install-and-run.md` | Page description, current release prose, package/tag pins, upgrade target, and Python Client installation. |
 | `integrations/dsh/plugins/powercontext/README.md` | Server installation pin and the matching `setup dsh --ref` tag. |
@@ -200,7 +200,7 @@ CI upgrade acceptance, so a passing gate does not certify its upgrade path. Sour
 from public PyPI and recorded with the target artifact.
 
 The source-specific chains start at `s1300` for 1.3.0 and `r1400` for 1.4.0, join the shared
-`s1400 → s1401 → s1402` path, and continue through `v1_4_1_004 → v1_4_1_005 → v1_4_1_006 → v1_5_0_001 → v1_5_0_002 → v1_5_0_003 → v1_5_0_004 → v1_5_0_005 → v1_5_0_006 → v1_6_0 → v1_6_3 → v1_6_4`.
+`s1400 → s1401 → s1402` path, and continue through `v1_4_1_004 → v1_4_1_005 → v1_4_1_006 → v1_5_0_001 → v1_5_0_002 → v1_5_0_003 → v1_5_0_004 → v1_5_0_005 → v1_5_0_006 → v1_6_0 → v1_6_3 → v1_6_4 → v1_6_5`.
 They share the target contract while preserving their frozen execution
 history and journal lineage for subsequent registered upgrades. Application versions do not identify schema
 checkpoints. In particular, 1.4.0 already has current Candidate envelopes: its bridge preserves those records and
@@ -244,11 +244,12 @@ in separate environments. Missing tests, skipped backends, failures, and missing
 policy validation alone does not establish an upgrade path. Ordinary PR builds may have a development
 version; the `--release` check must run against the final tagged wheel without overriding its version.
 
-The **Upgrade release gate** CI job requires successful public migration commands, full Server readiness, target
+PR and master push checks run only the four SQLite cases, even with `ci:full`. These checks cannot authorize publication.
+The full **Upgrade release gate** runs nightly and for normal releases. It requires successful public migration commands, full Server readiness, target
 startup, preserved records and new writes on real 1.3.0 databases in all twelve required automatic cases. The two
 seekDB Code cases are mandatory. Limited bundle verification with
 `server_ready=false` fails. Every backend runs even if another backend fails, with separate logs and results.
-seekDB runs embedded in a temporary runner directory. PR and publication jobs start a disposable OceanBase CE
+seekDB runs embedded in a temporary runner directory. OceanBase cases start a disposable OceanBase CE
 container, wait for its MySQL tenant, archive diagnostics, and remove it even on failure. No external database
 credentials are needed. Unavailable backends fail instead of being skipped. Historical rejection regressions are
 not part of the positive acceptance gate. Administrators must make this job required in branch protection.
@@ -260,7 +261,7 @@ the GitHub Release page: run the command above before that action. `make publish
 ### Publish from the GitHub Actions page
 
 For an existing published Release, open **Actions → Release → Run workflow**, select `master`, and enter
-`powercontext-v1.6.4` in `release_tag`. Leave `skip_upgrade_acceptance` unchecked and click **Run workflow**.
+`powercontext-v1.6.5` in `release_tag`. Leave `skip_upgrade_acceptance` unchecked and click **Run workflow**.
 Workflow changes must be merged into `master` first. The run uses its workflow commit for gate tooling and the
 selected tag for package builds and acceptance suites. All twelve cases must pass before package publication;
 no support table, fixed Release wording, or policy-mode change is required.
@@ -369,7 +370,9 @@ while sharing the runner's kernel; they do not validate historical kernels or en
 Core's Python and SQLite requirements and provider CLI requirements are separate from the Gateway's glibc baseline.
 macOS builds target macOS 15+; macOS binaries are unsigned and not notarized.
 These packages do not include Core or provider CLIs, and do not establish real-provider acceptance. See
-[Gateway installation](../docs/operate/install-gateway.md). Docker distribution is separate future work.
+[Gateway installation](../docs/operate/install-gateway.md). To run Gateway in a container, build the
+[Gateway image](https://github.com/oceanbase/powercontext/blob/master/docker/README.md#gateway-image)
+from the matching Linux archive. The container publication workflow publishes only the Server image.
 
 ## Container publication
 
