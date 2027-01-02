@@ -35,7 +35,6 @@ from powercontext.builtin.runtime import (
 )
 from powercontext.builtin.runtime.composition import (
     BuiltinConfigurationError,
-    _generation_pipelines,
     _resolve_memory_write_gate_sanitizer,
 )
 from powercontext.builtin.runtime.config import InferenceConfig
@@ -45,14 +44,12 @@ from powercontext.builtin.runtime.decision_model import (
     DecisionRequest,
     DecisionResult,
     FailOpenDecisionModel,
-    LLMDecisionModel,
 )
 from powercontext.builtin.runtime.decision_policy import DecisionPrivacyBoundary
 from powercontext.builtin.runtime.decision_projection import (
     DecisionRequestProjection,
     KnownSecretDecisionRequestSanitizer,
 )
-from powercontext.builtin.sources import BUILTIN_SOURCE_REGISTRY
 
 
 class _FakeDecisionModel:
@@ -316,24 +313,25 @@ def test_preflight_accepts_an_enabled_decision_role_with_a_dedicated_model(monke
     asyncio.run(scenario())
 
 
-def test_generation_pipelines_builds_the_decision_backend_when_enabled(monkeypatch) -> None:
+def test_runtime_builds_the_decision_backend_and_non_blocking_readiness_probe_when_enabled(
+    tmp_path: Path, monkeypatch
+) -> None:
     monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    config = BuiltinConfig(
+        database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'decision-enabled.db'}"),
+        inference=InferenceConfig(decision_model="openai-chat:decision-model"),
+        runtime=RuntimeConfig(decision_assistance_enabled=True),
+    )
 
     async def scenario() -> None:
-        async with AsyncExitStack() as resources:
-            pipelines = await _generation_pipelines(
-                InferenceConfig(decision_model="openai-chat:decision-model"),
-                RuntimeConfig(decision_assistance_enabled=True),
-                resources,
-                None,
-                BUILTIN_SOURCE_REGISTRY,
+        async with open_builtin_runtime(config) as runtime:
+            assert runtime.decision_model is not None
+            assert runtime.decision_model.policy_id == DECISION_INSTRUCTIONS_VERSION
+            decision_probe = next(
+                dep for dep in runtime.readiness_snapshot().dependencies if dep.name == "inference.decision"
             )
-
-        decision = pipelines[7]
-        assert isinstance(decision, LLMDecisionModel)
-        assert decision.policy_id == DECISION_INSTRUCTIONS_VERSION
-        # A dedicated decision model also yields a non-blocking readiness probe.
-        assert pipelines[10] is not None
+            assert decision_probe.blocking is False
+            assert decision_probe.status != "disabled"
 
     asyncio.run(scenario())
 

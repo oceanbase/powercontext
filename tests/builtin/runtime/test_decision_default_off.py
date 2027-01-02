@@ -15,8 +15,9 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import AsyncExitStack
 from pathlib import Path
+
+import pytest
 
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
 from powercontext.builtin.records import ArtifactWrite
@@ -26,9 +27,7 @@ from powercontext.builtin.runtime import (
     open_builtin_contexts,
     open_builtin_runtime,
 )
-from powercontext.builtin.runtime.composition import _generation_pipelines
 from powercontext.builtin.runtime.config import InferenceConfig
-from powercontext.builtin.sources import BUILTIN_SOURCE_REGISTRY
 
 
 def _config(tmp_path: Path) -> BuiltinConfig:
@@ -38,27 +37,39 @@ def _config(tmp_path: Path) -> BuiltinConfig:
     )
 
 
-def test_decision_role_is_absent_when_disabled(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("runtime_config", "inference_config"),
+    [
+        pytest.param(RuntimeConfig(), InferenceConfig(), id="default-off"),
+        pytest.param(RuntimeConfig(decision_assistance_enabled=False), InferenceConfig(), id="explicit-off"),
+        pytest.param(
+            RuntimeConfig(decision_assistance_enabled=False),
+            InferenceConfig(decision_model="openai-chat:decision-model"),
+            id="explicit-off-with-configured-model",
+        ),
+    ],
+)
+def test_disabled_decision_builds_no_backend_and_no_readiness_probe(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    runtime_config: RuntimeConfig,
+    inference_config: InferenceConfig,
+) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    config = BuiltinConfig(
+        database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'decision-off.db'}"),
+        runtime=runtime_config,
+        inference=inference_config,
+    )
+
     async def scenario() -> None:
-        async with open_builtin_runtime(_config(tmp_path)) as runtime:
+        async with open_builtin_runtime(config) as runtime:
             assert runtime.decision_model is None
-
-    asyncio.run(scenario())
-
-
-def test_disabled_decision_builds_no_backend_and_no_readiness_probe() -> None:
-    async def scenario() -> None:
-        async with AsyncExitStack() as resources:
-            pipelines = await _generation_pipelines(
-                InferenceConfig(),
-                RuntimeConfig(decision_assistance_enabled=False),
-                resources,
-                None,
-                BUILTIN_SOURCE_REGISTRY,
+            decision_probe = next(
+                dep for dep in runtime.readiness_snapshot().dependencies if dep.name == "inference.decision"
             )
-
-        assert pipelines[7] is None
-        assert pipelines[10] is None
+            assert decision_probe.blocking is False
+            assert decision_probe.status == "disabled"
 
     asyncio.run(scenario())
 

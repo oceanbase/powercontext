@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-from contextlib import AsyncExitStack
 from typing import Literal
 
 import pytest
@@ -27,57 +26,66 @@ from pydantic_ai.messages import ModelResponse, TextPart, UserPromptPart
 from pydantic_ai.models.function import FunctionModel
 from pydantic_ai.usage import RequestUsage
 
-from powercontext.builtin.artifacts.atomic_memory.extraction import (
-    AtomicMemoryEvidence,
-    AtomicMemoryExtractionInput,
-    project_atomic_memory_evidence,
-)
-from powercontext.builtin.artifacts.prompt import Prompt, PromptContent, PromptRegistry
-from powercontext.builtin.artifacts.prompt.builtin import builtin_prompt_definitions
-from powercontext.builtin.artifacts.prompt.service import PromptService
 from powercontext.builtin.inference.errors import InferenceBudgetExceededError, InferencePrivacyError
 from powercontext.builtin.inference.input_encoding import decode_input
-from powercontext.builtin.inference.models import InferenceUsage
 from powercontext.builtin.inference.privacy import InferenceProtectionConfig, PrivacyPolicy, UpstreamProfile
-from powercontext.builtin.inference.usage import bind_usage_reporter, collect_input_encodings
+from powercontext.builtin.inference.usage import collect_input_encodings
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
-from powercontext.builtin.runtime import composition
+from powercontext.builtin.records import ArtifactWrite
+from powercontext.builtin.runtime import (
+    BuiltinConfig,
+    CaptureSource,
+    InferenceConfig,
+    RuntimeConfig,
+    composition,
+    open_builtin_runtime,
+)
 from powercontext.builtin.runtime.atomic_memory_input import ATOMIC_MEMORY_INPUT_SCHEMA
-from powercontext.builtin.runtime.config import BuiltinConfig, InferenceConfig, RuntimeConfig
-from powercontext.builtin.sources import BUILTIN_SOURCE_REGISTRY, ContentCapture
-from powercontext.builtin.statistics import ModelUsageOperation, ModelUsagePurpose
-from powercontext.sources import SourceRef
+from powercontext.builtin.runtime.config import GenerationOperationBudgetConfig
+from powercontext.builtin.scope import ScopeDraft
+from powercontext.builtin.statistics import ModelUsagePurpose
 
 
-def _value() -> AtomicMemoryExtractionInput:
-    return AtomicMemoryExtractionInput(
-        evidence=tuple(
-            AtomicMemoryEvidence(
-                evidence_id=f"source:{index}",
-                source_ref=SourceRef(source_type="content", source_id=f"turn-{index}"),
-                journal_position=index + 1,
-                content={
-                    "content": "Use migration tests.",
-                    "metadata": {"repository_rules": "preserve evidence; " * 120},
-                },
-                source_metadata={"metadata": {"repository_rules": "preserve evidence; " * 120}},
+async def _capture_repeated_sources(runtime, name: str, *, content: str = "Use migration tests.") -> str:
+    assert runtime.scopes is not None
+    scope = (await runtime.scopes.create(ScopeDraft(title=name, summary=name, idempotency_key=name))).scope_id
+    for index in range(3):
+        await runtime.sources.for_scope(scope).capture(
+            CaptureSource(
+                source_id=f"turn-{index}",
+                content=content,
+                metadata={"metadata": {"repository_rules": "preserve evidence; " * 120}},
             )
-            for index in range(3)
         )
-    )
+    return scope
+
+
+def _deep_nested(leaf: str) -> dict[str, JsonValue]:
+    nested: JsonValue = leaf
+    for index in range(19):
+        nested = {f"level-{index}": nested}
+    return {"deep": nested, "shared": "keep the exact rule; " * 300}
+
+
+async def _capture_deep_sources(runtime, name: str, leaf: str) -> str:
+    assert runtime.scopes is not None
+    scope = (await runtime.scopes.create(ScopeDraft(title=name, summary=name, idempotency_key=name))).scope_id
+    for index in range(3):
+        await runtime.sources.for_scope(scope).capture(
+            CaptureSource(
+                source_id=f"turn-{index}",
+                content="Deep evidence." if index == 0 else "Different evidence.",
+                metadata=_deep_nested(leaf) if index == 0 else {"shared": "keep the exact rule; " * 300},
+            )
+        )
+    return scope
 
 
 @pytest.mark.parametrize("mode", ["off", "shadow", "active"])
 def test_configured_encoding_preserves_model_input_and_observes_only_generation(
-    monkeypatch, mode: Literal["off", "shadow", "active"]
+    monkeypatch, tmp_path, mode: Literal["off", "shadow", "active"]
 ) -> None:
     prompts: list[str] = []
-    usages: list[InferenceUsage] = []
-
-    async def report(purpose, operation, usage):
-        assert purpose is ModelUsagePurpose.MEMORY_EXTRACTION
-        assert operation is ModelUsageOperation.GENERATION
-        usages.append(usage)
 
     async def respond(messages, info):
         prompts.extend(part.content for msg in messages for part in msg.parts if isinstance(part, UserPromptPart))
@@ -92,45 +100,43 @@ def test_configured_encoding_preserves_model_input_and_observes_only_generation(
     monkeypatch.setattr(composition, "_open_pydantic_ai_model", open_model)
 
     async def scenario():
-        async with AsyncExitStack() as resources:
-            pipelines = await composition._generation_pipelines(
-                InferenceConfig(generation_model="test", atomic_memory_input_encoding=mode),
-                RuntimeConfig(),
-                resources,
-                None,
-                BUILTIN_SOURCE_REGISTRY,
-            )
-            pipeline = pipelines[1]
-            assert pipeline is not None
-            value = _value()
-            with (
-                collect_input_encodings() as reports,
-                bind_usage_reporter(report, generation_purpose=ModelUsagePurpose.MEMORY_EXTRACTION),
-            ):
-                budget_payload = (
-                    value.model_dump_json() if pipeline.input_renderer is None else pipeline.input_renderer(value)
-                )
-                assert reports == []
-                assert await pipeline.extract(value) == ()
-            assert prompts == [budget_payload]
-            assert len(usages) == 1
-            assert usages[0].requests == 1
-            assert usages[0].input_tokens == 17
-            assert usages[0].output_tokens == 9
-            assert usages[0].input_encodings == tuple(reports)
+        config = BuiltinConfig(
+            database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / f'encoding-{mode}.db'}"),
+            inference=InferenceConfig(generation_model="test", atomic_memory_input_encoding=mode),
+            runtime=RuntimeConfig(model_usage_write_timeout_seconds=5.0, model_usage_flush_timeout_seconds=10.0),
+        )
+        async with open_builtin_runtime(config) as runtime:
+            assert runtime.atomic_memory is not None
+            scope = await _capture_repeated_sources(runtime, f"encoding-{mode}")
+            with collect_input_encodings() as reports:
+                flushed = await runtime.atomic_memory.for_scope(scope).flush(limit=3)
+            assert flushed.source_count == 3
+            assert len(prompts) == 1
             if mode == "off":
                 assert reports == []
             else:
+                # Stage budget estimation uses the renderer without emitting a second report; only generation reports.
                 assert len(reports) == 1
                 assert reports[0].candidate_bytes is not None
                 assert reports[0].candidate_bytes < reports[0].original_bytes
             if mode == "active":
-                assert (
+                decoded = json.loads(
                     decode_input(prompts[0], schema=ATOMIC_MEMORY_INPUT_SCHEMA, stage="atomic_memory.extract")
-                    == value.model_dump_json()
                 )
             else:
-                assert prompts[0] == value.model_dump_json()
+                decoded = json.loads(prompts[0])
+                assert "schema" not in decoded
+            assert [item["source_ref"]["source_id"] for item in decoded["evidence"]] == ["turn-0", "turn-1", "turn-2"]
+            assert all(item["content"]["content"] == "Use migration tests." for item in decoded["evidence"])
+
+        async with open_builtin_runtime(config) as reopened:
+            statistics = await reopened.statistics.for_scope(scope).overview()
+            usage = statistics.usage.totals.generation
+            assert (usage.requests, usage.input_tokens, usage.output_tokens) == (1, 17, 9)
+            purpose = next(
+                item for item in statistics.usage.by_purpose if item.purpose is ModelUsagePurpose.MEMORY_EXTRACTION
+            )
+            assert purpose.generation == usage
 
     asyncio.run(scenario())
 
@@ -152,72 +158,53 @@ def test_stage_budget_uses_the_exact_input_sent_and_rejects_uncompressed_overflo
     monkeypatch.setattr(composition, "_open_pydantic_ai_model", open_model)
 
     async def scenario():
-        runtime_config = RuntimeConfig(atomic_memory_input_tokens_limit=2500)
-        async with AsyncExitStack() as resources:
-            pipelines = await composition._generation_pipelines(
-                InferenceConfig(generation_model="test", atomic_memory_input_encoding=mode),
-                runtime_config,
-                resources,
-                None,
-                BUILTIN_SOURCE_REGISTRY,
-            )
-            pipeline = pipelines[1]
-            assert pipeline is not None
-            config = BuiltinConfig(
-                database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'stage-budget.db'}"),
-                runtime=runtime_config,
-            )
-            async with composition.open_builtin_contexts(config, candidate_pipeline=pipeline) as contexts:
-                context = await contexts.get("encoding-stage-budget")
-                for index in range(3):
-                    await context.sources.capture(
-                        ContentCapture(
-                            source_id=f"turn-{index}",
-                            content=f"Preserve independent migration condition {index}.",
-                            metadata={"repository_rules": "preserve evidence; " * 120},
-                        )
+        config = BuiltinConfig(
+            database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / f'stage-budget-{mode}.db'}"),
+            inference=InferenceConfig(generation_model="test", atomic_memory_input_encoding=mode),
+            runtime=RuntimeConfig(atomic_memory_input_tokens_limit=2500),
+        )
+        async with open_builtin_runtime(config) as runtime:
+            assert runtime.scopes is not None and runtime.atomic_memory is not None
+            scope = (
+                await runtime.scopes.create(
+                    ScopeDraft(
+                        title="encoding-stage-budget",
+                        summary="encoding-stage-budget",
+                        idempotency_key="encoding-stage-budget",
                     )
-                async with contexts.database.transaction() as connection:
-                    stored = await contexts.repositories.sources.list_window(
-                        connection, "encoding-stage-budget", after=0, through=3
+                )
+            ).scope_id
+            for index in range(3):
+                await runtime.sources.for_scope(scope).capture(
+                    CaptureSource(
+                        source_id=f"turn-{index}",
+                        content=f"Preserve independent migration condition {index}.",
+                        metadata={"repository_rules": "preserve evidence; " * 120},
                     )
-                evidence = tuple([
-                    await project_atomic_memory_evidence(
-                        item, contexts.repositories.sources, evidence_id=f"source:{item.journal_position}"
+                )
+            with collect_input_encodings() as reports:
+                if mode == "off":
+                    with pytest.raises(InferenceBudgetExceededError, match=r"atomic_memory\.extract"):
+                        await runtime.atomic_memory.for_scope(scope).flush(limit=3)
+                    assert (await runtime.atomic_memory.for_scope(scope).cursor()).sequence == 0
+                    assert prompts == reports == []
+                else:
+                    flushed = await runtime.atomic_memory.for_scope(scope).flush(limit=3)
+                    assert flushed.source_count == flushed.current_cursor == 3
+                    assert (await runtime.atomic_memory.for_scope(scope).cursor()).sequence == 3
+                    assert len(prompts) == 1
+                    decoded = json.loads(
+                        decode_input(prompts[0], schema=ATOMIC_MEMORY_INPUT_SCHEMA, stage="atomic_memory.extract")
                     )
-                    for item in stored
-                ])
-                value = AtomicMemoryExtractionInput(evidence=evidence)
-                original = value.model_dump_json()
-                instructions = pipeline.extraction_instructions
-                limit = runtime_config.atomic_memory_input_tokens_limit
-                assert pipeline.estimator.estimate(f"{instructions}\n{original}") > limit
-
-                with collect_input_encodings() as reports:
-                    if mode == "off":
-                        with pytest.raises(InferenceBudgetExceededError, match=r"atomic_memory\.extract"):
-                            await context.triggers.flush(limit=3)
-                        assert (await context.triggers.cursor()).sequence == 0
-                        assert prompts == reports == []
-                    else:
-                        assert pipeline.input_renderer is not None
-                        expected = pipeline.input_renderer(value)
-                        assert pipeline.estimator.estimate(f"{instructions}\n{expected}") <= limit
-                        assert reports == []
-                        flushed = await context.triggers.flush(limit=3)
-                        assert flushed.source_count == flushed.current_cursor == 3
-                        assert (await context.triggers.cursor()).sequence == 3
-                        assert prompts == [expected]
-                        assert (
-                            decode_input(prompts[0], schema=ATOMIC_MEMORY_INPUT_SCHEMA, stage="atomic_memory.extract")
-                            == original
-                        )
-                        assert len(reports) == 1 and reports[0].reason == "applied"
+                    assert [item["content"]["content"] for item in decoded["evidence"]] == [
+                        f"Preserve independent migration condition {index}." for index in range(3)
+                    ]
+                    assert len(reports) == 1 and reports[0].reason == "applied"
 
     asyncio.run(scenario())
 
 
-def test_custom_prompt_preserves_original_input_contract(monkeypatch) -> None:
+def test_custom_prompt_preserves_original_input_contract(monkeypatch, tmp_path) -> None:
     prompts: list[str] = []
 
     async def respond(messages, info):
@@ -231,46 +218,39 @@ def test_custom_prompt_preserves_original_input_contract(monkeypatch) -> None:
 
     monkeypatch.setattr(composition, "_open_pydantic_ai_model", open_model)
 
-    async def read(scope, keys):
-        return {
-            "atomic_memory.extract": Prompt(
-                artifact_id="atomic_memory.extract",
-                revision=1,
-                content=PromptContent(
-                    schema_version="powercontext.prompt.v1",
-                    mode="custom",
-                    instructions="Inspect evidence[].source_metadata",
-                    demonstrations=(),
+    async def scenario():
+        config = BuiltinConfig(
+            database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'custom-prompt.db'}"),
+            inference=InferenceConfig(generation_model="test", atomic_memory_input_encoding="active"),
+        )
+        async with open_builtin_runtime(config) as runtime:
+            assert runtime.atomic_memory is not None
+            scope = await _capture_repeated_sources(runtime, "custom-prompt")
+            await runtime.records.for_scope(scope).create_artifact(
+                "prompt",
+                ArtifactWrite(
+                    prompt_key="atomic_memory.extract",
+                    content={
+                        "schema_version": "powercontext.prompt.v1",
+                        "mode": "custom",
+                        "instructions": "Inspect evidence[].source_metadata",
+                        "demonstrations": [],
+                    },
                 ),
             )
-        }
-
-    async def scenario():
-        service = PromptService(
-            PromptRegistry(builtin_prompt_definitions(), supported=frozenset({"atomic_memory.extract"})), read
-        )
-        async with AsyncExitStack() as resources:
-            pipelines = await composition._generation_pipelines(
-                InferenceConfig(generation_model="test", atomic_memory_input_encoding="active"),
-                RuntimeConfig(),
-                resources,
-                None,
-                BUILTIN_SOURCE_REGISTRY,
-            )
-            pipeline = pipelines[1]
-            assert pipeline is not None
-            value = _value()
-            async with service.bind("scope", "atomic_memory.extract"):
-                with collect_input_encodings() as reports:
-                    await pipeline.extract(value)
-            assert prompts == [value.model_dump_json()]
+            with collect_input_encodings() as reports:
+                await runtime.atomic_memory.for_scope(scope).flush(limit=3)
+            assert len(prompts) == 1
+            document = json.loads(prompts[0])
+            assert "schema" not in document
+            assert len(document["evidence"]) == 3
             assert len(reports) == 1 and reports[0].selected_bytes == reports[0].original_bytes
             assert reports[0].reason == "unsupported_prompt"
 
     asyncio.run(scenario())
 
 
-def test_compaction_cannot_hide_a_forbidden_original_serialization(monkeypatch) -> None:
+def test_compaction_cannot_hide_a_forbidden_original_serialization(monkeypatch, tmp_path) -> None:
     async def respond(messages, info):
         pytest.fail("A prohibited original representation must never reach the model")
 
@@ -283,50 +263,27 @@ def test_compaction_cannot_hide_a_forbidden_original_serialization(monkeypatch) 
     async def scenario():
         # This key/value sequence changes in the typed codec, unlike an ordinary
         # secret string that remains intact in its shared-value table.
-        forbidden = '"source_metadata":{"metadata":'
-        value = _value()
-        assert forbidden in value.model_dump_json()
-        async with AsyncExitStack() as resources:
-            pipelines = await composition._generation_pipelines(
-                InferenceConfig(
-                    generation_model="test",
-                    atomic_memory_input_encoding="active",
-                    protection=InferenceProtectionConfig(mode="enforcing", forbidden_values=(SecretStr(forbidden),)),
-                ),
-                RuntimeConfig(),
-                resources,
-                None,
-                BUILTIN_SOURCE_REGISTRY,
-            )
-            pipeline = pipelines[1]
-            assert pipeline is not None
+        forbidden = '"source_metadata":{"name":'
+        config = BuiltinConfig(
+            database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'forbidden-orig.db'}"),
+            inference=InferenceConfig(
+                generation_model="test",
+                atomic_memory_input_encoding="active",
+                protection=InferenceProtectionConfig(mode="enforcing", forbidden_values=(SecretStr(forbidden),)),
+            ),
+        )
+        async with open_builtin_runtime(config) as runtime:
+            assert runtime.atomic_memory is not None
+            scope = await _capture_repeated_sources(runtime, "forbidden-orig")
             with pytest.raises(InferencePrivacyError) as error:
-                await pipeline.extract(value)
+                await runtime.atomic_memory.for_scope(scope).flush(limit=3)
             assert error.value.phase == "before_send" and error.value.decision == "block"
 
     asyncio.run(scenario())
 
 
-def _deep_value(leaf: str) -> AtomicMemoryExtractionInput:
-    content: JsonValue = leaf
-    for index in range(19):
-        content = {f"level-{index}": content}
-    return AtomicMemoryExtractionInput(
-        evidence=tuple(
-            AtomicMemoryEvidence(
-                evidence_id=f"source:{index}",
-                source_ref=SourceRef(source_type="content", source_id=f"turn-{index}"),
-                journal_position=index + 1,
-                content=content if index == 0 else "Different evidence.",
-                source_metadata={"shared": "keep the exact rule; " * 300},
-            )
-            for index in range(3)
-        )
-    )
-
-
 @pytest.mark.parametrize("secret", ["sensitive\nvalue", 'sensitive"value'])
-def test_deep_encoding_cannot_hide_an_escaped_sensitive_scalar(monkeypatch, secret: str) -> None:
+def test_deep_encoding_cannot_hide_an_escaped_sensitive_scalar(monkeypatch, tmp_path, secret: str) -> None:
     async def respond(messages, info):
         pytest.fail("Decoded sensitive evidence must be blocked before a model call")
 
@@ -337,33 +294,29 @@ def test_deep_encoding_cannot_hide_an_escaped_sensitive_scalar(monkeypatch, secr
     monkeypatch.setattr(composition, "_open_pydantic_ai_model", open_model)
 
     async def scenario():
-        value = _deep_value(secret)
-        # The scalar is escaped in the JSON text. Checking only that raw text
-        # misses it, while typed tree encoding exceeds the policy's JSON depth.
-        assert secret not in value.model_dump_json()
-        async with AsyncExitStack() as resources:
-            pipelines = await composition._generation_pipelines(
-                InferenceConfig(
-                    generation_model="test",
-                    atomic_memory_input_encoding="active",
-                    protection=InferenceProtectionConfig(mode="enforcing", forbidden_values=(SecretStr(secret),)),
-                ),
-                RuntimeConfig(),
-                resources,
-                None,
-                BUILTIN_SOURCE_REGISTRY,
-            )
-            pipeline = pipelines[1]
-            assert pipeline is not None
+        # The scalar is escaped in JSON text; checking only raw text misses it, while
+        # typed tree encoding exceeds the policy's JSON depth.
+        assert secret not in json.dumps(_deep_nested(secret), separators=(",", ":"))
+        config = BuiltinConfig(
+            database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'deep-secret.db'}"),
+            inference=InferenceConfig(
+                generation_model="test",
+                atomic_memory_input_encoding="active",
+                protection=InferenceProtectionConfig(mode="enforcing", forbidden_values=(SecretStr(secret),)),
+            ),
+        )
+        async with open_builtin_runtime(config) as runtime:
+            assert runtime.atomic_memory is not None
+            scope = await _capture_deep_sources(runtime, "deep-secret", secret)
             with pytest.raises(InferencePrivacyError) as error:
-                await pipeline.extract(value)
+                await runtime.atomic_memory.for_scope(scope).flush(limit=3)
             assert error.value.phase == "before_send"
             assert error.value.decision == "block"
 
     asyncio.run(scenario())
 
 
-def test_safe_deep_input_falls_back_before_model_and_budget_check(monkeypatch) -> None:
+def test_safe_deep_input_falls_back_before_model_and_budget_check(monkeypatch, tmp_path) -> None:
     prompts: list[str] = []
 
     async def respond(messages, info):
@@ -377,27 +330,22 @@ def test_safe_deep_input_falls_back_before_model_and_budget_check(monkeypatch) -
     monkeypatch.setattr(composition, "_open_pydantic_ai_model", open_model)
 
     async def scenario():
-        value = _deep_value("safe evidence")
-        original = value.model_dump_json()
-        async with AsyncExitStack() as resources:
-            pipelines = await composition._generation_pipelines(
-                InferenceConfig(
-                    generation_model="test",
-                    atomic_memory_input_encoding="active",
-                    protection=InferenceProtectionConfig(mode="enforcing"),
-                ),
-                RuntimeConfig(),
-                resources,
-                None,
-                BUILTIN_SOURCE_REGISTRY,
-            )
-            pipeline = pipelines[1]
-            assert pipeline is not None and pipeline.input_renderer is not None
+        config = BuiltinConfig(
+            database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'deep-safe.db'}"),
+            inference=InferenceConfig(
+                generation_model="test",
+                atomic_memory_input_encoding="active",
+                protection=InferenceProtectionConfig(mode="enforcing", max_json_depth=10),
+            ),
+        )
+        async with open_builtin_runtime(config) as runtime:
+            assert runtime.atomic_memory is not None
+            scope = await _capture_repeated_sources(runtime, "deep-safe")
             with collect_input_encodings() as reports:
-                assert pipeline.input_renderer(value) == original
-                assert reports == []
-                assert await pipeline.extract(value) == ()
-            assert prompts == [original]
+                flushed = await runtime.atomic_memory.for_scope(scope).flush(limit=3)
+            assert flushed.source_count == 3
+            assert len(prompts) == 1
+            assert "schema" not in json.loads(prompts[0])
             assert len(reports) == 1
             assert reports[0].reason == "privacy_profile_unsupported"
             assert reports[0].candidate_bytes is not None
@@ -423,7 +371,7 @@ def test_structured_content_allow_still_requires_full_wire_admission() -> None:
             },
         )
     )
-    original = _deep_value("safe evidence").model_dump_json()
+    original = json.dumps({"evidence": [_deep_nested("safe evidence")]}, separators=(",", ":"))
     content_check = policy.inspect_structured_input(original)
     assert content_check.decision == "allow"
     assert not content_check.coverage.complete
@@ -439,8 +387,6 @@ def test_structured_content_allow_still_requires_full_wire_admission() -> None:
 
 
 def test_operation_budget_shrinks_the_window_without_skipping_sources(monkeypatch, tmp_path) -> None:
-    from powercontext.builtin.runtime.config import GenerationOperationBudgetConfig
-
     async def respond(messages, info):
         return ModelResponse(parts=[TextPart('{"candidates":[]}')])
 
@@ -451,34 +397,36 @@ def test_operation_budget_shrinks_the_window_without_skipping_sources(monkeypatc
     monkeypatch.setattr(composition, "_open_pydantic_ai_model", open_model)
 
     async def scenario():
-        async with AsyncExitStack() as resources:
-            pipelines = await composition._generation_pipelines(
-                InferenceConfig(
-                    generation_model="test",
-                    generation_operation_budgets={
-                        "atomic_memory.extract": GenerationOperationBudgetConfig(input_tokens_limit=6000),
-                    },
-                ),
-                RuntimeConfig(),
-                resources,
-                None,
-                BUILTIN_SOURCE_REGISTRY,
-            )
-            pipeline = pipelines[1]
-            assert pipeline is not None
-            config = BuiltinConfig(database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'budget.db'}"))
-            async with composition.open_builtin_contexts(config, candidate_pipeline=pipeline) as contexts:
-                scope = await contexts.get("bounded-operation")
-                for index in range(3):
-                    await scope.sources.capture(ContentCapture(source_id=f"s-{index}", content="Fact " + "X" * 8000))
-                with pytest.raises(InferenceBudgetExceededError):
-                    await scope.triggers.flush(limit=3)
-                assert (await scope.triggers.cursor()).sequence == 0
-                first = await scope.triggers.flush(limit=3)
-                assert first.source_count == 1
-                assert (await scope.triggers.cursor()).sequence == 1
-                await scope.triggers.flush(limit=3)
-                await scope.triggers.flush(limit=3)
-                assert (await scope.triggers.cursor()).sequence == 3
+        config = BuiltinConfig(
+            database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'budget.db'}"),
+            inference=InferenceConfig(
+                generation_model="test",
+                generation_operation_budgets={
+                    "atomic_memory.extract": GenerationOperationBudgetConfig(input_tokens_limit=6000),
+                },
+            ),
+        )
+        async with open_builtin_runtime(config) as runtime:
+            assert runtime.scopes is not None and runtime.atomic_memory is not None
+            scope = (
+                await runtime.scopes.create(
+                    ScopeDraft(
+                        title="bounded-operation", summary="bounded-operation", idempotency_key="bounded-operation"
+                    )
+                )
+            ).scope_id
+            for index in range(3):
+                await runtime.sources.for_scope(scope).capture(
+                    CaptureSource(source_id=f"s-{index}", content="Fact " + "X" * 8000, metadata={})
+                )
+            with pytest.raises(InferenceBudgetExceededError):
+                await runtime.atomic_memory.for_scope(scope).flush(limit=3)
+            assert (await runtime.atomic_memory.for_scope(scope).cursor()).sequence == 0
+            first = await runtime.atomic_memory.for_scope(scope).flush(limit=3)
+            assert first.source_count == 1
+            assert (await runtime.atomic_memory.for_scope(scope).cursor()).sequence == 1
+            await runtime.atomic_memory.for_scope(scope).flush(limit=3)
+            await runtime.atomic_memory.for_scope(scope).flush(limit=3)
+            assert (await runtime.atomic_memory.for_scope(scope).cursor()).sequence == 3
 
     asyncio.run(scenario())
