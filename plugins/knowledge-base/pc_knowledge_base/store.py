@@ -304,9 +304,45 @@ class Store:
             )
         )
 
-    async def initialize(self):
+    async def _bind_embedding_profile(self, profile):
+        # All scopes and workers share one vector store. The resource primary key
+        # selects a single winner even when two processes start on empty storage.
+        key = ("", "deployment", "embedding")
+        expected = {"embedding_profile": profile, "dimension": self.dimension}
+        mismatch = (
+            "Incompatible knowledge base embedding profile. Restore the original POWERCONTEXT_KB_MODEL "
+            "and FastEmbed version or use fresh plugin storage."
+        )
+        binding = await self.resource(*key)
+        async with self.engine.connect() as c:
+            if self.backend != "sqlite":
+                column = await c.scalar(
+                    text(
+                        "SELECT DATA_TYPE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() "
+                        "AND TABLE_NAME = 'kb_search' AND COLUMN_NAME = 'embedding'"
+                    )
+                )
+                if column is not None and str(column).upper() != f"VECTOR({self.dimension})":
+                    raise RuntimeError(mismatch)
+            if binding is None:
+                # Older installations recorded the profile only on scopes and document results.
+                settings = select(resources.c.value).filter_by(resource_kind="scope", resource_key="settings")
+                if any(value.get("embedding_profile") != profile for value in await c.scalars(settings)):
+                    raise RuntimeError(mismatch)
+                other = select(doc_index.c.result_id).where(doc_index.c.embedding_profile != profile).limit(1)
+                if await c.scalar(other) is not None:
+                    raise RuntimeError(mismatch)
+        if binding is None:
+            binding = await self.add_resource(*key, expected)
+        if binding["value"] != expected:
+            raise RuntimeError(mismatch)
+
+    async def initialize(self, *, embedding_profile=None):
         async with self.engine.begin() as c:
             await self._ensure_tables(c)
+        if embedding_profile is not None:
+            await self._bind_embedding_profile(embedding_profile)
+        async with self.engine.begin() as c:
             if self.backend == "sqlite":
                 await self._ensure_sqlite_schema(c)
             else:

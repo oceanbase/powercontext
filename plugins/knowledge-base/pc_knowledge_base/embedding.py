@@ -19,24 +19,52 @@ from __future__ import annotations
 import asyncio
 import importlib.metadata
 import threading
+from dataclasses import dataclass
 from pathlib import Path
 
 from pc_knowledge_base.content import ContentError
 from pc_knowledge_base.models import identity
 
+DEFAULT_MODEL = "BAAI/bge-small-zh-v1.5"
+_FILES = ("config.json", "tokenizer.json", "tokenizer_config.json", "special_tokens_map.json", "model_optimized.onnx")
+
+
+@dataclass(frozen=True)
+class _Model:
+    repository: str
+    revision: str
+    dimension: int
+
+    def snapshot(self, cache):
+        from huggingface_hub import snapshot_download
+
+        cached = Path(cache) / ("models--" + self.repository.replace("/", "--")) / "snapshots" / self.revision
+        if all((cached / name).is_file() for name in _FILES):
+            return str(cached)
+        return snapshot_download(self.repository, revision=self.revision, cache_dir=cache, allow_patterns=list(_FILES))
+
+
+_MODELS = {
+    DEFAULT_MODEL: _Model("Qdrant/bge-small-zh-v1.5", "46fbe35fd4374a00fee7de77dfddaeb6dd6a2c59", 512),
+    "BAAI/bge-small-en-v1.5": _Model(
+        "Qdrant/bge-small-en-v1.5-onnx-Q", "aa8f8b060edb00e03bfdd08813a2949946c8ba55", 384
+    ),
+}
+
 
 class Embedding:
     def __init__(self, model, cache):
+        if model not in _MODELS:
+            raise ValueError("Set POWERCONTEXT_KB_MODEL to one of " + ", ".join(_MODELS))
+        self._spec = _MODELS[model]
         from fastembed import TextEmbedding
 
         matches = [m for m in TextEmbedding.list_supported_models() if m["model"] == model]
-        if len(matches) != 1:
-            raise ValueError("Embedding model must be supported by FastEmbed")  # noqa: TRY003
-        if model != "BAAI/bge-small-zh-v1.5":
-            raise ValueError("This release supports the pinned BAAI/bge-small-zh-v1.5 model")  # noqa: TRY003
-        self.revision = "46fbe35fd4374a00fee7de77dfddaeb6dd6a2c59"
+        if len(matches) != 1 or matches[0]["dim"] != self._spec.dimension:
+            raise ValueError(f"Install a compatible FastEmbed version for {model}")  # noqa: TRY003
+        self.revision = self._spec.revision
         self.model_name = model
-        self.dimension = matches[0]["dim"]
+        self.dimension = self._spec.dimension
         self.cache = cache
         self.profile = identity(
             "fastembed-v1",
@@ -54,25 +82,10 @@ class Embedding:
 
         with self._lock:
             if self._model is None:
-                from huggingface_hub import snapshot_download
-
-                cached = Path(self.cache) / "models--Qdrant--bge-small-zh-v1.5" / "snapshots" / self.revision
-                files = [
-                    "config.json",
-                    "tokenizer.json",
-                    "tokenizer_config.json",
-                    "special_tokens_map.json",
-                    "model_optimized.onnx",
-                ]
-                model_path = (
-                    str(cached)
-                    if all((cached / name).is_file() for name in files)
-                    else snapshot_download(
-                        "Qdrant/bge-small-zh-v1.5", revision=self.revision, cache_dir=self.cache, allow_patterns=files
-                    )
+                self._model = TextEmbedding(
+                    model_name=self.model_name, specific_model_path=self._spec.snapshot(self.cache), threads=2
                 )
-                self._model = TextEmbedding(model_name=self.model_name, specific_model_path=model_path, threads=2)
-            # This pinned model uses the same unprefixed input for queries and passages. Validate
+            # Both pinned BGE models use unprefixed queries and passages. Validate
             # with a separate, non-truncating tokenizer before invoking inference.
             import tokenizers
             from fastembed.text.onnx_embedding import OnnxTextEmbedding
@@ -83,14 +96,14 @@ class Embedding:
             tokenizer = tokenizers.Tokenizer.from_str(model.tokenizer.to_str())
             tokenizer.no_truncation()
             maximum = model.tokenizer.truncation
-            maximum = 512 if maximum is None else maximum["max_length"]
+            maximum = 512 if maximum is None else min(512, maximum["max_length"])
             values = [
                 _fit_input(tokenizer, maximum, value, bodies[i] if bodies is not None else None)
                 for i, value in enumerate(values)
             ]
             method = self._model.query_embed if query else self._model.passage_embed
             vectors = [vector.tolist() for vector in method(values)]
-            if any(len(v) != self.dimension for v in vectors):
+            if len(vectors) != len(values) or any(len(v) != self.dimension for v in vectors):
                 raise RuntimeError("Embedding dimension does not match the pinned profile")  # noqa: TRY003
             return vectors
 

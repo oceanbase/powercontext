@@ -427,6 +427,34 @@ async def indexed_library(tmp_path, storage=None):
         await storage.aclose()
 
 
+def test_populated_library_rejects_an_incompatible_deployment_and_recovers(tmp_path):
+    async def scenario():
+        storage = SQLitePluginStorage(tmp_path / "library.db")
+        async with indexed_library(tmp_path, storage) as (kb, store, ingest):
+            await ingest("manual", "c", "guide.md", "Back up the database before deployment.")
+            hits, _ = await kb.search_with_signals(["s1"], "database", "vector", 1)
+            assert hits[0]["relative_path"] == "guide.md"
+            result = (await store.rows(doc_index, scope_id="s1"))[0]["result_id"]
+            original = await store.cached_vectors("s1", "manual", result, embedding_profile="stub-v1")
+            assert list(original.values()) == [[1.0, 0.0]]
+
+            # The legacy store only has per-scope and document profiles. A failed
+            # upgrade must not bind the deployment to the wrong model.
+            with pytest.raises(RuntimeError, match="POWERCONTEXT_KB_MODEL"):
+                await Store(storage, 2).initialize(embedding_profile="stub-v2")
+            await store.initialize(embedding_profile="stub-v1")
+            for dimension, profile in ((2, "stub-v2"), (3, "stub-v1")):
+                with pytest.raises(RuntimeError, match="POWERCONTEXT_KB_MODEL"):
+                    await Store(storage, dimension).initialize(embedding_profile=profile)
+            assert not await store.cached_vectors("s1", "manual", result, embedding_profile="stub-v2")
+            await store.initialize(embedding_profile="stub-v1")
+            assert await store.cached_vectors("s1", "manual", result, embedding_profile="stub-v1") == original
+            restored, _ = await kb.search_with_signals(["s1"], "database", "vector", 1)
+            assert restored == hits
+
+    asyncio.run(scenario())
+
+
 def test_chunk_directory_excludes_split_link_editing_data(tmp_path):
     async def scenario():
         async with indexed_library(tmp_path) as (kb, _, ingest):

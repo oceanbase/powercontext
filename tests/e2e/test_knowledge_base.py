@@ -371,6 +371,100 @@ _service.Store.add_resource = _interrupted_registration
 )
 
 
+@pytest.mark.skipif(not os.environ.get("POWERCONTEXT_TEST_KB_MODELS"), reason="requires local FastEmbed models")
+@pytest.mark.parametrize(
+    ("initial", "restart"),
+    [(None, "BAAI/bge-small-zh-v1.5"), ("BAAI/bge-small-en-v1.5", "BAAI/bge-small-en-v1.5")],
+)
+def test_local_model_reuses_published_documents_after_restart(tmp_path, initial, restart):
+    plugins = tmp_path / "plugins"
+    stage_kb_plugin(plugins / "knowledge-base")
+    env = {"POWERCONTEXT_KB_DATA_DIR": os.environ["POWERCONTEXT_TEST_KB_MODELS"], "POWERCONTEXT_KB_MODEL": initial}
+    manuals = (
+        ("backup.md", "Restore the database from the latest nightly backup.", "database backup"),
+        ("garden.md", "Water the tomato plants in the vegetable garden daily.", "tomato garden"),
+    )
+
+    async def call(client, method, path, **kwargs):
+        response = await client.request(method, P + path, **kwargs)
+        assert response.is_success, response.text
+        return response.json()
+
+    async def scenario():
+        receipts = {}
+        async with running_server(tmp_path, plugins, extra_env=env) as client:
+            space = await call(client, "GET", "/me/default-space")
+            kb = await call(
+                client,
+                "POST",
+                "/knowledge-bases",
+                json={"title": "Manuals", "space_scope_id": space["space_scope_id"], "idempotency_key": "manuals"},
+            )
+            base = f"/scopes/{kb['scope_id']}"
+            for path, text, _ in manuals:
+                receipt = await call(
+                    client,
+                    "POST",
+                    base + "/uploads",
+                    params={"relative_path": path, "idempotency_key": path},
+                    content=text.encode(),
+                    headers={"Content-Type": "application/octet-stream"},
+                )
+                receipts[path] = receipt
+                status = await wait_for(
+                    lambda key=receipt["request_id"]: call(client, "GET", base + "/imports/" + key),
+                    lambda r: r["state"] in {"completed", "failed"},
+                    seconds=180,
+                    log=tmp_path / "server.log",
+                )
+                assert status["state"] == "completed", status
+                assert status["published_revision"] == 1
+
+        env["POWERCONTEXT_KB_MODEL"] = restart
+        async with running_server(tmp_path, plugins, extra_env=env) as client:
+            settings = await call(client, "GET", base + "/settings")
+            assert settings["value"]["embedding_profile"] == kb["value"]["embedding_profile"]
+            for path, _, query in manuals:
+                for mode in ("vector", "hybrid"):
+                    result = await call(client, "POST", base + "/retrieve", json={"query": query, "mode": mode})
+                    first = result["hits"][0]
+                    assert first["relative_path"] == path
+                    assert first["document"]["artifact_id"] == receipts[path]["document_id"]
+                    assert first["document"]["revision"] == 1
+                    assert first["source"] == receipts[path]["source"]
+
+            # Punctuation exceeds the tokenizer budget but adds no lexical terms.
+            query = "backup " + "! " * 512
+            lexical = await call(client, "POST", base + "/retrieve", json={"query": query, "mode": "fts"})
+            assert lexical["hits"][0]["source"] == receipts["backup.md"]["source"]
+            rejected = await client.post(P + base + "/retrieve", json={"query": query, "mode": "vector"})
+            assert rejected.status_code == 422 and "token limit" in rejected.text
+
+            # A body can fit the configured character budget but exceed 512 tokens.
+            await call(
+                client,
+                "PATCH",
+                base + "/settings",
+                json={"version": settings["version"], "chunking": {"max_chars": 1200}},
+            )
+            oversized = await call(
+                client,
+                "POST",
+                base + "/uploads",
+                params={"relative_path": "long.md", "idempotency_key": "oversized"},
+                content=b"a " * 512,
+                headers={"Content-Type": "application/octet-stream"},
+            )
+            failed = await wait_for(
+                lambda: call(client, "GET", base + "/imports/" + oversized["request_id"]),
+                lambda r: r["state"] in {"completed", "failed"},
+                log=tmp_path / "server.log",
+            )
+            assert failed["state"] == "failed" and "token limit" in failed["error"]
+
+    asyncio.run(scenario())
+
+
 def test_parser_profile_change_requires_an_explicit_reprocess(tmp_path):
     plugins = tmp_path / "plugins"
     shutil.copytree(PLUGIN, plugins / "knowledge-base")
