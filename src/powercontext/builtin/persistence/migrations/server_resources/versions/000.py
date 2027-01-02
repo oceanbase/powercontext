@@ -12,15 +12,15 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Install the Dream history index, Source completion flag, and optional Gateway and vector backfill state."""
+"""Record explicit Source collection completion."""
 
 import json
 from pathlib import Path
 
-from alembic import context, op
+from alembic import op
 
 revision = "000"
-down_revision = "v1_6_4"
+down_revision = "v1_6_5"
 
 
 def upgrade():
@@ -28,6 +28,3 @@ def upgrade():
     payload = json.loads(resource.read_text(encoding="utf-8"))
     for statement in payload["statements"]:
         op.get_bind().exec_driver_sql(statement)
-    if context.config.attributes.get("gateway_state"):
-        for statement in payload["gateway_state"]:
-            op.get_bind().exec_driver_sql(statement)

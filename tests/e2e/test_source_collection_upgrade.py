@@ -34,7 +34,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 @pytest.mark.parametrize(
     ("released_revision", "pending_revisions"),
-    [("v1_6_3", ("v1_6_4", "000")), ("v1_6_4", ("000",))],
+    [("v1_6_3", ("v1_6_4", "v1_6_5", "000")), ("v1_6_4", ("v1_6_5", "000")), ("v1_6_5", ("000",))],
 )
 def test_released_device_completion_requires_a_new_report_after_upgrade(
     tmp_path: Path, released_revision: str, pending_revisions: tuple[str, ...]

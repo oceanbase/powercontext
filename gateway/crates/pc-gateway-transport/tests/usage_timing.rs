@@ -201,3 +201,28 @@ async fn body_read_timeouts_and_truncations_keep_distinct_reasons() {
         }
     }
 }
+
+#[tokio::test]
+async fn slow_sse_completes_inside_extended_transport_deadline() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        assert!(socket.read(&mut [0; 4096]).await.unwrap() > 0);
+        socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n: progress\n\n").await.unwrap();
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        socket.write_all(b"data: [DONE]\n\n").await.unwrap();
+    });
+    let outcome = ReqwestTransport::new(Duration::from_secs(3))
+        .send(AdmittedSend {
+            live: None,
+            binding: "fixture".into(),
+            payload: bytes::Bytes::from_static(b"{}"),
+            target_url: format!("http://{address}/provider"),
+            headers: vec![],
+            stream: true,
+        })
+        .await;
+    server.await.unwrap();
+    assert!(matches!(outcome, SendOutcome::Delivered(_)));
+}

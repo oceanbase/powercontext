@@ -40,6 +40,7 @@ from powercontext.builtin.authz import (
     AccessRole,
     AccessRoleCardinality,
     AccessUnavailableError,
+    BindingSearchRequest,
     BuiltinAuthorizationProvider,
     CandidateOwnerAttestation,
     CreateBinding,
@@ -55,6 +56,7 @@ from powercontext.builtin.authz.repository import (
     ACCESS_TABLES,
     RelationalAccessRepository,
 )
+from powercontext.builtin.authz.worker import WorkerSecurity
 from powercontext.builtin.persistence.sqlite import SQLiteConfig, SQLiteProfile
 
 ADMIN = PrincipalRef(type="service", id="admin", description="deployment administrator")
@@ -481,6 +483,65 @@ def test_resource_cursor_is_bound_to_policy_revision() -> None:
     asyncio.run(scenario())
 
 
+def test_worker_rechecks_current_scope_grants_and_audits_the_publication_revision() -> None:
+    async def scenario() -> None:
+        now = datetime(2030, 1, 1, tzinfo=UTC)
+        scope = ResourceRef.scope("scope-a")
+        async with SQLiteProfile.open(SQLiteConfig(), tables=ACCESS_TABLES) as profile:
+            repository = RelationalAccessRepository(profile.database)
+            await _seed_server_admin(repository)
+            service = AccessControlService(
+                BuiltinAuthorizationProvider(repository, clock=lambda: now),
+                relationships=repository,
+                audit=repository,
+                clock=lambda: now,
+            )
+            worker = WorkerSecurity(service, BOB)
+            grant = CreateBinding(
+                subject=BOB,
+                resource=scope,
+                role=AccessRole.SCOPE_CONTRIBUTOR,
+                idempotency_key="initial-grant",
+            )
+            original = await service.create_binding(ADMIN, grant, context=AUDIT)
+            async with profile.database.transaction() as connection:
+                await worker.authorize_transaction(connection, "scope-a")
+                owner = await service.with_connection(connection).establish_artifact_owner(
+                    ResourceRef.artifact("scope-a", family="skill", artifact_id="artifact-a"),
+                    BOB,
+                    idempotency_key="owner-a",
+                    context=AUDIT,
+                )
+                await worker.authorize_transaction(connection, "scope-a")
+                with pytest.raises(AccessDeniedError):
+                    await worker.authorize_transaction(connection, "scope-b")
+            assert owner.policy_revision != original.policy_revision
+            checks = await repository.list_audit(resource=scope, action=AccessAction.SCOPE_CONTRIBUTE)
+            assert [(entry.binding_id, entry.policy_revision) for entry in checks] == [
+                (original.binding_id, original.policy_revision),
+                (original.binding_id, owner.policy_revision),
+            ]
+
+            expiry = now + timedelta(minutes=1)
+            alternative = await service.create_binding(
+                ADMIN, replace(grant, idempotency_key="alternate-grant", expires_at=expiry), context=AUDIT
+            )
+            revoked = await service.revoke_binding(
+                ADMIN, original.binding_id, expected_version=1, idempotency_key="revoke-original", context=AUDIT
+            )
+            async with profile.database.transaction() as connection:
+                await worker.authorize_transaction(connection, "scope-a")
+                now = expiry
+                with pytest.raises(AccessDeniedError):
+                    await worker.authorize_transaction(connection, "scope-a")
+            checks = await repository.list_audit(resource=scope, action=AccessAction.SCOPE_CONTRIBUTE)
+            assert checks[-2].binding_id == alternative.binding_id
+            assert checks[-2].policy_revision == revoked.policy_revision
+            assert not checks[-1].allowed
+
+    asyncio.run(scenario())
+
+
 def test_independent_artifact_owners_share_a_write_without_losing_identity_or_audit() -> None:
     async def scenario() -> None:
         async with open_builtin_access_control(SQLiteConfig(), bootstrap_administrators=(ADMIN,)) as service:
@@ -878,5 +939,66 @@ def test_legacy_topic_memory_owners_are_removed_without_touching_other_relations
             # A repeated run is a no-op: no deletion, and no revision churn.
             assert await relationships.delete_legacy_topic_memory_owners() == 0
             assert await relationships.policy_revision() == clean
+
+    asyncio.run(scenario())
+
+
+def test_access_relationship_queries_use_composite_indexes_without_table_scans(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        config = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'indexed-access.db'}")
+        async with open_builtin_access_control(config, bootstrap_administrators=(ADMIN,)) as service:
+            await service.create_binding(
+                ADMIN,
+                CreateBinding(
+                    subject=ALICE,
+                    resource=ResourceRef.scope("scope-indexed"),
+                    role=AccessRole.SCOPE_CONTRIBUTOR,
+                    idempotency_key="grant-alice-indexed",
+                ),
+                context=AUDIT,
+            )
+            page = await service.list_bindings(
+                ADMIN,
+                BindingSearchRequest(management_resource=ResourceRef.scope("scope-indexed"), limit=10),
+                context=AUDIT,
+            )
+            assert len(page.items) == 1
+
+            captured_relationship_sql: list[tuple[str, tuple[object, ...] | dict[str, object]]] = []
+            repository = service.relationships
+            assert isinstance(repository, RelationalAccessRepository)
+            engine = repository._database.engine.sync_engine
+
+            @event.listens_for(engine, "after_cursor_execute")
+            def record_selects(_conn, _cursor, statement, parameters, _context, _executemany):
+                if "FROM pc_access_relationships" in statement and statement.lstrip().startswith("SELECT"):
+                    captured_relationship_sql.append((statement, parameters))
+
+            decision = await service.check(
+                ALICE, AccessAction.SCOPE_CONTRIBUTE, ResourceRef.scope("scope-indexed"), context=AUDIT
+            )
+            assert decision.allowed
+            resources = await service.list_resources(
+                ALICE, action=AccessAction.SCOPE_READ, resource_type=AccessResourceType.SCOPE, context=AUDIT
+            )
+            assert resources.total == 1
+            paged = await service.list_bindings(
+                ADMIN,
+                BindingSearchRequest(management_resource=ResourceRef.scope("scope-indexed"), limit=10),
+                context=AUDIT,
+            )
+            assert len(paged.items) == 1
+            assert len(captured_relationship_sql) >= 3
+
+            async with repository._database.connection() as connection:
+                plans = []
+                for statement, parameters in captured_relationship_sql:
+                    rows = (await connection.exec_driver_sql(f"EXPLAIN QUERY PLAN {statement}", parameters)).all()
+                    details = " | ".join(str(row[-1]) for row in rows)
+                    assert "SCAN pc_access_relationships" not in details, details
+                    plans.append(details)
+                joined = "\n".join(plans)
+                assert "ix_pc_access_relationships_subject_resource" in joined
+                assert "ix_pc_access_relationships_scope_binding" in joined
 
     asyncio.run(scenario())

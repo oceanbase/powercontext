@@ -157,11 +157,12 @@ Server 环境变量统一使用 `POWERCONTEXT_SERVER_` 前缀。
 | `POWERCONTEXT_SERVER_RUNTIME_TOPIC_MEMORY_HISTORY_RRF_THRESHOLD` | `70` | 归一化到 `0..100` 的 RRF 接受阈值 |
 | `POWERCONTEXT_SERVER_RUNTIME_TOPIC_MEMORY_HISTORY_MIN_CANDIDATES` | `5` | 历史召回保底数量 |
 | `POWERCONTEXT_SERVER_RUNTIME_TOPIC_MEMORY_MAX_WORKERS` | `10` | Topic 独立 Worker 额度（兼容别名 `POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_MAX_WORKERS`） |
+| `POWERCONTEXT_SERVER_RUNTIME_TOPIC_MEMORY_GENERATION_CONCURRENCY` | `1` | 单个 Topic Worker 内并发生成请求上限（`1..64`）。默认为 `1`，确保 `TOPIC_MEMORY_MAX_WORKERS` 直接限定后台模型请求并发；调高后最多同时发起 `TOPIC_MEMORY_MAX_WORKERS × TOPIC_MEMORY_GENERATION_CONCURRENCY` 个 Topic 生成请求 |
 | `POWERCONTEXT_SERVER_RUNTIME_TOPIC_MEMORY_WORKER_TIMEOUT_SECONDS` | `600` | Topic Scope 调用总超时（兼容别名 `POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_WORKER_TIMEOUT_SECONDS`） |
 | `POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_ROLE` | `all` | 进程角色：`all`、`api` 或 `background`（见[部署形态](#部署形态)） |
 | `POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_SUPERVISOR_MODE` | `global` | `global` 共用一条 Lease；`dedicated` 每 Family 独立 Lease |
 | `POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_FAMILIES` | 根据模型推导 | JSON Family 列表；API 端可无模型凭据声明能力 |
-| `POWERCONTEXT_SERVER_RUNTIME_WORKER_REUSE` | `false` | 仅在 Linux 上生效。启用后，符合条件的内置 Worker 进程在绑定、制品类型和 Supervisor 组均相同时最多处理 8 个任务。其他平台仍为每个任务启动新进程。Worker 并发上限不变。开启 Server 链路追踪后仍可复用进程，每个任务单独采集追踪上下文。 |
+| `POWERCONTEXT_SERVER_RUNTIME_WORKER_REUSE` | `false` | 仅在 Linux 上生效。启用后，符合条件的内置 Worker 进程在绑定、制品类型和 Supervisor 组均相同时最多处理 128 个任务。其他平台仍为每个任务启动新进程。Worker 并发上限不变。开启 Server 链路追踪后仍可复用进程，每个任务单独采集追踪上下文。 |
 | `POWERCONTEXT_SERVER_RUNTIME_MEMORY_MAX_WORKERS` | `1` | Memory 独立 Worker 额度 |
 | `POWERCONTEXT_SERVER_RUNTIME_EXPERIENCE_MAX_WORKERS` | `1` | Experience 独立 Worker 额度 |
 | `POWERCONTEXT_SERVER_RUNTIME_SKILL_MAX_WORKERS` | `1` | Skill Worker 并发额度（用于 Dream 派生） |

@@ -75,6 +75,7 @@ def test_release_names_preserve_source_upgrade_plan_and_evidence(tmp_path, monke
         "v1_6_0",
         "v1_6_3",
         "v1_6_4",
+        "v1_6_5",
         target["revision"],
     ]
     assert [item["name"] for item in plan["pending_migrations"]] == [

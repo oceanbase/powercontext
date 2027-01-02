@@ -185,6 +185,7 @@ jobs:
     runs-on: powercontext-ci-light
     outputs:
       suites: ${{ steps.select.outputs.suites }}
+      macos: ${{ steps.select.outputs.macos }}
       test-matrix: ${{ steps.select.outputs.test-matrix }}
       required-jobs: ${{ steps.select.outputs.required-jobs }}
     steps:
@@ -395,7 +396,7 @@ jobs:
 
   isolated-installations:
     needs: [quality, tests]
-    if: ${{ !cancelled() && needs.quality.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.tests.result) && (fromJSON(needs.quality.outputs.suites || '{}').packaging) }}
+    if: ${{ !cancelled() && needs.quality.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.tests.result) && (fromJSON(needs.quality.outputs.suites || '{}').isolated_installations) }}
     timeout-minutes: 20
     runs-on: powercontext-ci-light
     strategy:
@@ -857,7 +858,7 @@ jobs:
 
   windows-unit-portability:
     needs: [quality, tests]
-    if: ${{ !cancelled() && needs.quality.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.tests.result) && (fromJSON(needs.quality.outputs.suites || '{}').tests) }}
+    if: ${{ !cancelled() && needs.quality.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.tests.result) && (fromJSON(needs.quality.outputs.suites || '{}').windows_portability) }}
     timeout-minutes: 20
     runs-on: windows-latest
     env:
@@ -1233,6 +1234,46 @@ jobs:
 
       - name: Verify DSH guidance adapter requests and results
         run: uv run pytest tests/test_integration_guidance_evaluation.py::test_dsh_controlled_native_handoff_uses_only_mcp_tools_and_preserves_complete_carriers
+
+  alma-package:
+    needs: [quality, tests]
+    if: ${{ !cancelled() && needs.quality.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.tests.result) && (fromJSON(needs.quality.outputs.suites || '{}').alma) }}
+    timeout-minutes: 15
+    runs-on: powercontext-ci-light
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Set up the Python environment
+        uses: ./.github/actions/setup-python-env
+        with:
+          shared-cache: 'true'
+
+      - name: Set up project tools
+        uses: ./.github/actions/setup-mise
+
+      - name: Restore shared JavaScript build tooling
+        id: pnpm-cache
+        uses: ./.github/actions/cache-pnpm
+        with:
+          working-directory: integrations/dsh/plugins/powercontext
+          cache-dependency-glob: integrations/dsh/plugins/powercontext/pnpm-lock.yaml
+          save-cache: 'false'
+
+      - name: Install locked dependencies and build the Alma plugin
+        run: make alma-build
+
+      - name: Save dependency downloads before testing
+        if: steps.pnpm-cache.outputs.cache-hit != 'true'
+        uses: ./.github/actions/cache-save
+        with:
+          path: ${{ steps.pnpm-cache.outputs.cache-path }}
+          key: ${{ steps.pnpm-cache.outputs.cache-key }}
+
+      - name: Type-check and test the Alma package with an authenticated Server
+        run: make alma-test -o alma-build
 
   cindy-package:
     needs: [quality, tests]
@@ -1863,6 +1904,7 @@ jobs:
     uses: ./.github/workflows/desktop.yml
     with:
       suites: ${{ needs.quality.outputs.suites }}
+      macos: ${{ needs.quality.outputs.macos }}
 
   managed-resource-candidates:
     needs: [quality, tests]
@@ -1873,6 +1915,7 @@ jobs:
     uses: ./.github/workflows/managed-resource-candidates.yml
     with:
       suites: ${{ needs.quality.outputs.suites }}
+      macos: ${{ needs.quality.outputs.macos }}
       # Windows and macOS are the required managed-resource platforms. Linux
       # qualification runs in a separate optional caller below.
       targets: '["windows-x86_64","macos-arm64","macos-x86_64"]'
@@ -1897,10 +1940,11 @@ jobs:
     if: >-
       ${{ !cancelled() && needs.quality.result == 'success' &&
           contains(fromJSON('["success","skipped"]'), needs.tests.result) &&
-          (fromJSON(needs.quality.outputs.suites || '{}').packaging) }}
+          (fromJSON(needs.quality.outputs.suites || '{}').script_installation) }}
     uses: ./.github/workflows/installation.yml
     with:
       suites: ${{ needs.quality.outputs.suites }}
+      macos: ${{ needs.quality.outputs.macos }}
 
   native-service:
     needs: [quality, tests]
@@ -1911,6 +1955,7 @@ jobs:
     uses: ./.github/workflows/native-service.yml
     with:
       suites: ${{ needs.quality.outputs.suites }}
+      macos: ${{ needs.quality.outputs.macos }}
 
   kimi-acceptance:
     needs: [quality, tests]
@@ -2071,6 +2116,7 @@ jobs:
       - hermes-skills
       - hermes-host
       - dsh-package
+      - alma-package
       - cindy-package
       - pi-package
       - opencode-package

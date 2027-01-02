@@ -14,6 +14,8 @@
 
 import asyncio
 import json
+import subprocess
+import sys
 
 import httpx
 import pytest
@@ -508,8 +510,13 @@ def test_check_client_opt_in_uses_a_header_and_requires_the_core_target_on_allow
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("has_search_metadata", [False, True])
-def test_client_reads_atomic_memory_search_across_server_versions(has_search_metadata: bool) -> None:
+@pytest.mark.parametrize(("has_search_metadata", "request_scores"), [(False, False), (True, False), (True, True)])
+def test_client_reads_atomic_memory_search_across_server_versions(
+    has_search_metadata: bool, request_scores: bool
+) -> None:
+    search = {"scope_id": "scope-a", "query": "evidence"}
+    if request_scores:
+        search["include_scores"] = True
     hit = {
         "memory": {
             "artifact": {"family": "atomic-memory", "artifact_id": "memory-a", "revision": 1},
@@ -527,13 +534,13 @@ def test_client_reads_atomic_memory_search_across_server_versions(has_search_met
     def respond(request: httpx.Request) -> httpx.Response:
         assert request.method == "POST"
         assert request.url.path == "/v1/atomic-memory/search"
-        assert json.loads(request.content) == {"scope_id": "scope-a", "query": "evidence"}
+        assert json.loads(request.content) == search
         return httpx.Response(200, json={"mode": "text", "hits": [hit], **metadata})
 
     async def scenario() -> None:
         async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http_client:
             client = PowerContextClient("https://memory.example", http_client=http_client)
-            result = await client.search_atomic_memory(SearchAtomicMemoryRequest(scope_id="scope-a", query="evidence"))
+            result = await client.search_atomic_memory(SearchAtomicMemoryRequest.model_validate(search))
         assert result.model_dump(mode="json", exclude_unset=True) == {"mode": "text", "hits": [hit], **metadata}
         if not has_search_metadata:
             assert result.fusion is None and result.reranked is None
@@ -1088,3 +1095,17 @@ def test_client_settings_hide_the_api_token(monkeypatch) -> None:
     assert settings.api_token is not None
     assert settings.api_token.get_secret_value() == "secret-token"
     assert "secret-token" not in repr(settings)
+
+
+@pytest.mark.parametrize("module", ["errors", "artifacts", "context", "sources", "triggers"])
+def test_public_submodule_is_available_on_first_access(module: str) -> None:
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import importlib, powercontext, sys; name = sys.argv[1]; "
+            "assert getattr(powercontext, name) is importlib.import_module('powercontext.' + name)",
+            module,
+        ],
+        check=True,
+    )
