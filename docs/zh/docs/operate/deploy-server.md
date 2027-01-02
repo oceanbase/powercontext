@@ -228,6 +228,23 @@ Gateway 启动时读取 `/v1/capabilities`。Core 的访问控制和推理保护
 - 网关收到上游完整响应后，若 Core 明确拒绝放行，网关会记录 `failed`。此时会话可以接受新请求或切换到另一个 Epoch。如果流式响应不完整，网关会保留 Core 的拒绝结果，但记录 `unknown`，需要显式恢复。网关不会自动重发被拒绝的请求。若 Core 暂时不可用，运行中的网关会沿用原执行身份重试释放所有权。Core 定期分批清理无人占用的 Epoch，每批最多 100 条，仅清理过期时间和最后更新时间均已过去至少 24 小时的记录。保留的 Epoch 记录（包括已关闭、已过期和前代记录）计入默认准入上限：每条 8 KiB、每个会话 64 条且 256 KiB、全局 16,384 条且 64 MiB。超过上限时，私有接口 `open` 和 `transition` 返回 HTTP 409，响应体为 `{"detail":"Gateway epoch conflict"}`。切换被拒绝后，原 Epoch 仍处于活跃状态，已有切换结果仍可读取。
 - **代码证据注入**：设置 `PC_GATEWAY_INJECTION_CODE=on`（默认关闭）后，在 Scope 已配置代码仓库的前提下附带代码证据；若重放时因引用文件变更导致校验失败，网关自动丢弃旧重放并重新准备一次，不直接向客户端返回 `withhold`。
 
+### 离线检查独立部署的后台采集
+
+在已安装 Server 依赖的开发仓库中，指定 Core 环境文件、Gateway **模型基础 URL** 和实际生效的 `PC_GATEWAY_SEDIMENT` 值。
+参数中请勿包含凭据。检查仅覆盖 Topic Memory 的后台生成路径，不启动服务、不连接数据库、不调用模型。
+
+```bash
+uv run python scripts/check_capture_route.py --core-env ./core.env --gateway-url https://gateway.example/gateway/v1 --capture on
+```
+
+默认以文件为准。加上 `--process-overrides` 可复现 `server run` 的进程环境优先级。URL 末尾的斜杠不影响匹配。
+当地址不同时，先独立核实代理转发和请求头传递情况，再用 `--route direct` 表示绕过此 Gateway，或 `--route gateway` 表示到达此 Gateway。
+不清楚采集开关时可省略 `--capture`。加上 `--json` 可获取相同的结论、原因和下一步。
+
+退出码 0 表示已排除此路径，1 表示可能存在反馈循环，2 表示配置错误，3 表示信息不足。
+请核实目标 Scope。仅对后台生成请求检查是否有单个 `X-PowerContext-Turn: internal`，保留普通用户流量原有设置。
+即使采集关闭，Gateway 也会对无效标记返回 HTTP 400。此检查无法证明已发生循环。
+
 ### 网关追问消歧
 
 设置 `PC_GATEWAY_CONTEXT_DISAMBIGUATION=on` 并重启网关，可以在召回前用模型解析追问中的指代。此选项默认为 `off`，适用于连接 API 上游的 Chat 和 Responses 入口，且要求开启上下文注入。包含文本且未命中重放的新用户回合最多增加一次调用，使用同一上游和模型。工具续写、内部请求、命中重放的请求，以及引用上游托管历史的请求跳过消歧。
