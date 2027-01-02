@@ -887,5 +887,63 @@ def test_drawer_shows_unavailable_progress_when_cursor_exceeds_head(tmp_path):
                 drawer = html.text.split("data-processing-drawer", maxsplit=1)[1]
                 assert "Input progress is unavailable" in drawer
                 assert "Consumed through 5; input head is 0." in drawer
+                assert 'data-progress-availability="unavailable"' in html.text
+                assert 'data-source-cursor="5"' in html.text
+                assert 'data-source-head="0"' in html.text
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    ("lang", "track", "reset", "cancel"),
+    [
+        ("en", "Track up to here", "Reset", "Cancel"),
+        ("zh", "追踪到此位置", "重置", "取消"),
+    ],
+)
+def test_atomic_memory_page_renders_batch_tracking_controls_only_for_atomic_memory(
+    dashboard, lang, track, reset, cancel
+):
+    scope = create_scope(dashboard, "Batch tracking markup")["scope_id"]
+    notes = dashboard.get("/dashboard/notes", params={"scope": scope, "lang": lang})
+    assert notes.status_code == 200
+    assert "data-batch-tracking" in notes.text
+    assert "data-batch-tracker" in notes.text
+    assert track in notes.text
+    assert reset in notes.text
+    assert cancel in notes.text
+
+    for page, params in [
+        ("topics", {}),
+        ("methods", {"kind": "experience"}),
+        ("methods", {"kind": "skill"}),
+        ("profile", {}),
+        ("handoff", {}),
+        ("prompts", {}),
+    ]:
+        other = dashboard.get(f"/dashboard/{page}", params={"scope": scope, "lang": lang, **params})
+        assert other.status_code == 200
+        assert "data-batch-tracking" not in other.text
+        assert "data-batch-tracker" not in other.text
+
+
+def test_processing_snapshot_exposes_structured_progress_attributes(dashboard):
+    scope = create_scope(dashboard, "Structured progress")["scope_id"]
+    saved = dashboard.post(f"/v1/scopes/{scope}/sources", json={"content": "Batch input 1"})
+    assert saved.status_code == 201
+    atomic = dashboard.get(
+        "/dashboard/artifact-processing-status",
+        params={"scope": scope, "family": "atomic-memory", "lang": "en"},
+    )
+    assert atomic.status_code == 200
+    assert 'data-progress-availability="available"' in atomic.text
+    assert 'data-source-cursor="0"' in atomic.text
+    assert 'data-source-head="1"' in atomic.text
+
+    skill = dashboard.get(
+        "/dashboard/artifact-processing-status",
+        params={"scope": scope, "family": "skill", "lang": "en"},
+    )
+    assert skill.status_code == 200
+    assert "data-source-cursor=" not in skill.text
+    assert "data-source-head=" not in skill.text

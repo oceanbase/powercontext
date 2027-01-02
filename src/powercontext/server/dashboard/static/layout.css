@@ -290,3 +290,15 @@ limitations under the License.
 .artifact-processing { border: 1px solid var(--tblr-border-color); border-radius: .5rem; padding: 1rem 1.25rem; }
 .artifact-processing-drawer { --tblr-offcanvas-width: 30rem; max-width: 100%; }
 .artifact-processing-drawer .offcanvas-body { overflow-wrap: anywhere; }
+.batch-tracker { padding: .875rem 1rem; border: 1px solid var(--tblr-border-color); border-radius: .5rem; background: var(--tblr-bg-surface-secondary); }
+.batch-tracker[data-batch-state="complete"] { border-color: var(--tblr-success); }
+.batch-tracker[data-batch-state="retained"] { border-color: var(--tblr-warning); }
+.batch-tracker-title { font-size: .875rem; font-weight: 600; }
+.batch-tracker-metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .625rem; margin: 0; }
+.batch-tracker-metric { padding: .625rem .75rem; border: 1px solid var(--tblr-border-color); border-radius: .375rem; background: var(--tblr-bg-surface); }
+.batch-tracker-metric-target { border-color: color-mix(in srgb, var(--tblr-primary) 45%, var(--tblr-border-color)); background: color-mix(in srgb, var(--tblr-primary) 5%, var(--tblr-bg-surface)); }
+.batch-tracker-metric dt { color: var(--tblr-secondary-color); font-size: .75rem; font-weight: 500; }
+.batch-tracker-metric dd { margin: .25rem 0 0; font-size: 1.25rem; font-weight: 600; line-height: 1.2; font-variant-numeric: tabular-nums; }
+.batch-tracker-metric-target dd { color: var(--tblr-primary); }
+.batch-tracker-status { font-size: .875rem; line-height: 1.6; }
+@media (max-width: 575.98px) { .batch-tracker-metrics { grid-template-columns: minmax(0, 1fr); } }

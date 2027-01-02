@@ -15,12 +15,47 @@ limitations under the License.
 -->
 {% if scope and not record_only %}
 <section class="artifact-processing mb-4" data-artifact-processing data-scope="{{ scope }}" data-family="{{ processing_family }}"
+         {% if processing_family == 'atomic-memory' %}data-batch-tracking{% endif %}
          data-url="/dashboard/artifact-processing-status?{{ {'scope':scope,'family':processing_family,'lang':language}|urlencode }}"
          data-error="{{ t.ps_error }}" data-denied="{{ t.ps_denied }}" data-stale="{{ t.ps_stale }}" data-previous="{{ t.ps_previous }}">
   <div class="d-flex justify-content-between align-items-center gap-3 flex-wrap mb-2"><h2 class="h3 m-0">{{ t.ps_title }}</h2>
-    <button type="button" class="btn btn-sm" data-processing-refresh>{{ t.ps_refresh }}</button></div>
+    <div class="d-flex align-items-center gap-2 flex-wrap">
+      {% if processing_family == 'atomic-memory' %}
+      <button type="button" class="btn btn-sm btn-outline-primary" data-batch-start disabled>{{ t.ps_batch_track }}</button>
+      {% endif %}
+      <button type="button" class="btn btn-sm" data-processing-refresh>{{ t.ps_refresh }}</button>
+    </div>
+  </div>
   <p class="small text-secondary mb-2">{{ scope }} · {{ processing_family|artifact_family_label(t) }}<br>{{ t.ps_scope }}</p>
   <p class="text-secondary mb-0" data-processing-feedback role="status">{{ t.ps_loading }}</p>
+  {% if processing_family == 'atomic-memory' %}
+  <div class="batch-tracker mt-3 mb-3" data-batch-tracker hidden
+       data-in-progress="{{ t.ps_batch_in_progress }}"
+       data-in-progress-newer="{{ t.ps_batch_in_progress_newer }}"
+       data-complete="{{ t.ps_batch_complete }}"
+       data-complete-newer="{{ t.ps_batch_complete_newer }}"
+       data-retained-refresh="{{ t.ps_batch_retained_refresh }}"
+       data-retained-missing="{{ t.ps_batch_retained_missing }}"
+       data-retained-inconsistent="{{ t.ps_batch_retained_inconsistent }}">
+    <div class="d-flex justify-content-between align-items-center gap-2 flex-wrap mb-2">
+      <div class="d-flex align-items-center gap-2 flex-wrap">
+        <strong class="batch-tracker-title">{{ t.ps_batch_title }}</strong>
+        <span class="badge bg-warning-lt" data-batch-retained-badge hidden>{{ t.ps_batch_last_known }}</span>
+      </div>
+      <div class="d-flex align-items-center gap-2 flex-wrap">
+        <button type="button" class="btn btn-sm" data-batch-reset>{{ t.ps_batch_reset }}</button>
+        <button type="button" class="btn btn-sm" data-batch-cancel>{{ t.ps_batch_cancel }}</button>
+      </div>
+    </div>
+    <dl class="batch-tracker-metrics mb-2">
+      <div class="batch-tracker-metric"><dt>{{ t.ps_batch_cursor }}</dt><dd data-batch-cursor>—</dd></div>
+      <div class="batch-tracker-metric batch-tracker-metric-target"><dt>{{ t.ps_batch_target }}</dt><dd data-batch-target>—</dd></div>
+      <div class="batch-tracker-metric"><dt>{{ t.ps_batch_head }}</dt><dd data-batch-head>—</dd></div>
+    </dl>
+    <p class="mb-1 batch-tracker-status" data-batch-status role="status"></p>
+    <p class="small text-secondary mb-0">{{ t.ps_batch_note }} {{ t.ps_batch_scope_note }}</p>
+  </div>
+  {% endif %}
   <div data-processing-result></div>
   <noscript>{{ t.ps_no_script }}</noscript>
 </section>

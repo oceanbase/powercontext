@@ -370,3 +370,15 @@ current `If-Match` ETag. Supply a reviewed summary or omit it to store the bound
 rejected. Never update historical JSON or its content hash in place. Restoring an old revision preserves its historical
 absence of summary. Size, token estimates, timestamps, provenance summaries and other families are outside this first
 manifest contract; no such field is computed by reading bodies.
+
+## Track a fixed batch in the Dashboard
+
+When importing a batch of past conversations while new conversations continue arriving, open the Atomic Memory page
+(`/dashboard/notes`) in the Dashboard and use **Track up to here** in the **Artifact processing overview** panel:
+
+1. Wait for a valid progress reading (`source_cursor` and `source_head`), then click **Track up to here** to freeze the current `source_head` as a fixed target in page memory.
+2. Click **Refresh status** as needed to compare **Current cursor**, **Fixed target**, and **Latest input position** separately. Newer inputs advance the latest input position without moving the fixed target.
+3. Once **Current cursor** reaches or passes **Fixed target**, the panel reports that the original batch is complete and notes separately if newer inputs have arrived. Cursor positions track input consumption only, not the number of memories created.
+4. Click **Reset** to update the fixed target to the most recent valid input head, or **Cancel** to return to the ordinary panel.
+
+The fixed target stays in the current browser tab only (tabs track targets independently). Selecting another saved memory in the same Scope keeps the target; switching Scopes, leaving the page, or losing access (`401`/`403`/`404`) clears it. If a refresh fails or returns missing or inconsistent positions, retained numbers are marked as **Last known result** and never trigger a new completion notice.

@@ -339,6 +339,16 @@ The details drawer shows safe diagnostic reasons and each dimension's source and
 
 Status reads have a separate three-second deadline and do not replace the saved-content workspace on failure. Manual refresh preserves search and selection. Scope or family changes cancel outstanding reads and close the drawer; late responses cannot replace another Scope's evidence. Links open the existing Scope-wide processing records, exact Dream run, candidate review or whole-service runtime page with their normal authorization.
 
+### Fixed-batch tracking on Atomic Memory
+
+On the Atomic Memory page (`/dashboard/notes`), the processing overview adds **Track up to here**, **Reset**, and **Cancel** to follow a fixed batch of conversations without being obscured by newly arriving inputs:
+
+- **Pinning a target**: Clicking **Track up to here** on a valid progress snapshot saves the current `source_head` as a fixed target in page memory only (independent per browser tab, with no background polling, background jobs, or persistent storage).
+- **Separate readings**: While tracking, the panel displays the **Current cursor** (`source_cursor`), **Fixed target**, and **Latest input position** (`source_head`) separately. Manual **Refresh status** updates the cursor and latest input position without moving the fixed target.
+- **Completion vs. newer inputs**: When `source_cursor` reaches or passes the fixed target, the panel reports that the original batch is complete and notes separately when newer inputs have arrived (`source_head > target`). Starting tracking when the cursor has already caught up shows completion immediately. Cursor movement measures input consumption only and is never interpreted as a count of memories created.
+- **Reset, Cancel, and lifecycle**: **Reset** moves the fixed target to the most recent valid `source_head`. **Cancel** restores the ordinary processing panel. Selecting another saved memory in the same Scope retains the fixed target; switching Scopes, leaving the Atomic Memory page, or reloading clears it. Late responses cannot overwrite another Scope or restart canceled tracking.
+- **Failures, pauses, and access loss**: Existing retry-wait, failure, and block messages remain visible; a brief pause alone does not indicate a block. A failed refresh, missing progress, or inconsistent positions (`source_cursor > source_head`) never trigger a new completion notice and mark retained values as **Last known result**. Access loss (`401`, `403`, or `404`) clears previous progress and the active target.
+
 With Playwright available to Node, run `node scripts/dashboard_processing_browser.cjs SERVER_URL SCOPE_ID OTHER_SCOPE_ID` against two existing readable Scopes. Use `POWERCONTEXT_TOKEN` for an authenticated server. The script reads existing data and intercepts responses to exercise failures, expiration and navigation races; it does not write server data. A Scope containing a memory also exercises record selection.
 
 ## Enablement and access
