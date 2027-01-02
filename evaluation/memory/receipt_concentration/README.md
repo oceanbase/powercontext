@@ -33,12 +33,12 @@ The capture helper starts a temporary SQLite Server with access control enabled.
 
 ## Save your own requests
 
-Use an authorized client to set `include_receipt: true` on each `POST /v1/context/prepare`. Set `SCOPE_ID` to that request's Scope and pipe each successful response to the following shell filter. Append one line per request and use a separate file for each window.
+Use an authorized client to set `include_receipt: true` on each `POST /v1/context/prepare`. The filter reads `.receipt` by default and `.context.receipt` when `include_reuse: true`. Set `SCOPE_ID` to that request's Scope and pipe each successful response to the following shell filter. Append one line per request and use a separate file for each window.
 
 ```sh
 umask 077
 jq -c --arg scope "$SCOPE_ID" '
-  {scope_id: $scope, receipt: (.receipt | if . == null then null else
+  {scope_id: $scope, receipt: ((.receipt // .context.receipt) | if . == null then null else
     {receipt_id, selected: [.selected[] | select(.kind == "atomic-memory") |
       {kind, artifact_address, rendered_bytes, truncated}]}
   end)}

@@ -33,12 +33,12 @@ uv run --frozen pytest -q tests/evaluation/test_memory_receipt_concentration.py
 
 ## 保存自己的请求
 
-使用已获授权的客户端调用 `POST /v1/context/prepare`，每次设置 `include_receipt: true`。将 `SCOPE_ID` 设置为该请求的 Scope，把每次成功响应通过管道传给下列命令。每个请求一行，每个窗口一个文件。
+使用已获授权的客户端调用 `POST /v1/context/prepare`，每次设置 `include_receipt: true`。下方命令默认读取 `.receipt`，启用 `include_reuse: true` 时读取 `.context.receipt`。将 `SCOPE_ID` 设置为该请求的 Scope，把每次成功响应通过管道传给下列命令。每个请求一行，每个窗口一个文件。
 
 ```sh
 umask 077
 jq -c --arg scope "$SCOPE_ID" '
-  {scope_id: $scope, receipt: (.receipt | if . == null then null else
+  {scope_id: $scope, receipt: ((.receipt // .context.receipt) | if . == null then null else
     {receipt_id, selected: [.selected[] | select(.kind == "atomic-memory") |
       {kind, artifact_address, rendered_bytes, truncated}]}
   end)}
