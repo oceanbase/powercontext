@@ -89,37 +89,48 @@ The holdout remains a failing regression on v5.
 
 ### Live pipeline
 
-Use a fresh in-memory SQLite store for each language and mode with the same provider settings as the CLI.
-The [live test](../../../tests/e2e/test_atomic_memory_coding_live.py) runs the generation pipeline directly
-with Pydantic AI generators, character token estimation and FTS. It does not start an HTTP application server.
-The test observes proposed facts before real `per_candidate` reconciliation and separately reads
-published memories with their source lineage. `one_pass` uses the real conversation and tool path.
-The CLI uses evaluation source identifiers and skips reconciliation. Its counts cannot stand in for
-either live mode.
+The [opt-in replay](../../../tests/e2e/test_atomic_memory_coding_live.py) uses the memory worker's
+generation factory and prompt registry, the coding profile, FTS, a 24,000-token input budget and
+a fresh in-memory SQLite store for each language and mode. It uses the CLI provider settings.
+It calls memory processing directly without HTTP. Both prompt bindings must select the built-in
+definitions. The earlier replay injected a pipeline without its registry. That forced reconciliation
+even for unrelated proposals. Its zero-publication result does not describe the built-in path.
 
-| Guidance | Language | Stage | Facts | Bound / assignment | Local details kept |
-| --- | --- | --- | ---: | --- | ---: |
-| v4 | English | `per_candidate` proposed | 6 | yes / yes | 4/4 |
-| v4 | Chinese | `per_candidate` proposed | 6 | yes / yes | 4/4 |
-| v4 | English | `one_pass` published | 5 | yes / yes | 4/4 |
-| v4 | Chinese | `one_pass` published | 5 | yes / yes | 4/4 |
-| v5 | English | `per_candidate` proposed | 6 | no / no | 4/4 |
-| v5 | Chinese | `per_candidate` proposed | 6 | no / yes | 4/4 |
-| v5 | English | `one_pass` published | 5 | yes / yes | 4/4 |
-| v5 | Chinese | `one_pass` published | 6 | yes / yes | 4/4 |
+The two checks in each pair are the Python bound and the offline assignment, respectively.
+**Exact** tests the literal. **Grounded** also checks project and condition words, rejects common
+negations and requires the corresponding source alone. These are lexical checks. Inspect paraphrases
+and meaning separately. The local count tracks the four literal observations. The test also rejects
+local citations independently. A failed window gets no filtering credit.
 
-**The live proposals reproduce the bound regression in both languages.** v4 preserved the exact
-bound and assignment. v5 lost both English literals and the Chinese bound. Both versions retained
-all four local observations in both languages. This example did not reproduce a difference in local
-details at that stage.
+| Guidance | Language | Mode and stage | Facts | Exact | Grounded | Local kept |
+| --- | --- | --- | ---: | --- | --- | ---: |
+| v4 | English | `per_candidate` proposed | 6 | yes / yes | yes / yes | 4/4 |
+| v4 | English | `per_candidate` published | 3 | yes / no | no / no | 4/4 |
+| v4 | English | `one_pass` published | 5 | yes / yes | yes / yes | 4/4 |
+| v4 | Chinese | `per_candidate` proposed | 6 | yes / yes | yes / yes | 4/4 |
+| v4 | Chinese | `per_candidate` published | 5 | yes / yes | yes / yes | 3/4 |
+| v4 | Chinese | `one_pass` published | 5 | yes / yes | yes / yes | 4/4 |
+| v5 | English | `per_candidate` proposed | 6 | no / no | no / no | 4/4 |
+| v5 | English | `per_candidate` failed | 0 | — | — | — |
+| v5 | English | `one_pass` published | 5 | yes / yes | yes / yes | 4/4 |
+| v5 | Chinese | `per_candidate` proposed | 6 | no / yes | no / yes | 4/4 |
+| v5 | Chinese | `per_candidate` published | 5 | no / yes | no / yes | 3/4 |
+| v5 | Chinese | `one_pass` published | 6 | yes / yes | yes / yes | 4/4 |
 
-Every `per_candidate` run advanced the cursor through all six sources and published **zero**
-memories. In particular, both v5 windows went from six proposals to zero published facts. Each
-lost both required facts at publication. Empty storage is a failed retention check. In `one_pass`,
-all four local details reached storage alongside the two correctly attributed requirements.
-All eight live checks failed. The scripted two-mode tests passed all eight combinations of the
-original and additional windows. Those fixtures verify binding and persistence of supplied answers
-and provide no evidence of model quality.
+**The proposals reproduce a literal regression.** v5 lost both English literals and the
+Chinese bound. Both versions proposed all four local observations in both languages.
+
+- English v4 made three reconciliation calls. The published bound cited three sources.
+  English v5 raised `InvalidInferenceOutputError` after one reconciliation call. No memory was
+  present when the window failed. The empty store is not a successful exclusion.
+- Chinese v4 and v5 each reconciled once. Each excluded the new installation. Only v4 kept the
+  exact bound. Both kept the offline assignment.
+- All four `one_pass` runs made one entries call and one operations call in the text conversation.
+  No run fell back to the per-candidate generators. Each published both grounded requirements
+  and all four local details.
+
+All eight live checks failed. The eight scripted two-mode cases passed. They verify binding
+and persistence of supplied replies. They cannot establish model quality.
 
 ## Earlier experiments
 
@@ -205,8 +216,8 @@ prior extraction policy from the base revision into a temporary source tree.
 work=$(mktemp -d) || exit 1
 cp -R src/powercontext "$work/"
 base=1b70268206147b499aab3f049bb80b1af8d77cea
-for path in builtin/artifacts/atomic_memory/extraction.py builtin/artifacts/prompt/builtin.py; do
-  git show "$base:src/powercontext/$path" > "$work/powercontext/$path" || exit 1
+for source_file in builtin/artifacts/atomic_memory/extraction.py builtin/artifacts/prompt/builtin.py; do
+  git show "${base}:src/powercontext/${source_file}" > "$work/powercontext/$source_file" || exit 1
 done
 suite=evaluation/memory/atomic_extraction
 prefix=$(date +%Y%m%d-%H%M%S)
