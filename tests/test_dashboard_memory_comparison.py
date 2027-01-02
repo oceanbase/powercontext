@@ -177,6 +177,41 @@ def test_session_search_and_exact_comparison_after_edits(dashboard: TestClient) 
     assert denied.status_code == 401 and "3.12" not in denied.text
 
 
+def _edits(dashboard, scope, source, target, texts):
+    response = _submit(dashboard, scope, source, target)
+    assert response.status_code == 200
+    diff = html.fromstring(response.text)
+    assert [p.xpath("string(.)") for p in diff.iter("p")] == texts
+    return diff.xpath("//del/text()"), diff.xpath("//ins/text()")
+
+
+def test_repeated_passages_between_edits_remain_unmarked_in_both_directions(dashboard: TestClient) -> None:
+    scope = create_scope(dashboard, "Platform requirements")["scope_id"]
+    admin = _sign_in(dashboard)
+    for line in ("检查磁盘空间并保留原始日志。", "Linux macOS Windows Ubuntu Debian Alpine"):
+        middle = "\n" + (line + "\n") * 20
+        before = f"Python 3.11{middle}x86"
+        after = f"Python 3.12{middle}arm64"
+        left = _save(dashboard, scope, before, headers=admin)
+        right = _save(dashboard, scope, after, headers=admin)
+        removed, added = ["3.11", "x86"], ["3.12", "arm64"]
+        assert _edits(dashboard, scope, left, right, [before, after]) == (removed, added)
+        assert _edits(dashboard, scope, right, left, [after, before]) == (added, removed)
+
+
+def test_reversing_an_ambiguous_comparison_swaps_the_same_edits(dashboard: TestClient) -> None:
+    scope = create_scope(dashboard, "Repeated separators")["scope_id"]
+    before, after = "!?" * 4096, "?!" * 4096
+    left = _save(dashboard, scope, before)
+    right = _save(dashboard, scope, after)
+    _sign_in(dashboard)
+
+    removed, added = _edits(dashboard, scope, left, right, [before, after])
+    # Either alignment preserves 8,191 tokens. Reversing must preserve the same ones.
+    assert removed == added and removed in (["!"], ["?"])
+    assert _edits(dashboard, scope, right, left, [after, before]) == (added, removed)
+
+
 def test_only_active_other_ids_in_search_order_and_same_scope(dashboard: TestClient) -> None:
     scope = create_scope(dashboard, "Bounded suggestions")["scope_id"]
     source = _save(dashboard, scope, "Release checklist")

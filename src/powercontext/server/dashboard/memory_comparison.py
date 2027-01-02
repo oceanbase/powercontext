@@ -17,7 +17,10 @@
 from __future__ import annotations
 
 import re
-from difflib import SequenceMatcher
+from collections.abc import Iterator
+from itertools import accumulate, groupby, islice
+from math import isqrt
+from operator import itemgetter
 from typing import Any
 
 from pydantic import BaseModel, Field
@@ -64,16 +67,78 @@ async def _suggestions(api: DashboardAPI, scope: str, source: dict[str, Any]) ->
     return memory_view({"items": suggestions})
 
 
+def _lcs_rows(before: list[str], after: list[str]) -> Iterator[int]:
+    """Yield longest common subsequence rows in reverse order for traceback."""
+    positions: dict[str, int] = {}
+    for column, token in enumerate(after):
+        positions[token] = positions.get(token, 0) | (1 << column)
+
+    def advance(row: int, token: str) -> int:
+        # Allison-Dix bit-parallel LCS. Set bits mark columns where the length
+        # increases. Subtraction selects the first match in each interval.
+        candidates = row | positions.get(token, 0)
+        return candidates & ~(candidates - ((row << 1) | 1))
+
+    # Save the row before each block and reconstruct one block at a time.
+    # This keeps O(sqrt(n)) rows in memory even for two 8 KiB punctuation runs.
+    step = max(1, isqrt(len(before)))
+    rows = accumulate(before, advance, initial=0)
+    checkpoints = list(islice(rows, 0, len(before), step))
+    for base in reversed(range(0, len(before), step)):
+        block = list(accumulate(before[base : base + step], advance, initial=checkpoints.pop()))
+        yield from reversed(block[1:])
+
+
+def _changed_tokens(before: list[str], after: list[str]) -> tuple[list[bool], list[bool]]:
+    """Keep a longest common subsequence without discarding frequent tokens."""
+    i, j = len(before), len(after)
+    removed, added = [True] * i, [True] * j
+    while i and j and before[i - 1] == after[j - 1]:
+        i -= 1
+        j -= 1
+        removed[i] = added[j] = False
+    start = 0
+    while start < min(i, j) and before[start] == after[start]:
+        removed[start] = added[start] = False
+        start += 1
+
+    if start == min(i, j):
+        return removed, added
+
+    for row in _lcs_rows(before[start:i], after[start:j]):
+        i -= 1
+        while j > start:
+            if before[i] == after[j - 1]:
+                j -= 1
+                removed[i] = added[j] = False
+                break
+            if row & (1 << (j - 1 - start)):
+                # Moving left would shorten the subsequence. Move up instead.
+                break
+            j -= 1
+        if j == start:
+            break
+    return removed, added
+
+
+def _runs(tokens: list[str], changed: list[bool]) -> list[tuple[bool, str]]:
+    return [
+        (mark, "".join(token for token, _ in group))
+        for mark, group in groupby(zip(tokens, changed, strict=True), key=itemgetter(1))
+    ]
+
+
 def _differences(left: str, right: str) -> tuple[list[tuple[bool, str]], list[tuple[bool, str]]]:
     """Mark changed runs without inserting characters into either original text."""
+    if left == right:
+        return [(False, left)], [(False, right)]
     before, after = _TOKEN.findall(left), _TOKEN.findall(right)
-    removed, added = [], []
-    for change, i, j, start, end in SequenceMatcher(None, before, after).get_opcodes():
-        if i != j:
-            removed.append((change != "equal", "".join(before[i:j])))
-        if start != end:
-            added.append((change != "equal", "".join(after[start:end])))
-    return removed, added
+    # Break ties consistently when the same pair is opened in reverse.
+    if left < right:
+        removed, added = _changed_tokens(before, after)
+    else:
+        added, removed = _changed_tokens(after, before)
+    return _runs(before, removed), _runs(after, added)
 
 
 async def load_comparison(api: DashboardAPI, selection: MemorySelection) -> dict[str, Any]:
