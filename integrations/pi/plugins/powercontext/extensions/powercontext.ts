@@ -104,14 +104,17 @@ export default function powercontextPi(pi: ExtensionAPI): void {
 
   // Pi can compact between input and before_agent_start. Slash commands run immediately
   // during that wait. Retain only the decision, never the original text (Pi may expand it).
-  let pendingCapture: { sessionId: string; paused: boolean } | undefined
+  // Keep one capture decision per outstanding user input. Pi may deliver a later input before
+  // the earlier before_agent_start callback returns (for example around compaction); a single slot
+  // would let the later paused decision overwrite the earlier eligible turn.
+  const pendingCapture: Array<{ sessionId: string; paused: boolean }> = []
   if (runtime) {
     const control = getSessionCaptureController(runtime)
     pi.on('input', (event, ctx) => {
       // Steers and follow-ups skip before_agent_start and must not replace a pending turn.
       if (event.streamingBehavior) return
       const sessionId = ctx.sessionManager.getSessionId()
-      pendingCapture = { sessionId, paused: control.isPaused(sessionId) }
+      pendingCapture.push({ sessionId, paused: control.isPaused(sessionId) })
     })
     registerTools(pi, runtime)
     registerCommands(pi, runtime)
@@ -129,8 +132,8 @@ export default function powercontextPi(pi: ExtensionAPI): void {
     summarizing = false
     if (!runtime) return undefined
     const sessionId = ctx.sessionManager.getSessionId()
-    const pausedAtInput = pendingCapture?.sessionId === sessionId ? pendingCapture.paused : undefined
-    pendingCapture = undefined
+    const pendingIndex = pendingCapture.findIndex((item) => item.sessionId === sessionId)
+    const pausedAtInput = pendingIndex >= 0 ? pendingCapture.splice(pendingIndex, 1)[0].paused : undefined
     const systemPrompt = `${event.systemPrompt}\n\n${GUIDANCE}`
     const recalled = await recallBeforeAgentStart({
       prompt: event.prompt,
@@ -245,7 +248,7 @@ export default function powercontextPi(pi: ExtensionAPI): void {
   })
 
   pi.on('session_shutdown', async (_event, ctx) => {
-    pendingCapture = undefined
+    pendingCapture.length = 0
     await runtime?.flushPending?.('session_shutdown', ctx.signal)
   })
 }
