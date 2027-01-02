@@ -1,16 +1,53 @@
 {
+  "content_policy": "aggregate_only_no_evidence_or_generated_candidate_text",
   "dataset": {
     "case_count": 9,
     "dataset_version": "powercontext.atomic-memory-extraction.synthetic.v2",
     "manifest_sha256": "853d22abc12ede5ccdd46e380cb935b9746c8003fc484d0934366bb8f5df22c6",
     "schema_version": "powercontext.atomic-memory-extraction-cases.v1"
   },
+  "dispositions": {
+    "atomic_memory": {
+      "failed": 0,
+      "passed": 6,
+      "total": 6
+    },
+    "experience_or_skill": {
+      "failed": 0,
+      "passed": 1,
+      "total": 1
+    },
+    "reject": {
+      "failed": 0,
+      "passed": 2,
+      "total": 2
+    }
+  },
+  "factual_retention": {
+    "failed": 0,
+    "false_rejections": 0,
+    "passed": 6,
+    "total": 6,
+    "unobserved": 0
+  },
+  "failure_classes": {},
+  "instruction_leakage": {
+    "leaks": 0,
+    "passed": 9,
+    "total": 9,
+    "unobserved": 0
+  },
+  "overall": {
+    "failed": 0,
+    "passed": 9,
+    "total": 9
+  },
   "prompts": {
     "coding": {
       "builtin_version": "powercontext.atomic-memory.extract.coding.v5",
-      "compiled_digest": "3aff67edfc5bae74746b6dc41f49a3f6921fcb41d1612bdd04ec35b87df631e2",
+      "compiled_digest": "10add2c0dfd16ad0a4720fa84b16ddcffb687df7e7e4f291e9383ec9bf1e32d7",
       "definition_version": "powercontext.prompt.atomic-memory.extract.v2",
-      "instructions_sha256": "dee363d5f02ec2ab0b11d15f4644b8875ee15a000870df27e129daba260d66d1",
+      "instructions_sha256": "82f61d4296ce08ea5b8d7ac9f5ac5169a8cbb37f2668235fcac3fc82b9889199",
       "key": "atomic_memory.extract"
     },
     "conversation": {
@@ -34,7 +71,8 @@
     "provider": "openai-chat",
     "timeout_seconds": 90.0
   },
-  "run_id": "atomic-extraction-20261231-coding-v5",
-  "schema_version": "powercontext.atomic-memory-extraction-run.v1",
-  "started_at": "2026-12-31T10:12:39.893292Z"
+  "run_id": "atomic-extraction-20270102-coding-v5",
+  "run_manifest_sha256": "da451d09087bfb6f2d47bf8042836111a1ba7294702b3b44065c631d0ba6d748",
+  "schema_version": "powercontext.atomic-memory-extraction-report.v1",
+  "status": "passed"
 }

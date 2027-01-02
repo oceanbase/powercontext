@@ -36,7 +36,7 @@ from powercontext.builtin.artifacts.atomic_memory.extraction import (
 )
 from powercontext.builtin.artifacts.atomic_memory.one_pass import one_pass_instructions
 from powercontext.builtin.artifacts.memory import MemoryExtractionProfile
-from powercontext.builtin.artifacts.prompt import Prompt, PromptContent, PromptRegistry
+from powercontext.builtin.artifacts.prompt import Prompt, PromptContent, PromptRegistry, SystemPromptEntry
 from powercontext.builtin.artifacts.prompt.builtin import builtin_prompt_definitions
 from powercontext.builtin.inference import GenerationResult, character_token_estimator
 from powercontext.builtin.inference.models import ConversationReply, ConversationTurn
@@ -197,7 +197,8 @@ def test_coding_extraction_instructions_cover_hygiene_rules_without_changing_sch
     composed_one_pass = one_pass_instructions(coding)
     assert coding in composed_one_pass
 
-    # Custom prompts still replace default coding guidance without dropping safety invariants.
+    # Unassigned custom prompts append Scope guidance within the full extraction contract without dropping invariants,
+    # while deployment-assigned system prompts replace default coding guidance over deployment_invariants.
     definition = PromptRegistry(builtin_prompt_definitions(MemoryExtractionProfile.CODING)).get("atomic_memory.extract")
     custom = definition.resolve(
         _SCOPE,
@@ -215,6 +216,21 @@ def test_coding_extraction_instructions_cover_hygiene_rules_without_changing_sch
     assert "Keep only database migration constraints." in custom.compiled_instructions
     assert "Exclude credentials, secrets" in custom.compiled_instructions
     assert "reusable procedure is not Atomic Memory" in custom.compiled_instructions
+
+    deployment_bound = definition.resolve(
+        _SCOPE,
+        None,
+        assignment="deployment-baseline",
+        system_prompts={
+            "deployment-baseline": SystemPromptEntry(
+                version=1, keys={"atomic_memory.extract": "Deployment-specific coding guidance."}
+            )
+        },
+    )
+    assert "Deployment-specific coding guidance." in deployment_bound.compiled_instructions
+    assert "transient machine-specific observations" not in deployment_bound.compiled_instructions
+    assert "Exclude credentials, secrets" in deployment_bound.compiled_instructions
+    assert "reusable procedure is not Atomic Memory" in deployment_bound.compiled_instructions
 
 
 def test_mixed_transcript_and_unfinished_step_regression_in_per_candidate_and_one_pass(tmp_path: Path) -> None:
