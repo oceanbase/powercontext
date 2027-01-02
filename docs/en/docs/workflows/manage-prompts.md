@@ -13,6 +13,14 @@ which is a separate workflow.
 future processing windows; evidence boundaries, person attribution, sensitive-attribute safeguards, and the output
 contract remain fixed by the server.
 
+With Auto and the coding profile, `atomic_memory.extract` asks both `per_candidate` and `one_pass` to keep
+documented constraints, hard-to-recover facts, decisions with their reasons and specific unfinished work.
+Changing laptops from Python 3.9 to 3.11 leaves a Linux requirement of `Python >=3.10` in `pyproject.toml` intact.
+Include the project and condition in your evidence. For a handoff, record the outstanding compatibility check
+and its target version. A passing test count, a dirty checkout or a routine rename alone should produce no memory.
+This guidance applies to future extractions. Existing memories, Custom prompts and the conversation profile keep
+their current behavior.
+
 `atomic_memory.reconcile` customizes how an extracted Memory candidate is compared with related memories and earlier
 candidates from the same window. When `atomic_memory.extract` and `atomic_memory.reconcile` both use Auto, an earlier
 candidate is compared only when it meets the related-memory threshold that selects published memories, and a candidate

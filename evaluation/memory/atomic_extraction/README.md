@@ -80,3 +80,8 @@ exact Prompt identities. When either contract changes, archive the previous repo
 `reports/archive/` and pin a new passing real-provider run. Archived reports remain bound to their original run
 manifests; they do not establish acceptance of the current contract. A changed version string or digest without a
 new run is not evaluation evidence.
+
+## Coding durability comparison
+
+See [the bilingual v4 and v5 comparison](coding-durability.md) for the predeclared selection criteria, model
+settings, results and reproduction commands. This separate manifest leaves the required regression dataset intact.
