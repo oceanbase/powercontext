@@ -468,6 +468,20 @@ async def artifact_processing_status(
     return await inspect(request, scope, family)
 
 
+@router.get("/skill-package/manifest")
+async def skill_package_manifest_route(request: Request) -> JSONResponse:
+    from powercontext.server.dashboard.skill_package import skill_package_manifest
+
+    return await skill_package_manifest(request)
+
+
+@router.get("/skill-package/download")
+async def skill_package_download_route(request: Request) -> Response:
+    from powercontext.server.dashboard.skill_package import skill_package_download
+
+    return await skill_package_download(request)
+
+
 @router.get("/scope-options")
 async def scope_options(
     request: Request,

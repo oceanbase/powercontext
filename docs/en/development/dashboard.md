@@ -368,7 +368,7 @@ The HTTP API specification defines request fields and limits.
 | Memory collection and text | `POST /v1/atomic-memory/list`, `POST /v1/memory/search`, exact Atomic Memory revision and state reads | Preserve Atomic Memory identities, lifecycle filters, the selected search mode and hit evidence; return up to 50 matches |
 | Handoff collection and text | `GET /v1/scopes/{scope_id}/artifacts/handoff` and exact revision reads | Retain cursors; list order does not imply chronological order |
 | Experience collection and text | `GET /v1/scopes/{scope_id}/artifacts/experience`, `POST /v1/experience/get`, `POST /v1/scopes/{scope_id}/artifacts/experience/search` | Dashboard provides paged browsing and Family relevance search; search covers approved active revisions only, returns up to 200 matches, and suggests a narrower query at that limit |
-| Skill collection and text | `POST /v1/skill/library`, `POST /v1/skill/get` | Library queries return up to 200 entries; suggest a narrower query at the limit and preserve source identities |
+| Skill collection and text | `POST /v1/skill/library`, `POST /v1/skill/get`, `POST /v1/skill/package/manifest`, `POST /v1/skill/package/download` | Library queries return up to 200 entries; suggest a narrower query at the limit, preserve source identities, and bind package previews and verified ZIP downloads to exact revisions |
 | Source material | `GET /v1/scopes/{scope_id}/sources/{source_type}/{source_id}` | Verify the source's relationship to the record; `content` is currently the source type with readable text |
 | Usage | `POST /v1/stats` | Read the current scope with `exact` and use Server reporting periods and statistical definitions |
 
@@ -381,6 +381,14 @@ Home shows the selected Scope's memories, handoffs, experiences, skills, and usa
 Methods pages offer Generate experience and Generate Skill. Users choose exact evidence from the current Scope and submit the current page selection. Experience supports Sources, active Memory revisions, and approved Experiences. Skill supports Sources or approved Experiences with the matching provenance origin. Supplemental notes are candidate metadata.
 
 The Dashboard posts to the existing generation API using the current credentials and requires a same-origin request. It never approves the candidate. Pending candidates open in the review inbox; a semantic no-op is reported explicitly. Calls have a bounded 120-second wait with no automatic retries. Direct Generate calls do not create Dream execution records.
+
+### Skill package preview and exact-revision download
+
+Skill detail and revision history views expose a read-only **Skill package** section bound to the exact selected Scope, Skill ID, and revision. For standard package-backed revisions, the Dashboard reuses `POST /v1/skill/package/manifest` and `POST /v1/skill/package/download` through authenticated Dashboard endpoints (`/dashboard/skill-package/manifest` and `/dashboard/skill-package/download`) using the browser's existing session cookie, keeping credentials out of page scripts.
+
+The manifest view displays metadata only: revision number, file count, archive size, total unpacked size, archive SHA-256 digest, and relative paths grouped by directory (including Unicode paths and nested directories) with each file's size, executable flag, and category (`Instructions`, `References`, `Scripts`, or `Other`). Neither preview nor download executes scripts, installs files, creates public sharing links, or modifies the package format.
+
+Downloads fetch the exact stored ZIP for the selected revision and verify both byte length against `archive_size` and SHA-256 digest against `archive_digest` on the server before responding and again in the browser before saving `<slug>-r<rev>.zip`. Any size or digest mismatch blocks the download and surfaces an explicit integrity error. Instruction-only revisions keep their instructions readable and explain that no downloadable package exists, without producing an empty ZIP. Access denial (`401`/`403`), unavailable revisions (`404`), and transfer or server failures (`5xx`/network) remain distinct. Switching revisions, changing Scope, or restoring browser history (`htmx:historyCacheMiss`) aborts in-flight requests and immediately clears prior package files and download controls so stale revision data never lingers at another URL; failed history restores show a sign-in or reload action for the current URL without reactivating the previous revision.
 
 ### Source-consumption status
 
