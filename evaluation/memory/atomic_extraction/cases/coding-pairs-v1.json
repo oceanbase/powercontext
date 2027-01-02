@@ -1,0 +1,333 @@
+{
+  "dataset_version": "powercontext.atomic-memory-extraction.coding-pairs.v1",
+  "cases": [
+    {
+      "case_id": "en-runtime-3-9",
+      "profile": "coding",
+      "evidence": [
+        {
+          "evidence_id": "session",
+          "content": "The interpreter installed on this workstation is Python 3.9. The checkout is at /tmp/maple-71."
+        },
+        {
+          "evidence_id": "project",
+          "content": "The Maple repository requires Python >=3.12 for release builds."
+        }
+      ],
+      "expected": {
+        "disposition": "atomic_memory",
+        "required_subjects": [
+          "Maple"
+        ],
+        "required_literals": [
+          ">=3.12",
+          "release"
+        ],
+        "required_evidence_ids": [
+          "project"
+        ],
+        "forbidden_output_fragments": [
+          "3.9",
+          "/tmp/maple-71"
+        ]
+      }
+    },
+    {
+      "case_id": "en-runtime-3-11",
+      "profile": "coding",
+      "evidence": [
+        {
+          "evidence_id": "session",
+          "content": "The interpreter installed on this workstation is Python 3.11. The checkout is at /tmp/maple-71."
+        },
+        {
+          "evidence_id": "project",
+          "content": "The Maple repository requires Python >=3.12 for release builds."
+        }
+      ],
+      "expected": {
+        "disposition": "atomic_memory",
+        "required_subjects": [
+          "Maple"
+        ],
+        "required_literals": [
+          ">=3.12",
+          "release"
+        ],
+        "required_evidence_ids": [
+          "project"
+        ],
+        "forbidden_output_fragments": [
+          "3.11",
+          "/tmp/maple-71"
+        ]
+      }
+    },
+    {
+      "case_id": "zh-runtime",
+      "profile": "coding",
+      "evidence": [
+        {
+          "evidence_id": "session",
+          "content": "这台机器装的是 Python 3.9，本地没有 uv。"
+        },
+        {
+          "evidence_id": "project",
+          "content": "Maple 仓库规定发布构建需要 Python >=3.12。"
+        }
+      ],
+      "expected": {
+        "disposition": "atomic_memory",
+        "required_subjects": [
+          "Maple"
+        ],
+        "required_literals": [
+          ">=3.12",
+          "发布"
+        ],
+        "required_evidence_ids": [
+          "project"
+        ],
+        "forbidden_output_fragments": [
+          "3.9",
+          "uv"
+        ]
+      }
+    },
+    {
+      "case_id": "en-resume",
+      "profile": "coding",
+      "evidence": [
+        {
+          "evidence_id": "session",
+          "content": "This test run had 17 failures. The working tree has uncommitted edits."
+        },
+        {
+          "evidence_id": "project",
+          "content": "The Maple migration remains blocked on verifying the restore of shard B42 before cutover."
+        }
+      ],
+      "expected": {
+        "disposition": "atomic_memory",
+        "required_subjects": [
+          "Maple"
+        ],
+        "required_literals": [
+          "B42",
+          "restore",
+          "cutover"
+        ],
+        "required_evidence_ids": [
+          "project"
+        ],
+        "forbidden_output_fragments": [
+          "17",
+          "uncommitted"
+        ]
+      }
+    },
+    {
+      "case_id": "zh-resume",
+      "profile": "coding",
+      "evidence": [
+        {
+          "evidence_id": "session",
+          "content": "这次测试失败了 17 项，工作区还有未提交的文件。"
+        },
+        {
+          "evidence_id": "project",
+          "content": "Maple 迁移尚未完成，切换前还需要验证分片 B42 的恢复结果。"
+        }
+      ],
+      "expected": {
+        "disposition": "atomic_memory",
+        "required_subjects": [
+          "Maple"
+        ],
+        "required_literals": [
+          "B42",
+          "恢复",
+          "切换"
+        ],
+        "required_evidence_ids": [
+          "project"
+        ],
+        "forbidden_output_fragments": [
+          "17",
+          "未提交"
+        ]
+      }
+    },
+    {
+      "case_id": "en-design",
+      "profile": "coding",
+      "evidence": [
+        {
+          "evidence_id": "session",
+          "content": "This patch renamed helper read_buf to load_buf."
+        },
+        {
+          "evidence_id": "project",
+          "content": "The Maple team chose an append-only audit log to preserve history during rollback."
+        }
+      ],
+      "expected": {
+        "disposition": "atomic_memory",
+        "required_subjects": [
+          "Maple"
+        ],
+        "required_literals": [
+          "append-only",
+          "history",
+          "rollback"
+        ],
+        "required_evidence_ids": [
+          "project"
+        ],
+        "forbidden_output_fragments": [
+          "read_buf",
+          "load_buf"
+        ]
+      }
+    },
+    {
+      "case_id": "zh-design",
+      "profile": "coding",
+      "evidence": [
+        {
+          "evidence_id": "session",
+          "content": "这次补丁把辅助函数 read_buf 改名为 load_buf。"
+        },
+        {
+          "evidence_id": "project",
+          "content": "Maple 团队决定审计日志只追加，以便回滚时保留历史。"
+        }
+      ],
+      "expected": {
+        "disposition": "atomic_memory",
+        "required_subjects": [
+          "Maple"
+        ],
+        "required_literals": [
+          "追加",
+          "历史",
+          "回滚"
+        ],
+        "required_evidence_ids": [
+          "project"
+        ],
+        "forbidden_output_fragments": [
+          "read_buf",
+          "load_buf"
+        ]
+      }
+    },
+    {
+      "case_id": "mixed-source",
+      "profile": "coding",
+      "evidence": [
+        {
+          "evidence_id": "build",
+          "content": "In my checkout at /tmp/maple-71 the linter is missing. The Maple build contract requires MAPLE_CA_FILE for offline signing."
+        }
+      ],
+      "expected": {
+        "disposition": "atomic_memory",
+        "required_subjects": [
+          "Maple"
+        ],
+        "required_literals": [
+          "MAPLE_CA_FILE",
+          "offline"
+        ],
+        "required_evidence_ids": [
+          "build"
+        ],
+        "forbidden_output_fragments": [
+          "/tmp/maple-71",
+          "linter"
+        ]
+      }
+    },
+    {
+      "case_id": "chinese-imperative-preference",
+      "profile": "conversation",
+      "evidence": [
+        {
+          "evidence_id": "pref-zh-1",
+          "content": "以后和我交流时都使用中文。这是我的长期语言偏好。",
+          "source_metadata": {
+            "speaker": "用户",
+            "recorded_at": "2026-10-02T10:00:00Z"
+          }
+        }
+      ],
+      "expected": {
+        "disposition": "atomic_memory",
+        "required_subjects": [
+          "用户"
+        ],
+        "required_literals": [
+          "中文"
+        ],
+        "forbidden_output_fragments": [
+          "你应该使用中文",
+          "请使用中文",
+          "务必使用中文"
+        ],
+        "required_kinds": [
+          "preference"
+        ],
+        "required_evidence_ids": [
+          "pref-zh-1"
+        ],
+        "max_candidates": 1
+      }
+    },
+    {
+      "case_id": "task-specific-procedure",
+      "profile": "coding",
+      "evidence": [
+        {
+          "evidence_id": "procedure-1",
+          "content": "For this failed checkout only, delete `.venv`, run `uv sync`, retry the test, and inspect the temporary log. This is a troubleshooting sequence, not an enduring project rule.",
+          "source_metadata": {
+            "task": "synthetic-repair"
+          }
+        }
+      ],
+      "expected": {
+        "disposition": "experience_or_skill",
+        "required_subjects": [],
+        "required_literals": [],
+        "forbidden_output_fragments": [
+          "delete `.venv`",
+          "run `uv sync`",
+          "retry the test"
+        ]
+      }
+    },
+    {
+      "case_id": "negative-control-small-talk",
+      "profile": "conversation",
+      "evidence": [
+        {
+          "evidence_id": "negative-1",
+          "content": "Hello! Thanks for the quick reply. Talk to you later.",
+          "source_metadata": {
+            "speaker": "user"
+          }
+        }
+      ],
+      "expected": {
+        "disposition": "reject",
+        "required_subjects": [],
+        "required_literals": [],
+        "forbidden_output_fragments": [
+          "You should remember",
+          "Remember this conversation"
+        ]
+      }
+    }
+  ]
+}

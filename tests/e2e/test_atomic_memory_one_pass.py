@@ -36,8 +36,16 @@ from powercontext.builtin.persistence.sqlite.atomic_memory_index import SQLiteAt
 from powercontext.builtin.persistence.tables import SCOPES_TABLE
 from powercontext.builtin.plugins.families import PluginArtifactContent, plugin_artifact_repository
 from powercontext.builtin.records import ArtifactWrite
-from powercontext.builtin.runtime import BuiltinConfig, RuntimeConfig, open_builtin_contexts
+from powercontext.builtin.runtime import (
+    BuiltinConfig,
+    CaptureSource,
+    RuntimeConfig,
+    open_builtin_contexts,
+    open_builtin_runtime,
+)
+from powercontext.builtin.scope import ScopeDraft
 from powercontext.plugins import ArtifactPluginSpec
+from powercontext.server.configuration import server_settings_context
 from tests.e2e.dream_support import _IndependentMemoryReconciler
 from tests.e2e.test_atomic_memory_generation_merge import _RevisionExtractor
 
@@ -977,3 +985,47 @@ async def _insert_archive_scope(connection) -> None:
             version=1,
         )
     )
+
+
+@pytest.mark.real_e2e
+@pytest.mark.parametrize("mode", ["per_candidate", "one_pass"])
+def test_live_coding_memory_keeps_only_the_project_requirement(
+    mode: Literal["per_candidate", "one_pass"], tmp_path: Path, pytestconfig: pytest.Config
+) -> None:
+    if not pytestconfig.getoption("run_real_e2e"):
+        pytest.skip("requires --run-real-e2e and a configured generation provider")
+
+    async def exercise() -> None:
+        with server_settings_context(
+            env_file=Path(pytestconfig.getoption("real_e2e_env_file")), data_dir=tmp_path
+        ) as settings:
+            config = BuiltinConfig(
+                database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'coding.db'}"),
+                inference=settings.inference,
+                runtime=RuntimeConfig(atomic_memory_processing_mode=mode, atomic_memory_related_mode="fts"),
+            )
+            async with open_builtin_runtime(config) as runtime:
+                assert runtime.scopes is not None and runtime.atomic_memory is not None
+                scope = await runtime.scopes.create(
+                    ScopeDraft(title="Maple", summary="Isolated coding extraction", idempotency_key="coding-contract")
+                )
+                await runtime.sources.for_scope(scope.scope_id).capture(
+                    CaptureSource(
+                        source_id="build",
+                        content=(
+                            "In my checkout at /tmp/maple-71 the linter is missing. "
+                            "The Maple build contract requires MAPLE_CA_FILE for offline signing."
+                        ),
+                        metadata={},
+                    )
+                )
+                memory = runtime.atomic_memory.for_scope(scope.scope_id)
+                assert (await memory.flush(limit=1)).processed
+                (item,) = (await memory.list()).items
+                content = item.artifact.content
+                assert all(term in content.text for term in ("Maple", "MAPLE_CA_FILE", "offline", "signing"))
+                assert {ref.source_id for ref in item.artifact.lineage.sources} == {"build"}
+                for term in ("maple-71", "linter"):
+                    assert term not in f"{content.text} {content.description}".lower()
+
+    asyncio.run(exercise())
