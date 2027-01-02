@@ -1514,6 +1514,15 @@ test("finds a space outside the first fifty by title and switches the displayed 
   });
   expect(screen.getAllByRole("menuitemradio")).toHaveLength(2);
   expect(desktopApi.scopes).toHaveBeenLastCalledWith(1, "ease Ass", null);
+  // 输入法确认候选词时，Safari 可能只保留 229，不能触发首项选择。
+  for (const event of [
+    { isComposing: true, keyCode: 13 },
+    { isComposing: false, keyCode: 229 },
+  ]) {
+    expect(fireEvent.keyDown(input, { key: "Enter", ...event })).toBe(true);
+    expect(desktopApi.selectScope).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(input);
+  }
   await user.keyboard("{ArrowDown}");
   expect(document.activeElement).toBe(
     screen.getByRole("menuitemradio", { name: /Release Assistant scope-0/ }),

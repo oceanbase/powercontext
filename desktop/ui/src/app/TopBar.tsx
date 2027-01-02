@@ -568,7 +568,9 @@ function ScopeMenu({
               // 输入框处理文字和输入法, 列表中的移动与选择仍由 Radix 负责。
               if (event.key === "Escape" || event.key === "Tab") return;
               event.stopPropagation();
-              if (event.nativeEvent.isComposing) return;
+              // Safari 确认候选词时，isComposing 可能已变为 false。
+              if (event.nativeEvent.isComposing || event.keyCode === 229)
+                return;
               const menu = event.currentTarget.closest('[role="menu"]');
               if (event.key === "Enter") {
                 event.preventDefault();
