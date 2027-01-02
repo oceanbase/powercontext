@@ -7,7 +7,7 @@ description: 为 Scope 内的逻辑制品添加标签，通过精确标签过滤
 
 本指南面向需要按业务维度归类和筛选制品的开发者，说明如何通过 Python Client 与 HTTP API 为 Scope 内的 Artifact 读写标签、执行精确过滤，以及理解标签的权限与存储规则。
 
-标签绑定在制品的逻辑 ID 上，读写标签不会产生新正文 Revision，也不改动 lineage 或检索向量。标签通过 Python Client 或 HTTP API 管理（Dashboard 仅用于只读浏览）。
+标签绑定在制品的逻辑 ID 上，读写标签不会产生新正文 Revision，也不改动 lineage 或检索向量。通用标签通过 Python Client 或 HTTP API 管理。记忆的启动标签也可在 Dashboard 中修改。
 
 ### 支持的 Family 与权限映射
 
@@ -22,6 +22,14 @@ description: 为 Scope 内的逻辑制品添加标签，通过精确标签过滤
 | `topic-memory` | `scope.read` | `scope.admin` |
 | `prompt` | Prompt 读权限 | 当前 `scope.admin`（撤销后不可凭保留所有权修改） |
 | 跨对象标签查询 | `scope.read` | — |
+
+## 选择会话启动时的候选记忆
+
+在目标空间的「记忆」页打开当前有效版本。展开「会话启动」，核对空间后，点击「加入启动候选」确认。选择「取消」会保留原有标签。若要撤销，请选择「移出启动候选」。操作需要这条记忆的写权限。
+
+此操作只修改 `bootstrap-context` 标签，对同一条记忆的后续版本继续生效。新会话仍需宿主主动启用启动上下文，并满足读取权限、条数和字节预算要求。敏感类型的记忆仍会被排除。选择候选不会更改宿主设置。
+
+若另一窗口已修改标签，请重新加载标签并核对选择。读取失败时，选择状态未知，请先重新加载。
 
 ## 使用 Python Client
 

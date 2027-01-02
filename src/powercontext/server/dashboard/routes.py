@@ -367,6 +367,9 @@ def initial_context(request: Request, page: str) -> dict[str, Any]:
         "home_changes": [],
         "work_followup": [],
         "selected_note": None,
+        "startup_notice": None,
+        "startup_selection": None,
+        "startup_error": None,
         "requested_note": request.query_params.get("artifact") if page == "notes" else None,
         "notes_pager": None,
         "notes_page_size": PAGE_SIZE,
@@ -612,6 +615,13 @@ async def download_handoff(request: Request) -> Response:
     finally:
         await api.client.aclose()
     return render(request, ctx)
+
+
+@router.post("/notes/startup")
+async def memory_startup(request: Request) -> Response:
+    from powercontext.server.dashboard.memory_startup import update_selection
+
+    return await update_selection(request)
 
 
 @router.post("/rollback")
@@ -1023,6 +1033,13 @@ async def screen(request: Request, page: str) -> HTMLResponse:  # noqa: C901 -- 
                 await load_history(api, request, ctx)
             else:
                 await load_detail(api, request, ctx)
+        if page == "notes":
+            from powercontext.server.dashboard.memory_startup import load_selection
+
+            await load_selection(api, ctx)
+            notice = request.query_params.get("startup_notice")
+            if notice in {"conflict", "changed", "failed", "denied"}:
+                ctx["startup_notice"] = notice
         if page in {"notes", "profile", "methods", "experience"}:
             from powercontext.server.dashboard.processing import load_source_consumption
 
