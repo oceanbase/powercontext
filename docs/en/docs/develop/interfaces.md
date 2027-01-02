@@ -355,3 +355,30 @@ unavailable.
 the Runtime recalls active Memory and approved Experience heads, owns their shared selection and total output budget,
 and intentionally does not project the operation as an MCP tool. The public schema remains
 `powercontext.prepared-context.v1`; Experience items carry an exact Artifact reference inside the prepared content.
+
+### Measure a saved MCP catalog
+
+From a development checkout, export the local catalog once. The in-process helper lists all tools, including the
+optional Handoff reporting tools. It does not invoke them. For a deployed Server, use the complete response from
+your authorized client instead. Follow every `nextCursor`, join the pages in order and omit the cursor from the
+combined result. Keep the export private because tool definitions can contain sensitive descriptions or examples.
+
+```sh
+uv run python - <<'PY'
+import json
+from pathlib import Path
+from scripts.mcp_catalog import server_mcp_tools
+
+tools = [t.model_dump(mode="json", by_alias=True, exclude_none=True) for t in server_mcp_tools()]
+Path("catalog.json").write_text(json.dumps({"result": {"tools": tools}}, ensure_ascii=False), encoding="utf-8")
+PY
+python scripts/mcp_catalog_report.py catalog.json
+python scripts/mcp_catalog_report.py catalog.json --exclude get_artifact_revision --json
+```
+
+The second step uses only the Python standard library, offline. Repeat `--exclude NAME` to preview a smaller list.
+Names match exactly. Repeated names count once and unknown names are listed separately. The report measures all
+fields in the compact UTF-8 tools array including separators (`[]` is two bytes), then remeasures the retained array.
+It ranks the ten largest original definitions by bytes, breaking ties by name. The token estimate divides bytes by
+four and rounds up. Host loading, formatting and tokenization affect actual context use. This preview measures
+neither model usage nor billing. It leaves the export, Server registration and permissions unchanged.
