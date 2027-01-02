@@ -283,14 +283,12 @@ describe("memory-read-retry helper", () => {
     const controller = new MemoryReadController();
     const first = controller.tryStart("ctx-a", "query-1");
     expect(first).not.toBeNull();
-    expect(controller.isInFlight()).toBe(true);
     // Burst on same context + target is deduplicated synchronously.
     expect(controller.tryStart("ctx-a", "query-1")).toBeNull();
     expect(controller.tryStart("ctx-a", "query-1")).toBeNull();
 
     // After finishing, another retry is accepted.
     controller.finish(first!);
-    expect(controller.isInFlight()).toBe(false);
     const second = controller.tryStart("ctx-a", "query-1");
     expect(second).not.toBeNull();
     expect(controller.isCurrent(first!)).toBe(false);
@@ -304,14 +302,14 @@ describe("memory-read-retry helper", () => {
     // Finishing an older ticket does not clear a newer in-flight ticket.
     const third = controller.start("ctx-a", "query-2");
     controller.finish(second!);
-    expect(controller.isInFlight()).toBe(true);
+    expect(controller.tryStart("ctx-a", "query-2")).toBeNull();
     expect(controller.isCurrent(third)).toBe(true);
 
     // Context switch invalidates both current and context checks.
     controller.invalidateContext("ctx-b");
     expect(controller.isCurrent(third)).toBe(false);
     expect(controller.matchesContext(third)).toBe(false);
-    expect(controller.isInFlight()).toBe(false);
+    expect(controller.tryStart("ctx-b", "query-2")).not.toBeNull();
   });
 });
 
@@ -499,6 +497,51 @@ describe("Desktop memory search retry", () => {
     ).toBeTruthy();
   });
 
+  test("ignores late transient search retry error after query change", async () => {
+    const state = makeState();
+    const staleRetry = deferred<MemorySearchResponse>();
+    vi.spyOn(desktopApi, "search")
+      .mockRejectedValueOnce({ code: "timeout" })
+      .mockReturnValueOnce(staleRetry.promise)
+      .mockResolvedValueOnce({
+        hits: [
+          {
+            artifact: {
+              family: "atomic-memory",
+              artifact_id: "mem-beta",
+              revision: 1,
+            },
+            text: "Fresh beta memory",
+            score: 1,
+            matched_by: ["text"],
+          },
+        ],
+      });
+
+    const user = userEvent.setup();
+    render(
+      <TooltipProvider>
+        <MemoryWorkspace state={state} language="en" />
+      </TooltipProvider>,
+    );
+
+    const input = screen.getByRole("textbox", { name: "Search memories" });
+    await pasteInto(user, input, "alpha");
+    await user.click(await screen.findByRole("button", { name: "Retry" }));
+
+    await user.clear(input);
+    await pasteInto(user, input, "beta");
+    expect(
+      await screen.findByRole("button", { name: "Fresh beta memory" }),
+    ).toBeTruthy();
+
+    await act(async () => staleRetry.reject({ code: "timeout" }));
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Fresh beta memory" }),
+    ).toBeTruthy();
+  });
+
   test.each([
     ["space", makeState({ generation: 2, scopeId: "scope-b" })],
     ["connection", makeState({ generation: 2, connectionId: "connection-b" })],
@@ -623,6 +666,38 @@ describe("Desktop memory search retry", () => {
       await waitFor(() => expect(onState).toHaveBeenCalled());
     },
   );
+
+  test("renders context error without retry or false empty state when search retry receives stale_context", async () => {
+    const state = makeState();
+    const onState = vi.fn();
+    vi.spyOn(desktopApi, "state").mockResolvedValue(state);
+    vi.spyOn(desktopApi, "search")
+      .mockRejectedValueOnce({ code: "timeout" })
+      .mockRejectedValueOnce({ code: "stale_context" });
+
+    const user = userEvent.setup();
+    render(
+      <TooltipProvider>
+        <MemoryWorkspace state={state} language="en" onState={onState} />
+      </TooltipProvider>,
+    );
+
+    await pasteInto(
+      user,
+      screen.getByRole("textbox", { name: "Search memories" }),
+      "stale-query",
+    );
+    await user.click(await screen.findByRole("button", { name: "Retry" }));
+
+    expect(
+      await screen.findByText(
+        "The connection or scope changed. Try the operation again.",
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(screen.queryByText("No memories match these conditions")).toBeNull();
+    await waitFor(() => expect(onState).toHaveBeenCalled());
+  });
 });
 
 describe("Desktop exact revision detail retry", () => {
@@ -901,6 +976,68 @@ describe("Desktop exact revision detail retry", () => {
     expect(panel.getByText("Exact body for second memory")).toBeTruthy();
   });
 
+  test.each(["timeout", "not_found"] as const)(
+    "ignores late detail retry %s error when selection changes while pending",
+    async (code) => {
+      const state = makeState();
+      vi.spyOn(desktopApi, "search").mockResolvedValueOnce({
+        hits: [
+          {
+            artifact: rev3Ref,
+            text: "First memory",
+            score: 1,
+            matched_by: ["text"],
+          },
+          {
+            artifact: secondRef,
+            text: "Second memory",
+            score: 0.9,
+            matched_by: ["text"],
+          },
+        ],
+      });
+      const staleDetail = deferred<AtomicMemoryDetail>();
+      vi.spyOn(desktopApi, "atomicEntry")
+        .mockRejectedValueOnce({ code: "timeout" })
+        .mockReturnValueOnce(staleDetail.promise)
+        .mockResolvedValueOnce({
+          artifact: secondRef,
+          kind: "note",
+          text: "Exact body for second memory",
+          source_refs: [],
+        });
+
+      const user = userEvent.setup();
+      render(
+        <TooltipProvider>
+          <MemoryWorkspace state={state} language="en" />
+        </TooltipProvider>,
+      );
+
+      await pasteInto(
+        user,
+        screen.getByRole("textbox", { name: "Search memories" }),
+        "memory",
+      );
+      await user.click(
+        await screen.findByRole("button", { name: "First memory" }),
+      );
+      const panel = within(
+        await screen.findByRole("complementary", { name: "Memory details" }),
+      );
+      await user.click(await panel.findByRole("button", { name: "Retry" }));
+
+      await user.click(screen.getByRole("button", { name: "Second memory" }));
+      expect(
+        await panel.findByText("Exact body for second memory"),
+      ).toBeTruthy();
+
+      await act(async () => staleDetail.reject({ code }));
+      expect(panel.queryByRole("alert")).toBeNull();
+      expect(panel.getByText("Exact body for second memory")).toBeTruthy();
+    },
+  );
+
   test("handles keyboard burst deduplication and second transient failure on detail retry", async () => {
     const state = makeState();
     vi.spyOn(desktopApi, "search").mockResolvedValueOnce({
@@ -1072,6 +1209,7 @@ describe("Desktop exact revision detail retry", () => {
       await user.click(await panel.findByRole("button", { name: "Retry" }));
 
       expect(await screen.findByText(expectedMessage)).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
       expect(screen.queryByText("Protected search hit")).toBeNull();
       expect(
         screen.queryByRole("complementary", { name: "Memory details" }),

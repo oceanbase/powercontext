@@ -167,10 +167,6 @@ export class MemoryReadController {
     );
   }
 
-  isInFlight(): boolean {
-    return this.inFlight !== null;
-  }
-
   invalidate(): void {
     this.activeId = null;
     this.inFlight = null;
