@@ -75,3 +75,14 @@ limitations under the License.
   {% endif %}
   <details class="supporting-details"><summary>{{ t.note_record_identity }}</summary>{% if meta.value and meta.value.created_at %}<p class="small">{{ t.note_saved_at }}: {{ meta.value.created_at }}</p>{% endif %}{{ record_references(item,item.family) }}</details>
 </article>
+{% if startup_result %}
+<script>
+(() => {
+  const url = new URL(window.location.href);
+  if (url.searchParams.has("startup_result")) {
+    url.searchParams.delete("startup_result");
+    window.history.replaceState(window.history.state, "", url);
+  }
+})();
+</script>
+{% endif %}
