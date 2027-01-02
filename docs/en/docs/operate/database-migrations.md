@@ -434,6 +434,26 @@ registry; they do not receive a host's code-supplied `SourceDefinitionRegistry`.
 (`AtomicMemory.evidence`) uses the configured registry, so a deployment with custom native Definitions should rebuild
 through the Python API with `sources=<configured repository>` when it needs an identical verdict.
 
+## Scope descriptors maintenance
+
+The regular Server upgrade (`--bundle server`, revision `000`) already repairs blank `pc_scopes` descriptors and
+backfills missing Scope rows referenced by live domain tables. `--bundle scope-descriptors` exposes the same
+data-only repair as an explicit maintenance operation on a database that is already at the current revision:
+
+```bash
+powercontext server db-migrate plan --bundle scope-descriptors --env-file .env --backup auto
+powercontext server db-migrate apply --bundle scope-descriptors --env-file .env \
+  --backup auto --plan-id PLAN_ID --maintenance-confirmed --yes
+powercontext server db-migrate verify --bundle scope-descriptors --env-file .env
+```
+
+Use `--bundle scope-descriptors` when a blank descriptor or missing Scope reappears after upgrading—for example,
+after restoring a portable archive exported from a `1.6.4` database into a database already at the current revision.
+It does not upgrade an older schema revision (run `--bundle server` first), and its SQLite foreign-key tolerance for
+missing `pc_scopes` rows applies only to references through `scope_id` once the database is at the current revision;
+this bundle does not restore missing context reference targets (`referenced_scope_id`), and `PRAGMA foreign_key_check`
+shows the affected rows.
+
 ## Topic Memory recovery bundle
 
 Select `--bundle topic-memory-recovery` for the versioned `powercontext.topic-memory-recovery.v1` conversion. It recognizes

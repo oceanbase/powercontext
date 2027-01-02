@@ -256,6 +256,19 @@ powercontext server db-migrate verify --bundle atomic-projection --env-file .env
 > [!NOTE]
 > `--bundle processing` 与 `--bundle atomic-projection` 的证据准入均使用内置 Source registry。若部署注册了自定义 native `SourceDefinitionRegistry` 且需要与运行时 `AtomicMemory.evidence` 一致的判定结果，请通过 Python API 传入 `sources=<configured repository>` 执行重建。
 
+## Scope 描述符维护
+
+常规 Server 升级（`--bundle server`，revision `000`）已自动修复空白的 `pc_scopes` 描述符并回填受业务表引用的缺失 Scope 行。`--bundle scope-descriptors` 将同一纯数据修复作为显式维护操作提供，要求数据库已处于当前 revision：
+
+```bash
+powercontext server db-migrate plan --bundle scope-descriptors --env-file .env --backup auto
+powercontext server db-migrate apply --bundle scope-descriptors --env-file .env \
+  --backup auto --plan-id PLAN_ID --maintenance-confirmed --yes
+powercontext server db-migrate verify --bundle scope-descriptors --env-file .env
+```
+
+当升级后再次出现空白描述符或缺失 Scope 时（例如将从 `1.6.4` 数据库导出的归档恢复到已处于当前 revision 的数据库后），请使用 `--bundle scope-descriptors`。该 bundle 不会升级旧版 schema（请先执行 `--bundle server`）；SQLite 上针对缺失 `pc_scopes` 行的外键容错也仅适用于已处于当前 revision 的数据库中通过 `scope_id` 引用的外键。该 bundle 不会恢复缺失的上下文引用目标（`referenced_scope_id`），可通过 `PRAGMA foreign_key_check` 查看受影响的行。
+
 ## Topic Memory 恢复 bundle
 
 `--bundle topic-memory-recovery` 执行版本化的 `powercontext.topic-memory-recovery.v1` 转换，识别旧预算与旧 attempts 表布局，保留已消费额度、终止阻塞与回执。

@@ -36,6 +36,7 @@ from .connections import MaintenanceConnections, migration_database_config
 from .models import MigrationError
 from .mysql import MySQLMigrationRunner
 from .processing_configuration import ProcessingConfigurationMigrationRunner
+from .scope_descriptors import ScopeDescriptorsMigrationRunner
 from .sqlite import SQLiteMigrationRunner
 from .topic_memory_recovery import TopicMemoryRecoveryMigrationRunner
 
@@ -70,6 +71,7 @@ MigrationRunner = (
     | TopicMemoryRecoveryMigrationRunner
     | ProcessingConfigurationMigrationRunner
     | AtomicProjectionMigrationRunner
+    | ScopeDescriptorsMigrationRunner
 )
 
 
@@ -124,7 +126,9 @@ def deployment_runner(  # noqa: C901 -- Ordered backend admission checks.
     evidence_dir: Path | None = None,
     lock_coordination: Literal["single-host"] | None = None,
     acknowledge_previous_run: str | None = None,
-    bundle: Literal["server", "artifacts", "topic-memory-recovery", "processing", "atomic-projection"] = "server",
+    bundle: Literal[
+        "server", "artifacts", "topic-memory-recovery", "processing", "atomic-projection", "scope-descriptors"
+    ] = "server",
     migration_id: str = "rfc1515",
     batch_size: int = 100,
     embedding_profile: EmbeddingProfile | None = None,
@@ -134,7 +138,7 @@ def deployment_runner(  # noqa: C901 -- Ordered backend admission checks.
     configuration = _migration_configuration(settings)
     profile = embedding_profile or configured_embedding_profile(settings)
     gateway_state = settings.gateway_state_token is not None
-    if bundle in {"server", "processing", "atomic-projection"}:
+    if bundle in {"server", "processing", "atomic-projection", "scope-descriptors"}:
         if profile is not None and bundle == "atomic-projection":
             raise MigrationError(
                 "unsupported_upgrade_configuration",
@@ -149,17 +153,18 @@ def deployment_runner(  # noqa: C901 -- Ordered backend admission checks.
             configuration["embedded_code_enabled"] = True
     selected = (
         server_bundle(embedding_profile=profile, gateway_state=gateway_state)
-        if bundle in {"server", "processing", "atomic-projection"}
+        if bundle in {"server", "processing", "atomic-projection", "scope-descriptors"}
         else production_bundle()
     )
     sources = (
         (server_bundle(embedding_profile=profile, source_release="1.4.0", gateway_state=gateway_state),)
-        if bundle in {"server", "processing", "atomic-projection"}
+        if bundle in {"server", "processing", "atomic-projection", "scope-descriptors"}
         else ()
     )
-    maintenance_runner = (
-        AtomicProjectionMigrationRunner if bundle == "atomic-projection" else ProcessingConfigurationMigrationRunner
-    )
+    maintenance_runner = {
+        "atomic-projection": AtomicProjectionMigrationRunner,
+        "scope-descriptors": ScopeDescriptorsMigrationRunner,
+    }.get(bundle, ProcessingConfigurationMigrationRunner)
     if bundle == "topic-memory-recovery":
         if not isinstance(database, (SQLiteConfig, SeekDBConfig, OceanBaseConfig)):
             raise MigrationError("unsupported_backend", "The database has no Topic recovery migration adapter.")
@@ -191,7 +196,7 @@ def deployment_runner(  # noqa: C901 -- Ordered backend admission checks.
             lock_coordination=lock_coordination,
             acknowledge_previous_run=acknowledge_previous_run,
         )
-        if bundle in {"processing", "atomic-projection"}:
+        if bundle in {"processing", "atomic-projection", "scope-descriptors"}:
             return maintenance_runner(
                 connections,
                 selected,
@@ -218,7 +223,7 @@ def deployment_runner(  # noqa: C901 -- Ordered backend admission checks.
         )
     # Match SQLite's URL normalization before the runner expands standalone Path inputs.
     target = Path(os.path.abspath(url.database))
-    if bundle in {"processing", "atomic-projection"}:
+    if bundle in {"processing", "atomic-projection", "scope-descriptors"}:
         directory = evidence_dir or target.with_name(target.name + ".pc-migration-state")
         return maintenance_runner(
             MaintenanceConnections(database),

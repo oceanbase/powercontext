@@ -120,9 +120,15 @@ def startup_data_validated(connection, *, embedding_profile, revision=None) -> b
 
 
 def check_server_schema(
-    connection, *, _archive_recovery=False, _startup=False, _spawned_worker: bool = False, _bundle=None
+    connection,
+    *,
+    _archive_recovery=False,
+    _startup=False,
+    _spawned_worker: bool = False,
+    _bundle=None,
+    allow_missing_scopes: bool = False,
 ):
-    bundle = check_server_layout(connection) if _bundle is None else _bundle
+    bundle = check_server_layout(connection, allow_missing_scopes=allow_missing_scopes) if _bundle is None else _bundle
     if _startup and connection.dialect.name == "sqlite":
         _check_sqlite_startup_history(connection, bundle)
     pending_restore = connection.exec_driver_sql(
@@ -150,7 +156,31 @@ def check_server_schema(
     bundle.domains.validate(connection, bundle.head, backend=backend, configuration=configuration)
 
 
-def check_server_layout(connection):
+def _check_sqlite_foreign_keys(connection, *, allow_missing_scopes: bool) -> None:
+    fk_violations = connection.exec_driver_sql("PRAGMA foreign_key_check").fetchall()
+    if not fk_violations:
+        return
+    if not allow_missing_scopes:
+        raise MigrationError("verification_failed", "A live foreign key is invalid.")
+    from .scope_descriptors import _FROZEN_MODULE
+
+    repairable = frozenset(_FROZEN_MODULE["AUTHORITATIVE_SCOPE_TABLES"])
+    fk_columns_by_table: dict[str, dict[int, set[str]]] = {}
+    for row in fk_violations:
+        table_name, parent_table, fk_id = row[0], row[2], row[3]
+        if parent_table != "pc_scopes" or table_name not in repairable:
+            raise MigrationError("verification_failed", "A live foreign key is invalid.")
+        if table_name not in fk_columns_by_table:
+            quoted = table_name.replace('"', '""')
+            fk_map: dict[int, set[str]] = {}
+            for fk_row in connection.exec_driver_sql(f'PRAGMA foreign_key_list("{quoted}")').fetchall():
+                fk_map.setdefault(fk_row[0], set()).add(str(fk_row[3]))
+            fk_columns_by_table[table_name] = fk_map
+        if fk_columns_by_table[table_name].get(fk_id) != {"scope_id"}:
+            raise MigrationError("verification_failed", "A live foreign key is invalid.")
+
+
+def check_server_layout(connection, *, allow_missing_scopes: bool = False):
     """Validate the exact managed layout before a registered domain repair."""
     from .deployment import server_bundle
     from .mysql_schema import MySQLSchema, mysql_inventory
@@ -184,8 +214,7 @@ def check_server_layout(connection):
             from .sqlite_compatibility import verify
 
             verify(connection, bundle, bundle.head)
-        if connection.exec_driver_sql("PRAGMA foreign_key_check").first():
-            raise MigrationError("verification_failed", "A live foreign key is invalid.")
+        _check_sqlite_foreign_keys(connection, allow_missing_scopes=allow_missing_scopes)
     else:
         inventory = mysql_inventory(connection)
         embedded_code = connection.engine.url.drivername == "mysql+aseekdb" and any(
