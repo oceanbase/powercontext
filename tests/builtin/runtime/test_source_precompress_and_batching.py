@@ -18,6 +18,8 @@ from __future__ import annotations
 import asyncio
 import copy
 import json
+import re
+import time
 from dataclasses import replace
 from typing import Any
 from uuid import uuid4
@@ -39,6 +41,7 @@ from powercontext.builtin.persistence.processing import ArtifactProcessingPendin
 from powercontext.builtin.persistence.processing_intents import ArtifactProcessingIntentRepository
 from powercontext.builtin.persistence.sqlite import SQLiteConfig, SQLiteProfile
 from powercontext.builtin.persistence.tables import BUILTIN_TABLES
+from powercontext.builtin.runtime import source_precompress
 from powercontext.builtin.runtime.atomic_memory_processing import AtomicMemoryProcessingConfig
 from powercontext.builtin.runtime.composition import _initialize_atomic_memory_authority
 from powercontext.builtin.runtime.config import BuiltinConfig, RuntimeConfig
@@ -907,6 +910,60 @@ def test_precompress_keeps_prose_inside_a_plaintext_fence() -> None:
     assert "Decision: the limit is 37" in precompress_source_text(fenced)
     # A block that names a code language still folds.
     assert "[code_folded," in precompress_source_text(fenced.replace("plaintext", "python"))
+
+
+# A tool result that carries no fence is one long line. The fence pattern must
+# be anchored at the start of the line: an unanchored search restarts the
+# prefix at every position of the line, so a long line without a fence costs
+# one full scan per character.
+_LONG_MACHINE_LINE = "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVphYmNkZWZnaGlqa2xtbm9wcXJzdHV2d3h5eg" * 900
+
+
+class _CountingFencePattern:
+    """Records how the fence-opening pattern is applied to a line."""
+
+    def __init__(self, pattern: re.Pattern[str]) -> None:
+        self._pattern = pattern
+        self.match_calls = 0
+        self.search_calls = 0
+
+    def match(self, string: str) -> re.Match[str] | None:
+        self.match_calls += 1
+        return self._pattern.match(string)
+
+    def search(self, string: str) -> re.Match[str] | None:
+        self.search_calls += 1
+        return self._pattern.search(string)
+
+
+def test_precompress_scans_a_long_line_without_a_fence_once(monkeypatch) -> None:
+    counter = _CountingFencePattern(source_precompress._FENCE_OPEN_RE)
+    monkeypatch.setattr(source_precompress, "_FENCE_OPEN_RE", counter)
+
+    compacted = precompress_source_text(_LONG_MACHINE_LINE)
+
+    # The fence is looked for once, from the start of the line.
+    assert counter.search_calls == 0
+    assert counter.match_calls == 1
+    # The line still folds as machine output and keeps its head and tail.
+    assert "[line_folded," in compacted
+    assert compacted.startswith(_LONG_MACHINE_LINE[:32])
+    assert compacted.endswith(_LONG_MACHINE_LINE[-32:])
+
+
+def test_precompress_folds_a_long_line_without_a_fence_within_a_generous_time_budget() -> None:
+    # The budget is deliberately generous so that it does not depend on the
+    # speed of the machine: the anchored scan needs about four milliseconds of
+    # CPU for this line, while the unanchored search needs about 26 seconds.
+    # The bound therefore separates the two by orders of magnitude.
+    assert len(_LONG_MACHINE_LINE) == 63_000
+
+    started = time.process_time()
+    compacted = precompress_source_text(_LONG_MACHINE_LINE)
+    elapsed = time.process_time() - started
+
+    assert elapsed < 5.0
+    assert "[line_folded," in compacted
 
 
 # Thai, Khmer and Burmese prose carries no spaces between its words, so a

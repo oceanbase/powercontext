@@ -43,6 +43,12 @@ _BLANK_LINES_RE = re.compile(r"\n{3,}")
 # stay evidence. The text before the backticks belongs to the message and not
 # to the block, so it stays complete and does not count toward the block
 # limit.
+#
+# The pattern is applied with match(), never with search(). The prefix group
+# already reaches any position in the line, so an anchored match finds the
+# same fence, but an unanchored search would restart the prefix at every
+# position of the line and scan a long line without a fence once per
+# character.
 _FENCE_OPEN_RE = re.compile(r"(?P<prefix>.*?)```[^\S\n]*(?P<language>[A-Za-z0-9_+#-]*)[^\S\n]*$")
 
 # The first later line that carries three backticks decides where the block
@@ -171,7 +177,7 @@ def _fold_fenced_blocks(text: str, max_code_block_chars: int) -> str:
     index = 0
     total = len(lines)
     while index < total:
-        opener = _FENCE_OPEN_RE.search(lines[index])
+        opener = _FENCE_OPEN_RE.match(lines[index])
         if opener is None:
             result.append(lines[index])
             index += 1
