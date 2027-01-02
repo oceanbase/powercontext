@@ -330,6 +330,8 @@ def initial_context(request: Request, page: str) -> dict[str, Any]:
         "generation_idempotency_key": str(uuid4()),
         "generation_evidence_type": "source",
         "generation_options": [],
+        "package_files": {},
+        "package_error": None,
         "generation_pager": None,
         "search_query": request.query_params.get("q", "").strip() or None,
         "search_mode": request.query_params.get("mode", "auto"),
@@ -731,6 +733,13 @@ async def review_inspection(request: Request) -> HTMLResponse:
     return render(request, ctx, "components/review-inspection.html", "components/review-inspection.html")
 
 
+@router.post("/skill/package/download")
+async def download_skill_package(request: Request) -> Response:
+    from powercontext.server.dashboard.skill_package import download
+
+    return await download(request)
+
+
 @router.post("/review/decision")
 async def review_decision(request: Request) -> Response:
     ctx = initial_context(request, "review")
@@ -1016,6 +1025,10 @@ async def screen(request: Request, page: str) -> HTMLResponse:  # noqa: C901 -- 
                 await load_content(api, request, ctx)
             if ctx["errors"] and not ctx["scope_descriptor"] and not ctx["record_only"]:
                 raise next(iter(ctx["errors"].values()))
+        if page == "skill" and ctx["data"].get("skill"):
+            from powercontext.server.dashboard.skill_package import load_package
+
+            await load_package(api, ctx)
         if page in {"context-diagnostics", "context-diagnostic-detail"} and ctx["scope_descriptor"]:
             from powercontext.server.dashboard.context_diagnostics import load_detail, load_history
 

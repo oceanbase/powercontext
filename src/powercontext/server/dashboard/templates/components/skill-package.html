@@ -1,0 +1,86 @@
+<!--
+Copyright (c) 2026 OceanBase.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+-->
+<details class="card my-4" id="skill-package" open
+         data-denied="{{ t.skill_pkg_denied }}" data-missing="{{ t.skill_pkg_missing }}"
+         data-failed="{{ t.skill_pkg_failed }}" data-invalid="{{ t.skill_pkg_invalid }}"
+         data-downloading="{{ t.skill_pkg_downloading }}">
+  <style>
+    me > summary { list-style: none; cursor: pointer; }
+    me > summary::-webkit-details-marker { display: none; }
+    me > summary:focus-visible { outline: 2px solid var(--tblr-primary); outline-offset: -2px; }
+    me > summary .pkg-chevron { width: 1rem; height: 1rem; opacity: .65; transition: transform .15s ease; }
+    me[open] > summary .pkg-chevron { transform: rotate(180deg); }
+    [data-bs-theme="dark"] me > summary .pkg-chevron { filter: invert(1); }
+    me:not([open]) > summary { border-bottom: 0; }
+    me [data-package-feedback]:empty { display: none; }
+    me .pkg-metrics { font-variant-numeric: tabular-nums; }
+  </style>
+  <summary class="card-header d-flex align-items-center justify-content-between gap-2 py-2 px-3">
+    <span class="d-flex align-items-center flex-wrap gap-2">
+      <span class="card-title mb-0">{{ t.review_package }}</span>
+      <span class="badge bg-blue-lt">{{ t.revision }} {{ data.skill.revision }}</span>
+    </span>
+    <img class="pkg-chevron flex-shrink-0" src="/dashboard/static/vendor/icons/chevron-down.svg" alt="" aria-hidden="true">
+  </summary>
+  {% set package = data.skill.get('package') %}
+  {% if not package %}
+    <div class="card-body"><p class="text-secondary mb-0">{{ t.skill_pkg_no_package }}</p></div>
+  {% else %}
+    <div class="px-3 pt-3 small text-secondary" data-package-feedback role="status">{% if package_error %}<span class="text-danger">{{ t['skill_pkg_' ~ package_error] }}</span>{% endif %}</div>
+    <div class="px-3 pb-3 pt-2" data-package-reload {% if not package_error %}hidden{% endif %}>
+      <a class="btn btn-sm"
+         href="{{ link('skill', artifact=data.skill.artifact_id, revision=data.skill.revision, fragment='skill-package') }}">{{ t.source_retry }}</a>
+    </div>
+    {% if not package_error %}
+    <div data-package-manifest>
+      <div class="card-body py-2 px-3 border-bottom bg-body-tertiary d-flex align-items-center justify-content-between flex-wrap gap-2">
+        <div class="d-flex flex-wrap align-items-center gap-3 small text-secondary pkg-metrics">
+          <span class="fw-medium text-body">{{ t.skill_pkg_count.format(count=package.file_count) }}</span>
+          <span>{{ t.skill_pkg_archive }} {{ t.skill_pkg_bytes.format(count=package.archive_size) }}</span>
+          <span>{{ t.skill_pkg_unpacked }} {{ t.skill_pkg_bytes.format(count=package.uncompressed_size) }}</span>
+        </div>
+        <form data-package-download method="post" action="/dashboard/skill/package/download" hx-boost="false"
+              data-size="{{ package.archive_size }}" data-digest="{{ package.archive_digest }}">
+          <input type="hidden" name="scope" value="{{ scope }}">
+          <input type="hidden" name="artifact" value="{{ data.skill.artifact_id }}">
+          <input type="hidden" name="revision" value="{{ data.skill.revision }}">
+          <button type="submit" class="btn btn-primary btn-sm"
+                  aria-label="{{ t.skill_pkg_download }} · {{ t.revision }} {{ data.skill.revision }}">{{ t.skill_pkg_download }}</button>
+        </form>
+      </div>
+      {% for directory, entries in package_files.items() %}
+        {% if directory %}<div class="px-3 py-1 bg-body-tertiary border-bottom small fw-semibold text-secondary text-break"><bdi>{{ directory }}/</bdi></div>{% endif %}
+        <ul class="list-group list-group-flush">
+          {% for entry in entries %}
+          <li class="list-group-item d-flex align-items-center justify-content-between flex-wrap gap-2 py-2 px-3">
+            <bdi class="text-break font-monospace small fw-medium">{{ entry.name }}</bdi>
+            <span class="d-flex align-items-center flex-wrap gap-2 small text-secondary pkg-metrics">
+              <span class="badge bg-secondary-lt">{{ t['skill_pkg_' ~ entry.category] }}</span>
+              <span>{{ t.skill_pkg_bytes.format(count=entry.file.size) }}</span>
+              {% if entry.file.executable %}
+                <span class="badge bg-yellow-lt">{{ t.skill_pkg_executable }}</span>
+              {% else %}
+                <span>{{ t.skill_pkg_plain }}</span>
+              {% endif %}
+            </span>
+          </li>
+          {% endfor %}
+        </ul>
+      {% endfor %}
+    </div>
+    {% endif %}
+  {% endif %}
+</details>

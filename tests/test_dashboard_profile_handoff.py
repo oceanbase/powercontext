@@ -702,6 +702,13 @@ def test_dashboard_restores_a_legacy_instruction_only_skill_revision(dashboard: 
         params={"scope": scope, "artifact": skill_id, "revision": "1", "compare": "2", "lang": "en"},
     )
     assert changed.status_code == 200, changed.text
+    assert "instructions only" in changed.text and "data-package-download" not in changed.text
+    no_package = dashboard.post(
+        "/dashboard/skill/package/download",
+        data={"scope": scope, "artifact": skill_id, "revision": "1"},
+        headers={"Origin": str(dashboard.base_url).rstrip("/")},
+    )
+    assert no_package.status_code == 404 and not no_package.content
     assert "- Run the approved compatibility tests." in unescape(changed.text)
     assert "+ Run a later set of tests." in unescape(changed.text)
     assert 'action="/dashboard/rollback"' in changed.text

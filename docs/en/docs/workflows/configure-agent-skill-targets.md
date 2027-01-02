@@ -7,6 +7,12 @@ description: Register explicit local Codex or Claude Code Skill directories for 
 
 Register a local target before scanning external Skills or publishing an approved managed Skill programmatically.
 
+## Inspect a revision before installing
+
+In Dashboard, open **Experiences & Skills → Skill**, select a Skill and check the revision number. **Skill package** lists directories, relative filenames, byte counts and executable flags. You can inspect these without registering an installation target. Use **Files** in revision history to open another version. Legacy instructions may have no package.
+
+**Download ZIP** retrieves only the displayed revision, for example `skill-r1.zip`. The Server checks the exact manifest, byte count and SHA-256 digest before sending the stored ZIP. Neither preview nor download installs or runs a file. Review any scripts before using them. If transfer or verification fails, choose **Reload** to request the same revision. For denied access, check your session and permissions.
+
 ## 1. Set the target configuration
 
 ```bash
