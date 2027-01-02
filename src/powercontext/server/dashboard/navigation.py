@@ -66,7 +66,7 @@ def _parameters(
 
 
 def _validate_history(params: dict[str, str]) -> None:
-    for key in ("cursor", "profile_cursor"):
+    for key in ("cursor", "profile_cursor", "skill_revision_cursor"):
         if key in params and not 1 <= len(params[key]) <= 4096:
             raise ValueError
     for key in ("handoff_history", "profile_history"):
@@ -135,6 +135,11 @@ def _reading_fields(path: str, params: dict[str, str]) -> set[str]:
         if not 1 <= len(artifact) <= 128 or any(not 33 <= ord(char) <= 126 for char in artifact):
             raise ValueError
         positive_revision(params.get("revision"))
+        if path == "/dashboard/skill":
+            allowed |= {"compare", "skill_revision_cursor"}
+            if "compare" in params:
+                positive_revision(params["compare"])
+            _validate_history(params)
     return allowed
 
 
@@ -147,7 +152,7 @@ def reading_return(raw: str | None) -> str | None:
             if params.keys() - COMMON:
                 return None
             return path + "?" + urlencode(params)
-        if path not in {"/dashboard/profile", "/dashboard/handoff-detail", "/dashboard/notes"}:
+        if path not in {"/dashboard/profile", "/dashboard/handoff-detail", "/dashboard/notes", "/dashboard/skill"}:
             return None
         allowed = COMMON | {"revision", "return_to"}
         allowed |= _reading_fields(path, params)
@@ -156,9 +161,8 @@ def reading_return(raw: str | None) -> str | None:
         if params.keys() - allowed:
             return None
         if "return_to" in params:
-            destination = collection_return(
-                params.pop("return_to"), params["scope"], page="profile" if path.endswith("profile") else "handoff"
-            )
+            page = {"/dashboard/profile": "profile", "/dashboard/skill": "methods"}.get(path, "handoff")
+            destination = collection_return(params.pop("return_to"), params["scope"], page=page)
             if destination:
                 params["return_to"] = destination
     except (ValueError, UnicodeError, ReadError):
@@ -185,7 +189,7 @@ def request_reading_return(request: Request) -> str | None:
                 return None
             path = "/dashboard/profile"
             keys = ("scope", "period", "lang", "theme", "revision", "return_to")
-        elif origin in {"handoff-detail", "notes"}:
+        elif origin in {"handoff-detail", "notes", "skill"}:
             path = f"/dashboard/{origin}"
             keys = ("scope", "period", "lang", "theme", "artifact", "revision", "return_to")
         else:
@@ -193,6 +197,8 @@ def request_reading_return(request: Request) -> str | None:
         return reading_return(path + "?" + urlencode({key: query[key] for key in keys if key in query}))
     if path == "/dashboard/handoff-download":
         path = "/dashboard/handoff-detail"
+    if path == "/dashboard/skill-download":
+        path = "/dashboard/skill"
     if path == "/dashboard/notes":
         keys = ("scope", "period", "lang", "theme", "artifact", "revision", "return_to")
         return reading_return(

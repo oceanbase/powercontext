@@ -32,6 +32,27 @@ limitations under the License.
   <script src="/dashboard/static/vendor/surreal.js"></script>
   <script src="/dashboard/static/vendor/css-scope-inline.js"></script>
   <script defer src="/dashboard/static/vendor/htmx.min.js"></script>
+  <script>
+    {
+      // HTMX history restores use a separate request outside the workspace's hx-sync.
+      let restore;
+      document.addEventListener('htmx:historyCacheMiss', ({detail}) => {
+        restore?.abort();
+        htmx.trigger('#workspace', 'htmx:abort');
+        document.getElementById('skill-package')?.remove();
+        restore = detail.xhr;
+        restore.addEventListener('loadend', () => {
+          if (restore === detail.xhr) restore = null;
+        });
+      });
+      document.addEventListener('htmx:beforeRequest', ({detail}) => {
+        if (detail.target?.id === 'workspace') restore?.abort();
+      });
+      document.addEventListener('htmx:historyCacheMissLoadError', () => {
+        if (location.pathname === '/dashboard/skill' || document.querySelector('.skill-reading')) location.reload();
+      });
+    }
+  </script>
   <script defer src="/dashboard/static/artifact-processing.js"></script>
   <script src="/dashboard/static/vendor/tabler.min.js"></script>
   <script src="/dashboard/static/vendor/apexcharts.min.js"></script>
