@@ -292,12 +292,12 @@ limitations under the License.
 .artifact-processing-drawer .offcanvas-body { overflow-wrap: anywhere; }
 
 /* Read-only similar-memory suggestions and non-color-only side-by-side comparison. */
-.memory-compare-id { text-transform: none !important; font-family: var(--tblr-font-monospace); font-size: .8125rem; letter-spacing: normal; overflow-wrap: anywhere; }
+.memory-compare-id { text-transform: none !important; font-family: var(--tblr-font-monospace); font-size: .8125rem; letter-spacing: normal; white-space: normal; overflow-wrap: anywhere; }
 .memory-compare-badge { display: inline-flex; align-items: center; gap: .25rem; padding: .15rem .5rem; border: 1px solid var(--tblr-border-color); border-radius: .25rem; font-size: .75rem; font-weight: 600; }
 .memory-compare-badge-identical { border-style: solid; background: var(--tblr-bg-surface-secondary); }
 .memory-compare-badge-diff { border-style: dashed; background: var(--tblr-bg-surface-secondary); }
 .memory-compare-table { table-layout: fixed; min-width: 34rem; font-size: .875rem; }
-.memory-compare-table thead th { text-transform: none; letter-spacing: normal; font-size: .8125rem; font-weight: 400; vertical-align: top; width: 50%; }
+.memory-compare-table thead th { text-transform: none; letter-spacing: normal; white-space: normal; font-size: .8125rem; font-weight: 400; vertical-align: top; width: 50%; }
 .memory-diff-cell { padding: .375rem .5rem !important; vertical-align: top; width: 50%; }
 .memory-diff-empty { background: var(--tblr-bg-surface-secondary) !important; }
 .memory-diff-row { display: grid; grid-template-columns: 2rem 1.125rem minmax(0, 1fr); gap: .375rem; align-items: baseline; }

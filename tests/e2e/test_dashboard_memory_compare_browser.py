@@ -523,3 +523,84 @@ def test_browser_scope_options_403_keeps_comparison_and_htmx_send_error_resets_s
                 context.close()
             finally:
                 browser.close()
+
+
+def test_browser_narrow_390px_compare_headers_fit_full_artifact_ids(tmp_path: Path) -> None:
+    playwright = pytest.importorskip("playwright.sync_api")
+    shots = _capture_dir()
+
+    with _live_dashboard_server(tmp_path) as (base_url, token, client):
+        scope = _create_scope(client, "Narrow Phone Compare")
+        mem_1 = _remember(client, scope, "Project requires Python 3.11 for CI builds.", kind="constraint")
+        mem_2 = _remember(client, scope, "Project requires Python 3.12 for CI builds.", kind="fact")
+        id_1 = mem_1["artifact"]["artifact_id"]
+        id_2 = mem_2["artifact"]["artifact_id"]
+        assert id_1.startswith("art_") and len(id_1) == 36
+        assert id_2.startswith("art_") and len(id_2) == 36
+
+        with playwright.sync_playwright() as runtime:
+            browser = _launch_playwright_browser(playwright, runtime)
+            try:
+                context = browser.new_context(viewport={"width": 390, "height": 844})
+                page = context.new_page()
+                errors: list[Any] = []
+                page.on("pageerror", lambda err: errors.append(err))
+
+                dest = f"/dashboard/notes?scope={scope}&artifact={id_1}&revision=1&lang=en"
+                _login_browser(page, base_url, token, dest)
+
+                narrow = page.locator("#memory-accordion [data-memory-similar]")
+                playwright.expect(narrow).to_be_visible()
+                narrow.locator("[data-similar-search]").click()
+                playwright.expect(narrow.locator("[data-similar-results]")).to_be_visible()
+                narrow.locator(f'[data-similar-candidate="{id_2}@1"] [data-compare-candidate]').click()
+
+                table = narrow.locator(".memory-compare-table")
+                playwright.expect(table).to_be_visible()
+
+                header_ids = table.locator("thead th .memory-compare-id")
+                playwright.expect(header_ids).to_have_count(2)
+                playwright.expect(header_ids.nth(0)).to_be_visible()
+                playwright.expect(header_ids.nth(1)).to_be_visible()
+                assert header_ids.nth(0).text_content() == id_1
+                assert header_ids.nth(1).text_content() == id_2
+
+                boxes = table.evaluate(
+                    """(tbl) => {
+                        const ths = Array.from(tbl.querySelectorAll('thead th'));
+                        const ids = Array.from(tbl.querySelectorAll('thead th .memory-compare-id'));
+                        const rect = (el) => {
+                            const r = el.getBoundingClientRect();
+                            return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height };
+                        };
+                        return {
+                            leftTh: rect(ths[0]),
+                            rightTh: rect(ths[1]),
+                            leftId: rect(ids[0]),
+                            rightId: rect(ids[1]),
+                            leftWhiteSpace: getComputedStyle(ids[0]).whiteSpace,
+                            rightWhiteSpace: getComputedStyle(ids[1]).whiteSpace,
+                            leftTransform: getComputedStyle(ids[0]).textTransform,
+                            rightTransform: getComputedStyle(ids[1]).textTransform,
+                        };
+                    }"""
+                )
+
+                assert boxes["leftWhiteSpace"] == "normal", boxes
+                assert boxes["rightWhiteSpace"] == "normal", boxes
+                assert boxes["leftTransform"] == "none", boxes
+                assert boxes["rightTransform"] == "none", boxes
+                assert boxes["leftId"]["left"] >= boxes["leftTh"]["left"] - 0.5, boxes
+                assert boxes["leftId"]["right"] <= boxes["leftTh"]["right"] + 0.5, boxes
+                assert boxes["rightId"]["left"] >= boxes["rightTh"]["left"] - 0.5, boxes
+                assert boxes["rightId"]["right"] <= boxes["rightTh"]["right"] + 0.5, boxes
+                assert boxes["leftId"]["right"] <= boxes["rightId"]["left"] + 0.5, boxes
+
+                if shots:
+                    table.scroll_into_view_if_needed()
+                    page.screenshot(path=str(shots / "narrow-390.png"), full_page=True)
+
+                assert errors == []
+                context.close()
+            finally:
+                browser.close()
