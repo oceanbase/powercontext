@@ -71,7 +71,8 @@ def test_atomic_memory_auto_uses_the_versioned_subject_bound_contract(profile: M
 
     resolved = definition.resolve("scope-a", None)
 
-    assert definition.builtin_version == f"powercontext.atomic-memory.extract.{profile.value}.v4"
+    expected = "coding.v5" if profile is MemoryExtractionProfile.CODING else "conversation.v4"
+    assert definition.builtin_version == f"powercontext.atomic-memory.extract.{expected}"
     assert definition.definition_version == "powercontext.prompt.atomic-memory.extract.v2"
     assert resolved.compiled_instructions == atomic_memory_extraction_instructions(profile)
     assert resolved.builtin_version == definition.builtin_version
@@ -95,6 +96,8 @@ def test_custom_atomic_memory_prompt_cannot_remove_subject_and_procedure_invaria
     assert "not Atomic Memory" in resolved.compiled_instructions
     assert "kind, text and description" in resolved.compiled_instructions
     assert "Copy every instruction exactly as written." in resolved.compiled_instructions
+    assert "Exclude ordinary logs, temporary steps" in resolved.compiled_instructions
+    assert not resolved.compiled_instructions.startswith(definition.default_instructions)
 
 
 def test_custom_selection_freezes_exact_revision_and_keeps_scope_identity() -> None:

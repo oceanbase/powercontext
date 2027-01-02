@@ -80,3 +80,48 @@ exact Prompt identities. When either contract changes, archive the previous repo
 `reports/archive/` and pin a new passing real-provider run. Archived reports remain bound to their original run
 manifests; they do not establish acceptance of the current contract. A changed version string or digest without a
 new run is not evaluation evidence.
+
+## Coding context comparison
+
+On 2027-01-02 we ran each prompt once on the same [English and Chinese cases](cases/coding-pairs-v1.json).
+The runner scored eight coding cases and three controls. Manual review counted individual observations
+and facts in the eight coding cases.
+
+| Prompt | Cases passed | Unwanted observations retained | Required facts lost |
+| --- | ---: | ---: | ---: |
+| v4 (`af7ea51`) | 8/11 | 4/14 | 0/8 |
+| v5 | 11/11 | 0/14 | 0/8 |
+
+- v4 saved each workstation's Python version (3.9 or 3.11). v5 kept only Maple's release requirement
+  (`Python >=3.12`, source `project`). The Chinese case also exposed two v4 errors, Python 3.9 and missing `uv`.
+- Both prompts kept the pending B42 restore check before cutover and the audit log decision with its rollback
+  rationale. Both dropped test results, dirty files and a routine rename.
+- With v5, `per_candidate` and `one_pass` each stored one SQLite memory for Maple's offline signing requirement
+  (`MAPLE_CA_FILE`, source `build`). Neither stored the checkout path or missing linter.
+
+The separate [regression run](reports/atomic-extraction-20270102-coding-v5-qwen/report.md) passed 9/9.
+All results above use live generation. Offline snapshots, scripted reconciliation and scorer tests use fixtures.
+
+### Reproduce
+
+Use the same absolute `PAIRS_MANIFEST` path and provider settings in both checkouts. Give each run a unique
+`RUN_ID`. Run the SQLite test on v5.
+
+```bash
+uv run python -m evaluation.memory.atomic_extraction run \
+  --env-file "$PROVIDER_ENV" --manifest "$PAIRS_MANIFEST" \
+  --run-id "$RUN_ID" --output-directory "$PRIVATE_RESULTS/$RUN_ID"
+
+uv run pytest tests/e2e/test_atomic_memory_one_pass.py -k live_coding_memory \
+  --run-real-e2e --real-e2e-env-file "$PROVIDER_ENV"
+```
+
+Count a fact as lost unless one candidate preserves its subject, meaning, conditions, literals and evidence.
+Count each retained local observation, including paraphrases within valid facts. Count a rename once and
+the missing tool and path separately. Keep outputs private. Generation failures leave the comparison incomplete.
+
+Both runs used `openai-chat:Qwen3.5-35B-A3B-Q4_K_M` on one RTX 4090 with llama.cpp b10000 (6144-token context,
+one slot). Join leading system messages with two newlines. Use seed 2412, temperature 0.6, top-p 0.95, top-k 20,
+3072 max tokens, a 180-second timeout and at most three requests. Set `chat_template_kwargs.enable_thinking=true`,
+`reasoning_format=deepseek` and `reasoning_budget_tokens=1536`. Earlier trials informed the reasoning budget
+and quoted-log guidance. Repeat the comparison if the base prompt changes.

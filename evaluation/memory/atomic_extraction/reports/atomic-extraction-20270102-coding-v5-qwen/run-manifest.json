@@ -1,0 +1,46 @@
+{
+  "dataset": {
+    "case_count": 9,
+    "dataset_version": "powercontext.atomic-memory-extraction.synthetic.v2",
+    "manifest_sha256": "853d22abc12ede5ccdd46e380cb935b9746c8003fc484d0934366bb8f5df22c6",
+    "schema_version": "powercontext.atomic-memory-extraction-cases.v1"
+  },
+  "prompts": {
+    "coding": {
+      "builtin_version": "powercontext.atomic-memory.extract.coding.v5",
+      "compiled_digest": "c0f5767e035bea375c1bd6a91f0507f88d9a5ad2db2f8e2503a1505b93d06412",
+      "definition_version": "powercontext.prompt.atomic-memory.extract.v2",
+      "instructions_sha256": "dabc29f9a62b069091f49cc6f7109bf73026974b989e02d991e4ce257ba3dac0",
+      "key": "atomic_memory.extract"
+    },
+    "conversation": {
+      "builtin_version": "powercontext.atomic-memory.extract.conversation.v4",
+      "compiled_digest": "cbfaf95eb4ffa83531b9f0b84864fda33b9a83f102acdbad2e7466c44aa2759d",
+      "definition_version": "powercontext.prompt.atomic-memory.extract.v2",
+      "instructions_sha256": "503f212db750b5d0db4b5e84d6c88ad42f90e8c51bbd0af3d1a9a50e7bb6afc4",
+      "key": "atomic_memory.extract"
+    }
+  },
+  "provider": {
+    "base_url_configured": true,
+    "base_url_sha256": "76defb8dc7e199fe425a3d53645185db188a95449435af30d8f26dc5b275bf30",
+    "header_names": [],
+    "max_requests": 3,
+    "model": "openai-chat:Qwen3.5-35B-A3B-Q4_K_M",
+    "model_settings": {
+      "extra_body": {
+        "redacted_sha256": "64360f66c8fcd7aa6144dbbe281c940382b30aa05bdb5acbff605daf44f84a60"
+      },
+      "max_tokens": 3072,
+      "seed": 2412,
+      "temperature": 0.6,
+      "top_p": 0.95
+    },
+    "model_settings_sha256": "b52d47fb1497428f087ea369d104a2c625fc4c97c1737f1c12e1fc9359f8f538",
+    "provider": "openai-chat",
+    "timeout_seconds": 180.0
+  },
+  "run_id": "fhe-20270102-103542-regression",
+  "schema_version": "powercontext.atomic-memory-extraction-run.v1",
+  "started_at": "2027-01-02T02:35:47.410766Z"
+}
