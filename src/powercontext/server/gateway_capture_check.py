@@ -275,19 +275,28 @@ def _extract_bracketed_no_proxy_rule(entry: str) -> tuple[str | None, str, int |
     return None
 
 
+def _normalize_url_port(scheme: str | None, port: int | None) -> int | None:
+    """Match HTTPX2 URL port normalization (strip default 80/443 for http/https)."""
+
+    if (scheme == "http" and port == 80) or (scheme == "https" and port == 443):
+        return None
+    return port
+
+
 def _extract_no_proxy_rule(entry: str) -> tuple[str | None, str, int | None] | None:
     """Return ``(scheme, host_or_cidr, port)`` for a NO_PROXY entry, or ``None`` if invalid."""
 
     if "://" in entry:
         try:
             parsed = urlsplit(entry)
-            port = parsed.port
+            raw_port = parsed.port
         except ValueError:
             return None
         scheme = parsed.scheme.lower()
         host = parsed.hostname
         if not host:
             return None
+        port = _normalize_url_port(scheme, raw_port)
         return (None if scheme == "all" else scheme), host.lower(), port
 
     if entry.startswith("["):
@@ -362,12 +371,7 @@ def _detect_proxy_env_vars(
         parsed = urlsplit(target_url)
         scheme = parsed.scheme.lower()
         hostname = parsed.hostname
-        if parsed.port is not None:
-            port = parsed.port
-        elif scheme == "http":
-            port = 80
-        elif scheme == "https":
-            port = 443
+        port = _normalize_url_port(scheme, parsed.port)
 
     if scheme == "http":
         candidate_names = ("HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy")

@@ -360,34 +360,65 @@ def test_no_proxy_port_exception_applies_only_to_matching_port(
     assert res_18081.details.route_status == "verified_direct"
     _assert_text_and_json_parity(res_18081)
 
-    # Default port matching: :80 matches http without explicit port, :443 does not.
-    http_default_bypassed = check_gateway_capture_loop(
-        environment={
+    # HTTPX2 normalizes default ports (http:80, https:443) on the request URL to None
+    # while keeping explicit ports on scheme-less NO_PROXY entries, so scheme-less
+    # localhost:80 / localhost:443 does NOT bypass HTTP_PROXY / HTTPS_PROXY.
+    for target_url, proxy_var, no_proxy in (
+        ("http://localhost/v1", "HTTP_PROXY", "localhost:80"),
+        ("http://localhost:80/v1", "HTTP_PROXY", "localhost:80"),
+        ("https://localhost/v1", "HTTPS_PROXY", "localhost:443"),
+        ("https://localhost:443/v1", "HTTPS_PROXY", "localhost:443"),
+        ("http://localhost/v1", "HTTP_PROXY", "localhost:443"),
+    ):
+        env_map = {
             "POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL": "openai-chat:gpt-4o-mini",
-            "POWERCONTEXT_SERVER_INFERENCE_GENERATION_BASE_URL": "http://localhost/v1",
-            "HTTP_PROXY": "http://127.0.0.1:18888",
-            "NO_PROXY": "localhost:80",
-        },
-        gateway_endpoint=other_gateway,
-        gateway_capture="on",
-        direct_route_verified=True,
-    )
-    assert http_default_bypassed.finding == "ruled_out"
-    assert http_default_bypassed.details.proxy_detected is False
+            "POWERCONTEXT_SERVER_INFERENCE_GENERATION_BASE_URL": target_url,
+            proxy_var: "http://127.0.0.1:18888",
+            "NO_PROXY": no_proxy,
+        }
+        different_url_result = check_gateway_capture_loop(
+            environment=env_map,
+            gateway_endpoint=other_gateway,
+            gateway_capture="on",
+            direct_route_verified=True,
+        )
+        assert different_url_result.finding == "insufficient_information"
+        assert different_url_result.exit_code == 3
+        assert different_url_result.details.proxy_detected is True
+        assert different_url_result.details.route_status == "unresolved_proxy"
+        _assert_text_and_json_parity(different_url_result)
 
-    http_wrong_default_port = check_gateway_capture_loop(
-        environment={
-            "POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL": "openai-chat:gpt-4o-mini",
-            "POWERCONTEXT_SERVER_INFERENCE_GENERATION_BASE_URL": "http://localhost/v1",
-            "HTTP_PROXY": "http://127.0.0.1:18888",
-            "NO_PROXY": "localhost:443",
-        },
-        gateway_endpoint=other_gateway,
-        gateway_capture="on",
-        direct_route_verified=True,
-    )
-    assert http_wrong_default_port.finding == "insufficient_information"
-    assert http_wrong_default_port.details.proxy_detected is True
+        equal_url_result = check_gateway_capture_loop(
+            environment=env_map,
+            gateway_endpoint=target_url,
+            gateway_capture="on",
+        )
+        assert equal_url_result.finding == "insufficient_information"
+        assert equal_url_result.exit_code == 3
+        assert equal_url_result.details.proxy_detected is True
+        assert equal_url_result.details.route_status == "unresolved_proxy"
+        _assert_text_and_json_parity(equal_url_result)
+
+    # Scheme-qualified default-port NO_PROXY entries normalize to port None in HTTPX2 and DO bypass.
+    for target_url, proxy_var, no_proxy in (
+        ("http://localhost/v1", "HTTP_PROXY", "http://localhost:80"),
+        ("https://localhost/v1", "HTTPS_PROXY", "https://localhost:443"),
+    ):
+        scheme_bypassed = check_gateway_capture_loop(
+            environment={
+                "POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL": "openai-chat:gpt-4o-mini",
+                "POWERCONTEXT_SERVER_INFERENCE_GENERATION_BASE_URL": target_url,
+                proxy_var: "http://127.0.0.1:18888",
+                "NO_PROXY": no_proxy,
+            },
+            gateway_endpoint=other_gateway,
+            gateway_capture="on",
+            direct_route_verified=True,
+        )
+        assert scheme_bypassed.finding == "ruled_out"
+        assert scheme_bypassed.exit_code == 0
+        assert scheme_bypassed.details.proxy_detected is False
+        assert scheme_bypassed.details.route_status == "verified_direct"
 
 
 def test_matching_gateway_url_with_applicable_proxy_returns_insufficient_information(
