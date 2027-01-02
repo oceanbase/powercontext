@@ -614,6 +614,28 @@ async def download_handoff(request: Request) -> Response:
     return render(request, ctx)
 
 
+@router.get("/notes/similar")
+async def notes_similar(request: Request) -> Response:
+    from powercontext.server.dashboard.similar_memories import search_similar_memories
+
+    api = DashboardAPI(request)
+    try:
+        return await search_similar_memories(api, request)
+    finally:
+        await api.client.aclose()
+
+
+@router.get("/notes/compare")
+async def notes_compare(request: Request) -> Response:
+    from powercontext.server.dashboard.similar_memories import compare_memory_revisions
+
+    api = DashboardAPI(request)
+    try:
+        return await compare_memory_revisions(api, request)
+    finally:
+        await api.client.aclose()
+
+
 @router.post("/rollback")
 async def rollback_revision(request: Request) -> Response:
     if not same_origin(request):
