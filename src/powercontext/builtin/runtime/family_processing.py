@@ -325,9 +325,15 @@ async def _process_family_invocation(  # noqa: C901 - one guarded dispatch per r
                     principal=security.principal, access=security.access, audit=security.context
                 )
             )
+            # The batch target raises a smaller configured window for background catch-up.
+            # A persisted recovery reduction still narrows it inside the window signal, and
+            # an explicit manual flush limit is never overridden here.
+            memory_window_limit = config.runtime.source_window_limit
+            if config.runtime.memory_batch_window_limit is not None:
+                memory_window_limit = max(memory_window_limit, config.runtime.memory_batch_window_limit)
             result = await contexts.process_memory(
                 scope,
-                config.runtime.source_window_limit,
+                memory_window_limit,
                 processing=invocation,
                 atomic_context=atomic_context,
             )

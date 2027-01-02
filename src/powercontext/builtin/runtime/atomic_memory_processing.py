@@ -125,6 +125,7 @@ from powercontext.builtin.runtime.decision_policy import emit_decision_observati
 from powercontext.builtin.runtime.models import MemoryFlushResult
 from powercontext.builtin.runtime.processing_execution import ScopeInvocation, bounded_map
 from powercontext.builtin.runtime.protocols import RuntimeTracing
+from powercontext.builtin.runtime.source_precompress import precompress_source_value
 from powercontext.builtin.source_eligibility import is_generation_eligible
 from powercontext.builtin.triggers import SOURCE_WINDOW_TRIGGER_NAME, SourceHighWatermark, SourceWindowTrigger
 from powercontext.errors import RevisionConflictError
@@ -146,6 +147,7 @@ class AtomicMemoryProcessingConfig:
     input_tokens_limit: int = 64_000
     processing_mode: Literal["per_candidate", "one_pass"] = "per_candidate"
     generation_concurrency: int = 1
+    source_precompress_enabled: bool = False
 
     def __post_init__(self) -> None:
         if (
@@ -175,6 +177,7 @@ class AtomicMemoryProcessingConfig:
             input_tokens_limit=runtime.atomic_memory_input_tokens_limit,
             processing_mode=runtime.atomic_memory_processing_mode,
             generation_concurrency=runtime.generation_concurrency,
+            source_precompress_enabled=runtime.source_precompress_enabled,
         )
 
 
@@ -546,6 +549,11 @@ class AtomicMemorySourceWindowProcessor:
             await project_atomic_memory_evidence(item, self.sources, evidence_id=f"source:{item.journal_position}")
             for item in eligible
         ])
+        if self.config.source_precompress_enabled:
+            # A compacted model view only; persisted evidence still binds the original Source material.
+            evidence = tuple(
+                item.model_copy(update={"content": precompress_source_value(item.content)}) for item in evidence
+            )
         extraction_input = AtomicMemoryExtractionInput(evidence=evidence, scope_id=scope_id)
         self._require_budget(pipeline, extraction_input, "atomic_memory.extract")
         extraction_prompt = current_prompt("atomic_memory.extract")
