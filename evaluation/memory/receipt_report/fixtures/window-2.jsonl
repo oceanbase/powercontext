@@ -1,0 +1,3 @@
+{"scope_id":"S1","receipt":{"receipt_id":"R4","selected":[{"kind":"atomic-memory","artifact_address":{"scope_id":"S1","artifact":{"artifact_id":"A","family":"atomic-memory","revision":2}},"rendered_bytes":210,"truncated":false}]}}
+{"scope_id":"S1","receipt":{"receipt_id":"R5","selected":[{"kind":"atomic-memory","artifact_address":{"scope_id":"S1","artifact":{"artifact_id":"A","family":"atomic-memory","revision":2}},"rendered_bytes":210,"truncated":false}]}}
+{"scope_id":"S1","receipt":{"receipt_id":"R6","selected":[]}}
