@@ -31,6 +31,10 @@ TEMP_DIR=""
 UV_BIN=""
 GUIDE=https://powercontext.oceanbase.io/en/docs/get-started/quickstart/
 GATEWAY_GUIDE=https://powercontext.oceanbase.io/en/docs/operate/install-gateway/
+# Bash 3.2 cannot parse unquoted parentheses in [[ =~ ]], so keep grouped regexes in variables.
+VERSION_PATTERN='^[0-9]+\.[0-9]+\.[0-9]+((a|b|rc)[0-9]+)?$'
+GLIBC_VERSION_PATTERN='^glibc\ ([0-9]+)\.([0-9]+)'
+RESOLVED_VERSION_PATTERN='^powercontext==([0-9]+\.[0-9]+\.[0-9]+)$'
 
 fail() {
     printf 'error: %s\n' "$*" >&2
@@ -108,7 +112,7 @@ parse_args() {
     done
     case "$REGION" in auto|cn|global) ;; *) fail "Use --region auto, cn, or global." ;; esac
     case "$PROFILE" in local|client) ;; *) fail "Use --profile local or client." ;; esac
-    [[ "$VERSION" == latest || "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+((a|b|rc)[0-9]+)?$ ]] || fail "Use latest or an exact package version."
+    [[ "$VERSION" == latest || "$VERSION" =~ $VERSION_PATTERN ]] || fail "Use latest or an exact package version."
     [[ "$VERSION" != 0.0.* ]] || fail "This installer supports releases starting at 0.1.0."
     if [[ -n "$INDEX_URL" ]]; then
         [[ "$INDEX_URL" == https://?* && "$INDEX_URL" != *[@\?#[:space:]]* ]] ||
@@ -361,7 +365,7 @@ select_gateway_target() {
     else
         # Only glibc builds are published; musl systems such as Alpine report no GNU libc version.
         release=$(getconf GNU_LIBC_VERSION 2>/dev/null) || release=""
-        [[ "$release" =~ ^glibc\ ([0-9]+)\.([0-9]+) ]] ||
+        [[ "$release" =~ $GLIBC_VERSION_PATTERN ]] ||
             fail "The Gateway requires glibc 2.28 or later; musl systems such as Alpine are not supported."
         major=${BASH_REMATCH[1]}
         minor=${BASH_REMATCH[2]}
@@ -378,7 +382,7 @@ install_gateway() {
     local archive="powercontext-gateway-$VERSION-$GATEWAY_TARGET.tar.gz"
     local base=${POWERCONTEXT_GATEWAY_DOWNLOAD_URL:-https://github.com/oceanbase/powercontext/releases/download/powercontext-v$VERSION}
     local directory="$TEMP_DIR/gateway"
-    local expected name actual reported
+    local expected name actual reported status=0 signal signal_name
     base=${base%/}
     mkdir "$directory"
     printf 'Installing Gateway %s for %s from %s.\n' "$VERSION" "$GATEWAY_TARGET" "$base"
@@ -402,12 +406,21 @@ install_gateway() {
         return 1
     fi
     chmod 755 "$directory/pc-gateway"
-    if ! reported=$("$directory/pc-gateway" --version); then
-        printf '%s\n' 'Downloaded Gateway does not run on this system.' >&2
+    reported=$("$directory/pc-gateway" --version 2>/dev/null) || status=$?
+    if ((status != 0)); then
+        if ((status > 128)); then
+            signal=$((status - 128))
+            signal_name=$(kill -l "$signal" 2>/dev/null || true)
+            [[ -n "$signal_name" ]] || signal_name=UNKNOWN
+            printf 'Downloaded Gateway does not run on this system (exit status %d; possible signal %d: %s via 128+signal convention).\n' \
+                "$status" "$signal" "$signal_name" >&2
+        else
+            printf 'Downloaded Gateway does not run on this system (exit status %d).\n' "$status" >&2
+        fi
         return 1
     fi
     if [[ "$reported" != "pc-gateway $VERSION ("*"; $GATEWAY_TARGET)" ]]; then
-        printf 'Downloaded Gateway reports a different release: %s\n' "$reported" >&2
+        printf '%s\n' 'Downloaded Gateway reports a different release.' >&2
         return 1
     fi
     # Copy beside the target, then rename, so PATH never exposes a partial executable.
@@ -433,7 +446,7 @@ resolve_latest_version() {
     "$UV_BIN" "${resolve_args[@]}" >/dev/null || fail "Could not select the latest stable PowerContext release. Check uv indexes and Python compatibility."
     local line
     while IFS= read -r line; do
-        if [[ "$line" =~ ^powercontext==([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
+        if [[ "$line" =~ $RESOLVED_VERSION_PATTERN ]]; then
             VERSION=${BASH_REMATCH[1]}
         fi
     done <"$TEMP_DIR/release.txt"
@@ -489,7 +502,7 @@ main() {
     export PATH="$tool_bin:$PATH"
     local installed_version
     installed_version=$("$tool_bin/powercontext" --version) || fail "Package installed, but CLI version verification failed. Check uv output and retry installation."
-    [[ "$installed_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+((a|b|rc)[0-9]+)?$ ]] || fail "Package installed, but CLI release version verification failed. Check uv output and retry installation."
+    [[ "$installed_version" =~ $VERSION_PATTERN ]] || fail "Package installed, but CLI release version verification failed. Check uv output and retry installation."
     [[ "$VERSION" == latest || "$VERSION" == "$installed_version" ]] || fail "Package installed, but the CLI version differs from the requested release. Retry installation with the intended version."
     # Help checks import and command availability without configuring or starting a service.
     "$tool_bin/powercontext" --help >/dev/null ||
