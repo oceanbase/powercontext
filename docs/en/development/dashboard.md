@@ -368,7 +368,7 @@ The HTTP API specification defines request fields and limits.
 | Memory collection and text | `POST /v1/atomic-memory/list`, `POST /v1/memory/search`, exact Atomic Memory revision and state reads | Preserve Atomic Memory identities, lifecycle filters, the selected search mode and hit evidence; return up to 50 matches |
 | Handoff collection and text | `GET /v1/scopes/{scope_id}/artifacts/handoff` and exact revision reads | Retain cursors; list order does not imply chronological order |
 | Experience collection and text | `GET /v1/scopes/{scope_id}/artifacts/experience`, `POST /v1/experience/get`, `POST /v1/scopes/{scope_id}/artifacts/experience/search` | Dashboard provides paged browsing and Family relevance search; search covers approved active revisions only, returns up to 200 matches, and suggests a narrower query at that limit |
-| Skill collection and text | `POST /v1/skill/library`, `POST /v1/skill/get` | Library queries return up to 200 entries; suggest a narrower query at the limit and preserve source identities |
+| Skill collection and text | `POST /v1/skill/library`, `POST /v1/skill/get`, `POST /v1/skill/package/manifest`, `POST /v1/skill/package/download` | Library queries return up to 200 entries; suggest a narrower query at the limit, preserve source identities, and bind package manifest preview and verified ZIP download to the exact revision |
 | Source material | `GET /v1/scopes/{scope_id}/sources/{source_type}/{source_id}` | Verify the source's relationship to the record; `content` is currently the source type with readable text |
 | Usage | `POST /v1/stats` | Read the current scope with `exact` and use Server reporting periods and statistical definitions |
 
@@ -381,6 +381,14 @@ Home shows the selected Scope's memories, handoffs, experiences, skills, and usa
 Methods pages offer Generate experience and Generate Skill. Users choose exact evidence from the current Scope and submit the current page selection. Experience supports Sources, active Memory revisions, and approved Experiences. Skill supports Sources or approved Experiences with the matching provenance origin. Supplemental notes are candidate metadata.
 
 The Dashboard posts to the existing generation API using the current credentials and requires a same-origin request. It never approves the candidate. Pending candidates open in the review inbox; a semantic no-op is reported explicitly. Calls have a bounded 120-second wait with no automatic retries. Direct Generate calls do not create Dream execution records.
+
+### Skill package preview and verified download
+
+Skill detail pages and their **Revision history** preview standard package file metadata and download exact revisions as verified ZIP archives. Both `/dashboard/skill-package/manifest` and `/dashboard/skill-package/download` reuse the signed-in Dashboard session to call the existing authorized `POST /v1/skill/package/manifest` and `POST /v1/skill/package/download` endpoints, keeping credentials in HttpOnly cookies and out of page scripts while preserving existing permission checks.
+
+For packaged revisions, the panel shows the exact revision number, file count, `archive_size`, total unpacked size, and directory-grouped UTF-8 relative paths with each file's size, `executable` flag, and category badge (**Instructions**, **Reference**, **Script**, or **File**). Previewing never reads script bodies, executes scripts, installs files, or creates public sharing links.
+
+Switching revisions updates the bound Scope, Skill ID, and exact revision and aborts in-flight requests so late responses never overwrite a newer selection. Changing Scope or losing access invalidates outstanding package reads and clears previous package data immediately. Before saving `<skill-name>-r<revision>.zip`, the Dashboard route verifies decoded archive byte count against `archive_size` and SHA-256 digest against `archive_digest`, and the browser script re-verifies with Web Crypto when available (falling back to the server-verified ZIP route on non-loopback HTTP origins where `crypto.subtle` is unavailable); any mismatch blocks the download and surfaces an error. Instruction-only revisions keep instructions readable without offering a ZIP download, and denied access (`401`/`403`), unavailable revisions (`404`), transfer failures, and integrity failures are distinguished with a reload control.
 
 ### Source-consumption status
 

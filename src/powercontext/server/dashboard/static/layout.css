@@ -290,3 +290,20 @@ limitations under the License.
 .artifact-processing { border: 1px solid var(--tblr-border-color); border-radius: .5rem; padding: 1rem 1.25rem; }
 .artifact-processing-drawer { --tblr-offcanvas-width: 30rem; max-width: 100%; }
 .artifact-processing-drawer .offcanvas-body { overflow-wrap: anywhere; }
+
+/* Metadata-only Skill package preview and verified download controls. */
+.skill-package-summary { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .75rem; margin: 0 0 1.25rem; }
+.skill-package-summary > div { padding: .75rem 1rem; border: 1px solid var(--tblr-border-color); border-radius: .5rem; background: var(--tblr-bg-surface-secondary); }
+.skill-package-summary dt { color: var(--tblr-secondary-color); font-size: .75rem; font-weight: 500; }
+.skill-package-summary dd { margin: .25rem 0 0; font-size: .9375rem; font-weight: 600; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.skill-package-tree { display: grid; gap: .75rem; }
+.skill-package-group { border: 1px solid var(--tblr-border-color); border-radius: .5rem; overflow: hidden; }
+.skill-package-group-header { display: flex; align-items: center; justify-content: space-between; gap: .75rem; padding: .5rem .875rem; background: var(--tblr-bg-surface-secondary); border-bottom: 1px solid var(--tblr-border-color); font-size: .875rem; }
+.skill-package-file-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem 1rem; padding: .625rem .875rem; }
+.skill-package-file-main, .skill-package-file-meta { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; min-width: 0; }
+.skill-package-path { overflow-wrap: anywhere; font-size: .8125rem; }
+.skill-package-size { font-variant-numeric: tabular-nums; }
+.skill-package-notice { padding: .875rem 1rem; border: 1px solid var(--tblr-border-color); border-radius: .5rem; background: var(--tblr-bg-surface-secondary); }
+@media (max-width: 767.98px) {
+  .skill-package-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
