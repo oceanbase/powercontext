@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from contextlib import suppress
 from typing import Any, cast
 
 import httpx
@@ -29,6 +30,7 @@ from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
 from powercontext.builtin.artifacts.atomic_memory.extraction import (
+    AtomicMemoryEvidence,
     AtomicMemoryExtractionInput,
     AtomicMemoryExtractionOutput,
     AtomicMemoryGenerationPipeline,
@@ -47,6 +49,7 @@ from powercontext.builtin.artifacts.atomic_memory.reconciliation import (
 from powercontext.builtin.artifacts.prompt import PromptRegistry, SystemPromptEntry
 from powercontext.builtin.artifacts.prompt.builtin import builtin_prompt_definitions
 from powercontext.builtin.inference import GenerationResult, InvalidInferenceOutputError, character_token_estimator
+from powercontext.builtin.inference.dispatch import count_dispatches
 from powercontext.builtin.inference.models import ConversationTurn
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
 from powercontext.builtin.records import ArtifactWrite
@@ -54,6 +57,7 @@ from powercontext.builtin.runtime import BuiltinConfig, RuntimeConfig, open_buil
 from powercontext.server.factory import create_server_app
 from powercontext.server.settings import McpConfig, ServerSettings
 from powercontext.server.tracing import ServerTracing
+from powercontext.sources import SourceRef
 from tests.e2e.test_atomic_memory_one_pass import BUDGET_100, BUDGET_200, OWNER, SCOPE, _Conversation, _facts, _write
 
 # A turn whose tool output makes resending the transcript cost more than reading the cached prefix.
@@ -243,6 +247,114 @@ def test_a_failed_prefixed_extraction_falls_back_with_its_reason(tmp_path, caplo
         for record in caplog.records
         if getattr(record, "event", None) == "atomic_memory.prefixed_extraction"
     ] == [reason]
+
+
+def _prefixed_input() -> AtomicMemoryExtractionInput:
+    evidence = AtomicMemoryEvidence(
+        evidence_id="source:1",
+        source_ref=SourceRef(source_type="content", source_id="turn-1"),
+        journal_position=1,
+        content=TRANSCRIPT,
+        source_metadata={
+            "metadata": {
+                "prefix_handle": "a" * 32,
+                "prefix_input_tokens": 30_000,
+                "prefix_output_tokens": 50,
+            }
+        },
+    )
+    return AtomicMemoryExtractionInput(evidence=(evidence,))
+
+
+@pytest.mark.parametrize(
+    ("status", "payload", "sent"),
+    [
+        (401, {"error": "invalid_gateway_key"}, False),
+        (400, {"error": "invalid_scope_id"}, False),
+        (503, {"error": "input_capacity_unconfirmed"}, False),
+        (503, {"error": "input_capacity_disabled"}, False),
+        (503, {"error": "concurrency_limit"}, False),
+        (503, {"error": "capacity_busy"}, False),
+        (413, {"error": "request_body_too_large"}, False),
+        (400, {"error": "invalid_body"}, False),
+        (408, {"error": "upload_timeout"}, False),
+        (404, {"error": "prefix_extraction_disabled"}, False),
+        (404, {"error": "prefix_unavailable"}, False),
+        (400, {"error": "invalid_instruction"}, False),
+        (400, {"error": "invalid_continuation"}, False),
+        (400, {"error": "output_limit_unsupported"}, False),
+        (400, {"error": "output_token_limit_exceeded"}, False),
+        (409, {"error": "prefix_channel_ambiguous"}, False),
+        (409, {"error": "target_mismatch"}, False),
+        (500, {"error": "prefix_invalid"}, False),
+        (502, {"error": "subscription_auth_failed"}, False),
+        (502, {"decision": "not_sent"}, False),
+        (503, {"decision": "gateway_shutdown", "model_send": "no_send"}, False),
+        (503, {"decision": "request_cancelled", "model_send": "definitely_not_sent"}, False),
+        (504, {"decision": "deadline_exceeded", "model_send": "no_send"}, False),
+        (200, {"text": '{"candidates":[]}'}, True),
+        (200, {"text": "not-json"}, True),
+        (404, {"error": "target_mismatch"}, True),
+        (502, {"error": "prefix_unavailable"}, True),
+        (404, b"not-json", True),
+        (500, {"error": "unrecognized"}, True),
+        (502, {"error": "invalid_upstream_response"}, True),
+        (502, {"decision": "send_indeterminate"}, True),
+        (502, {"decision": "sent", "attempts": 1}, True),
+        (503, {"decision": "gateway_shutdown", "model_send": "possibly_sent"}, True),
+        (503, {"decision": "gateway_shutdown", "model_send": "response_received"}, True),
+        (400, {"decision": "withhold", "reason_codes": ["response_buffer_limit_exceeded"]}, True),
+        (429, {"error": {"type": "rate_limit"}}, True),
+    ],
+)
+def test_gateway_extraction_counts_only_outcomes_that_may_have_sent(status, payload, sent) -> None:
+    async def scenario():
+        def gateway(request):
+            if isinstance(payload, bytes):
+                return httpx.Response(status, content=payload)
+            return httpx.Response(status, json=payload)
+
+        async with httpx.AsyncClient(base_url="http://gateway.local", transport=httpx.MockTransport(gateway)) as client:
+            extractor = GatewayPrefixedExtractor(
+                client=client, instructions="Extract memories.", estimator=character_token_estimator()
+            )
+            with (
+                count_dispatches() as dispatches,
+                suppress(PrefixedExtractionUnavailable, InvalidInferenceOutputError),
+            ):
+                await extractor.generate(_prefixed_input())
+            assert dispatches.requests == (1 if sent else 0)
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    ("error_type", "sent"),
+    [
+        (httpx.ConnectError, False),
+        (httpx.ConnectTimeout, False),
+        (httpx.PoolTimeout, False),
+        (httpx.ReadTimeout, True),
+        (httpx.WriteTimeout, True),
+        (httpx.RemoteProtocolError, True),
+    ],
+)
+def test_gateway_extraction_keeps_ambiguous_transport_failures_as_sends(error_type, sent) -> None:
+    async def scenario():
+        failure = "transport failure"
+
+        def gateway(request):
+            raise error_type(failure, request=request)
+
+        async with httpx.AsyncClient(base_url="http://gateway.local", transport=httpx.MockTransport(gateway)) as client:
+            extractor = GatewayPrefixedExtractor(
+                client=client, instructions="Extract memories.", estimator=character_token_estimator()
+            )
+            with count_dispatches() as dispatches, pytest.raises(PrefixedExtractionUnavailable):
+                await extractor.generate(_prefixed_input())
+            assert dispatches.requests == (1 if sent else 0)
+
+    asyncio.run(scenario())
 
 
 @pytest.mark.parametrize(

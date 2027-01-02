@@ -258,3 +258,16 @@ def test_character_contract_rejection_is_not_reported_as_a_token_estimate() -> N
     assert diagnostics.reason is ProcessingFailureReason.USAGE_LIMIT
     assert diagnostics.estimated_input_tokens is None
     assert diagnostics.effective_budget is None
+
+
+def test_separate_limits_with_no_capacity_reject_requests_at_admission() -> None:
+    budget = EffectiveRequestBudget(
+        estimator=ESTIMATOR,
+        provenance=_provenance(),
+        context_semantics="separate_limits",
+        input_tokens_limit=1_000,
+        safety_margin_tokens=1_000,
+    )
+    decision = admit_request(budget, _estimate(1), operation="atomic_memory.extract")
+    assert not decision.allowed
+    assert decision.limit_value == 0

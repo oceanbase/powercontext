@@ -121,6 +121,15 @@ retain the same domain facts. Details include operation, stage, dimension, estim
 estimator, and phase. They contain no evidence, prompts, credentials, or raw provider exceptions. SDK wrapping preserves
 the local error rather than retrying it as a transient connection failure.
 
+For Atomic Memory, an input budget rejection of a multi-Source window also shrinks the window. The flush returns
+422 with the budget details above; subsequent flushes process smaller windows. This remains true after a prefixed
+extraction gateway attempt. A single Source rejected before any model request could have been sent instead creates
+a durable block and returns 409 / `atomic_memory_processing_blocked` with `block_id`. Inspect the block, increase the
+budget, and explicitly retry it; another flush alone does not lift it. An indeterminate or completed gateway send
+prevents recording an unsent block.
+When the effective extraction allowance leaves no executable input after the safety margin, the rejection returns 422
+with `limit_value = 0` and never creates a durable block.
+
 The HTTP/MCP `inference.budget.rejected` event uses registered fields in JSON, console, and Server-owned Worker logging.
 `unit=inference`; measurement units use `budget_unit`. Background failures retain `inference_budget_exceeded`.
 Operational logs are not a durable budget ledger.

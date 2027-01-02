@@ -304,8 +304,10 @@ provider's prompt cache for the agent's conversation instead of sending the tran
   default 64,000) when that is lower. The gateway reads the limit from the Server at startup; restart the gateway
   after changing it.
   That limit covers the whole extraction input, which also holds the instructions and the Source metadata. When it is
-  set near or below 50,000, a Source close to the limit exceeds it together with them, and Atomic Memory processing
-  of that Source fails on every attempt.
+  set near or below 50,000, a Source close to the limit may exceed it together with them. A single Source rejected
+  before any model request could have been sent with a positive executable allowance becomes a persistent budget block;
+  increase the budget and explicitly retry the block. Ordinary flushes do not clear it. A zero executable allowance
+  returns 422 without creating a block.
   A larger turn is captured as consecutive Sources that end at step boundaries. Their metadata `turn` names the turn
   and the part, and the handle is on the last part. The gateway writes every part of a turn to the Server in one batch
   request (`POST /v1/sources/content/batch`): the Server stores all of them or none, and rejects the whole batch when
@@ -326,8 +328,9 @@ response's output tokens at the full rate, plus the cached input tokens multipli
 `POWERCONTEXT_SERVER_INFERENCE_PREFIX_EXTRACTION_CACHED_INPUT_RATIO` (default `0.1`). Normal extraction costs its
 instructions plus the Source evidence. The window must hold exactly one whole turn: one Source, or every part of one
 turn in order. A turn whose parts do not fit one extraction input together is therefore extracted part by part through
-normal extraction: the first attempt on such a window exceeds the input budget, so `/v1/memory/flush` returns an error
-and the window shrinks, and later attempts process the parts one at a time; automatic processing retries after its
+normal extraction: the first attempt on such a window exceeds the input budget, so `/v1/memory/flush` returns
+422 / `inference_budget_exceeded` with the estimate and limit, and the window shrinks. Later attempts process the parts
+one at a time, including when the first attempt called the prefix gateway; automatic processing retries after its
 backoff. The Server uses the prefix only when that estimate is lower. This usually
 holds for turns with substantial tool output, and stops holding as a long conversation's prefix grows. It then sends its extraction instruction, the output schema,
 and the Source's provenance to `POST /gateway/v1/extract`. The gateway appends them as one user message after the

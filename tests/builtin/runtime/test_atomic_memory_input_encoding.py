@@ -41,6 +41,7 @@ from powercontext.builtin.inference.models import InferenceUsage
 from powercontext.builtin.inference.privacy import InferenceProtectionConfig, PrivacyPolicy, UpstreamProfile
 from powercontext.builtin.inference.usage import bind_usage_reporter, collect_input_encodings
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
+from powercontext.builtin.processing_diagnostics import diagnostics_of
 from powercontext.builtin.runtime import composition
 from powercontext.builtin.runtime.atomic_memory_input import ATOMIC_MEMORY_INPUT_SCHEMA
 from powercontext.builtin.runtime.config import BuiltinConfig, InferenceConfig, RuntimeConfig
@@ -195,8 +196,11 @@ def test_stage_budget_uses_the_exact_input_sent_and_rejects_uncompressed_overflo
 
                 with collect_input_encodings() as reports:
                     if mode == "off":
-                        with pytest.raises(InferenceBudgetExceededError, match=r"atomic_memory\.extract"):
+                        with pytest.raises(InferenceBudgetExceededError) as rejected:
                             await context.triggers.flush(limit=3)
+                        diagnostics = diagnostics_of(rejected.value)
+                        assert diagnostics is not None
+                        assert diagnostics.failure_location == "atomic_memory.extract"
                         assert (await context.triggers.cursor()).sequence == 0
                         assert prompts == reports == []
                     else:

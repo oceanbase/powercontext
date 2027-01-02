@@ -16,23 +16,31 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from uuid import uuid4
 
 import pytest
+from pydantic import SecretStr
 from sqlalchemy import event, insert, select, update
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import DBAPIError, IntegrityError
+from sqlalchemy.ext.asyncio import create_async_engine
 
+from powercontext.builtin.persistence.bootstrap import mysql_error_code
+from powercontext.builtin.persistence.database import AsyncDatabase
 from powercontext.builtin.persistence.errors import (
     ArtifactProcessingClaimLostError,
     ArtifactProcessingLeadershipLostError,
     InvalidRepositoryArgumentError,
 )
+from powercontext.builtin.persistence.oceanbase import OceanBaseConfig, OceanBaseProfile
 from powercontext.builtin.persistence.processing_intents import (
     ArtifactProcessingIntentRepository,
     BlockedReport,
     FailureReport,
 )
+from powercontext.builtin.persistence.schema import create_tables
 from powercontext.builtin.persistence.sources import SOURCE_PROCESSING_BINDINGS, SourceRepository
 from powercontext.builtin.persistence.sqlite import SQLiteConfig, SQLiteProfile
 from powercontext.builtin.persistence.supervision import (
@@ -41,6 +49,8 @@ from powercontext.builtin.persistence.supervision import (
 )
 from powercontext.builtin.persistence.tables import (
     ARTIFACT_PROCESSING_INTENTS_TABLE,
+    ARTIFACT_PROCESSING_SEQUENCES_TABLE,
+    SCOPES_TABLE,
     SHARED_TABLES,
     SOURCE_JOURNAL_HEADS_TABLE,
 )
@@ -436,6 +446,101 @@ def _failure(failures: int, generation: int, worker_id: str) -> FailureReport:
     )
 
 
+@pytest.mark.parametrize("retained_failure", [False, True], ids=["no-report", "retained-failure"])
+@pytest.mark.parametrize("lift_during_claim", [False, True], ids=["unchanged", "lifted"])
+def test_valid_claim_failure_keeps_its_count_and_backoff(retained_failure: bool, lift_during_claim: bool) -> None:
+    from powercontext.builtin.runtime.processing_schedule import next_attempt_at
+
+    async def scenario() -> None:
+        intents = ArtifactProcessingIntentRepository()
+        expires = datetime(2026, 1, 1, 13, tzinfo=UTC).replace(tzinfo=None)
+        async with SQLiteProfile.open(SQLiteConfig(), tables=SHARED_TABLES) as profile:
+            async with profile.database.transaction() as connection:
+                first = await intents.request(connection, "a", BINDING)
+                previous = _failure(3, first.requested_generation, "previous") if retained_failure else None
+                if previous is not None:
+                    await intents.claim(connection, "a", BINDING, "previous", expires)
+                    await intents.release(connection, "a", BINDING, "previous", report=previous)
+                await intents.claim(connection, "a", BINDING, "worker", expires)
+                claimed = await intents.schedule(connection, "a", BINDING)
+                assert claimed is not None
+            # Dream admission and Worker completion commit in separate transactions.
+            if lift_during_claim:
+                async with profile.database.transaction() as connection:
+                    await intents.lift_block(connection, "a", BINDING)
+                    await intents.request(connection, "a", BINDING)
+            failure = _failure(1 if previous is None else previous.failures + 1, first.requested_generation, "worker")
+            failure = failure.model_copy(
+                update={"failed_at": datetime(2026, 1, 1, 12, 30, tzinfo=UTC).replace(tzinfo=None)}
+            )
+            async with profile.database.transaction() as connection:
+                await intents.release(
+                    connection,
+                    "a",
+                    BINDING,
+                    "worker",
+                    report=failure,
+                    claimed_report_generation=claimed.report_generation,
+                )
+            async with profile.database.transaction() as connection:
+                stored = await intents.schedule(connection, "a", BINDING)
+                assert stored is not None
+                assert isinstance(stored.report, FailureReport)
+                assert stored.report == failure
+                assert stored.claim_token is stored.claim_expires_at is None
+                assert stored.handled_generation < stored.requested_generation
+                assert next_attempt_at(stored.report, "a") > failure.failed_at
+                if previous is not None:
+                    assert next_attempt_at(stored.report, "a") > next_attempt_at(previous, "a")
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("retained_failure", [False, True], ids=["no-report", "retained-failure"])
+def test_a_late_blocked_report_does_not_suppress_a_manual_lift(retained_failure: bool) -> None:
+    async def scenario() -> None:
+        intents = ArtifactProcessingIntentRepository()
+        expires = datetime(2026, 1, 1, 13, tzinfo=UTC).replace(tzinfo=None)
+        blocked_at = datetime(2026, 1, 1, 12, 30, tzinfo=UTC).replace(tzinfo=None)
+        async with (
+            SQLiteProfile.open(SQLiteConfig(), tables=SHARED_TABLES) as profile,
+            profile.database.transaction() as connection,
+        ):
+            first = await intents.request(connection, "a", BINDING)
+            failure = _failure(3, first.requested_generation, "failed-worker") if retained_failure else None
+            if failure is not None:
+                await intents.claim(connection, "a", BINDING, "failed-worker", expires)
+                await intents.release(connection, "a", BINDING, "failed-worker", report=failure)
+            await intents.claim(connection, "a", BINDING, "worker", expires)
+            claimed = await intents.schedule(connection, "a", BINDING)
+            assert claimed is not None
+            newer = await intents.request(connection, "a", BINDING)
+            assert newer.requested_generation == first.requested_generation + 1
+            await intents.lift_block(connection, "a", BINDING)
+            await intents.release(
+                connection,
+                "a",
+                BINDING,
+                "worker",
+                report=BlockedReport(
+                    blocked_at=blocked_at,
+                    request_generation=first.requested_generation,
+                    block_code="input_budget_exceeded",
+                    stage="atomic_memory",
+                    failure=failure,
+                ),
+                claimed_report_generation=claimed.report_generation,
+            )
+            stored = await intents.schedule(connection, "a", BINDING)
+            assert stored is not None
+            assert (stored.claim_token, stored.claim_expires_at, stored.report) == (None, None, failure)
+            assert stored.report_generation == claimed.report_generation + 1
+            assert stored.requested_generation == newer.requested_generation
+            assert stored.handled_generation < stored.requested_generation
+
+    asyncio.run(scenario())
+
+
 def test_only_the_claim_holder_commits_and_a_report_survives_until_success() -> None:
     async def scenario() -> None:
         intents = ArtifactProcessingIntentRepository()
@@ -630,5 +735,167 @@ def test_each_report_category_is_stored_in_its_own_structure_and_added_fields_ar
             )
             row = await intents.schedule(connection, "blocked", BINDING)
             assert row is not None and row.report == blocked
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("retained_failure", [False, True])
+def test_oceanbase_snapshot_release_recovers_after_transaction_rollback(retained_failure: bool) -> None:
+    url = os.environ.get("POWERCONTEXT_TEST_OCEANBASE_URL")
+    if not url:
+        pytest.skip("set POWERCONTEXT_TEST_OCEANBASE_URL to a dedicated test database")
+
+    async def scenario() -> None:
+        intents = ArtifactProcessingIntentRepository()
+        scope = str(uuid4())
+        now = datetime.now(UTC).replace(tzinfo=None)
+        failure = _failure(3, 1, "failed-worker") if retained_failure else None
+        report = BlockedReport(
+            blocked_at=now,
+            request_generation=1,
+            block_code="input_budget_exceeded",
+            stage="atomic_memory",
+            failure=failure,
+        )
+        async with OceanBaseProfile.open(
+            OceanBaseConfig(url=SecretStr(url)), tables=(SCOPES_TABLE, *SHARED_TABLES)
+        ) as profile:
+            async with profile.database.transaction() as connection:
+                await intents.request(connection, scope, BINDING)
+                if failure is not None:
+                    await intents.claim(connection, scope, BINDING, "failed-worker", now + timedelta(minutes=1))
+                    await intents.release(connection, scope, BINDING, "failed-worker", report=failure)
+                await intents.claim(connection, scope, BINDING, "worker", now + timedelta(minutes=1))
+            # OceanBase rejects a locking read of a concurrently changed row under RR.
+            # Let the error leave the transaction so its owner rolls the whole attempt back.
+            with pytest.raises(DBAPIError) as conflict:
+                async with profile.database.transaction(consistent_snapshot=True) as worker:
+                    claimed = await intents.schedule(worker, scope, BINDING)
+                    assert claimed is not None
+                    async with profile.database.transaction() as recovery:
+                        await intents.request(recovery, scope, BINDING)
+                        await intents.lift_block(recovery, scope, BINDING)
+                    await intents.release(
+                        worker,
+                        scope,
+                        BINDING,
+                        "worker",
+                        report=report,
+                        claimed_report_generation=claimed.report_generation,
+                    )
+            assert mysql_error_code(conflict.value) == 6235
+
+            async with profile.database.transaction() as connection:
+                recovered = await intents.schedule(connection, scope, BINDING)
+                assert recovered is not None
+                assert recovered.claim_token == claimed.claim_token
+                assert recovered.report == failure
+                assert recovered.report_generation == claimed.report_generation + 1
+                # Retain the original assignment's generation in the fresh transaction.
+                await intents.release(
+                    connection,
+                    scope,
+                    BINDING,
+                    "worker",
+                    report=report,
+                    claimed_report_generation=claimed.report_generation,
+                )
+            async with profile.database.transaction() as connection:
+                stored = await intents.schedule(connection, scope, BINDING)
+                assert stored is not None
+                assert (stored.claim_token, stored.claim_expires_at, stored.report) == (None, None, failure)
+                assert stored.report_generation == claimed.report_generation + 1
+                assert stored.requested_generation == 2
+                assert stored.handled_generation == 0
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("retained_failure", [False, True])
+def test_mysql_current_read_preserves_recovery_inside_an_older_snapshot(retained_failure: bool) -> None:
+    """Exercise InnoDB SQL semantics, not additional Server backend support."""
+    url = os.environ.get("POWERCONTEXT_TEST_MYSQL_URL")
+    if not url:
+        pytest.skip("set POWERCONTEXT_TEST_MYSQL_URL to a dedicated mysql+aiomysql test database")
+
+    async def scenario() -> None:
+        engine = create_async_engine(url, hide_parameters=True, connect_args={"init_command": "SET autocommit = 0"})
+        database = AsyncDatabase.own(engine)
+        intents = ArtifactProcessingIntentRepository()
+        scope = str(uuid4())
+        now = datetime.now(UTC).replace(tzinfo=None)
+        failure = _failure(3, 1, "failed-worker") if retained_failure else None
+        try:
+            async with database.transaction() as connection:
+                version = (await connection.exec_driver_sql("SELECT VERSION()")).scalar_one()
+                assert not any(name in version.lower() for name in ("oceanbase", "mariadb"))
+                assert (await connection.exec_driver_sql("SELECT @@default_storage_engine")).scalar_one() == "InnoDB"
+                await create_tables(
+                    connection, (ARTIFACT_PROCESSING_SEQUENCES_TABLE, ARTIFACT_PROCESSING_INTENTS_TABLE)
+                )
+                await intents.request(connection, scope, BINDING)
+                if failure is not None:
+                    await intents.claim(connection, scope, BINDING, "failed-worker", now + timedelta(minutes=1))
+                    await intents.release(connection, scope, BINDING, "failed-worker", report=failure)
+                await intents.claim(connection, scope, BINDING, "worker", now + timedelta(minutes=1))
+            async with database.transaction(consistent_snapshot=True) as worker:
+                claimed = await intents.schedule(worker, scope, BINDING)
+                assert claimed is not None
+                async with database.transaction() as recovery:
+                    await intents.request(recovery, scope, BINDING)
+                    await intents.lift_block(recovery, scope, BINDING)
+                # Establish that a plain read still sees the original report generation.
+                snapshot = await intents.schedule(worker, scope, BINDING)
+                assert snapshot is not None and snapshot.report_generation == claimed.report_generation
+                assert snapshot.requested_generation == 1
+                await intents.release(
+                    worker,
+                    scope,
+                    BINDING,
+                    "worker",
+                    report=BlockedReport(
+                        blocked_at=now,
+                        request_generation=1,
+                        block_code="input_budget_exceeded",
+                        stage="atomic_memory",
+                        failure=failure,
+                    ),
+                    claimed_report_generation=claimed.report_generation,
+                )
+            async with database.transaction() as connection:
+                stored = await intents.schedule(connection, scope, BINDING)
+                assert stored is not None
+                assert (stored.claim_token, stored.claim_expires_at, stored.report) == (None, None, failure)
+                assert stored.report_generation == claimed.report_generation + 1
+                assert stored.requested_generation == 2
+                assert stored.handled_generation == 0
+        finally:
+            await database.close()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("retained_failure", [False, True])
+def test_lifting_an_unclaimed_unblocked_intent_preserves_its_queued_generation(retained_failure):
+    async def scenario():
+        intents = ArtifactProcessingIntentRepository()
+        async with (
+            SQLiteProfile.open(SQLiteConfig(), tables=SHARED_TABLES) as profile,
+            profile.database.transaction() as connection,
+        ):
+            await intents.request(connection, "queued", BINDING)
+            if retained_failure:
+                await intents.claim(
+                    connection, "queued", BINDING, "worker", datetime(2026, 1, 1, 13, tzinfo=UTC).replace(tzinfo=None)
+                )
+                await intents.release(connection, "queued", BINDING, "worker", report=_failure(1, 1, "worker"))
+            queued = await intents.schedule(connection, "queued", BINDING)
+            await intents.request(connection, "queued", BINDING)
+            await intents.lift_block(connection, "queued", BINDING)
+            current = await intents.schedule(connection, "queued", BINDING)
+            assert queued is not None and current is not None
+            assert current.report_generation == queued.report_generation
+            assert current.report == queued.report
+            assert current.requested_generation == queued.requested_generation + 1
 
     asyncio.run(scenario())

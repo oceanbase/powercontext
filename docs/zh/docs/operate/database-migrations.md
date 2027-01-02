@@ -117,6 +117,7 @@ SQLite、嵌入式 seekDB（自 `0.1.0` 起引入）与 OceanBase 共用同一�
 | `v1_6_3` | 1.6.3 | — | `v1_6_3` | Processing 待处理标记及索引 |
 | `v1_6_4` | 1.6.4 | — | `v1_6_4` | Processing 任务认领、处理报告和数据库队列 |
 | `v1_6_5` | 1.6.5 | — | `v1_6_5` | Dream 和访问关系索引，按配置创建向量补算和 Gateway 状态表 |
+| `000` | — | — | `000` | Atomic Memory 输入预算阻塞与持久化恢复 |
 
 迁移 `v1_6_3` 为 `pc_artifact_processing_intents` 新增 `is_requested` 和 `is_dirty` 两列，分别与 `binding_name`、`pending_sequence` 组成索引。迁移根据已有的代次计数器回填标记，保留计数器原值。
 
@@ -129,15 +130,17 @@ SQLite、嵌入式 seekDB（自 `0.1.0` 起引入）与 OceanBase 共用同一�
 
 启用向量存储时，迁移还会创建 `pc_vector_backfill_state`，用于记录历史向量的补算进度。启用 Gateway 会话状态时，迁移会创建 `pc_gateway_conversations` 和索引 `ix_pc_gateway_expiry`，MySQL 兼容后端还会创建 `pc_gateway_epoch_admission`。关闭 Gateway 会话状态会保留已有表。
 
+共享未发布修订 `000` 接在 `v1_6_5` 之后，创建 `pc_memory_work_blocks`，用于持久化 Atomic Memory 输入预算阻塞和显式恢复。已有托管数据库需要显式迁移。
+
 即使未启用向量和 Gateway 会话状态，已有受管数据库也需要离线完成整库迁移。迁移前停止所有旧版 Server、Worker 及其他写入者，并暂停自动重启。新旧节点不能混用，旧版节点可能无法及时识别按 Scope 撤销的权限。请[备份数据库及其维护证据](#备份选择)，再依次执行 `powercontext server db-migrate` 的 `plan`、`apply` 和 `verify` 子命令。验证通过后再启动服务。
 
-两条已登记来源路径都在 `v1_6_4` 之后到达 `v1_6_5`。CI 升级验收选择 1.3.0 基线。
+两条已登记来源路径都在 `v1_6_4` 之后到达 `v1_6_5`，随后到达共享未发布草稿 `000`。CI 升级验收选择 1.3.0 基线。
 
 ```mermaid
 flowchart LR
   V13["1.3.0: v1_3_0_000"] --> M1["v1_4_1_001 -> v1_4_1_006"]
   V14["1.4.0: v1_4_0_000"] --> M1
-  M1 --> M2["v1_5_0_001 -> v1_5_0_002 -> v1_5_0_003 -> v1_5_0_004 -> v1_5_0_005 -> v1_5_0_006"] --> V16["v1_6_0"] --> V163["v1_6_3"] --> V164["v1_6_4"] --> V165["v1_6_5"]
+  M1 --> M2["v1_5_0_001 -> v1_5_0_002 -> v1_5_0_003 -> v1_5_0_004 -> v1_5_0_005 -> v1_5_0_006"] --> V16["v1_6_0"] --> V163["v1_6_3"] --> V164["v1_6_4"] --> V165["v1_6_5"] --> D000["000"]
 ```
 
 `status` 与 `plan` 在机器字段前输出 `source_migration`、`target_migration` 与 `pending_migrations`；`apply` 与 `verify` 输出 `migration`。
@@ -190,6 +193,8 @@ make release-check
 
 > [!NOTE]
 > 历史版本对照：1.5.2 的数据库 head 为 `v1_5_0_005`，Source 采集迁移 `v1_5_0_006` 接在其后。使用原 PR 编号标识的 Source 采集开发库和恢复计划须重建，运行时不提供别名。1.6.0 至 1.6.2 共用 `v1_6_0`，1.6.3 的数据库 head 为 `v1_6_3`，1.6.4 为 `v1_6_4`，1.6.5 为 `v1_6_5`。
+
+共享未发布修订 `000` 接在 `v1_6_5` 之后，创建 `pc_memory_work_blocks`，用于持久化 Atomic Memory 输入预算阻塞和显式恢复。已有托管数据库需要显式迁移。
 
 ## 初始化与维护职责
 

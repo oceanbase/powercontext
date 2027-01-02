@@ -184,6 +184,7 @@ literal mutable draft ID `000`. The registered revisions are:
 | `v1_6_3` | 1.6.3 | — | `v1_6_3` | Indexed pending markers for Processing intents |
 | `v1_6_4` | 1.6.4 | — | `v1_6_4` | Processing claims, reports and database queue |
 | `v1_6_5` | 1.6.5 | — | `v1_6_5` | Dream and access relationship indexes, optional vector backfill and Gateway state tables |
+| `000` | — | — | `000` | Durable Atomic Memory input-budget recovery |
 
 Revision `v1_6_3` adds `is_requested` and `is_dirty` to `pc_artifact_processing_intents` and indexes each
 marker with `binding_name` and `pending_sequence`. The migration derives the markers from the existing
@@ -205,17 +206,21 @@ With Gateway session state enabled, it creates `pc_gateway_conversations` and it
 MySQL-compatible backends also create `pc_gateway_epoch_admission` in this configuration.
 Disabling Gateway session state leaves existing tables in place.
 
+The shared unpublished revision `000` follows `v1_6_5` and creates `pc_memory_work_blocks` for durable
+Atomic Memory input-budget blocking and explicit recovery. Existing managed databases require explicit migration.
+
 Existing managed databases require the full offline Server migration even when both vectors and Gateway session state are disabled.
 Stop all older Servers, Workers and other writers before migration. Suspend automatic restarts.
 Do not mix node versions because older nodes can miss Scope-level revocations.
 [Back up the database and its maintenance evidence](#backup-choices), then run
 `powercontext server db-migrate` with `plan`, `apply` and `verify` in order. Restart only after verification succeeds.
 
-Both registered source paths reach `v1_6_5` after `v1_6_4`. CI selects the 1.3.0 baseline for upgrade acceptance.
+Both registered source paths reach `v1_6_5` after `v1_6_4`, then the shared unpublished draft `000`.
+CI selects the 1.3.0 baseline for upgrade acceptance.
 
 ```text
-1.3.0: v1_3_0_000 -> v1_4_1_001 -> v1_4_1_002 -> v1_4_1_003 -> v1_4_1_004 -> v1_4_1_005 -> v1_4_1_006 -> v1_5_0_001 -> v1_5_0_002 -> v1_5_0_003 -> v1_5_0_004 -> v1_5_0_005 -> v1_5_0_006 -> v1_6_0 -> v1_6_3 -> v1_6_4 -> v1_6_5
-1.4.0: v1_4_0_000 -> v1_4_1_001 -> v1_4_1_002 -> v1_4_1_003 -> v1_4_1_004 -> v1_4_1_005 -> v1_4_1_006 -> v1_5_0_001 -> v1_5_0_002 -> v1_5_0_003 -> v1_5_0_004 -> v1_5_0_005 -> v1_5_0_006 -> v1_6_0 -> v1_6_3 -> v1_6_4 -> v1_6_5
+1.3.0: v1_3_0_000 -> v1_4_1_001 -> v1_4_1_002 -> v1_4_1_003 -> v1_4_1_004 -> v1_4_1_005 -> v1_4_1_006 -> v1_5_0_001 -> v1_5_0_002 -> v1_5_0_003 -> v1_5_0_004 -> v1_5_0_005 -> v1_5_0_006 -> v1_6_0 -> v1_6_3 -> v1_6_4 -> v1_6_5 -> 000
+1.4.0: v1_4_0_000 -> v1_4_1_001 -> v1_4_1_002 -> v1_4_1_003 -> v1_4_1_004 -> v1_4_1_005 -> v1_4_1_006 -> v1_5_0_001 -> v1_5_0_002 -> v1_5_0_003 -> v1_5_0_004 -> v1_5_0_005 -> v1_5_0_006 -> v1_6_0 -> v1_6_3 -> v1_6_4 -> v1_6_5 -> 000
 ```
 
 `status` and `plan` show `source_migration`, `target_migration` and `pending_migrations`
@@ -332,6 +337,9 @@ Published revision identities, resources and checksums remain unchanged. The rel
 head is `v1_5_0_005`; Source collection follows it as `v1_5_0_006`. Development databases and recovery
 plans using the former PR-based Source collection identity must be rebuilt. There is no runtime alias.
 Releases 1.6.0 through 1.6.2 share `v1_6_0`. Release 1.6.3 advances the head to `v1_6_3`, 1.6.4 to `v1_6_4` and 1.6.5 to `v1_6_5`.
+
+The shared unpublished revision `000` follows `v1_6_5` and creates `pc_memory_work_blocks` for durable
+Atomic Memory input-budget blocking and explicit recovery. Existing managed databases require explicit migration.
 
 ## Initialization and maintenance ownership
 

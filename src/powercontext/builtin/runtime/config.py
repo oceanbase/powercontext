@@ -403,11 +403,16 @@ def _narrowest(*values: int | None) -> int | None:
     return min(present) if present else None
 
 
-def _budget_source(operation: str | None, deployment_value: Any, operation_value: Any) -> str:
+def _budget_source(
+    operation: str | None,
+    deployment_value: Any,
+    operation_value: Any,
+    deployment_source: str = "generation_request_budget",
+) -> str:
     if operation_value is not None:
         return f"generation_operation_budgets.{operation}"
     if deployment_value is not None:
-        return "generation_request_budget"
+        return deployment_source
     return "default"
 
 
@@ -654,6 +659,7 @@ class InferenceConfig(BaseModel):
             declared=self.decision_request_budget,
             context_window_tokens=self.decision_context_window_tokens,
             context_window_source="decision_context_window_tokens",
+            budget_source="decision_request_budget",
         )
 
     @property
@@ -673,6 +679,7 @@ class InferenceConfig(BaseModel):
             declared=self.rerank_request_budget,
             context_window_tokens=self.rerank_context_window_tokens,
             context_window_source="rerank_context_window_tokens",
+            budget_source="rerank_request_budget",
         )
 
     @property
@@ -692,6 +699,7 @@ class InferenceConfig(BaseModel):
             declared=self.rerank_request_budget,
             context_window_tokens=self.rerank_context_window_tokens,
             context_window_source="rerank_context_window_tokens",
+            budget_source="rerank_request_budget",
         )
 
     @property
@@ -736,6 +744,7 @@ class InferenceConfig(BaseModel):
         declared: GenerationRequestBudgetConfig | None = None,
         context_window_tokens: int | None = None,
         context_window_source: str = "generation_model_context_window_tokens",
+        budget_source: str = "generation_request_budget",
     ) -> EffectiveRequestBudget:
         budget = self.generation_request_budget if declared is None else declared
         operation_input = allowance.input_tokens_limit if allowance is not None else None
@@ -743,10 +752,10 @@ class InferenceConfig(BaseModel):
         explicit = budget.model_fields_set
         provenance = BudgetProvenance(
             context_window=context_window_source,
-            input_limit=_budget_source(operation, budget.input_tokens_limit, operation_input),
-            output_limit=_budget_source(operation, budget.output_tokens_limit, operation_output),
-            output_reserve="generation_request_budget" if budget.output_reserve_tokens is not None else "default",
-            safety_margin=self._safety_margin_source(budget, explicit),
+            input_limit=_budget_source(operation, budget.input_tokens_limit, operation_input, budget_source),
+            output_limit=_budget_source(operation, budget.output_tokens_limit, operation_output, budget_source),
+            output_reserve=budget_source if budget.output_reserve_tokens is not None else "default",
+            safety_margin=self._safety_margin_source(budget, explicit, budget_source),
             estimator=f"{budget.estimator_id}@{budget.estimator_version}",
         )
         output_tokens_limit = _narrowest(budget.output_tokens_limit, operation_output)
@@ -767,11 +776,13 @@ class InferenceConfig(BaseModel):
             safety_margin_tokens=budget.safety_margin_tokens,
         )
 
-    def _safety_margin_source(self, budget: GenerationRequestBudgetConfig, explicit: set[str]) -> str:
+    def _safety_margin_source(
+        self, budget: GenerationRequestBudgetConfig, explicit: set[str], budget_source: str
+    ) -> str:
         if "safety_margin_tokens" in explicit and budget.safety_margin_tokens > 0:
-            return "generation_request_budget.absolute"
+            return f"{budget_source}.absolute"
         if "safety_margin_ratio" in explicit:
-            return "generation_request_budget.ratio"
+            return f"{budget_source}.ratio"
         return "default"
 
     @field_validator("generation_model", "embedding_model", "embedding_profile_id", "rerank_model", "decision_model")

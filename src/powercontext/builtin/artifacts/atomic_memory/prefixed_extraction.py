@@ -39,6 +39,7 @@ from pydantic import ValidationError
 
 from powercontext.builtin.artifacts.prompt.service import current_prompt
 from powercontext.builtin.inference import InferenceError, InvalidInferenceOutputError, TokenEstimator
+from powercontext.builtin.inference.dispatch import record_dispatch
 from powercontext.builtin.inference.models import (
     ConversationReply,
     ConversationTurn,
@@ -65,6 +66,7 @@ _GATEWAY_METADATA_KEYS = {PREFIX_HANDLE_KEY, PREFIX_INPUT_TOKENS_KEY, PREFIX_OUT
 TURN_KEY = "turn"
 EXTRACT_PATH = "/gateway/v1/extract"
 
+
 # Gateway refusals that name their cause; other refusals are reported by kind.
 _GATEWAY_REASONS = {
     "prefix_extraction_disabled": "disabled",
@@ -74,6 +76,33 @@ _GATEWAY_REASONS = {
     "output_limit_unsupported": "output_limit_unsupported",
     "subscription_auth_failed": "credentials_unavailable",
     "invalid_continuation": "invalid_instruction",
+}
+
+
+# These exact error/status pairs are returned before Executor.run on the extraction route by
+# gateway middleware, request validation, auth, capacity reservation or upstream credential
+# preparation. Other refusals (including upstream passthrough errors) can occur after
+# generation and do not prove a non-send.
+_GATEWAY_UNSENT_ERRORS = {
+    "invalid_gateway_key": 401,
+    "invalid_scope_id": 400,
+    "input_capacity_unconfirmed": 503,
+    "input_capacity_disabled": 503,
+    "prefix_extraction_disabled": 404,
+    "prefix_unavailable": 404,
+    "invalid_instruction": 400,
+    "invalid_continuation": 400,
+    "invalid_body": 400,
+    "output_limit_unsupported": 400,
+    "output_token_limit_exceeded": 400,
+    "upload_timeout": 408,
+    "prefix_channel_ambiguous": 409,
+    "target_mismatch": 409,
+    "prefix_invalid": 500,
+    "subscription_auth_failed": 502,
+    "capacity_busy": 503,
+    "concurrency_limit": 503,
+    "request_body_too_large": 413,
 }
 
 
@@ -167,13 +196,7 @@ class GatewayPrefixedExtractor:
         body: dict[str, Any] = {"handle": handle, "instruction": instruction}
         if self.max_output_tokens is not None:
             body["max_output_tokens"] = self.max_output_tokens
-        try:
-            response = await self.client.post(EXTRACT_PATH, json=body, headers=_scope_headers(value.scope_id))
-        except httpx.HTTPError as error:
-            raise PrefixedExtractionUnavailable("gateway_unavailable") from error
-        payload = _json_object(response)
-        if response.status_code != httpx.codes.OK:
-            raise PrefixedExtractionUnavailable(_refusal_reason(payload))
+        payload = await _send_extraction(self.client, body, value.scope_id)
         usage = _usage(payload.get("usage"), payload.get("model"))
         try:
             output = AtomicMemoryExtractionOutput.model_validate_json(_unfenced(payload["text"]))
@@ -342,17 +365,41 @@ class GatewayPrefixedConversation:
             body["continuation"] = [{"role": role, "text": text} for role, text in continuation]
         if self.max_output_tokens is not None:
             body["max_output_tokens"] = self.max_output_tokens
-        try:
-            response = await self.client.post(EXTRACT_PATH, json=body, headers=_scope_headers(start.scope_id))
-        except httpx.HTTPError as error:
-            raise PrefixedExtractionUnavailable("gateway_unavailable") from error
-        payload = _json_object(response)
-        if response.status_code != httpx.codes.OK:
-            raise PrefixedExtractionUnavailable(_refusal_reason(payload))
+        payload = await _send_extraction(self.client, body, start.scope_id)
         text = payload.get("text")
         if not isinstance(text, str):
             raise PrefixedExtractionUnavailable("gateway_error")
         return text, _usage(payload.get("usage"), payload.get("model"))
+
+
+async def _send_extraction(client: httpx.AsyncClient, body: dict[str, Any], scope_id: str | None) -> dict[str, Any]:
+    """Count model sends, excluding gateway outcomes that prove no upstream hand-off."""
+
+    try:
+        response = await client.post(EXTRACT_PATH, json=body, headers=_scope_headers(scope_id))
+    except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout) as error:
+        raise PrefixedExtractionUnavailable("gateway_unavailable") from error
+    except httpx.HTTPError as error:
+        # A write/read failure cannot establish whether the gateway sent upstream.
+        record_dispatch()
+        raise PrefixedExtractionUnavailable("gateway_unavailable") from error
+    payload = _json_object(response)
+    if response.status_code == httpx.codes.OK:
+        record_dispatch()
+        return payload
+    error = payload.get("error")
+    definitely_not_sent = (isinstance(error, str) and _GATEWAY_UNSENT_ERRORS.get(error) == response.status_code) or (
+        response.status_code == httpx.codes.BAD_GATEWAY and payload.get("decision") == "not_sent"
+    )
+    if (
+        response.status_code in {httpx.codes.SERVICE_UNAVAILABLE, httpx.codes.GATEWAY_TIMEOUT}
+        and payload.get("decision") in ("deadline_exceeded", "gateway_shutdown", "request_cancelled")
+        and payload.get("model_send") in ("no_send", "definitely_not_sent")
+    ):
+        definitely_not_sent = True
+    if not definitely_not_sent:
+        record_dispatch()
+    raise PrefixedExtractionUnavailable(_refusal_reason(payload))
 
 
 def _messages(history: tuple[object, ...]) -> list[tuple[str, str]]:

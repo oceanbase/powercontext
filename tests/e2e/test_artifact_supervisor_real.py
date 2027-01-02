@@ -20,7 +20,7 @@ import json
 import sqlite3
 import subprocess
 import sys
-from contextlib import closing
+from contextlib import closing, suppress
 from pathlib import Path
 from typing import Any
 
@@ -34,6 +34,31 @@ from tests.e2e.topic_memory_product.common import FakeInference, start_loopback_
 # watchdog interrupted recovery under the 32-worker CI load before the CLI
 # could finish or emit its own bounded failure report.
 _ACCEPTANCE_PROCESS_TIMEOUT_SECONDS = 660 + 60
+
+
+def _run_supervisor_cli(
+    command: list[str], *, cwd: Path, directory: Path, run_name: str
+) -> subprocess.CompletedProcess[str]:
+    captured: subprocess.CompletedProcess[str] | subprocess.TimeoutExpired | None = None
+    try:
+        captured = subprocess.run(
+            command, cwd=cwd, capture_output=True, text=True, timeout=_ACCEPTANCE_PROCESS_TIMEOUT_SECONDS, check=False
+        )
+    except subprocess.TimeoutExpired as error:
+        captured = error
+        raise
+    else:
+        return captured
+    finally:
+        if captured is not None:
+            # Keep pipe/EOF waiting unchanged; retain even partial output on timeout.
+            # Diagnostic failures must not replace the CLI result or original exception.
+            with suppress(OSError):
+                logs = directory / "logs"
+                logs.mkdir(parents=True, exist_ok=True)
+                for stream, content in (("stdout", captured.stdout), ("stderr", captured.stderr)):
+                    data = content.encode("utf-8") if isinstance(content, str) else content or b""
+                    (logs / f"{run_name}-{stream}.log").write_bytes(data)
 
 
 def _source_family_output(schema: str, request: dict[str, Any]) -> dict[str, Any]:
@@ -137,14 +162,7 @@ def test_supervisor_acceptance_retrieves_scope_owned_topics(tmp_path, monkeypatc
             "POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_DIMENSION=4\n",
             encoding="utf-8",
         )
-        process = subprocess.run(
-            command,
-            cwd=tmp_path,
-            capture_output=True,
-            text=True,
-            timeout=_ACCEPTANCE_PROCESS_TIMEOUT_SECONDS,
-            check=False,
-        )
+        process = _run_supervisor_cli(command, cwd=tmp_path, directory=directory, run_name="initial")
         assert process.returncode == 0, f"{process.stdout}\n{process.stderr}"
         report = json.loads((directory / "report.json").read_text(encoding="utf-8"))
         assert report["artifact_counts"]["topic-memory"] >= 1
@@ -166,14 +184,7 @@ def test_supervisor_acceptance_retrieves_scope_owned_topics(tmp_path, monkeypatc
                 """
             )
             assert changed.rowcount == 1
-        rejected = subprocess.run(
-            [*command, "--resume"],
-            cwd=tmp_path,
-            capture_output=True,
-            text=True,
-            timeout=_ACCEPTANCE_PROCESS_TIMEOUT_SECONDS,
-            check=False,
-        )
+        rejected = _run_supervisor_cli([*command, "--resume"], cwd=tmp_path, directory=directory, run_name="resume")
         assert rejected.returncode == 1, f"{rejected.stdout}\n{rejected.stderr}"
         failure = json.loads((directory / "report.json").read_text(encoding="utf-8"))
         assert failure["status"] == "FAIL"

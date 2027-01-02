@@ -1563,6 +1563,46 @@ def test_ready_counts_each_queued_scope_once_across_scans(tmp_path):
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("queue_kind", ["memory", "database"])
+def test_lifting_an_unblocked_queued_scope_keeps_fifo_order(tmp_path, queue_kind):
+    async def scenario():
+        async with _profile(tmp_path, "lift-queued") as profile:
+            scopes = [f"s{index}" for index in range(7)]
+            for scope in scopes:
+                await _request(profile.database, BINDING, scope)
+            gate = asyncio.Event()
+            launcher = _Launcher(profile.database, gates={scopes[0]: gate})
+            queue = (
+                InMemoryArtifactProcessingQueue()
+                if queue_kind == "memory"
+                else DatabaseArtifactProcessingQueue(profile.database)
+            )
+            # Establish FIFO before discovery and consumption can run concurrently.
+            async with profile.database.transaction() as connection:
+                intents = ArtifactProcessingIntentRepository()
+                queued = []
+                for scope in scopes:
+                    row = await intents.schedule(connection, scope, BINDING)
+                    assert row is not None
+                    queued.append(QueuedScope(scope, row.report_generation))
+                put_at = await database_utc_now(connection)
+            await queue.put(BINDING, queued, put_at)
+            async with _supervisor(profile, launcher, queue=queue) as supervisor:
+                await _wait(lambda: len(launcher.assignments) == 1)
+                assert launcher.assignments[0].scope_id == scopes[0]
+                # Dream admission lifts the block before requesting another generation.
+                async with profile.database.transaction() as connection:
+                    intents = ArtifactProcessingIntentRepository()
+                    await intents.lift_block(connection, scopes[2], BINDING)
+                    await intents.request(connection, scopes[2], BINDING)
+                gate.set()
+                await _wait(lambda: len(launcher.assignments) == len(scopes))
+                assert [work.scope_id for work in launcher.assignments] == scopes
+                await _wait(lambda: supervisor.family_status["memory"]["completed"] == len(scopes))
+
+    asyncio.run(scenario())
+
+
 def test_replace_binding_completes_when_discovery_times_out_in_cleanup(tmp_path):
     async def scenario():
         in_cleanup = asyncio.Event()

@@ -106,6 +106,30 @@ def test_separate_limits_require_a_declared_input_limit() -> None:
     assert "separate_limits requires input_tokens_limit" in message
 
 
+def test_separate_limits_with_no_input_capacity_remain_loadable() -> None:
+    config = _config(
+        generation_request_budget={
+            "context_semantics": "separate_limits",
+            "input_tokens_limit": 1_000,
+            "safety_margin_tokens": 1_000,
+        }
+    )
+    assert config.generation_budget("atomic_memory.extract").allowed_input_tokens == 0
+
+
+def test_operation_allowance_with_no_input_capacity_remains_loadable() -> None:
+    config = _config(
+        generation_request_budget={
+            "context_semantics": "separate_limits",
+            "input_tokens_limit": 1_000,
+            "safety_margin_tokens": 500,
+        },
+        generation_operation_budgets={"skill.generate": {"input_tokens_limit": 500}},
+    )
+    assert config.generation_budget("skill.generate").allowed_input_tokens == 0
+    assert config.generation_budget("atomic_memory.extract").allowed_input_tokens == 500
+
+
 def test_model_settings_and_declared_output_limit_must_agree() -> None:
     message = _rejected(
         generation_model="test/model",
@@ -284,6 +308,102 @@ def test_rerank_workload_and_demonstration_use_distinct_operation_allowances() -
     assert config.rerank_demonstration_budget.allowed_input_tokens == 200
 
 
+def test_operation_allowance_uses_the_declared_dedicated_endpoint_budget() -> None:
+    config = _config(
+        generation_model="test/model",
+        generation_request_budget={
+            "context_semantics": "separate_limits",
+            "input_tokens_limit": 8_000,
+            "output_reserve_tokens": 1,
+            "safety_margin_ratio": 0,
+        },
+        decision_model="test/decision",
+        decision_context_window_tokens=8_000,
+        decision_request_budget={
+            "context_semantics": "separate_limits",
+            "input_tokens_limit": 4_000,
+            "output_reserve_tokens": 1,
+            "safety_margin_ratio": 0,
+        },
+        rerank_model="test/rerank",
+        rerank_context_window_tokens=8_000,
+        rerank_request_budget={
+            "context_semantics": "separate_limits",
+            "input_tokens_limit": 4_000,
+            "output_reserve_tokens": 1,
+            "safety_margin_ratio": 0,
+        },
+        generation_operation_budgets={
+            "memory.write-gate": {"input_tokens_limit": 4_000},
+            "memory.rerank": {"input_tokens_limit": 4_000},
+            "prompt_demonstrations": {"input_tokens_limit": 4_000},
+        },
+    )
+
+    assert config.decision_budget is not None
+    assert config.decision_budget.allowed_input_tokens == 4_000
+    assert config.decision_budget.provenance.input_limit == "generation_operation_budgets.memory.write-gate"
+    assert config.rerank_budget is not None
+    assert config.rerank_budget.allowed_input_tokens == 4_000
+    assert config.rerank_budget.provenance.input_limit == "generation_operation_budgets.memory.rerank"
+    assert config.rerank_demonstration_budget is not None
+    assert config.rerank_demonstration_budget.allowed_input_tokens == 4_000
+    assert config.rerank_demonstration_budget.provenance.input_limit == (
+        "generation_operation_budgets.prompt_demonstrations"
+    )
+
+
+@pytest.mark.parametrize(
+    ("endpoint", "operation"),
+    [
+        ("decision", "memory.write-gate"),
+        ("rerank", "memory.rerank"),
+        ("rerank", "prompt_demonstrations"),
+    ],
+)
+def test_operation_allowance_clamps_to_the_declared_dedicated_endpoint_limit(endpoint: str, operation: str) -> None:
+    config = _config(
+        generation_model="test/model",
+        generation_request_budget={
+            "context_semantics": "separate_limits",
+            "input_tokens_limit": 8_000,
+            "output_reserve_tokens": 1,
+            "safety_margin_ratio": 0,
+        },
+        **{
+            f"{endpoint}_model": "test/endpoint",
+            f"{endpoint}_context_window_tokens": 8_000,
+            f"{endpoint}_request_budget": {
+                "context_semantics": "separate_limits",
+                "input_tokens_limit": 1_000,
+                "output_reserve_tokens": 1,
+                "safety_margin_ratio": 0,
+            },
+        },
+        generation_operation_budgets={operation: {"input_tokens_limit": 2_000}},
+    )
+
+    budget = (
+        config.rerank_demonstration_budget
+        if operation == "prompt_demonstrations"
+        else getattr(config, f"{endpoint}_budget")
+    )
+    assert budget is not None
+    assert budget.allowed_input_tokens == 1_000
+
+
+@pytest.mark.parametrize(("endpoint", "operation"), [("decision", "memory.write-gate"), ("rerank", "memory.rerank")])
+def test_dedicated_model_without_a_budget_keeps_generation_allowance_validation(endpoint: str, operation: str) -> None:
+    message = _rejected(
+        generation_model="test/model",
+        generation_request_budget={"input_tokens_limit": 1_000},
+        **{f"{endpoint}_model": "test/endpoint"},
+        generation_operation_budgets={operation: {"input_tokens_limit": 2_000}},
+    )
+
+    assert "must not exceed generation_request_budget.input_tokens_limit" in message
+
+
 def test_operation_output_limit_narrows_the_deployment_reserve() -> None:
     config = _config(
         generation_model="test/model",
@@ -307,6 +427,49 @@ def test_rerank_demonstration_limits_apply_the_prompt_allowance() -> None:
     assert limits.timeout_seconds == 10
 
 
+@pytest.mark.parametrize(("endpoint", "operation"), [("decision", "memory.write-gate"), ("rerank", "memory.rerank")])
+def test_operation_allowance_clamps_dedicated_endpoint_request_limits(endpoint: str, operation: str) -> None:
+    config = _config(
+        generation_model="test/model",
+        generation_max_requests=8,
+        generation_timeout_seconds=120.0,
+        generation_operation_budgets={operation: {"max_requests": 5, "timeout_seconds": 61.0}},
+        **{
+            f"{endpoint}_model": "test/endpoint",
+            f"{endpoint}_max_requests": 4,
+            f"{endpoint}_timeout_seconds": 60.0,
+        },
+    )
+    limits = config.generation_limits(operation)
+    assert limits.max_requests == 4
+    assert limits.timeout_seconds == 60.0
+
+
+def test_prompt_demonstrations_limits_follow_the_runtime_endpoint() -> None:
+    dedicated = _config(
+        generation_model="test/model",
+        generation_max_requests=8,
+        generation_timeout_seconds=120.0,
+        rerank_model="test/rerank",
+        rerank_max_requests=4,
+        rerank_timeout_seconds=60.0,
+        generation_operation_budgets={"prompt_demonstrations": {"max_requests": 3, "timeout_seconds": 45.0}},
+    )
+    limits = dedicated.rerank_demonstration_limits()
+    assert limits.max_requests == 3
+    assert limits.timeout_seconds == 45.0
+
+    message = _rejected(
+        generation_model="test/model",
+        generation_max_requests=2,
+        generation_timeout_seconds=30.0,
+        rerank_max_requests=4,
+        rerank_timeout_seconds=60.0,
+        generation_operation_budgets={"prompt_demonstrations": {"max_requests": 3}},
+    )
+    assert "prompt_demonstrations.max_requests must not exceed generation_max_requests" in message
+
+
 def test_null_output_reserve_is_treated_as_unset() -> None:
     config = _config(
         generation_model="test/model",
@@ -326,3 +489,33 @@ def test_embedding_configuration_rejects_input_overrides(input_override) -> None
     )
     assert "must not override input" in message
     assert "X" * 900 not in message
+
+
+@pytest.mark.parametrize(
+    "endpoint,operation,setting,ceiling,allowance",
+    [
+        ("rerank", "memory.rerank", "timeout_seconds", 10, 20),
+        ("decision", "memory.write-gate", "timeout_seconds", 5, 20),
+        ("rerank", "memory.rerank", "max_requests", 1, 2),
+    ],
+)
+def test_dedicated_endpoint_limits_clamp_existing_operation_allowances(
+    endpoint, operation, setting, ceiling, allowance
+):
+    config = _config(
+        **{f"{endpoint}_{setting}": ceiling}, generation_operation_budgets={operation: {setting: allowance}}
+    )
+    assert getattr(config.generation_limits(operation), setting) == ceiling
+
+
+def test_an_unusable_profile_allowance_does_not_prevent_memory_configuration():
+    config = _config(
+        generation_request_budget={
+            "context_semantics": "separate_limits",
+            "input_tokens_limit": 100_000,
+            "safety_margin_tokens": 2000,
+        },
+        generation_operation_budgets={"profile.generate": {"input_tokens_limit": 1500}},
+    )
+    assert config.generation_budget("atomic_memory.extract").allowed_input_tokens == 98_000
+    assert config.generation_budget("profile.generate").allowed_input_tokens == 0
