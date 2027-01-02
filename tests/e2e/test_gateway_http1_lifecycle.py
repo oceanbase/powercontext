@@ -33,6 +33,7 @@ from pathlib import Path
 from threading import Event, Lock, Thread
 
 import httpx
+import openai
 import pytest
 
 from tests.e2e.test_server_uds import _HEADERS, _TOKEN, _environment, _running_server
@@ -43,6 +44,7 @@ _KEY = "disposable-gateway-lifecycle-key"
 
 @pytest.fixture(scope="module")
 def gateway_binary():
+    target_dir = Path(os.environ.get("CARGO_TARGET_DIR", _ROOT / "gateway/target"))
     cargo = shutil.which("cargo") or str(Path.home() / ".cargo/bin/cargo")
     subprocess.run(
         [
@@ -52,7 +54,7 @@ def gateway_binary():
             "--manifest-path",
             str(_ROOT / "gateway/Cargo.toml"),
             "--target-dir",
-            str(_ROOT / "gateway/target"),
+            str(target_dir),
             "-p",
             "pc-gateway-app",
         ],
@@ -61,7 +63,7 @@ def gateway_binary():
         text=True,
         timeout=120,
     )
-    return _ROOT / "gateway/target/debug/pc-gateway"
+    return target_dir / "debug/pc-gateway"
 
 
 class _Provider(ThreadingHTTPServer):
@@ -72,6 +74,8 @@ class _Provider(ThreadingHTTPServer):
         self.protocol = protocol
         self.reply = reply
         self.stream_reply = None
+        self.close_without_response = False
+        self.error_reply: tuple[int, bytes] | None = None
         self.lock = Lock()
         self.sends = 0
         self.hold = False
@@ -92,11 +96,24 @@ class _ProviderHandler(BaseHTTPRequestHandler):
         assert isinstance(provider, _Provider)
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         assert request["model"] == "test"
-        streaming = request["stream"]
+        streaming = bool(request.get("stream", False))
         assert provider.protocol == "openai-chat" or streaming is False
         with provider.lock:
             provider.sends += 1
             hold = provider.hold
+            close_without_response = provider.close_without_response
+            error_reply = provider.error_reply
+        if close_without_response:
+            self.close_connection = True
+            return
+        if error_reply is not None:
+            status, error_body = error_reply
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(error_body)))
+            self.end_headers()
+            self.wfile.write(error_body)
+            return
         if hold:
             provider.received.set()
             assert provider.release.wait(provider.hold_timeout), "test did not release the remote provider"
@@ -849,6 +866,191 @@ def test_real_core_uds_staged_shutdown(tmp_path, short_tmp_path, gateway_binary,
         if bypass is not None:
             bypass.close()
         provider.release.set()
+        provider.shutdown()
+        provider.server_close()
+        thread.join(timeout=5)
+        assert not thread.is_alive()
+
+
+@contextmanager
+def _openai_sdk_client(address: tuple[str, int], *, max_retries: int | None = None):
+    recorded: list[tuple[int, str | None]] = []
+
+    def _record_response(response: object) -> None:
+        status_code = getattr(response, "status_code", 0)
+        headers = getattr(response, "headers", {})
+        recorded.append((int(status_code), headers.get("x-should-retry")))
+
+    with openai.DefaultHttpxClient(
+        trust_env=False, timeout=10, event_hooks={"response": [_record_response]}
+    ) as http_client:
+        base_url = f"http://{address[0]}:{address[1]}/gateway/v1"
+        if max_retries is None:
+            client = openai.OpenAI(base_url=base_url, api_key=_KEY, http_client=http_client)
+        else:
+            client = openai.OpenAI(base_url=base_url, api_key=_KEY, http_client=http_client, max_retries=max_retries)
+        yield client, recorded
+
+
+def _invoke_openai_sdk(client: openai.OpenAI, protocol: str, *, stream: bool) -> str:
+    if protocol == "openai-chat":
+        if stream:
+            chat_stream = client.chat.completions.create(
+                model="test",
+                max_tokens=64,
+                messages=[{"role": "user", "content": "hello"}],
+                stream=True,
+            )
+            return "".join(chunk.choices[0].delta.content or "" for chunk in chat_stream if chunk.choices)
+        chat_reply = client.chat.completions.create(
+            model="test",
+            max_tokens=64,
+            messages=[{"role": "user", "content": "hello"}],
+            stream=False,
+        )
+        return chat_reply.choices[0].message.content or ""
+    if stream:
+        response_stream = client.responses.create(
+            model="test",
+            max_output_tokens=64,
+            input=[{"role": "user", "content": "hello"}],
+            store=False,
+            stream=True,
+        )
+        return "".join(
+            getattr(event, "delta", "")
+            for event in response_stream
+            if getattr(event, "type", "") == "response.output_text.delta"
+        )
+    response_reply = client.responses.create(
+        model="test",
+        max_output_tokens=64,
+        input=[{"role": "user", "content": "hello"}],
+        store=False,
+        stream=False,
+    )
+    return response_reply.output_text
+
+
+@pytest.mark.parametrize("protocol", ["openai-chat", "openai-responses"])
+def test_openai_sdk_does_not_retry_send_indeterminate_after_provider_disconnect(
+    tmp_path, short_tmp_path, gateway_binary, protocol
+):
+    provider = _Provider(protocol)
+    provider.close_without_response = True
+    thread = Thread(target=provider.serve_forever, daemon=True)
+    thread.start()
+    endpoint = f"http://127.0.0.1:{provider.server_port}/provider"
+    uds = short_tmp_path / "core.sock"
+    extra_env = {
+        "PC_GATEWAY_STEERING": "off",
+        "PC_GATEWAY_SEDIMENT": "off",
+        "PC_GATEWAY_MAX_CONCURRENT": "4",
+    }
+    try:
+        with (
+            _lifecycle_core(tmp_path, uds, endpoint, protocol, protection="enforcing") as (_, scope),
+            _gateway(gateway_binary, tmp_path, uds, endpoint, scope, extra_env=extra_env) as (address, _, _),
+        ):
+            for stream in (False, True):
+                with provider.lock:
+                    provider.sends = 0
+                with _openai_sdk_client(address) as (client, recorded):
+                    assert client.max_retries == 2
+                    with pytest.raises(openai.InternalServerError) as exc_info:
+                        _invoke_openai_sdk(client, protocol, stream=stream)
+                    assert provider.sends == 1, f"expected 1 POST for {protocol} stream={stream}, got {provider.sends}"
+                    assert exc_info.value.status_code == 502
+                    assert exc_info.value.response.headers.get("x-should-retry") == "false"
+                    assert exc_info.value.response.json() == {"decision": "send_indeterminate"}
+                    assert recorded == [(502, "false")]
+
+                with provider.lock:
+                    provider.sends = 0
+                with _openai_sdk_client(address, max_retries=0) as (client, recorded):
+                    with pytest.raises(openai.InternalServerError) as exc_info:
+                        _invoke_openai_sdk(client, protocol, stream=stream)
+                    assert provider.sends == 1
+                    assert exc_info.value.status_code == 502
+                    assert exc_info.value.response.headers.get("x-should-retry") == "false"
+                    assert exc_info.value.response.json() == {"decision": "send_indeterminate"}
+                    assert recorded == [(502, "false")]
+    finally:
+        provider.shutdown()
+        provider.server_close()
+        thread.join(timeout=5)
+        assert not thread.is_alive()
+
+
+@pytest.mark.parametrize("protocol", ["openai-chat", "openai-responses"])
+def test_openai_sdk_retry_controls_stay_unchanged(tmp_path, short_tmp_path, gateway_binary, protocol):
+    provider = _Provider(protocol)
+    thread = Thread(target=provider.serve_forever, daemon=True)
+    thread.start()
+    endpoint = f"http://127.0.0.1:{provider.server_port}/provider"
+    uds = short_tmp_path / "core.sock"
+    extra_env = {
+        "PC_GATEWAY_STEERING": "off",
+        "PC_GATEWAY_SEDIMENT": "off",
+        "PC_GATEWAY_MAX_ATTEMPTS": "1",
+        "PC_GATEWAY_MAX_CONCURRENT": "4",
+    }
+    try:
+        with (
+            _lifecycle_core(tmp_path, uds, endpoint, protocol, protection="disabled") as (_, scope),
+            _gateway(gateway_binary, tmp_path, uds, endpoint, scope, extra_env=extra_env) as (address, _, _),
+        ):
+            for stream in (False, True):
+                with provider.lock:
+                    provider.sends = 0
+                    provider.error_reply = None
+                with _openai_sdk_client(address) as (client, recorded):
+                    assert client.max_retries == 2
+                    text = _invoke_openai_sdk(client, protocol, stream=stream)
+                    assert "已检查" in text
+                    assert provider.sends == 1
+                    assert len(recorded) == 1
+                    assert recorded[0][0] in {200, 201}
+                    assert recorded[0][1] is None
+
+            upstream_error = {"error": {"message": "upstream bad gateway", "type": "server_error"}}
+            with provider.lock:
+                provider.sends = 0
+                provider.error_reply = (502, json.dumps(upstream_error).encode())
+            with _openai_sdk_client(address) as (client, recorded):
+                assert client.max_retries == 2
+                with pytest.raises(openai.InternalServerError) as exc_info:
+                    _invoke_openai_sdk(client, protocol, stream=False)
+                assert exc_info.value.status_code == 502
+                assert exc_info.value.response.headers.get("x-should-retry") is None
+                assert exc_info.value.response.json() == upstream_error
+                assert provider.sends == 3
+                assert recorded == [(502, None), (502, None), (502, None)]
+
+        with socket.socket() as unused:
+            unused.bind(("127.0.0.1", 0))
+            closed_port = unused.getsockname()[1]
+        closed_endpoint = f"http://127.0.0.1:{closed_port}/provider"
+        not_sent_dir = tmp_path / "not-sent"
+        not_sent_dir.mkdir(parents=True, exist_ok=True)
+        not_sent_uds = short_tmp_path / "not-sent.sock"
+        with (
+            _lifecycle_core(not_sent_dir, not_sent_uds, closed_endpoint, protocol, protection="disabled") as (_, scope),
+            _gateway(gateway_binary, not_sent_dir, not_sent_uds, closed_endpoint, scope, extra_env=extra_env) as (
+                address,
+                _,
+                _,
+            ),
+            _openai_sdk_client(address) as (client, recorded),
+        ):
+            assert client.max_retries == 2
+            with pytest.raises(openai.InternalServerError) as exc_info:
+                _invoke_openai_sdk(client, protocol, stream=False)
+            assert exc_info.value.status_code == 502
+            assert exc_info.value.response.headers.get("x-should-retry") is None
+            assert exc_info.value.response.json()["decision"] == "not_sent"
+            assert recorded == [(502, None), (502, None), (502, None)]
+    finally:
         provider.shutdown()
         provider.server_close()
         thread.join(timeout=5)
