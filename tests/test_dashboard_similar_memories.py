@@ -23,11 +23,15 @@ from pathlib import Path
 
 import httpx
 import pytest
+from fastapi.testclient import TestClient
 
 from powercontext.server.dashboard.api import DashboardAPI
 from powercontext.server.dashboard.routes import router as dashboard_router
 from powercontext.server.dashboard.similar_memories import compute_line_diff, filter_suggestions, prepare_query
 from tests.e2e.test_access_control_regressions import _scope, _server
+from tests.test_dashboard import create_scope
+from tests.test_dashboard import dashboard as dashboard
+from tests.test_dashboard_profile_prompts import _launch_playwright_browser, _route_dashboard_browser
 
 _ORIGIN = "http://test"
 _SCRIPT_PATH = Path(__file__).resolve().parents[1] / "src/powercontext/server/dashboard/static/similar-memories.js"
@@ -561,22 +565,27 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
   assertCleared();
 
   // The headers arrived before access loss, but neither JSON body was ready.
-  fetchQueue.push(suggestions);
-  mobileFind.click();
-  await flush();
-  let finishSearch, finishCompare;
-  fetchQueue.push(
-    {...suggestions, json: () => new Promise(resolve => { finishSearch = resolve; })},
-    {...diff, json: () => new Promise(resolve => { finishCompare = resolve; })},
-  );
-  findBtn.click();
-  compare(mobile);
-  await flush();
-  document.dispatch('htmx:responseError', {xhr: {status: 403}});
-  finishSearch(await suggestions.json());
-  finishCompare(await diff.json());
-  await flush();
-  assertCleared();
+  for (const deny of [
+    () => document.dispatch('htmx:responseError', {xhr: {status: 403}}),
+    () => document.dispatch('powercontext:access-denied'),
+  ]) {
+    fetchQueue.push(suggestions);
+    mobileFind.click();
+    await flush();
+    let finishSearch, finishCompare;
+    fetchQueue.push(
+      {...suggestions, json: () => new Promise(resolve => { finishSearch = resolve; })},
+      {...diff, json: () => new Promise(resolve => { finishCompare = resolve; })},
+    );
+    findBtn.click();
+    compare(mobile);
+    await flush();
+    deny();
+    finishSearch(await suggestions.json());
+    finishCompare(await diff.json());
+    await flush();
+    assertCleared();
+  }
 
   // Late response ignored after Scope switch clears results
   let resolveLate;
@@ -604,3 +613,62 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
     )
     assert result.returncode == 0, result.stderr + result.stdout
     assert "ALL_SIMILAR_MEMORIES_JS_ASSERTIONS_PASSED" in result.stdout
+
+
+@pytest.mark.parametrize("origin", ["notes", "topics"])
+def test_picker_session_expiry_clears_similar_results_and_cancels_pending_note(
+    dashboard: TestClient, origin: str
+) -> None:
+    playwright = pytest.importorskip("playwright.sync_api")
+    scope = create_scope(dashboard, "Session expiry")["scope_id"]
+
+    def remember(version: str) -> str:
+        response = dashboard.post(
+            "/v1/memory/remember",
+            json={"scope_id": scope, "kind": "constraint", "text": f"This project requires Python {version}."},
+        )
+        assert response.status_code == 200
+        return response.json()["records"][0]["artifact"]["artifact_id"]
+
+    current = remember("3.11")
+    other = remember("3.12")
+    with playwright.sync_playwright() as runtime:
+        browser = _launch_playwright_browser(playwright, runtime)
+        try:
+            page = browser.new_page()
+            _route_dashboard_browser(page, dashboard)
+            links = page.locator("[data-similar-list] a")
+            if origin == "notes":
+                page.goto(f"http://testserver/dashboard/notes?scope={scope}&artifact={current}&revision=1&lang=en")
+                for width in (390, 1440):
+                    page.set_viewport_size({"width": width, "height": 1000})
+                    page.locator("[data-similar-find]:visible").click()
+                    page.locator("[data-similar-list]:visible button").first.click()
+                    playwright.expect(page.locator("[data-similar-diff-body]:visible tr").first).to_be_visible()
+                playwright.expect(links).to_have_count(2)
+                navigate = page.locator(f'a.note-selector[href*="artifact={other}"]:visible').first
+            else:
+                page.goto(f"http://testserver/dashboard/topics?scope={scope}&lang=en")
+                playwright.expect(page.locator("[data-similar-memories]")).to_have_count(0)
+                navigate = page.locator('a.nav-link[href*="/dashboard/notes"]:visible').first
+
+            # The old session has already authorized a note read, but the result is still in flight.
+            original_url = page.url
+            pending = []
+            page.route("**/dashboard/notes?*", pending.append)
+            with page.expect_request("**/dashboard/notes?*") as read:
+                navigate.click()
+            response = dashboard.get(read.value.url)
+            assert response.status_code == 200
+            page.route("**/dashboard/scope-options?*query=expired*", lambda route: route.fulfill(status=401))
+            with page.expect_event("requestfailed", predicate=lambda request: request == read.value, timeout=5000):
+                page.locator(".scope-picker .ts-control").click()
+                page.locator(".scope-picker .dropdown-input").fill("expired")
+                playwright.expect(page.locator("[data-scope-error]")).to_be_visible()
+                playwright.expect(links).to_have_count(0)
+                playwright.expect(page.locator("[data-similar-diff-body] tr")).to_have_count(0)
+                playwright.expect(page.locator("[data-similar-compare]:not([hidden])")).to_have_count(0)
+                pending[0].fulfill(status=200, content_type="text/html", body=response.content)
+            playwright.expect(page).to_have_url(original_url)
+        finally:
+            browser.close()

@@ -15,6 +15,7 @@ limitations under the License.
 */
 (() => {
   const instances = new Map();
+  const pendingNotes = new Set();
 
   function clearComparison(root, state) {
     state.compareSeq += 1;
@@ -37,6 +38,9 @@ limitations under the License.
   }
 
   function clearDenied() {
+    for (const xhr of pendingNotes) {
+      if (xhr.readyState !== XMLHttpRequest.DONE) xhr.abort();
+    }
     for (const [root, state] of instances) {
       clearAll(root, state);
       root.querySelector('[data-similar-feedback]').textContent = root.dataset.denied;
@@ -212,22 +216,31 @@ limitations under the License.
     });
   }
 
-  document.addEventListener('powercontext:access-denied', clearDenied);
-  document.addEventListener('htmx:responseError', event => {
-    if ([401, 403].includes(event.detail.xhr?.status)) clearDenied();
-  });
-  document.addEventListener('htmx:beforeRequest', event => {
-    const path = event.detail.pathInfo?.finalRequestPath || event.detail.pathInfo?.requestPath;
-    if (!path) return;
-    const url = new URL(path, location.href);
+  function beforeNavigation({detail}) {
+    const {xhr, path, pathInfo, target} = detail;
+    const requestPath = path || pathInfo?.finalRequestPath || pathInfo?.requestPath;
+    if (!requestPath) return;
+    const url = new URL(requestPath, location.href);
+    // A late note swap would replace the denied panels with the previous session's detail.
+    if (xhr && url.pathname === '/dashboard/notes') {
+      pendingNotes.add(xhr);
+      xhr.addEventListener('loadend', () => pendingNotes.delete(xhr), {once: true});
+    }
     for (const [root, state] of instances) {
-      if (!event.detail.target?.contains(root)) continue;
+      if (!target?.contains(root)) continue;
       const nextScope = url.searchParams.get('scope');
       if (url.searchParams.has('scope') && nextScope !== root.dataset.scope) {
         clearAll(root, state);
       }
     }
+  }
+
+  document.addEventListener('powercontext:access-denied', clearDenied);
+  document.addEventListener('htmx:responseError', event => {
+    if ([401, 403].includes(event.detail.xhr?.status)) clearDenied();
   });
+  document.addEventListener('htmx:beforeRequest', beforeNavigation);
+  document.addEventListener('htmx:historyCacheMiss', beforeNavigation);
   document.addEventListener('htmx:beforeCleanupElement', event => {
     for (const [root, state] of instances) {
       if (event.detail.elt !== root && !event.detail.elt.contains(root)) continue;
