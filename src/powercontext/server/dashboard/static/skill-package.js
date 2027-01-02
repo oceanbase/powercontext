@@ -162,16 +162,14 @@ limitations under the License.
     state.statusEl.hidden = false;
   }
 
-  function setHistoryButtonsDisabled(disabled) {
+  function disableHistoryActions() {
     document.querySelectorAll('[data-history-package-preview], [data-history-package-download]').forEach(el => {
       if (el.tagName === 'BUTTON') {
-        el.disabled = disabled;
-      } else if (disabled) {
+        el.disabled = true;
+      } else {
+        el.removeAttribute('href');
         el.setAttribute('aria-disabled', 'true');
         el.classList.add('disabled');
-      } else {
-        el.removeAttribute('aria-disabled');
-        el.classList.remove('disabled');
       }
     });
   }
@@ -595,14 +593,16 @@ limitations under the License.
     invalidate(state, {clearDom: true, suspend: true});
     state.navigationXhr = xhr || null;
     state.historyNavigation = history;
-    setHistoryButtonsDisabled(true);
+    disableHistoryActions();
+    if (state.reloadEl) state.reloadEl.disabled = true;
     clearStatus(state);
   }
 
   function handleNavigationFailure(state, status) {
     state.navigationFailed = true;
     invalidate(state, {clearDom: true, suspend: true});
-    setHistoryButtonsDisabled(true);
+    disableHistoryActions();
+    if (state.reloadEl) state.reloadEl.disabled = false;
     const isAuth = status === 401 || status === 403;
     showStatus(
       state,
@@ -626,7 +626,6 @@ limitations under the License.
       root,
       scope: root.dataset.scope || '',
       artifact: root.dataset.artifact || '',
-      pageRevision: Number(root.dataset.revision || '0'),
       selectedRevision: Number(root.dataset.revision || '0'),
       pageUrl: location.href,
       epoch: 0,
@@ -670,7 +669,7 @@ limitations under the License.
     }
 
     if (root.dataset.hasPackage === '1') {
-      void loadManifest(state, state.pageRevision);
+      void loadManifest(state, state.selectedRevision);
     }
   }
 
@@ -764,22 +763,11 @@ limitations under the License.
   }
 
   document.addEventListener('htmx:beforeRequest', event => {
-    if (event.detail?.target?.id === 'workspace') cancelRestore();
-    const path = event.detail?.pathInfo?.finalRequestPath || event.detail?.pathInfo?.requestPath;
-    if (!path) return;
-    const url = new URL(path, location.href);
+    const target = event.detail?.target;
+    if (target?.id === 'workspace') cancelRestore();
+    // Compare replaces the whole panel even when the page revision stays the same.
     for (const [root, state] of instances) {
-      if (!event.detail.target?.contains(root)) continue;
-      const nextScope = url.searchParams.get('scope');
-      const nextArtifact = url.searchParams.get('artifact');
-      const nextRevision = url.searchParams.get('revision');
-      const leavesRevision = (
-        url.pathname !== location.pathname
-        || (url.searchParams.has('scope') && nextScope !== state.scope)
-        || (url.searchParams.has('artifact') && nextArtifact !== state.artifact)
-        || (url.searchParams.has('revision') && Number(nextRevision) !== state.pageRevision)
-      );
-      if (leavesRevision) {
+      if (target?.contains(root)) {
         suspendForNavigation(state, event.detail.xhr, {history: false});
       }
     }

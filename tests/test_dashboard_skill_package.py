@@ -23,6 +23,7 @@ import json
 import shutil
 import subprocess
 import zipfile
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, cast
 
@@ -1050,8 +1051,8 @@ function manifestPayload(rev, overrides = {}) {
     assert "ALL_JS_SCENARIOS_PASSED" in result.stdout
 
 
-def test_late_history_restore_cannot_replace_the_selected_skill_download(dashboard: TestClient) -> None:
-    """Back to r2 can complete after Forward to r1 on a slow connection."""
+@pytest.fixture
+def skill_history_browser(dashboard: TestClient) -> Iterator[tuple[Any, Any]]:
     from tests.test_dashboard_profile_prompts import _launch_playwright_browser, _route_dashboard_browser
 
     playwright = pytest.importorskip("playwright.sync_api")
@@ -1066,39 +1067,76 @@ def test_late_history_restore_cannot_replace_the_selected_skill_download(dashboa
             page.goto(url)
             page.locator('[data-file-path="scripts/部署/检查.sh"]').wait_for()
             page.locator("#revision-history > summary").click()
-            page.get_by_role("link", name="Revision 1", exact=True).click()
-            download = page.locator("[data-package-download]")
-            playwright.expect(download).to_have_attribute("data-revision", "1")
-            playwright.expect(download).to_be_visible()
-            playwright.expect(page.locator("[data-file-path]")).to_have_count(2)
-            selected_url = page.url
-
-            # Hold only the first history response. Wait for its completion or cancellation
-            # before checking the visible selection and the actual download.
-            held = []
-            page.route("**/dashboard/skill?*", lambda route: held.append(route), times=1)
-            page.evaluate("""() => {
-                document.addEventListener("htmx:historyCacheMiss", event => {
-                    event.detail.xhr.addEventListener("loadend", () => { window.backDone = true; });
-                }, {once: true});
-            }""")
-            with page.expect_request("**/dashboard/skill?*"):
-                page.go_back()
-            playwright.expect(download).to_be_hidden()
-            with page.expect_response("**/dashboard/skill-package/manifest?*"):
-                page.go_forward()
-            playwright.expect(download).to_be_visible()
-            assert len(held) == 1
-            assert held[0].request.headers.get("hx-history-restore-request") == "true"
-            held[0].fallback()
-            page.wait_for_function("window.backDone")
-            assert page.url == selected_url
-            playwright.expect(page.locator("[data-package-revision-badge]")).to_have_text("Revision 1")
-            playwright.expect(page.locator("[data-file-path]")).to_have_count(2)
-            with page.expect_download() as saved:
-                download.click()
-            assert saved.value.suggested_filename == "release-check-r1.zip"
-            with zipfile.ZipFile(saved.value.path()) as archive:
-                assert sorted(archive.namelist()) == ["SKILL.md", "references/指南/检查清单.md"]
+            yield page, playwright.expect
         finally:
             browser.close()
+
+
+def _assert_revision_one_download(page: Any, expect: Any) -> None:
+    expect(page.locator("[data-package-revision-badge]")).to_have_text("Revision 1")
+    expect(page.locator("[data-file-path]")).to_have_count(2)
+    with page.expect_download() as saved:
+        page.locator("[data-package-download]").click()
+    assert saved.value.suggested_filename == "release-check-r1.zip"
+    with zipfile.ZipFile(saved.value.path()) as archive:
+        assert sorted(archive.namelist()) == ["SKILL.md", "references/指南/检查清单.md"]
+
+
+def test_pending_comparison_suspends_package_actions(skill_history_browser: tuple[Any, Any]) -> None:
+    """Compare keeps the page revision but replaces the package panel and history controls."""
+    page, expect = skill_history_browser
+    preview = page.locator('[data-history-package-preview][data-revision="1"]')
+    history_download = page.locator('[data-history-package-download][data-revision="1"]')
+    comparison = "**/dashboard/skill?*compare=1*"
+    held = []
+    page.route(comparison, lambda route: held.append(route), times=1)
+    with page.expect_request(comparison):
+        page.get_by_role("link", name="Compare", exact=True).click()
+    try:
+        expect(preview).to_be_disabled()
+        expect(history_download).to_have_attribute("aria-disabled", "true")
+        assert history_download.get_attribute("href") is None
+        expect(page.locator("[data-package-download]")).to_be_hidden()
+        expect(page.locator("[data-package-reload]")).to_be_disabled()
+    finally:
+        held[0].fallback()
+
+    page.locator("#revision-history h3").wait_for()
+    page.locator('[data-file-path="scripts/部署/检查.sh"]').wait_for()
+    preview.click()
+    _assert_revision_one_download(page, expect)
+
+
+def test_late_history_restore_cannot_replace_the_selected_skill_download(
+    skill_history_browser: tuple[Any, Any],
+) -> None:
+    """Back to r2 can complete after Forward to r1 on a slow connection."""
+    page, expect = skill_history_browser
+    page.get_by_role("link", name="Revision 1", exact=True).click()
+    download = page.locator("[data-package-download]")
+    expect(download).to_have_attribute("data-revision", "1")
+    expect(download).to_be_visible()
+    expect(page.locator("[data-file-path]")).to_have_count(2)
+    selected_url = page.url
+
+    # Hold only the first history response. Wait for its completion or cancellation
+    # before checking the visible selection and the actual download.
+    held = []
+    page.route("**/dashboard/skill?*", lambda route: held.append(route), times=1)
+    page.evaluate("""() => {
+        document.addEventListener("htmx:historyCacheMiss", event => {
+            event.detail.xhr.addEventListener("loadend", () => { window.backDone = true; });
+        }, {once: true});
+    }""")
+    with page.expect_request("**/dashboard/skill?*"):
+        page.go_back()
+    expect(download).to_be_hidden()
+    with page.expect_response("**/dashboard/skill-package/manifest?*"):
+        page.go_forward()
+    expect(download).to_be_visible()
+    assert len(held) == 1
+    assert held[0].request.headers.get("hx-history-restore-request") == "true"
+    held[0].fallback()
+    page.wait_for_function("window.backDone")
+    assert page.url == selected_url
+    _assert_revision_one_download(page, expect)
