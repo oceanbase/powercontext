@@ -16,6 +16,14 @@ limitations under the License.
 (() => {
   const instances = new Map();
   const REQUEST_TIMEOUT_MS = 25000;
+  let activeHistoryXhr = null;
+
+  function abortActiveHistoryXhr() {
+    if (!activeHistoryXhr) return;
+    const xhr = activeHistoryXhr;
+    activeHistoryXhr = null;
+    xhr.abort();
+  }
 
   function formatTemplate(template, vars) {
     return String(template || '').replace(/\{(\w+)\}/g, (_, key) => (key in vars ? String(vars[key]) : ''));
@@ -187,6 +195,9 @@ limitations under the License.
     } else if (outcome.kind === 'not_found') {
       titleText = labels.preview_not_found_title;
       bodyText = labels.preview_not_found_body;
+    } else if (outcome.kind === 'invalid_request') {
+      titleText = labels.preview_invalid_request_title;
+      bodyText = labels.preview_invalid_request_body;
     }
 
     banner.append(el('h3', 'alert-title', titleText));
@@ -220,14 +231,54 @@ limitations under the License.
     if (!resultRegion) return;
     resultRegion.hidden = true;
     resultRegion.classList.remove('is-stale');
+
+    const statusEl = resultRegion.querySelector('[data-preview-status]');
+    if (statusEl) {
+      statusEl.replaceChildren();
+      delete statusEl.dataset.resultStatus;
+    }
+    const bytesEl = resultRegion.querySelector('[data-preview-bytes]');
+    if (bytesEl) {
+      bytesEl.textContent = '';
+      delete bytesEl.dataset.actualBytes;
+      delete bytesEl.dataset.budgetBytes;
+    }
+    const receiptStatusEl = resultRegion.querySelector('[data-preview-receipt-status]');
+    if (receiptStatusEl) {
+      receiptStatusEl.replaceChildren();
+      delete receiptStatusEl.dataset.receiptStatus;
+    }
+    const selectedCountEl = resultRegion.querySelector('[data-preview-selected-count]');
+    if (selectedCountEl) selectedCountEl.textContent = '';
+
+    const emptyBox = resultRegion.querySelector('[data-preview-empty-explanation]');
+    if (emptyBox) {
+      emptyBox.hidden = true;
+      emptyBox.replaceChildren();
+      delete emptyBox.dataset.emptyKind;
+    }
+    const textCard = resultRegion.querySelector('[data-preview-text-card]');
+    if (textCard) textCard.hidden = true;
+    const textBytesBadge = resultRegion.querySelector('[data-preview-text-bytes]');
+    if (textBytesBadge) textBytesBadge.textContent = '';
     const pre = resultRegion.querySelector('[data-preview-content]');
     if (pre) pre.textContent = '';
+    const copyStatus = resultRegion.querySelector('[data-preview-copy-status]');
+    if (copyStatus) copyStatus.textContent = '';
+
+    const receiptNotice = resultRegion.querySelector('[data-preview-receipt-notice]');
+    if (receiptNotice) {
+      receiptNotice.hidden = true;
+      receiptNotice.textContent = '';
+    }
+    const receiptDetails = resultRegion.querySelector('[data-preview-receipt-details]');
+    if (receiptDetails) receiptDetails.hidden = true;
     const selectedBody = resultRegion.querySelector('[data-preview-selected-body]');
     if (selectedBody) selectedBody.replaceChildren();
     const omittedBody = resultRegion.querySelector('[data-preview-omitted-body]');
     if (omittedBody) omittedBody.replaceChildren();
-    const copyStatus = resultRegion.querySelector('[data-preview-copy-status]');
-    if (copyStatus) copyStatus.textContent = '';
+    const metaEl = resultRegion.querySelector('[data-preview-meta]');
+    if (metaEl) metaEl.replaceChildren();
   }
 
   function resetFormInputs(root, config) {
@@ -289,8 +340,6 @@ limitations under the License.
         if (item.scope_id && item.scope_id !== config.scope_id) {
           sourceCell.append(el('div', 'small text-secondary', `${labels.preview_scope_prefix}: ${item.scope_id}`));
         }
-      } else if (item.source_type === 'code') {
-        sourceCell.append(el('div', 'mt-1 small', `${item.path}:${item.start_line}-${item.end_line}`));
       }
       row.append(sourceCell);
 
@@ -300,8 +349,6 @@ limitations under the License.
         const revBadge = el('code', '', `@${item.revision}`);
         revBadge.dataset.selectedRevision = String(item.revision);
         revCell.append(revBadge);
-      } else if (item.source_type === 'code') {
-        revCell.append(el('code', '', `L${item.start_line}-${item.end_line}`));
       } else {
         revCell.textContent = labels.unknown_value;
       }
@@ -368,6 +415,7 @@ limitations under the License.
     if (data.status !== 'empty') {
       container.hidden = true;
       container.replaceChildren();
+      delete container.dataset.emptyKind;
       return;
     }
     const explanation = data.empty_explanation || {kind: 'unknown', reasons: []};
@@ -386,7 +434,7 @@ limitations under the License.
       });
     } else if (explanation.kind === 'no_matches') {
       message = labels.preview_empty_no_matches;
-    } else if (data.receipt_status !== 'available') {
+    } else if (data.receipt_status === 'unavailable') {
       message = labels.preview_empty_unknown_no_receipt;
     }
 
@@ -467,6 +515,7 @@ limitations under the License.
         textCard.hidden = false;
       } else {
         pre.textContent = '';
+        if (textBytesBadge) textBytesBadge.textContent = '';
         textCard.hidden = true;
       }
     }
@@ -475,7 +524,10 @@ limitations under the License.
     const receiptNotice = resultRegion.querySelector('[data-preview-receipt-notice]');
     const receiptDetails = resultRegion.querySelector('[data-preview-receipt-details]');
     if (data.receipt_status === 'available' && data.receipt) {
-      if (receiptNotice) receiptNotice.hidden = true;
+      if (receiptNotice) {
+        receiptNotice.hidden = true;
+        receiptNotice.textContent = '';
+      }
       if (receiptDetails) receiptDetails.hidden = false;
       const selectedBody = resultRegion.querySelector('[data-preview-selected-body]');
       const omittedBody = resultRegion.querySelector('[data-preview-omitted-body]');
@@ -702,13 +754,18 @@ limitations under the License.
     const path = event.detail.pathInfo?.finalRequestPath || event.detail.pathInfo?.requestPath;
     if (!path) return;
     const url = new URL(path, location.href);
+    let navigating = event.detail.target?.id === 'workspace';
     for (const [root, state] of instances) {
       if (!event.detail.target?.contains(root)) continue;
       const nextScope = url.searchParams.get('scope');
       const scopeChanged = url.searchParams.has('scope') && nextScope !== state.config.scope_id;
       if (url.pathname !== location.pathname || scopeChanged) {
+        navigating = true;
         resetWorkspace(root, state, {clearInputs: true});
       }
+    }
+    if (navigating && activeHistoryXhr && event.detail.xhr !== activeHistoryXhr) {
+      abortActiveHistoryXhr();
     }
   });
 
@@ -726,9 +783,43 @@ limitations under the License.
     }
   });
 
-  document.addEventListener('htmx:historyCacheMiss', () => {
+  document.addEventListener('htmx:historyCacheMiss', event => {
     for (const [root, state] of instances) {
       resetWorkspace(root, state, {clearInputs: true});
+    }
+    const nextXhr = event.detail?.xhr || null;
+    if (activeHistoryXhr && activeHistoryXhr !== nextXhr) {
+      abortActiveHistoryXhr();
+    }
+    activeHistoryXhr = nextXhr;
+    if (nextXhr) {
+      nextXhr.addEventListener(
+        'loadend',
+        () => {
+          if (activeHistoryXhr === nextXhr) {
+            activeHistoryXhr = null;
+          }
+        },
+        {once: true},
+      );
+    }
+  });
+
+  document.addEventListener('htmx:historyCacheMissLoad', event => {
+    if (event.detail?.xhr === activeHistoryXhr) {
+      activeHistoryXhr = null;
+    }
+  });
+
+  document.addEventListener('htmx:historyCacheMissLoadError', event => {
+    const xhr = event.detail?.xhr;
+    if (!xhr || xhr !== activeHistoryXhr) return;
+    activeHistoryXhr = null;
+    for (const [root, state] of instances) {
+      resetWorkspace(root, state, {clearInputs: true});
+    }
+    if (xhr.status === 401 || xhr.status === 403 || xhr.getResponseHeader('X-Dashboard-HTML') === '1') {
+      window.location.replace(location.href);
     }
   });
 
@@ -745,6 +836,7 @@ limitations under the License.
     }
   });
 
+  document.addEventListener('htmx:afterSwap', mount);
   document.addEventListener('htmx:load', mount);
   document.addEventListener('DOMContentLoaded', mount);
 })();

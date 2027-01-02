@@ -1267,6 +1267,8 @@
   "preview_error_budget_invalid": "字节预算必须为整数。",
   "preview_error_budget_range": "字节预算必须在 512 到 32,768 字节之间。",
   "preview_error_invalid_request": "请检查标红的输入项后重试。",
+  "preview_invalid_request_title": "请求参数未被接受",
+  "preview_invalid_request_body": "服务端未接受此次预览请求，请调整参数后重试。",
   "preview_denied_401_title": "需要验证身份",
   "preview_denied_401_body": "当前会话未能通过身份验证，请重新登录后再预览此 Scope 的上下文。",
   "preview_denied_403_title": "访问被拒绝",

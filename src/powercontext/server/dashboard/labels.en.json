@@ -1267,6 +1267,8 @@
   "preview_error_budget_invalid": "Byte budget must be a whole number.",
   "preview_error_budget_range": "Byte budget must be between 512 and 32,768 bytes.",
   "preview_error_invalid_request": "Review the highlighted inputs and try again.",
+  "preview_invalid_request_title": "Request rejected",
+  "preview_invalid_request_body": "The server rejected this preview request. Adjust the inputs and try again.",
   "preview_denied_401_title": "Authentication required",
   "preview_denied_401_body": "Your session could not be authenticated. Sign in again to preview context for this Scope.",
   "preview_denied_403_title": "Access denied",

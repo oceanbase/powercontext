@@ -390,6 +390,26 @@ def test_tampered_receipt_marks_receipt_invalid_while_preserving_verbatim_text()
     assert projected["receipt"] is None
 
 
+def test_receipt_mismatched_requested_max_bytes_marks_receipt_invalid() -> None:
+    req = validate_preview_payload({"scope_id": "s1", "query": "q", "families": ["memory"], "max_bytes": 4096})
+    content = "Exact returned text"
+    mismatched_receipt = _make_receipt(content=content, requested_max_bytes=512).model_dump(mode="json", by_alias=True)
+    projected = project_prepare_response(
+        req,
+        {
+            "schema": "powercontext.prepared-context.v1",
+            "status": "ready",
+            "content": content,
+            "content_bytes": len(content.encode("utf-8")),
+            "receipt": mismatched_receipt,
+        },
+    )
+    assert projected["content"] == content
+    assert projected["actual_utf8_bytes"] == len(content.encode("utf-8"))
+    assert projected["receipt_status"] == "invalid"
+    assert projected["receipt"] is None
+
+
 def test_empty_response_classification_matrix() -> None:
     families = frozenset({"atomic-memory"})
 
@@ -496,6 +516,20 @@ def test_denied_401_403_and_service_failure_5xx_are_distinct_from_empty(
         assert forbidden.status_code == 403
         assert forbidden.headers["Cache-Control"] == "no-store"
         assert "error" in forbidden.json()
+
+    # 422 from upstream without per-field details preserves status, code, and request_id
+    async def fail_upstream_422(self: DashboardAPI, *args: Any, **kwargs: Any) -> httpx.Response:
+        return httpx.Response(
+            422,
+            json={"error": {"code": "invalid_request"}},
+            headers={"X-PowerContext-Request-ID": "req-422-upstream"},
+        )
+
+    monkeypatch.setattr(DashboardAPI, "send", fail_upstream_422)
+    upstream_422 = dashboard.post("/dashboard/context-preview/run", json=payload, headers=SAME_ORIGIN)
+    assert upstream_422.status_code == 422
+    assert upstream_422.headers["Cache-Control"] == "no-store"
+    assert upstream_422.json()["error"] == {"code": "invalid_request", "request_id": "req-422-upstream"}
 
     # 503: upstream failure
     async def fail_503(self: DashboardAPI, *args: Any, **kwargs: Any) -> httpx.Response:

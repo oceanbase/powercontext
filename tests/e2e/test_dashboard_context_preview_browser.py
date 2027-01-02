@@ -263,6 +263,39 @@ def _verify_budget_comparison_and_copy(
         ).to_have_count(1)
 
 
+def _read_meta_ids(page: Any) -> list[str]:
+    codes = page.locator("[data-preview-meta] code")
+    return [codes.nth(i).text_content() or "" for i in range(codes.count())]
+
+
+def _assert_result_scrubbed(playwright: Any, page: Any, prior_ids: list[str]) -> None:
+    playwright.expect(page.locator("[data-preview-result]")).to_be_hidden()
+    playwright.expect(page.locator("[data-preview-meta]")).to_have_text("")
+    playwright.expect(page.locator("[data-preview-meta] code")).to_have_count(0)
+    playwright.expect(page.locator("[data-preview-status]")).to_have_text("")
+    playwright.expect(page.locator("[data-preview-bytes]")).to_have_text("")
+    playwright.expect(page.locator("[data-preview-receipt-status]")).to_have_text("")
+    playwright.expect(page.locator("[data-preview-selected-count]")).to_have_text("")
+    playwright.expect(page.locator("[data-preview-text-bytes]")).to_have_text("")
+    playwright.expect(page.locator("[data-preview-empty-explanation]")).to_be_hidden()
+    playwright.expect(page.locator("[data-preview-empty-explanation]")).to_have_text("")
+    playwright.expect(page.locator("[data-preview-text-card]")).to_be_hidden()
+    playwright.expect(page.locator("[data-preview-receipt-notice]")).to_be_hidden()
+    playwright.expect(page.locator("[data-preview-receipt-notice]")).to_have_text("")
+    playwright.expect(page.locator("[data-preview-receipt-details]")).to_be_hidden()
+    attrs = page.evaluate("""() => ({
+        status: document.querySelector('[data-preview-status]')?.hasAttribute('data-result-status'),
+        actual: document.querySelector('[data-preview-bytes]')?.hasAttribute('data-actual-bytes'),
+        budget: document.querySelector('[data-preview-bytes]')?.hasAttribute('data-budget-bytes'),
+        receipt: document.querySelector('[data-preview-receipt-status]')?.hasAttribute('data-receipt-status'),
+        emptyKind: document.querySelector('[data-preview-empty-explanation]')?.hasAttribute('data-empty-kind'),
+    })""")
+    assert attrs == {"status": False, "actual": False, "budget": False, "receipt": False, "emptyKind": False}
+    html = page.content()
+    for prior_id in prior_ids:
+        assert prior_id and prior_id not in html
+
+
 def _verify_no_receipt_and_service_failure(playwright: Any, page: Any, scope_a: str) -> None:
     budget_box = page.locator("[data-preview-budget]")
     submit_btn = page.locator("[data-preview-submit]")
@@ -299,6 +332,67 @@ def _verify_no_receipt_and_service_failure(playwright: Any, page: Any, scope_a: 
     playwright.expect(page.locator("[data-preview-omitted-body] tr")).to_have_count(0)
     page.locator("[data-preview-copy]").click()
     assert page.evaluate("window.__copiedText") == no_receipt_text
+
+    # Empty result with invalid receipt must not show contradictory "no receipt was included" copy.
+    def invalid_receipt_empty(route: Any) -> None:
+        route.fulfill(
+            status=200,
+            headers={"Content-Type": "application/json", "Cache-Control": "no-store"},
+            body=json.dumps({
+                "scope_id": scope_a,
+                "status": "empty",
+                "content": None,
+                "actual_utf8_bytes": 0,
+                "reported_content_bytes": 0,
+                "requested_max_bytes": 4096,
+                "requested_sections": [{"family": "memory", "limit": 3}],
+                "receipt_status": "invalid",
+                "receipt": None,
+                "empty_explanation": {"kind": "unknown", "reasons": []},
+                "request_id": "req-invalid-receipt-e2e",
+            }),
+        )
+
+    page.route("**/dashboard/context-preview/run", invalid_receipt_empty)
+    submit_btn.click()
+    page.unroute("**/dashboard/context-preview/run", invalid_receipt_empty)
+    playwright.expect(page.locator("[data-preview-receipt-notice]")).to_be_visible()
+    playwright.expect(page.locator("[data-preview-empty-explanation]")).to_be_visible()
+    empty_text = page.locator("[data-preview-empty-explanation]").text_content() or ""
+    assert "no receipt was included" not in empty_text.lower()
+
+    # Upstream HTTP 422 without error.fields must clear prior results and render a visible error banner.
+    classified = page.evaluate("""() => {
+        const S = window.PowerContextPreviewState;
+        return {
+            noFields: S.classifyHttpOutcome({status: 422, body: {error: {code: 'invalid_request', request_id: 'r1'}}, networkError: false, aborted: false}).kind,
+            nullFields: S.classifyHttpOutcome({status: 422, body: {error: {code: 'invalid_request', fields: null}}, networkError: false, aborted: false}).kind,
+            emptyFields: S.classifyHttpOutcome({status: 422, body: {error: {code: 'invalid_request', fields: {}}}, networkError: false, aborted: false}).kind,
+            withFields: S.classifyHttpOutcome({status: 422, body: {error: {code: 'invalid_request', fields: {query: 'query_required'}}}, networkError: false, aborted: false}).kind,
+        };
+    }""")
+    assert classified == {
+        "noFields": "invalid_request",
+        "nullFields": "invalid_request",
+        "emptyFields": "invalid_request",
+        "withFields": "validation",
+    }
+
+    def fail_422_no_fields(route: Any) -> None:
+        route.fulfill(
+            status=422,
+            headers={"Content-Type": "application/json", "Cache-Control": "no-store"},
+            body=json.dumps({"error": {"code": "invalid_request", "request_id": "req-422-e2e"}}),
+        )
+
+    page.route("**/dashboard/context-preview/run", fail_422_no_fields)
+    submit_btn.click()
+    page.unroute("**/dashboard/context-preview/run", fail_422_no_fields)
+    playwright.expect(page.locator("[data-preview-error]")).to_be_visible()
+    playwright.expect(page.locator("[data-preview-error]")).to_have_attribute("data-error-kind", "invalid_request")
+    playwright.expect(page.locator("[data-preview-error]")).to_have_attribute("data-error-status", "422")
+    assert "req-422-e2e" in (page.locator("[data-preview-error]").text_content() or "")
+    _assert_result_scrubbed(playwright, page, ["req-invalid-receipt-e2e"])
 
     def fail_503(route: Any) -> None:
         route.fulfill(
@@ -342,14 +436,20 @@ def _make_held_late_handler(scope_id: str, marker: str, entered: threading.Event
 
 
 def _verify_scope_switch_history_and_access_loss(
-    playwright: Any, context: Any, page: Any, scope_a: str, scope_b: str, short_mem: str
+    playwright: Any, context: Any, page: Any, scope_a: str, scope_b: str, short_mem: str, base_url: str, token: str
 ) -> None:
+    # Populate a real result on Scope A first so we can verify Scope switch scrubs its Receipt ID & Request ID.
+    page.locator("[data-preview-query]").fill("deploy checklist")
+    page.locator("[data-preview-submit]").click()
+    playwright.expect(page.locator("[data-preview-result]")).to_be_visible()
+    scope_a_ids = _read_meta_ids(page)
+    assert len(scope_a_ids) >= 2
+
     late_release = threading.Event()
     late_entered = threading.Event()
     hold_a = _make_held_late_handler(scope_a, "LATE RESPONSE FROM SCOPE A MUST NOT APPEAR", late_entered, late_release)
 
     page.route("**/dashboard/context-preview/run", hold_a)
-    page.locator("[data-preview-query]").fill("deploy checklist")
     page.locator("[data-preview-submit]").click()
     assert late_entered.wait(timeout=5.0)
 
@@ -363,14 +463,53 @@ def _verify_scope_switch_history_and_access_loss(
 
     playwright.expect(page.locator("[data-preview-query]")).to_have_value("")
     playwright.expect(page.locator("[data-preview-budget]")).to_have_value("4096")
-    playwright.expect(page.locator("[data-preview-result]")).to_be_hidden()
+    _assert_result_scrubbed(playwright, page, scope_a_ids)
     assert "LATE RESPONSE FROM SCOPE A" not in page.content()
+
+    # Superseded historyCacheMiss XHR race: Scope A -> Scope B -> Back (held) -> Forward -> release.
+    held_history_routes: list[Any] = []
+    aborted_history_urls: list[str] = []
+
+    def on_request_failed(req: Any) -> None:
+        if req.headers.get("hx-history-restore-request") == "true" and f"scope={scope_a}" in req.url:
+            aborted_history_urls.append(req.url)
+
+    def hold_scope_a_history(route: Any) -> None:
+        req = route.request
+        if req.headers.get("hx-history-restore-request") == "true" and f"scope={scope_a}" in req.url:
+            held_history_routes.append(route)
+            return
+        route.continue_()
+
+    page.on("requestfailed", on_request_failed)
+    page.route("**/dashboard/context-preview*", hold_scope_a_history)
+    try:
+        page.go_back()
+        deadline = time.monotonic() + 5.0
+        while not held_history_routes and time.monotonic() < deadline:
+            page.wait_for_timeout(20)
+        assert len(held_history_routes) == 1
+
+        page.go_forward()
+        page.wait_for_function(f"document.querySelector('[data-context-preview]')?.dataset.scope === {scope_b!r}")
+        for held_route in held_history_routes:
+            with suppress(Exception):
+                held_route.continue_()
+        page.wait_for_timeout(200)
+        assert page.evaluate("document.querySelector('[data-context-preview]')?.dataset.scope") == scope_b
+        assert "Release Engineering" not in (page.locator(".context-preview-view").text_content() or "")
+        assert aborted_history_urls
+    finally:
+        page.unroute("**/dashboard/context-preview*", hold_scope_a_history)
+        page.remove_listener("requestfailed", on_request_failed)
 
     # Run a preview on Scope B, then hold a second request and trigger Back/Forward.
     page.locator("[data-preview-query]").fill("billing invoices")
     page.locator("[data-preview-submit]").click()
     playwright.expect(page.locator("[data-preview-result]")).to_be_visible()
     assert "Billing invoices settle" in (page.locator("[data-preview-content]").text_content() or "")
+    scope_b_ids = _read_meta_ids(page)
+    assert len(scope_b_ids) >= 2
 
     back_release = threading.Event()
     back_entered = threading.Event()
@@ -386,7 +525,7 @@ def _verify_scope_switch_history_and_access_loss(
     page.unroute("**/dashboard/context-preview/run", hold_b)
 
     playwright.expect(page.locator("[data-preview-query]")).to_have_value("")
-    playwright.expect(page.locator("[data-preview-result]")).to_be_hidden()
+    _assert_result_scrubbed(playwright, page, scope_b_ids)
     assert "Billing invoices settle" not in page.content()
     assert "LATE RESPONSE FROM SCOPE B" not in page.content()
 
@@ -397,19 +536,52 @@ def _verify_scope_switch_history_and_access_loss(
     page.go_back()
     page.wait_for_function(f"document.querySelector('[data-context-preview]')?.dataset.scope === {scope_a!r}")
 
-    # Access loss (401) clears protected preview state and offers sign-in recovery.
+    # Access loss (401 on submit) clears protected preview text & Receipt/Request IDs and offers sign-in recovery.
     page.locator("[data-preview-query]").fill("deploy checklist")
     page.locator("[data-preview-submit]").click()
     playwright.expect(page.locator("[data-preview-result]")).to_be_visible()
     assert short_mem in (page.locator("[data-preview-content]").text_content() or "")
+    pre_401_ids = _read_meta_ids(page)
+    assert len(pre_401_ids) >= 2
 
     context.clear_cookies()
     page.locator("[data-preview-submit]").click()
     playwright.expect(page.locator("[data-preview-error]")).to_be_visible()
     playwright.expect(page.locator("[data-preview-error]")).to_have_attribute("data-error-kind", "denied")
     playwright.expect(page.locator("[data-preview-error]")).to_have_attribute("data-error-status", "401")
-    playwright.expect(page.locator("[data-preview-result]")).to_be_hidden()
+    _assert_result_scrubbed(playwright, page, pre_401_ids)
     assert short_mem not in page.content()
+
+    # Access loss (401 on Back-navigation history restore): clearing cookies on Scope B and pressing Back to Scope A
+    # must leave zero stale Scope B UI, content, or IDs.
+    page.goto(f"{base_url}/dashboard/context-preview?scope={scope_a}&lang=en")
+    page.locator('input[name="token"]').fill(token)
+    page.locator('button[type="submit"]').click()
+    page.wait_for_url("**/dashboard/**")
+    resp_reauth = page.goto(f"{base_url}/dashboard/context-preview?scope={scope_a}&lang=en")
+    assert resp_reauth is not None and resp_reauth.status == 200
+    page.wait_for_function(f"document.querySelector('[data-context-preview]')?.dataset.scope === {scope_a!r}")
+
+    page.locator(".scope-picker .ts-control").click()
+    page.locator(".scope-picker .ts-dropdown .option", has_text="Billing Archive").click()
+    page.wait_for_function(f"document.querySelector('[data-context-preview]')?.dataset.scope === {scope_b!r}")
+
+    page.locator("[data-preview-query]").fill("billing invoices")
+    page.locator("[data-preview-submit]").click()
+    playwright.expect(page.locator("[data-preview-result]")).to_be_visible()
+    back_401_ids = _read_meta_ids(page)
+    assert len(back_401_ids) >= 2
+
+    context.clear_cookies()
+    page.go_back()
+    playwright.expect(page.locator('input[name="token"]')).to_be_visible()
+    playwright.expect(page.locator("[data-context-preview]")).to_have_count(0)
+    login_html = page.content()
+    assert scope_b not in login_html
+    assert "Billing Archive" not in login_html
+    assert "Billing invoices settle" not in login_html
+    for prior_id in back_401_ids:
+        assert prior_id not in login_html
 
 
 def test_context_preview_end_to_end_in_real_chromium(tmp_path: Path) -> None:
@@ -460,7 +632,9 @@ def test_context_preview_end_to_end_in_real_chromium(tmp_path: Path) -> None:
                 _verify_inline_validation(playwright, page, run_requests)
                 _verify_budget_comparison_and_copy(playwright, page, run_requests, short_mem)
                 _verify_no_receipt_and_service_failure(playwright, page, scope_a)
-                _verify_scope_switch_history_and_access_loss(playwright, context, page, scope_a, scope_b, short_mem)
+                _verify_scope_switch_history_and_access_loss(
+                    playwright, context, page, scope_a, scope_b, short_mem, base_url, token
+                )
                 assert page_errors == []
             finally:
                 browser.close()

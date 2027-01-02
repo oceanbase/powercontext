@@ -87,7 +87,6 @@ FAMILY_SPECS: tuple[PreviewFamilySpec, ...] = (
     ),
 )
 FAMILY_BY_CHOICE: dict[str, PreviewFamilySpec] = {spec.choice_id: spec for spec in FAMILY_SPECS}
-FAMILY_ORDER: tuple[str, ...] = tuple(spec.choice_id for spec in FAMILY_SPECS)
 
 
 @dataclass(frozen=True)
@@ -206,7 +205,9 @@ def build_prepare_request(req: PreviewRequest) -> dict[str, Any]:
     }
 
 
-def validate_receipt(raw_receipt: Any, *, content: str | None, actual_bytes: int) -> PreparedContextReceipt:
+def validate_receipt(
+    raw_receipt: Any, *, content: str | None, actual_bytes: int, requested_max_bytes: int
+) -> PreparedContextReceipt:
     """Validate receipt schema, byte accounting, and content digest against the returned text."""
     encoded = json.dumps(raw_receipt, ensure_ascii=False, separators=(",", ":"))
     if len(encoded.encode("utf-8")) > MAX_RECEIPT_BYTES:
@@ -215,7 +216,8 @@ def validate_receipt(raw_receipt: Any, *, content: str | None, actual_bytes: int
     receipt = PreparedContextReceipt.model_validate_json(encoded)
     expected_digest = None if content is None else "sha256:" + hashlib.sha256(content.encode("utf-8")).hexdigest()
     if (
-        receipt.used_bytes != actual_bytes
+        receipt.requested_max_bytes != requested_max_bytes
+        or receipt.used_bytes != actual_bytes
         or receipt.used_bytes > receipt.requested_max_bytes
         or receipt.content_digest != expected_digest
     ):
@@ -309,20 +311,6 @@ def _project_receipt(receipt: PreparedContextReceipt, *, language: str) -> dict[
                     language=language,
                 ),
             })
-        elif item.code_evidence is not None:
-            code = item.code_evidence
-            selected_rows.append({
-                "kind": item.kind,
-                "source_type": "code",
-                "scope_id": code.scope_id,
-                "family": "code",
-                "path": code.path,
-                "start_line": code.start_line,
-                "end_line": code.end_line,
-                "rendered_bytes": item.rendered_bytes,
-                "truncated": item.truncated,
-                "url": None,
-            })
 
     return {
         "receipt_id": receipt.receipt_id,
@@ -365,7 +353,12 @@ def project_prepare_response(
         receipt_status = "unavailable"
     else:
         try:
-            receipt = validate_receipt(raw_receipt, content=content, actual_bytes=actual_utf8_bytes)
+            receipt = validate_receipt(
+                raw_receipt,
+                content=content,
+                actual_bytes=actual_utf8_bytes,
+                requested_max_bytes=req.max_bytes,
+            )
             receipt_status = "available"
         except (ValueError, TypeError, ValidationError, RecursionError):
             receipt_status = "invalid"
@@ -403,7 +396,6 @@ def preview_page_context(ctx: dict[str, Any]) -> dict[str, Any]:
             {
                 "choice_id": spec.choice_id,
                 "request_family": spec.request_family,
-                "receipt_family": spec.receipt_family,
                 "default_limit": spec.default_limit,
                 "label": t[spec.label_key],
             }
@@ -412,8 +404,6 @@ def preview_page_context(ctx: dict[str, Any]) -> dict[str, Any]:
         "labels": {
             key: t[key]
             for key in (
-                "context_ready",
-                "context_empty",
                 "context_truncated",
                 "context_full",
                 "context_omit_duplicate",
@@ -436,6 +426,8 @@ def preview_page_context(ctx: dict[str, Any]) -> dict[str, Any]:
                 "preview_error_budget_invalid",
                 "preview_error_budget_range",
                 "preview_error_invalid_request",
+                "preview_invalid_request_title",
+                "preview_invalid_request_body",
                 "preview_denied_401_title",
                 "preview_denied_401_body",
                 "preview_denied_403_title",

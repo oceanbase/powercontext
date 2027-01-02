@@ -153,8 +153,14 @@ limitations under the License.
       return {kind: 'not_found', status, code: errorCode, requestId};
     }
     if (status === 422) {
-      const fields = body && body.error && typeof body.error.fields === 'object' ? body.error.fields : {};
-      return {kind: 'validation', status, code: errorCode || 'invalid_request', fields, requestId};
+      const rawFields =
+        body && body.error && body.error.fields && typeof body.error.fields === 'object' && !Array.isArray(body.error.fields)
+          ? body.error.fields
+          : null;
+      if (rawFields && Object.keys(rawFields).length > 0) {
+        return {kind: 'validation', status, code: errorCode || 'invalid_request', fields: rawFields, requestId};
+      }
+      return {kind: 'invalid_request', status, code: errorCode || 'invalid_request', requestId};
     }
     if (status >= 500 || status !== 200 || !body || typeof body !== 'object') {
       return {kind: 'service_failure', status, code: errorCode || 'service_unavailable', requestId};
