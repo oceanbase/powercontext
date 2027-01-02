@@ -307,9 +307,33 @@ Synchronous chunk edits also check the governance version at publication, so for
 
 `PATCH P/scopes/{s}/settings` accepts `{version,chunking:{max_chars,overlap,table_row_mode,max_chunks_per_doc}}` (partial updates preserve omitted chunking options; `table_row_mode` accepts `packed` or `per_row`, and `max_chunks_per_doc` accepts 100–20,000); existing documents change only after reprocessing.
 If reference links cannot fit within the chunk size, parsing fails without replacing the published document. Increase `max_chars` and retry the failed processing request.
-The deployment owns an independent, pinned `BAAI/bge-small-zh-v1.5` 512-dimensional embedding profile. It does not inherit core models.
-This release does not switch models online; a mismatched profile fails closed. Additional parsers can implement the internal parser
+Additional parsers can implement the internal parser
 contract and register extensions in `pc_knowledge_base/content.py` without adding another Artifact plugin.
+
+### Choose a local embedding model
+
+Set `POWERCONTEXT_KB_MODEL` identically on the Server and all Workers before startup. The plugin uses its own
+FastEmbed model, independent of the Server's inference settings.
+
+| Model | Dimensions | Pinned Hugging Face snapshot |
+| --- | ---: | --- |
+| `BAAI/bge-small-zh-v1.5` (default) | 512 | `Qdrant/bge-small-zh-v1.5@46fbe35fd4374a00fee7de77dfddaeb6dd6a2c59` |
+| `BAAI/bge-small-en-v1.5` | 384 | `Qdrant/bge-small-en-v1.5-onnx-Q@aa8f8b060edb00e03bfdd08813a2949946c8ba55` |
+
+For English manuals, use **fresh plugin storage** and set the model before starting the deployment.
+
+```bash
+export POWERCONTEXT_KB_MODEL=BAAI/bge-small-en-v1.5
+```
+
+All knowledge bases in a deployment share vector storage. Creating another knowledge base or changing only
+`POWERCONTEXT_KB_DATA_DIR` does not isolate the index. To reuse an existing Chinese index, leave the variable
+unset or set the default explicitly and keep the same FastEmbed version. If startup rejects a profile change,
+restore the original settings. The plugin never migrates vectors or switches models automatically.
+
+Both models accept up to 512 tokens including special tokens. The plugin can shorten the context prefix.
+If the body or query alone is too long, reduce the chunk size or shorten the query. Full-text search checks
+the profile but skips embedding.
 
 ## Read, edit and forget
 
@@ -414,7 +438,9 @@ uv run --locked --extra knowledge-base pytest tests/knowledge_base tests/e2e/tes
 ```
 
 The default end-to-end test uses deterministic embeddings only in its temporary plugin copy; the installed plugin has no mock
-embedding fallback. Set `POWERCONTEXT_TEST_KB_MODELS` to a prepared local data directory to also run real embedding acceptance.
+embedding fallback. Set `POWERCONTEXT_TEST_KB_MODELS` to a test data directory with both snapshots under `models/`
+or allow their initial download. With FastEmbed 0.9.1 and SQLite, the restart test imports two manuals and checks
+the top document and original source in vector and hybrid search. Each model gets its own temporary database.
 Set `POWERCONTEXT_TEST_KB_SQL` to an isolated OceanBase/SeekDB configuration for native projection tests, and
 `POWERCONTEXT_TEST_KB_SERVER_DATABASE` to an isolated core database configuration for the full Server/Worker workflow.
 

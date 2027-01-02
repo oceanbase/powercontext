@@ -62,6 +62,10 @@ def test_native_indexes_and_plugin_storage_isolation(tmp_path, index_state):
                 async with store.engine.begin() as connection:
                     await connection.run_sync(metadata.create_all, tables=[spaces, defaults, resources, chunks])
             await asyncio.gather(store.initialize(), store.initialize())
+            # The native column already exists even before the first knowledge base.
+            with pytest.raises(RuntimeError, match="POWERCONTEXT_KB_MODEL"):
+                await Store(storage, 3).initialize(embedding_profile="other")
+            await store.initialize(embedding_profile="test")
             block = {
                 "chunk_id": "a",
                 "text": "database backups restart 发布 备份 回滚 窗口 中",
@@ -112,7 +116,7 @@ def test_native_indexes_and_plugin_storage_isolation(tmp_path, index_state):
                         )
                 # Exercise concurrent Server/Worker startup on the persisted old projection.
                 await asyncio.gather(store.initialize(), store.initialize())
-            await store.initialize()
+            await store.initialize(embedding_profile="test")
             by_identifier = await store.fts_rows_for_token(["scope"], identifier_token(ident), limit=10)
             assert [row["document_id"] for row in by_identifier] == ["document"]
             for query in ("发布", "备份", "回滚窗口", "发布前必须检查什么", "中", "backups"):
