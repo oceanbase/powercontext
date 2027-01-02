@@ -27,6 +27,7 @@ from functools import cache
 from typing import Any, cast
 
 from packaging.version import Version
+from pydantic import TypeAdapter
 from sqlalchemy import BigInteger, Boolean, Column, DateTime, MetaData, String, Table, Text, and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncConnection
 
@@ -99,6 +100,21 @@ async def read_heads(connection: AsyncConnection, config_id: str) -> dict[Level,
         raise ValueError("Invalid configuration identifier")  # noqa: TRY003
     result = await connection.execute(select(heads).where(_scope(heads, config_id)))
     return {r.level: Head(r.revision, r.software_version) for r in result}
+
+
+_RETENTION = WRITABLE["decision_observation_retention_days"]
+_RETENTION_DAYS = TypeAdapter[int | None](_RETENTION.field_info.rebuild_annotation())
+
+
+async def read_retention_days(connection: AsyncConnection) -> int | None:
+    """Lock the current retention policy only when the caller has found expired observations."""
+    # SQLite already holds the write lock from appending the observation.
+    value = await connection.scalar(
+        select(parameters.c.value)
+        .where(parameters.c.level == "global", parameters.c.config_id == "", parameters.c.name == _RETENTION.name)
+        .with_for_update()
+    )
+    return None if value is None else _RETENTION_DAYS.validate_json(value)
 
 
 async def read_values(
@@ -185,8 +201,9 @@ async def update_scope(
     await _advance(connection, level, config_id, revision)
     key = "" if level == "global" else config_id
     now = datetime.now(UTC)
-    for name, value in changes.items():
-        if WRITABLE[name].level != level:
+    for name, value in sorted(changes.items()):
+        definition = MIRRORS[name] if value.explicit is None else WRITABLE[name]
+        if definition.level != level:
             raise ValueError("Incorrect configuration scope")  # noqa: TRY003
         result = await connection.execute(
             parameters
@@ -195,7 +212,7 @@ async def update_scope(
             .values(
                 value=value.encoded,
                 value_revision=value.value_revision,
-                is_explicit=True,
+                is_explicit=value.explicit,
                 updated_at=now,
                 updated_by=actor,
             )
@@ -233,7 +250,9 @@ def _new_defaults(names: set[str], previous: str, software_version: str, revisio
     return added
 
 
-async def check_software_version(connection: AsyncConnection, current: Head, software_version: str) -> Head:
+async def check_software_version(
+    connection: AsyncConnection, current: Head, software_version: str, *, additions: dict[str, list[str]] | None = None
+) -> Head:
     """Upgrade every initialized scope in one transaction, including offline instances."""
 
     previous = current.software_version
@@ -268,6 +287,8 @@ async def check_software_version(connection: AsyncConnection, current: Head, sof
         if added:
             await _advance(connection, level, key, revision)
             await _insert_values(connection, level, key, added)
+            if additions is not None:
+                additions[key] = sorted(added)
             if level == "global":
                 shared_revision += 1
     return Head(shared_revision, software_version)

@@ -125,7 +125,7 @@ are complete. Retry `powercontext archive restore <bundle> --yes` with the same 
 recovery path can open an incomplete projection set, after validating the registered layout and the configured vector
 profile; it does not start workers. Recovery without a pending restore receipt still performs full readiness checks.
 
-Ordinary Server startup checks readiness without repairing an existing database. Empty local persistent SQLite/seekDB storage initializes through the same revision chain; OceanBase requires an explicit maintenance job first. In-memory SQLite remains transient runtime storage. A changed schema or inconsistent projection requires maintenance, not restart-based repair.
+Normal Server startup checks the schema of an existing database. If the database needs an upgrade, run the migration explicitly first. Empty local persistent SQLite or embedded seekDB storage can initialize at first startup. OceanBase requires an explicit migration job before startup. In-memory SQLite is for transient runtime storage only.
 
 Server identity initialization checks registered tables without issuing DDL on managed storage. Creating the initial
 identity value and explicitly rotating a stopped clone's identity retain their existing transactional behavior.
@@ -321,6 +321,10 @@ Releases 1.6.0 through 1.6.2 share `v1_6_0`. Release 1.6.3 advances the head to 
 
 The shared unpublished revision `000` follows `v1_6_4` and adds the Dream history index `ix_pc_dream_operation_list` on `(scope_id, operation, accepted_at, run_id)`. It preserves retained Run payloads and supports bounded operation-filtered history reads; existing managed databases require explicit migration.
 
+The same revision creates the parameter table `pc_config_parameters` and the version table `pc_config_head`.
+Schema migration leaves the parameter values unset. At first startup, the upgraded Server saves explicit
+settings where supplied and uses defaults for the remaining parameters.
+
 ## Initialization and maintenance ownership
 
 The following inventory identifies the owners of schema changes and projection repair. "Managed" means that the
@@ -362,9 +366,9 @@ Code caches on SQLite/OceanBase do not change the main database layout.
 
 ## Processing configuration maintenance
 
-`--bundle processing` registers an offline ownership-configuration operation on a complete, current Server database.
-It does not advance `pc_schema_revision` or adopt an older schema. Complete the full Server upgrade first.
-Use the deployment's new configuration and a new migration ID for each mode switch:
+Use `--bundle processing` to change the Processing configuration offline on a managed Server database that is
+already at the current revision. The operation leaves `pc_schema_revision` unchanged. Use a new `--migration-id`
+for each switch. This example uses automatic backups on SQLite.
 
 ```bash
 powercontext server db-migrate plan --bundle processing --env-file .env \
@@ -381,11 +385,19 @@ schema migration. OceanBase still requires one fixed maintenance host, `--eviden
 `--lock-coordination single-host`; recovery requires the exact previous-run acknowledgment when reported.
 Local service switching is not part of this operation. Stop all writers and automatic restarts before applying.
 
-All mode-switch phases commit together. Failure before commit rolls back the ownership declaration and lease
-invalidation together. Reopen the plan after an interruption and resume with the original configuration, migration ID,
-backup policy, and evidence directory; the original maintenance window and recovery point are retained.
-Successful retry does not invalidate leases again. Full Server validators run before and after the change.
-An already matching configuration is a read-only no-op. Both Processing and Atomic Memory projection maintenance
+On a managed Server database, `processing-migrate` and `db-migrate --bundle processing` follow the same maintenance
+procedure. Once managed configuration is initialized, `apply` saves the
+[first Generation model and its optional base URL](../get-started/configure-models.md#add-generation-models-to-an-initialized-deployment)
+only if the stored `generation_model` is `null` and the maintenance settings supply a model. The maintenance file
+cannot overwrite an existing model or its endpoint.
+
+`apply` commits configuration changes, the ownership declaration, and any affected Lease invalidations in one
+transaction. It also updates the read-only processing mode and Family list shown in the configuration view.
+Failure before commit rolls back the entire transaction. After an interruption, generate a new plan and resume with
+the original configuration, migration ID, backup policy, and evidence directory. After completion, repeating the
+operation leaves Leases and the configuration version unchanged.
+
+Both Processing and Atomic Memory projection maintenance
 validate the original migration evidence and recorded revision checksums before accepting work. Atomic Memory
 projection maintenance inspects the stored embedding profile and rejects vector storage before creating a plan, backup
 or maintenance journal, even when embedding settings are omitted from the command configuration. Processing
@@ -782,6 +794,15 @@ coordinator locks are not observable from arbitrary service hosts. Deployment or
 stopped and prevent restarts throughout maintenance; these checks do not fence existing clients or future maintenance.
 
 ## Stopping, starting, and upgrading services
+
+When upgrading to unified configuration management for the first time, keep the existing environment files and
+environment variables supplied at deployment. After migrating and verifying the database, start the upgraded Server
+with those settings. If replicas sharing an OceanBase primary database need different instance settings, assign
+distinct `POWERCONTEXT_SERVER_CONFIG_ID` values before the first start. Replicas that omit this setting share
+`default`. See [First startup and multiple replicas](configuration.md#first-startup-and-multiple-replicas).
+
+On subsequent upgrades, the Server preserves saved values. It initializes newly introduced parameters with their
+product defaults across the shared configuration and all initialized instance configurations.
 
 Personal services provide these commands while retaining registration and settings:
 

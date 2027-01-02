@@ -115,6 +115,7 @@ from powercontext.builtin.context import BuiltinArtifacts, BuiltinSources
 from powercontext.builtin.dream.generation import DreamGenerator
 from powercontext.builtin.dream.models import DreamBudget, DreamOperation
 from powercontext.builtin.dream.service import CandidateAttester, DreamAuthorizer, DreamService
+from powercontext.builtin.dynamic import RetentionReader
 from powercontext.builtin.evidence.resolver import AuthorizationContext, EvidenceAuthorizer, EvidenceResolver
 from powercontext.builtin.inference import (
     EmbeddingModel,
@@ -569,6 +570,7 @@ class RelationalContexts:
         decision_model: DecisionModel | None = None,
         memory_write_gate: MemoryWriteGate | None = None,
         decision_observation_retention_days: int | None = None,
+        read_retention_days: RetentionReader | None = None,
         memory_rerank_candidate_limit: int = 30,
         tag_max_per_artifact: int = MAX_TARGET_TAGS,
         tag_max_query_labels: int = MAX_QUERY_TAG_LABELS,
@@ -592,6 +594,7 @@ class RelationalContexts:
         recall_token_flush_timeout_seconds: float = 0.5,
     ) -> None:
         self.database = database
+        self.read_retention_days = read_retention_days
         self._tag_max_per_artifact = tag_max_per_artifact
         self._tag_max_query_labels = tag_max_query_labels
         self.scopes = ScopeApplication(database, cursor_secret=cursor_secret)
@@ -670,7 +673,7 @@ class RelationalContexts:
             processing_leases=ArtifactProcessingLeaseRepository(),
             processing_binding_states=ArtifactProcessingBindingStateRepository(),
             topic_memories=topic_memory_repository,
-            decision_observations=DecisionObservationRepository(),
+            decision_observations=DecisionObservationRepository(read_retention_days=read_retention_days),
         )
         self.portability = PortableBundleService(
             database,

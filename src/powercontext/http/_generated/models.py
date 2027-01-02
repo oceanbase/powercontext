@@ -4977,6 +4977,66 @@ class AccessOwnershipApplyResult(BaseModel):
     conflicts: list[OwnershipGapItem]
 
 
+class GetConfigRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    name: StrictStr | None = None
+    section: StrictStr | None = None
+    level: StrictStr | None = None
+    config_id: StrictStr | None = None
+
+
+class ServerConfigurationItem(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    name: StrictStr
+    section: StrictStr
+    edit_level: StrictStr
+    description: StrictStr
+    data_type: StrictStr | None = None
+    default_value: Any | None = None
+    value: Any
+    level: StrictStr | None = None
+    config_id: StrictStr | None = None
+    is_explicit: StrictBool | None = None
+    revision: StrictInt | None = None
+    pending_restart: StrictBool | None = None
+
+
+class ServerConfigurationResponse(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    items: list[ServerConfigurationItem]
+    config_ids: list[StrictStr]
+
+
+class ServerConfigurationChange(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    name: Annotated[StrictStr, Field(min_length=1)]
+    value: Any
+    level: StrictStr | None = None
+    config_id: Annotated[StrictStr | None, Field(max_length=128, min_length=1)] = None
+
+
+class UpdateConfigRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    items: Annotated[list[ServerConfigurationChange], Field(min_length=1)]
+
+
+class UpdateConfigResponse(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    items: list[ServerConfigurationChange]
+
+
 class RecallManifestRequest(BaseModel):
     model_config = ConfigDict(
         extra="forbid",

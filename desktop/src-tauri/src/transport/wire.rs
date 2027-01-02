@@ -3943,6 +3943,128 @@ impl SearchMemoryResponse {
     }
 }
 
+#[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct ServerConfigurationChange {
+    #[serde(rename = "name")]
+    pub name: String,
+    #[ts(type = "unknown | null")]
+    #[serde(rename = "value", deserialize_with = "Option::deserialize")]
+    pub value: Option<serde_json::Value>,
+    #[ts(optional)]
+    #[serde(rename = "level", skip_serializing_if = "Option::is_none")]
+    pub level: Option<String>,
+    #[ts(optional)]
+    #[serde(rename = "config_id", skip_serializing_if = "Option::is_none")]
+    pub config_id: Option<String>,
+}
+
+impl ServerConfigurationChange {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(name: String, value: Option<serde_json::Value>) -> ServerConfigurationChange {
+        ServerConfigurationChange {
+            name,
+            value,
+            level: None,
+            config_id: None,
+        }
+    }
+}
+
+#[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct ServerConfigurationItem {
+    #[serde(rename = "name")]
+    pub name: String,
+    #[serde(rename = "section")]
+    pub section: String,
+    #[serde(rename = "edit_level")]
+    pub edit_level: String,
+    #[serde(rename = "description")]
+    pub description: String,
+    #[ts(optional)]
+    #[serde(rename = "data_type", skip_serializing_if = "Option::is_none")]
+    pub data_type: Option<String>,
+    #[ts(optional)]
+    #[ts(type = "unknown | null")]
+    #[serde(
+        rename = "default_value",
+        default,
+        with = "::serde_with::rust::double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub default_value: Option<Option<serde_json::Value>>,
+    #[ts(type = "unknown | null")]
+    #[serde(rename = "value", deserialize_with = "Option::deserialize")]
+    pub value: Option<serde_json::Value>,
+    #[ts(optional)]
+    #[serde(rename = "level", skip_serializing_if = "Option::is_none")]
+    pub level: Option<String>,
+    #[ts(optional)]
+    #[serde(rename = "config_id", skip_serializing_if = "Option::is_none")]
+    pub config_id: Option<String>,
+    #[ts(optional)]
+    #[serde(rename = "is_explicit", skip_serializing_if = "Option::is_none")]
+    pub is_explicit: Option<bool>,
+    #[ts(optional)]
+    #[serde(rename = "revision", skip_serializing_if = "Option::is_none")]
+    pub revision: Option<i64>,
+    #[ts(optional)]
+    #[ts(type = "boolean | null")]
+    #[serde(
+        rename = "pending_restart",
+        default,
+        with = "::serde_with::rust::double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub pending_restart: Option<Option<bool>>,
+}
+
+impl ServerConfigurationItem {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        name: String,
+        section: String,
+        edit_level: String,
+        description: String,
+        value: Option<serde_json::Value>,
+    ) -> ServerConfigurationItem {
+        ServerConfigurationItem {
+            name,
+            section,
+            edit_level,
+            description,
+            data_type: None,
+            default_value: None,
+            value,
+            level: None,
+            config_id: None,
+            is_explicit: None,
+            revision: None,
+            pending_restart: None,
+        }
+    }
+}
+
+#[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct ServerConfigurationResponse {
+    #[serde(rename = "items")]
+    pub items: Vec<ServerConfigurationItem>,
+    #[serde(rename = "config_ids")]
+    pub config_ids: Vec<String>,
+}
+
+impl ServerConfigurationResponse {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        items: Vec<ServerConfigurationItem>,
+        config_ids: Vec<String>,
+    ) -> ServerConfigurationResponse {
+        ServerConfigurationResponse { items, config_ids }
+    }
+}
+
 /// ServerInfo : Stable deployment identity and protocol compatibility metadata. Compatible clients must ignore unknown optional fields added by a future schema minor version. This contract intentionally excludes runtime capabilities, health, limits, inventory and authorization-principal identity.
 #[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize, TS)]
 pub struct ServerInfo {
@@ -4394,6 +4516,34 @@ impl TopicMemoryWriteContent {
 
 #[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[serde(deny_unknown_fields)]
+pub struct UpdateConfigRequest {
+    #[serde(rename = "items")]
+    pub items: Vec<ServerConfigurationChange>,
+}
+
+impl UpdateConfigRequest {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(items: Vec<ServerConfigurationChange>) -> UpdateConfigRequest {
+        UpdateConfigRequest { items }
+    }
+}
+
+#[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateConfigResponse {
+    #[serde(rename = "items")]
+    pub items: Vec<ServerConfigurationChange>,
+}
+
+impl UpdateConfigResponse {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(items: Vec<ServerConfigurationChange>) -> UpdateConfigResponse {
+        UpdateConfigResponse { items }
+    }
+}
+
+#[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
 pub struct UpdateScopeRequest {
     #[serde(rename = "expected_version")]
     pub expected_version: i64,
@@ -4608,6 +4758,9 @@ pub fn declarations(config: &ts_rs::Config) -> Vec<String> {
         <SearchMemoryRequest as ts_rs::TS>::decl(config),
         <SearchMemoryResponse as ts_rs::TS>::decl(config),
         <Selection as ts_rs::TS>::decl(config),
+        <ServerConfigurationChange as ts_rs::TS>::decl(config),
+        <ServerConfigurationItem as ts_rs::TS>::decl(config),
+        <ServerConfigurationResponse as ts_rs::TS>::decl(config),
         <ServerInfo as ts_rs::TS>::decl(config),
         <ShareUnit as ts_rs::TS>::decl(config),
         <SkillPackageReference as ts_rs::TS>::decl(config),
@@ -4632,6 +4785,8 @@ pub fn declarations(config: &ts_rs::Config) -> Vec<String> {
         <TokenEstimatorProfile as ts_rs::TS>::decl(config),
         <TopicMemoryWriteContent as ts_rs::TS>::decl(config),
         <Type as ts_rs::TS>::decl(config),
+        <UpdateConfigRequest as ts_rs::TS>::decl(config),
+        <UpdateConfigResponse as ts_rs::TS>::decl(config),
         <UpdateScopeRequest as ts_rs::TS>::decl(config),
         <UsageStatistics as ts_rs::TS>::decl(config),
     ]

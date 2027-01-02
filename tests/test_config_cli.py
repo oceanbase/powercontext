@@ -14,16 +14,69 @@
 
 from __future__ import annotations
 
+import json
 import os
 import shlex
 from pathlib import Path
 from unittest.mock import patch
 
+import httpx
 import pytest
 from typer.testing import CliRunner
 
 import powercontext.cli.config as config_cli
+from powercontext.cli.app import create_cli
 from powercontext.server.configuration import server_settings_context
+
+
+@pytest.mark.parametrize(
+    ("options", "host", "timeout"),
+    [
+        ([], "default.example", 12),
+        (["--server-url", "http://selected.example", "--timeout", "3", "--allow-insecure-http"], "selected.example", 3),
+    ],
+)
+def test_live_configuration_uses_root_connection_for_reads_and_writes(monkeypatch, options, host, timeout):
+    requests = []
+
+    async def send(self, request, **kwargs):
+        requests.append(request)
+        body = {"items": [], "config_ids": ["worker"]} if request.method == "GET" else {"items": []}
+        return httpx.Response(200, json=body, request=request)
+
+    monkeypatch.setattr(httpx.AsyncClient, "send", send)
+    monkeypatch.setenv("POWERCONTEXT_CLIENT_SERVER_URL", "https://default.example")
+    monkeypatch.setenv("POWERCONTEXT_CLIENT_TIMEOUT", "12")
+    monkeypatch.setenv("POWERCONTEXT_CLIENT_ALLOW_INSECURE_HTTP", "false")
+    cli = create_cli([config_cli.app])
+    for args in (["show", "--live"], ["set", "memory_max_workers", "4"]):
+        result = CliRunner().invoke(cli, [*options, "config", *args, "--config-id", "worker"])
+        assert result.exit_code == 0, result.output
+    read, write = requests
+    for request in requests:
+        assert request.url.host == host and request.url.path == "/v1/config"
+        assert request.extensions["timeout"]["read"] == timeout
+    assert read.method == "GET" and read.url.params["config_id"] == "worker"
+    assert write.method == "PUT"
+    assert json.loads(write.content)["items"] == [{"name": "memory_max_workers", "value": 4, "config_id": "worker"}]
+
+
+def test_explicit_http_denial_blocks_live_configuration_but_not_file_inspection(tmp_path, monkeypatch):
+    async def unexpected_send(*args, **kwargs):
+        pytest.fail("Configuration command sent a request despite explicit HTTP denial")
+
+    monkeypatch.setattr(httpx.AsyncClient, "send", unexpected_send)
+    monkeypatch.setenv("POWERCONTEXT_CLIENT_ALLOW_INSECURE_HTTP", "true")
+    cli = create_cli([config_cli.app])
+    args = ["--server-url", "http://selected.example", "--no-allow-insecure-http", "config"]
+    for command in (["show", "--live"], ["set", "memory_max_workers", "4"]):
+        result = CliRunner().invoke(cli, [*args, *command])
+        assert result.exit_code == 2 and "Cannot access Server configuration" in result.output
+
+    env_file = tmp_path / "server.env"
+    env_file.write_text("POWERCONTEXT_SERVER_HTTP_PORT=8080\n", encoding="utf-8")
+    shown = CliRunner().invoke(cli, [*args, "show", "--env-file", str(env_file)])
+    assert shown.exit_code == 0 and "POWERCONTEXT_SERVER_HTTP_PORT=8080" in shown.output
 
 
 def test_init_creates_a_model_free_deployment_and_explains_capability_limits(tmp_path: Path) -> None:

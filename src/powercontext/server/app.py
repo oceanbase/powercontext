@@ -788,17 +788,21 @@ from powercontext.http._generated.models import (
     ArtifactTagPage,
     ArtifactTagSet,
     BackgroundPermissionGap,
+    GetConfigRequest,
     GetTopicMemoryProcessingBlockRequest,
     OwnershipGapItem,
     QueryArtifactTagsRequest,
     ReplaceArtifactTagsRequest,
     RetryTopicMemoryProcessingRequest,
     RetryTopicMemoryProcessingResponse,
+    ServerConfigurationResponse,
     TagMatch,
     TagTargetType,
     TopicMemoryProcessingBlock,
     TopicMemoryProcessingStatus,
     TopicMemoryProcessingStatusRequest,
+    UpdateConfigRequest,
+    UpdateConfigResponse,
 )
 from powercontext.http._generated.models import Allowed as TransportOwnershipAllowed
 from powercontext.http._generated.models import (
@@ -858,6 +862,7 @@ from powercontext.http._generated.operations import (
     GET_CANDIDATE,
     GET_CANDIDATE_HISTORY,
     GET_CAPABILITIES,
+    GET_CONFIG,
     GET_CONNECTION_IDENTITY,
     GET_CONNECTOR_CHECKPOINT,
     GET_DEFAULT_SCOPE,
@@ -959,6 +964,7 @@ from powercontext.http._generated.operations import (
     SUBMIT_SOURCE_OBSERVATION,
     SYNC_SOURCE_RUNNER,
     UNPUBLISH_REMOTE_SKILL,
+    UPDATE_CONFIG,
     UPDATE_SCOPE,
     UPDATE_SKILL_LIFECYCLE,
     UPDATE_SOURCE_RUNNER,
@@ -1642,6 +1648,8 @@ def create_app(
     _add_route(app, GET_LIVENESS, get_liveness)
     _add_route(app, GET_READINESS, get_readiness)
     _add_route(app, GET_SERVER_INFO, get_server_info)
+    _add_route(app, GET_CONFIG, get_config, response_model_exclude_unset=True)
+    _add_route(app, UPDATE_CONFIG, update_config, response_model_exclude_unset=True)
     _add_route(app, GET_CAPABILITIES, get_capabilities)
     _add_route(app, GET_SOURCE_LIMITS, get_source_limits)
     _add_route(app, LIST_PLUGINS, list_plugins)
@@ -2155,6 +2163,60 @@ async def get_source_limits(request: Request) -> SourceLimits:
         source_content_max_chars=request.app.state.source_content_max_chars,
         source_content_max_chars_ceiling=MAX_SOURCE_CONTENT_CHARS_CEILING,
     )
+
+
+def _configuration_process(request: Request):
+    process = getattr(request.app.state, "managed_configuration", None)
+    if process is None:
+        raise _RuntimeNotReadyError
+    if request.app.state.access_mode == "disabled":
+        from powercontext.transport import is_loopback_host
+
+        # No anonymous administration through a remote bind, forwarded request or cross-origin page.
+        peer = request.client
+        origin = request.headers.get("origin")
+        trusted = (process.settings.http.uds is not None and peer is None) or (
+            is_loopback_host(process.settings.http.host)
+            and peer is not None
+            and _loopback_peer(peer.host)
+            and is_loopback_host(request.url.hostname or "")
+        )
+        if (
+            not trusted
+            or any(h in request.headers for h in ("forwarded", "x-forwarded-for", "x-forwarded-host"))
+            or (origin and origin != str(request.base_url).rstrip("/"))
+        ):
+            raise AccessDeniedError
+    return process
+
+
+async def get_config(
+    http_request: Request, request: Annotated[GetConfigRequest, Query()]
+) -> ServerConfigurationResponse:
+    from powercontext.server.configuration_management import list_configuration
+
+    process = _configuration_process(http_request)
+    try:
+        local = http_request.app.state.access_mode == "disabled"
+        return await list_configuration(
+            process,
+            request,
+            observe=local or getattr(http_request.state, "config_observe", False),
+            admin=local or getattr(http_request.state, "config_admin", False),
+        )
+    except ValueError:
+        raise InvalidRuntimeRequestError("configuration-filter") from None
+
+
+async def update_config(http_request: Request, request: UpdateConfigRequest) -> UpdateConfigResponse:
+    from powercontext.server.configuration_management import write_configuration
+
+    process = _configuration_process(http_request)
+    actor = _require_principal().key if http_request.app.state.access_mode != "disabled" else "local"
+    try:
+        return await write_configuration(process, request, actor)
+    except ValueError:
+        raise InvalidRuntimeRequestError("configuration-change") from None
 
 
 async def get_server_info(request: Request) -> ServerInfo:
@@ -6669,6 +6731,16 @@ def _authorization_dependency(
             mode=request.app.state.access_mode,
         )
         if access is not None:
+            if operation is GET_CONFIG:
+                resource = ResourceRef.server(access.deployment_id)
+                decisions = await access.require_any(
+                    _require_principal(),
+                    [(AccessAction.SERVER_OBSERVE, resource), (AccessAction.SERVER_ADMIN, resource)],
+                    context=_access_audit_context(operation.operation_id),
+                )
+                request.state.config_observe = decisions[0].allowed
+                request.state.config_admin = decisions[1].allowed
+                return
             payload = await _authorization_payload(request, operation)
             checks = _resolve_access_requirements(requirement, payload, deployment_id=access.deployment_id)
             await _authorize_checks(request, access, checks, operation=operation.operation_id)
@@ -7198,6 +7270,8 @@ _NAMED_ACCESS_RESOLVERS: dict[
     str,
     Callable[[Mapping[str, Any], str], tuple[tuple[AccessAction, ResourceRef], ...]],
 ] = {
+    # The dependency checks observe OR admin, not the default conjunction of checks.
+    "configuration_read_access": lambda _payload, _deployment: (),
     "atomic_memory_domain_access": _atomic_memory_domain_access,
     "artifact_merge_domain_access": _artifact_merge_domain_access,
     "atomic_memory_state_access": _atomic_memory_state_access,

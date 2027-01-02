@@ -13,7 +13,9 @@
         "CREATE INDEX ix_pc_dream_operation_list ON pc_dream_runs (scope_id, operation, accepted_at, run_id)",
         "CREATE TABLE pc_vector_backfill_state (\n\tfamily VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tprofile_fingerprint VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tstatus VARCHAR(16) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tcursor_json TEXT, \n\tprogress_json TEXT NOT NULL, \n\tlast_error_code VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin, \n\tverified_at DATETIME(6), \n\tupdated_at DATETIME(6) NOT NULL, \n\tPRIMARY KEY (family), \n\tCONSTRAINT ck_pc_vector_backfill_family CHECK (family IN ('atomic-memory', 'topic-memory')), \n\tCONSTRAINT ck_pc_vector_backfill_status CHECK (status IN ('running', 'verifying', 'failed', 'completed')), \n\tCONSTRAINT ck_pc_vector_backfill_verified CHECK ((status = 'completed' AND verified_at IS NOT NULL) OR (status <> 'completed' AND verified_at IS NULL)), \n\tCONSTRAINT ck_pc_vector_backfill_error CHECK ((status = 'failed' AND last_error_code IS NOT NULL) OR (status <> 'failed' AND last_error_code IS NULL))\n)",
         "CREATE INDEX ix_pc_access_relationships_subject_resource ON pc_access_relationships (subject_type, subject_id, state, resource_type, resource_key_hash)",
-        "CREATE INDEX ix_pc_access_relationships_scope_binding ON pc_access_relationships (scope_id, binding_id)"
+        "CREATE INDEX ix_pc_access_relationships_scope_binding ON pc_access_relationships (scope_id, binding_id)",
+        "CREATE TABLE pc_config_head (\n\tlevel VARCHAR(8) NOT NULL, \n\tconfig_id VARCHAR(128) NOT NULL, \n\trevision BIGINT NOT NULL, \n\tsoftware_version VARCHAR(64), \n\tupdated_at DATETIME(6) NOT NULL, \n\tPRIMARY KEY (level, config_id)\n) DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_bin",
+        "CREATE TABLE pc_config_parameters (\n\tlevel VARCHAR(8) NOT NULL, \n\tconfig_id VARCHAR(128) NOT NULL, \n\tname VARCHAR(128) NOT NULL, \n\tsection VARCHAR(16) NOT NULL, \n\tvalue MEDIUMTEXT NOT NULL, \n\tvalue_revision BIGINT, \n\tis_explicit TINYINT(1), \n\tdata_type VARCHAR(32) NOT NULL, \n\tedit_level VARCHAR(16) NOT NULL, \n\tupdated_at DATETIME(6) NOT NULL, \n\tupdated_by VARCHAR(255) NOT NULL, \n\tPRIMARY KEY (level, config_id, name)\n) DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_bin"
       ],
       "changes": [
         {
@@ -1463,6 +1465,255 @@
                 "unique": false
               }
             }
+          }
+        },
+        {
+          "pc_config_head": {
+            "columns": {
+              "level": {
+                "type": [
+                  "varchar",
+                  [
+                    "8"
+                  ]
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "config_id": {
+                "type": [
+                  "varchar",
+                  [
+                    "128"
+                  ]
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "revision": {
+                "type": [
+                  "bigint",
+                  []
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": null,
+                "collation": null,
+                "extra": []
+              },
+              "software_version": {
+                "type": [
+                  "varchar",
+                  [
+                    "64"
+                  ]
+                ],
+                "nullable": true,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "updated_at": {
+                "type": [
+                  "datetime",
+                  [
+                    "6"
+                  ]
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": null,
+                "collation": null,
+                "extra": []
+              }
+            },
+            "primary_key": [
+              [
+                "level",
+                null,
+                "asc"
+              ],
+              [
+                "config_id",
+                null,
+                "asc"
+              ]
+            ],
+            "foreign_keys": [],
+            "checks": {},
+            "indexes": {}
+          }
+        },
+        {
+          "pc_config_parameters": {
+            "columns": {
+              "level": {
+                "type": [
+                  "varchar",
+                  [
+                    "8"
+                  ]
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "config_id": {
+                "type": [
+                  "varchar",
+                  [
+                    "128"
+                  ]
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "name": {
+                "type": [
+                  "varchar",
+                  [
+                    "128"
+                  ]
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "section": {
+                "type": [
+                  "varchar",
+                  [
+                    "16"
+                  ]
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "value": {
+                "type": [
+                  "mediumtext",
+                  []
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "value_revision": {
+                "type": [
+                  "bigint",
+                  []
+                ],
+                "nullable": true,
+                "default": null,
+                "charset": null,
+                "collation": null,
+                "extra": []
+              },
+              "is_explicit": {
+                "type": [
+                  "tinyint",
+                  [
+                    "1"
+                  ]
+                ],
+                "nullable": true,
+                "default": null,
+                "charset": null,
+                "collation": null,
+                "extra": []
+              },
+              "data_type": {
+                "type": [
+                  "varchar",
+                  [
+                    "32"
+                  ]
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "edit_level": {
+                "type": [
+                  "varchar",
+                  [
+                    "16"
+                  ]
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "updated_at": {
+                "type": [
+                  "datetime",
+                  [
+                    "6"
+                  ]
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": null,
+                "collation": null,
+                "extra": []
+              },
+              "updated_by": {
+                "type": [
+                  "varchar",
+                  [
+                    "255"
+                  ]
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              }
+            },
+            "primary_key": [
+              [
+                "level",
+                null,
+                "asc"
+              ],
+              [
+                "config_id",
+                null,
+                "asc"
+              ],
+              [
+                "name",
+                null,
+                "asc"
+              ]
+            ],
+            "foreign_keys": [],
+            "checks": {},
+            "indexes": {}
           }
         }
       ]

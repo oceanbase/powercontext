@@ -17,6 +17,10 @@ description: 理解 Generation、Embedding、后台调度及各制品的触发�
 | Embedding | 语义检索与向量索引 | Embedding API 地址、凭据、模型名、模型实际支持的维度 |
 | Rerank（可选） | 对检索候选进一步排序 | 按向导选择复用生成连接或单独配置重排连接 |
 
+首次启动后，可通过 [Dashboard 或 CLI](../operate/configuration.md#管理-server-配置) 调整已有模型。Generation、Rerank、Decision 的模型标识和 Generation 服务地址由所有副本共享。Rerank 和 Decision 的独立服务地址按 `config_id` 设置。修改后需重启使用这些配置的进程。若变更会改变已登记的后台处理能力，Server 会拒绝在线保存。
+
+模型凭据仍由各副本的部署环境提供。修改模型或地址前，请确认目标服务有权接收相应凭据。Embedding Profile 仅供查看。
+
 配置要点：
 
 - **基础记忆与已有订阅**：基础记忆不要求独立 Generation API（Agent 通过 MCP 显式保存内容，Server 不自动处理普通 Source）。想用 Codex、Claude Code 等已有订阅代替 API key，见[使用已有订阅](#使用已有订阅)。
@@ -32,21 +36,34 @@ POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL=openai:gpt-4.1-mini
 
 ## 向已初始化的部署添加生成模型
 
-首次启动未配置模型的部署，后续添加 Generation 时会保留已有 Scope、Source 和 Memory，但需先完成一次离线的 Processing 配置切换。切换完成前，Server 会以 `incompatible_processing_configuration` 拒绝启动以保护已有记录。
+已有部署首次添加 Generation 时，请先完成数据库结构升级，再通过 `processing-migrate` 离线切换后台处理配置。已有 Scope、Source 和 Memory 会保留。
 
-先备份数据库并停止旧 Server、Worker 和写入，再加载新配置（`--env-file` 或当前目录 `.env`）并依次用同一 migration ID 执行三步：
+- **已启用统一配置管理**的部署可在停服前用 `powercontext config show --live --name generation_model` 查询已保存的值。值为 `null` 时，仅修改环境文件并重启不会启用模型。下方的 `apply` 会将首次添加的模型和指定的服务地址与后台处理能力一起保存，其他受管参数保持不变。
+- **尚未初始化统一配置**的部署可跳过在线查询。完成迁移后，首次启动新版 Server 时仍须提供相同的模型和服务地址，由 Server 写入初值。
+
+在维护用的 `powercontext.env` 中保留原有部署设置，填写 `POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL`。使用自定义服务地址时，一并填写 `POWERCONTEXT_SERVER_INFERENCE_GENERATION_BASE_URL`。为每个需要调用模型的副本准备好凭据。
+
+暂停自动重启，停止所有 Server、Worker 和其他写入者，并按[备份说明](../operate/database-migrations.md#备份选择)保留恢复所需的文件。本次切换请选用新的迁移 ID，三步均使用同一 ID 和同一份环境文件。将 `PLAN_ID` 替换为第一步返回的 `plan_id`。
+
+以下示例使用 SQLite 自动备份。使用嵌入式 seekDB 或 OceanBase 时，请先手动备份，将 `plan` 和 `apply` 的备份选项改为 `--backup manual`，在 `apply` 中加上 `--backup-confirmed`。OceanBase 还需在固定维护主机上执行三步，每步传入相同的 `--evidence-dir` 和 `--lock-coordination single-host`。详见 [Processing 配置维护](../operate/database-migrations.md#processing-配置维护)。
 
 ```shell
 powercontext server processing-migrate --action plan --env-file powercontext.env \
   --migration-id add-generation-1 --backup auto
 powercontext server processing-migrate --action apply --env-file powercontext.env \
-  --migration-id add-generation-1 --plan-id <plan_id> --backup auto --maintenance-confirmed --yes
+  --migration-id add-generation-1 --plan-id PLAN_ID --backup auto --maintenance-confirmed --yes
 powercontext server processing-migrate --action verify --env-file powercontext.env \
   --migration-id add-generation-1
 ```
 
-- **执行校验**：`plan` 输出 `apply` 所需的 `plan_id`。非交互运行 `apply` 缺少 `--plan-id`、`--backup` 或 `--yes` 时返回 `confirmation_required`；migration ID 与 `plan` 不一致时返回 `plan_changed`。
-- **启动时机与限制**：仅在 `verify` 报告 `"state": "ready"` 后再用新配置启动 Server。已存储向量的数据库也走同一套切换：每一步加载的配置中，除了新的 Generation 设置，还要保留创建这些向量的 Embedding 设置；Embedding Profile 缺失或与库中不一致时，切换会以 `embedding_profile_mismatch` 停止，切换前已存储的向量仍可检索。交互式确认与中断恢复见[后台处理状态迁移](../operate/artifact-processing-migration.md)。
+- 非交互执行 `apply` 时，请提供 `--plan-id`、`--backup` 和 `--yes`，否则会返回 `confirmation_required`。若修改迁移 ID，或变更本次要写入主库的模型或服务地址，请重新执行 `plan`。沿用旧计划会返回 `plan_changed`。
+- 数据库已有向量时，每一步都要保留原来的 Embedding 设置。缺失或与库中声明不符时，迁移会以 `embedding_profile_mismatch` 停止。
+- 等 `verify` 返回 `"state": "ready"` 后再启动各副本。启动后用以下命令核对已保存的模型和地址，并按[启动后检查](#启动后检查)确认服务状态。迁移验证不检查模型服务连通性。
+
+```bash
+powercontext config show --live --name generation_model
+powercontext config show --live --name generation_base_url
+```
 
 ## 使用已有订阅
 

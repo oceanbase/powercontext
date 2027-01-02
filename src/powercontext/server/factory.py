@@ -20,7 +20,7 @@ import asyncio
 import hmac
 import logging
 import warnings
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager, nullcontext, suppress
 from functools import partial
 from pathlib import Path
@@ -182,6 +182,7 @@ def create_server_app(  # noqa: C901
     tracing: ServerTracing | None = None,
     access_control: AccessControlService | None = None,
     authentication_provider: AuthenticationProvider | None = None,
+    configuration_notice: Callable[[str], None] | None = None,
 ) -> FastAPI:
     """Build the Server process and mount MCP when configured.
 
@@ -231,8 +232,15 @@ def create_server_app(  # noqa: C901
     if metrics is not None:
         metrics.set_ready(False)
 
+    deployment, initial_config = resolved, config
+
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        from powercontext.server.configuration_store import read_retention_days
+        from powercontext.server.managed_configuration import open_configuration
+
+        resolved = deployment
+        config = initial_config
         _log_lifecycle("server.starting", "PowerContext Server is starting")
         if resolved.allow_insecure_http:
             _log_insecure_remote_http_warning()
@@ -245,6 +253,18 @@ def create_server_app(  # noqa: C901
                 resolved,
                 embedding_profile=None if embedding_model is None else embedding_model.profile,
             ):
+                managed = await resources.enter_async_context(
+                    open_configuration(
+                        resolved,
+                        embedding_profile=None if embedding_model is None else embedding_model.profile,
+                        notice=configuration_notice,
+                    )
+                )
+                resolved = getattr(managed, "settings", resolved)
+                config = config.model_copy(update={"runtime": resolved.runtime, "inference": resolved.inference})
+                app.state.source_content_max_chars = resolved.source_content_max_chars
+                app.state.tag_limits = resolved.runtime.tag_limits
+                app.state.managed_configuration = managed
                 configured_cursor_secret = (
                     None
                     if resolved.cursor_signing_secret is None
@@ -291,11 +311,16 @@ def create_server_app(  # noqa: C901
                     enabled=config.runtime.artifact_processing_role != "api" and bool(processing_capabilities(config)),
                     injected=configured_access_control is not None,
                 )
+                configuration = (lambda: managed.manager.current.values) if managed else None
+                refresh_configuration = managed.manager.refresh if managed else None
                 runtime = await resources.enter_async_context(
                     open_builtin_runtime(
                         config,
                         # Only the serving lifespan owns backfill, including in split-role deployments.
                         _run_vector_backfill=True,
+                        configuration=configuration,
+                        refresh_configuration=refresh_configuration,
+                        read_retention_days=read_retention_days if managed else None,
                         candidate_pipeline=candidate_pipeline,
                         experience_pipeline=experience_pipeline,
                         experience_generator=experience_generator,
@@ -398,7 +423,11 @@ def create_server_app(  # noqa: C901
                     rescan_seconds=resolved.plugins_rescan_seconds,
                     tag_max_per_artifact=resolved.runtime.tag_max_per_artifact,
                     tag_max_query_labels=resolved.runtime.tag_max_query_labels,
-                    supervisor_options=partial(artifact_processing_queue_options, config.runtime, records.database),
+                    supervisor_options=lambda: {
+                        **artifact_processing_queue_options(config.runtime, records.database),
+                        "configuration": configuration,
+                        "refresh_configuration": refresh_configuration,
+                    },
                     # Host processes authorize callers in every role that serves requests.
                     host_security_builder=lambda: build_host_security(
                         resolved,
@@ -459,6 +488,7 @@ def create_server_app(  # noqa: C901
             finally:
                 _log_lifecycle("server.stopping", "PowerContext Server is stopping")
                 readiness_probe.unbind()
+                app.state.managed_configuration = None
                 app.state.plugin_manager = None
                 app.state.application = None
                 app.state.dashboard_runtime = None
@@ -518,7 +548,12 @@ def create_server_app(  # noqa: C901
     app.state.source_content_max_chars = resolved.source_content_max_chars
     # Admission must see the outward send; only non-buffering instrumentation
     # wraps it so early rejections retain the same correlation and observations.
-    app.add_middleware(HttpAdmissionMiddleware, max_concurrent_requests=resolved.http.max_concurrent_requests)
+    app.state.managed_configuration = None
+    app.add_middleware(
+        HttpAdmissionMiddleware,
+        max_concurrent_requests=resolved.http.max_concurrent_requests,
+        snapshot=lambda: app.state.managed_configuration.manager.current if app.state.managed_configuration else None,
+    )
     app.add_middleware(HttpRequestIdMiddleware)
     if metrics is not None:
         app.add_api_route(

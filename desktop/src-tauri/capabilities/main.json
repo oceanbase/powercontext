@@ -119,6 +119,8 @@
     "allow-observe-runtime-liveness",
     "allow-observe-runtime-capabilities",
     "allow-probe-runtime-readiness",
+    "allow-read-server-configuration",
+    "allow-update-server-configuration",
     "allow-cancel-runtime-reads",
     "allow-get-stats",
     "allow-cancel-stats-reads",

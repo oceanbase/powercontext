@@ -523,6 +523,68 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "security": [],
             }
         },
+        "/v1/config": {
+            "get": {
+                "tags": ["server"],
+                "operationId": "get_config",
+                "summary": "Read the saved Server configuration",
+                "description": "Requires server.observe or server.admin. Only "
+                "server.observe may view restart status. Only "
+                "server.admin may read the Experience and Skill "
+                "auto-approval scope lists. In unauthenticated "
+                "deployments the interface is restricted to the "
+                "local listener. Omit config_id to include all "
+                "initialized instances.",
+                "x-powercontext-access": {"resolver": "configuration_read_access"},
+                "parameters": [
+                    {"name": "name", "in": "query", "schema": {"type": "string"}},
+                    {"name": "section", "in": "query", "schema": {"type": "string"}},
+                    {"name": "level", "in": "query", "schema": {"type": "string"}},
+                    {"name": "config_id", "in": "query", "schema": {"type": "string"}},
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Saved settings and approved read-only fields.",
+                        "content": {
+                            "application/json": {"schema": {"$ref": "#/components/schemas/ServerConfigurationResponse"}}
+                        },
+                    },
+                    "400": {"$ref": "#/components/responses/InvalidRequest"},
+                    "401": {"$ref": "#/components/responses/Unauthorized"},
+                    "403": {"$ref": "#/components/responses/Forbidden"},
+                    "422": {"$ref": "#/components/responses/InvalidRequest"},
+                    "503": {"$ref": "#/components/responses/Unavailable"},
+                },
+            },
+            "put": {
+                "tags": ["server"],
+                "operationId": "update_config",
+                "summary": "Save one atomic batch of Server configuration changes",
+                "description": "Requires server.admin or trusted local access "
+                "when authentication is disabled. Addresses "
+                "determine where model requests and credentials "
+                "are sent. Omitted instance identifiers select "
+                "default. Static changes require a restart.",
+                "x-powercontext-access": {"action": "server.admin", "resource": {"type": "server"}},
+                "requestBody": {
+                    "required": True,
+                    "content": {"application/json": {"schema": {"$ref": "#/components/schemas/UpdateConfigRequest"}}},
+                },
+                "responses": {
+                    "200": {
+                        "description": "Values committed by this request.",
+                        "content": {
+                            "application/json": {"schema": {"$ref": "#/components/schemas/UpdateConfigResponse"}}
+                        },
+                    },
+                    "400": {"$ref": "#/components/responses/InvalidRequest"},
+                    "401": {"$ref": "#/components/responses/Unauthorized"},
+                    "403": {"$ref": "#/components/responses/Forbidden"},
+                    "422": {"$ref": "#/components/responses/InvalidRequest"},
+                    "503": {"$ref": "#/components/responses/Unavailable"},
+                },
+            },
+        },
         "/v1/server-info": {
             "get": {
                 "tags": ["server"],
@@ -17522,6 +17584,75 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "additionalProperties": False,
                 "type": "object",
                 "required": ["dry_run", "applied", "conflicts"],
+            },
+            "GetConfigRequest": {
+                "properties": {
+                    "name": {"type": "string"},
+                    "section": {"type": "string"},
+                    "level": {"type": "string"},
+                    "config_id": {"type": "string"},
+                },
+                "additionalProperties": False,
+                "type": "object",
+            },
+            "ServerConfigurationItem": {
+                "properties": {
+                    "name": {"type": "string"},
+                    "section": {"type": "string"},
+                    "edit_level": {"type": "string"},
+                    "description": {"type": "string"},
+                    "data_type": {"type": "string"},
+                    "default_value": {},
+                    "value": {},
+                    "level": {"type": "string"},
+                    "config_id": {"type": "string"},
+                    "is_explicit": {"type": "boolean"},
+                    "revision": {"type": "integer"},
+                    "pending_restart": {"type": "boolean", "nullable": True},
+                },
+                "additionalProperties": False,
+                "type": "object",
+                "required": ["name", "section", "edit_level", "value", "description"],
+            },
+            "ServerConfigurationResponse": {
+                "properties": {
+                    "items": {"items": {"$ref": "#/components/schemas/ServerConfigurationItem"}, "type": "array"},
+                    "config_ids": {"items": {"type": "string"}, "type": "array"},
+                },
+                "additionalProperties": False,
+                "type": "object",
+                "required": ["items", "config_ids"],
+            },
+            "ServerConfigurationChange": {
+                "properties": {
+                    "name": {"type": "string", "minLength": 1},
+                    "value": {},
+                    "level": {"type": "string"},
+                    "config_id": {"type": "string", "maxLength": 128, "minLength": 1},
+                },
+                "additionalProperties": False,
+                "type": "object",
+                "required": ["name", "value"],
+            },
+            "UpdateConfigRequest": {
+                "properties": {
+                    "items": {
+                        "items": {"$ref": "#/components/schemas/ServerConfigurationChange"},
+                        "type": "array",
+                        "minItems": 1,
+                    }
+                },
+                "additionalProperties": False,
+                "type": "object",
+                "required": ["items"],
+            },
+            "UpdateConfigResponse": {
+                "properties": {
+                    "items": {"items": {"$ref": "#/components/schemas/ServerConfigurationChange"}, "type": "array"}
+                },
+                "additionalProperties": False,
+                "type": "object",
+                "required": ["items"],
             },
         },
         "responses": {

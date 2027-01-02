@@ -803,3 +803,89 @@ def test_blank_dimension_probe_verifies_send_dimensions_and_unknown_protocol_is_
     assert google_status["configured"] is True
     assert google_status["protocol"] is None
     assert google_status["endpoint"] is None
+
+
+@pytest.mark.parametrize("fail_activation", [False, True])
+def test_initialized_local_service_sends_only_public_model_fields_to_core(model_ops, monkeypatch, fail_activation):
+    from fastapi.testclient import TestClient
+
+    from powercontext.server.factory import create_server_app
+
+    ops, adapter, state, endpoint, data_dir, _environment = model_ops
+    first = _plan(
+        ops,
+        "config_apply",
+        generation_model="first-model",
+        generation_base_url=endpoint,
+        generation_protocol="openai_chat",
+        restart=True,
+    )
+    result = ops.handle({
+        **_apply_request(first, "initial-model"),
+        "secrets": {"generation_api_key": state.expected_bearer},
+    })
+    assert result["outcome"] == "succeeded"
+    env_file = Path(adapter.definition.env_file.path)
+    with (
+        server_settings_context(env_file=env_file, data_dir=data_dir, managed=True) as settings,
+        TestClient(
+            create_server_app(settings=settings), base_url="http://127.0.0.1:8888", client=("127.0.0.1", 1000)
+        ) as server,
+    ):
+        new_endpoint = endpoint.removesuffix("v1")
+        state.expected_bearer = "rotated-local-key"
+
+        def send(_client, url, *, headers, json):
+            assert url == "http://127.0.0.1:8888/v1/config"
+            assert json == {
+                "items": [
+                    {"name": "generation_model", "value": "openai-chat:second-model"},
+                    {"name": "generation_base_url", "value": new_endpoint},
+                ]
+            }
+            return server.request("PUT", url, json=json, headers=headers)
+
+        monkeypatch.setattr("httpx2.Client.put", send)
+        second = _plan(
+            ops,
+            "config_apply",
+            generation_model="second-model",
+            generation_base_url=new_endpoint,
+            generation_protocol="openai_chat",
+            restart=True,
+        )
+        adapter.fail_start = fail_activation
+        changed = ops.handle({
+            **_apply_request(second, "second-model"),
+            "secrets": {"generation_api_key": state.expected_bearer},
+        })
+        assert changed["outcome"] == ("partial_failure" if fail_activation else "succeeded"), changed.get("error")
+        next_env = Path(adapter.definition.env_file.path)
+        assert next_env != env_file
+        assert state.expected_bearer.encode() in read_protected_file(next_env).content
+        assert server.get("/v1/config?name=generation_base_url").json()["items"][0]["value"] == new_endpoint
+        item = server.get("/v1/config?name=generation_model").json()["items"][0]
+        assert item["value"] == "openai-chat:second-model"
+        assert ops.handle(_request("model_status"))["models"]["generation"]["model"] == "second-model"
+
+
+def test_ops_ignores_stale_managed_fields_only_after_initialization(model_ops):
+    from fastapi.testclient import TestClient
+
+    from powercontext.server.factory import create_server_app
+
+    ops, _adapter, _state, _endpoint, data_dir, env = model_ops
+    original = env.read_bytes()
+    stale = original + b"POWERCONTEXT_SERVER_RUNTIME_MEMORY_MAX_WORKERS=0\n"
+    write_protected_file(env, stale)
+    assert ops.handle(_request("model_status"))["outcome"] != "succeeded"
+    write_protected_file(env, original)
+    with (
+        server_settings_context(env_file=env, data_dir=data_dir, managed=True) as settings,
+        TestClient(create_server_app(settings=settings)),
+    ):
+        write_protected_file(env, stale)
+        assert ops.handle(_request("model_status"))["outcome"] == "succeeded"
+        assert env.read_bytes() == stale
+        write_protected_file(env, stale + b"POWERCONTEXT_SERVER_HTTP_PORT=not-a-port\n")
+        assert ops.handle(_request("model_status"))["outcome"] != "succeeded"

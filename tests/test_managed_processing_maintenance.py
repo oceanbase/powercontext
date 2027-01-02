@@ -14,6 +14,7 @@
 
 """Offline configuration changes must share managed database maintenance."""
 
+import asyncio
 import json
 import os
 import sqlite3
@@ -24,17 +25,21 @@ from pathlib import Path
 
 import pytest
 from alembic import command
-from sqlalchemy import create_engine
+from fastapi.testclient import TestClient
+from sqlalchemy import Engine, create_engine, event
 from typer.testing import CliRunner
 
 from powercontext.builtin.persistence.migrations.deployment import deployment_runner, server_bundle
 from powercontext.builtin.persistence.migrations.locking import local_migration_lock
 from powercontext.builtin.persistence.migrations.models import MigrationError
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
-from powercontext.builtin.runtime.config import BuiltinConfig, RuntimeConfig
+from powercontext.builtin.runtime.config import BuiltinConfig, InferenceConfig, RuntimeConfig
 from powercontext.builtin.runtime.processing_registry import canonical_processing_manifest
 from powercontext.cli.app import create_cli
 from powercontext.server.cli import app
+from powercontext.server.configuration import server_settings_context
+from powercontext.server.factory import create_server_app
+from powercontext.server.managed_configuration import open_configuration
 from powercontext.server.settings import ServerSettings
 
 
@@ -55,6 +60,163 @@ def managed(tmp_path):
 
 def switched(settings):
     return settings.model_copy(update={"runtime": RuntimeConfig(artifact_processing_supervisor_mode="dedicated")})
+
+
+def test_first_generation_migration_survives_managed_restart(tmp_path, monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "local-test")
+    env_file = tmp_path / "server.env"
+    deployment = (
+        f"POWERCONTEXT_SERVER_DATABASE_URL=sqlite+aiosqlite:///{tmp_path}/server.db\n"
+        "POWERCONTEXT_SERVER_AUTH_ENABLED=true\nPOWERCONTEXT_SERVER_AUTH_TOKEN=local-test\n"
+        "POWERCONTEXT_SERVER_RUNTIME_MEMORY_MAX_WORKERS=8\n"
+    )
+    env_file.write_text(deployment)
+    headers = {"Authorization": "Bearer local-test"}
+    with (
+        server_settings_context(env_file=env_file, managed=True) as settings,
+        TestClient(create_server_app(settings=settings), headers=headers) as client,
+    ):
+        assert client.put("/v1/config", json={"items": [{"name": "memory_max_workers", "value": 4}]}).is_success
+        initial = client.get("/v1/config?name=generation_model").json()["items"][0]
+        assert initial["value"] is None
+
+    cli = create_cli([app])
+    command = ["server", "processing-migrate", "--env-file", str(env_file), "--migration-id", "add-generation"]
+    proposal = (
+        deployment
+        + "POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL=openai:gpt-4.1-mini\n"
+        + "POWERCONTEXT_SERVER_INFERENCE_GENERATION_BASE_URL=http://127.0.0.1:9999/v1\n"
+    )
+    env_file.write_text(proposal)
+    runner = CliRunner()
+    # Until the switch commits, the stored null still wins over the proposed model and endpoint.
+    verified = runner.invoke(cli, ["server", "db-migrate", "verify", "--env-file", str(env_file)])
+    assert verified.exit_code == 0, verified.output
+    plan = runner.invoke(cli, [*command, "--action", "plan"])
+    assert plan.exit_code == 0, plan.output
+    plan_id = json.loads(plan.output)["plan_id"]
+    apply = [
+        *command,
+        "--action",
+        "apply",
+        "--plan-id",
+        plan_id,
+        "--backup",
+        "auto",
+        "--maintenance-confirmed",
+        "--yes",
+    ]
+    # The two endpoints imply the same capabilities, but only one was reviewed.
+    env_file.write_text(proposal.replace(":9999", ":9998"))
+    rejected = runner.invoke(cli, apply)
+    assert rejected.exit_code != 0 and "plan_changed" in rejected.output
+    env_file.write_text(proposal)
+    applied = runner.invoke(cli, apply)
+    assert applied.exit_code == 0, applied.output
+    assert not json.loads(runner.invoke(cli, apply).output)["changed"]
+    env_file.write_text(deployment)
+    assert runner.invoke(cli, [*command, "--action", "verify"]).exit_code == 0
+
+    # The original deployment file supplies neither the new model nor its endpoint.
+    for action in ("verify", "plan"):
+        result = runner.invoke(cli, ["server", "db-migrate", action, "--env-file", str(env_file)])
+        assert result.exit_code == 0, result.output
+        assert json.loads(result.output)["state"] == "ready"
+
+    with (
+        server_settings_context(env_file=env_file, managed=True) as settings,
+        TestClient(create_server_app(settings=settings), headers=headers) as client,
+    ):
+        assert client.get("/health/ready").is_success
+        items = {item["name"]: item for item in client.get("/v1/config").json()["items"]}
+        assert items["generation_model"]["value"] == "openai:gpt-4.1-mini"
+        assert items["generation_base_url"]["value"] == "http://127.0.0.1:9999/v1"
+        assert items["generation_model"]["revision"] == initial["revision"] + 1
+        assert items["generation_model"]["is_explicit"]
+        assert "memory" in items["artifact_processing_families"]["value"]
+        assert items["memory_max_workers"]["value"] == 4
+
+
+async def _load_inference(settings):
+    async with open_configuration(settings) as process:
+        assert process is not None
+        return process.settings.inference
+
+
+def test_generation_and_processing_rollback_together_and_survive_mode_switch(managed):
+    path, settings = managed
+    assert asyncio.run(_load_inference(settings)).generation_model is None
+    proposal = settings.model_copy(update={"inference": InferenceConfig(generation_model="openai:gpt-4.1-mini")})
+    runner = deployment_runner(proposal, bundle="processing", migration_id="add-model")
+    plan = runner.plan()
+    with closing(sqlite3.connect(path)) as connection:
+        before = tuple(connection.iterdump())
+
+    def interrupt(connection, cursor, statement, parameters, context, executemany):
+        if statement.startswith("UPDATE pc_config_parameters "):
+            raise InterruptedError
+
+    event.listen(Engine, "after_cursor_execute", interrupt)
+    try:
+        with pytest.raises(InterruptedError):
+            runner.apply(plan_id=plan.plan_id, accepted=True, maintenance_confirmed=True)
+    finally:
+        event.remove(Engine, "after_cursor_execute", interrupt)
+    with closing(sqlite3.connect(path)) as connection:
+        assert tuple(connection.iterdump()) == before
+
+    recovery = runner.plan()
+    assert recovery.state == "recovery_required"
+    runner.apply(plan_id=recovery.plan_id, accepted=True, maintenance_confirmed=True)
+    assert runner.verify().state == "ready"
+    stale = InferenceConfig.model_validate({
+        "generation_model": "openai:stale",
+        "generation_base_url": "https://stale.example/v1",
+    })
+    switch = deployment_runner(switched(settings).model_copy(update={"inference": stale}), bundle="processing")
+    switch.apply(plan_id=switch.plan().plan_id, accepted=True, maintenance_confirmed=True)
+    assert switch.verify().state == "ready"
+    with pytest.raises(MigrationError, match="incompatible_processing_configuration"):
+        deployment_runner(settings).verify()
+    inference = asyncio.run(_load_inference(switched(settings)))
+    assert inference.generation_model == "openai:gpt-4.1-mini"
+    assert inference.generation_base_url is None
+    with closing(sqlite3.connect(path)) as connection:
+        assert connection.execute(
+            "SELECT value, is_explicit FROM pc_config_parameters WHERE name='generation_base_url'"
+        ).fetchone() == ("null", False)
+        assert connection.execute(
+            "SELECT value, is_explicit FROM pc_config_parameters WHERE name='artifact_processing_supervisor_mode'"
+        ).fetchone() == ('"dedicated"', None)
+
+
+def test_model_only_switch_recovers_after_commit_before_receipt(managed, monkeypatch):
+    from powercontext.builtin.persistence.migrations.mysql import _Journal
+
+    _, settings = managed
+    # The explicit empty set keeps Processing ownership unchanged when adding the model.
+    settings = settings.model_copy(update={"runtime": RuntimeConfig(artifact_processing_families=())})
+    assert asyncio.run(_load_inference(settings)).generation_model is None
+    proposal = settings.model_copy(update={"inference": InferenceConfig(generation_model="openai:gpt-4.1-mini")})
+    runner = deployment_runner(proposal, bundle="processing", migration_id="model-only")
+    plan = runner.plan()
+    write = _Journal.write
+
+    def interrupt(journal, evidence):
+        if evidence.state == "complete":
+            raise InterruptedError
+        write(journal, evidence)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(_Journal, "write", interrupt)
+        with pytest.raises(InterruptedError):
+            runner.apply(plan_id=plan.plan_id, accepted=True, maintenance_confirmed=True)
+    resumed = deployment_runner(proposal, bundle="processing", migration_id="model-only")
+    recovery = resumed.plan()
+    assert recovery.state == "recovery_required"
+    resumed.apply(plan_id=recovery.plan_id, accepted=True, maintenance_confirmed=True)
+    assert resumed.verify().state == "ready"
+    assert asyncio.run(_load_inference(settings)).generation_model == "openai:gpt-4.1-mini"
 
 
 def test_registered_mode_switch_backs_up_preserves_revision_and_fences_old_worker(managed):

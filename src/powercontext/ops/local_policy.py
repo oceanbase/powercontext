@@ -135,20 +135,40 @@ def inspect_existing_configuration(env_file: Path, *, data_dir: Path | None = No
         raise OpsError("configuration_invalid") from error
 
 
+def _local_settings(values: Mapping[str, str], *, data_dir: Path | None = None):
+    """Validate a protected file, ignoring superseded fields only on an initialized local database."""
+    from powercontext.server.configuration import ServerConfigurationError, server_settings_context
+
+    try:
+        with server_settings_context(environment=values, data_dir=data_dir) as settings:
+            return settings
+    except ServerConfigurationError:
+        # Never attempt a managed lookup against an unverified remote or new database.
+        bootstrap = {
+            k: v
+            for k, v in values.items()
+            if k.upper() == POWERCONTEXT_HOME_ENV or k.upper().startswith("POWERCONTEXT_SERVER_DATABASE")
+        }
+        with server_settings_context(environment=bootstrap, data_dir=data_dir) as target:
+            if target.database.kind != "sqlite":
+                raise
+            path = _database_path(target.database.url)
+            if path.is_symlink() or not path.is_file():
+                raise
+        with server_settings_context(environment=values, data_dir=data_dir, managed=True) as settings:
+            return settings
+
+
 def _configuration_summary(
     values: Mapping[str, str], *, data_dir: Path | None, identity: EnvironmentFileIdentity | None = None
 ) -> ConfigurationSummary:
-    from powercontext.server.configuration import server_settings_context
-
     configured_home = next((value for key, value in values.items() if key.upper() == POWERCONTEXT_HOME_ENV), None)
     root = _absolute_path(
         data_dir if data_dir is not None else Path(configured_home) if configured_home else default_data_dir()
     )
     try:
-        with (
-            environment_context({}, clear=_ambient_configuration_names()),
-            server_settings_context(environment=values, data_dir=root) as settings,
-        ):
+        with environment_context({}, clear=_ambient_configuration_names()):
+            settings = _local_settings(values, data_dir=root)
             if settings.http.uds is not None:
                 raise OpsError("configuration_invalid")
             if settings.database.kind != "sqlite":

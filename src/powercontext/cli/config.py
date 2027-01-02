@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import re
 import shlex
@@ -416,11 +417,95 @@ def init_command(
     _print_next_steps(output)
 
 
+_FILE_NOTICE = (
+    "File only. After a configuration scope is initialized, the Server ignores its managed values "
+    "in this file. Use 'powercontext config show --live' for saved settings."
+)
+
+
+def _live_configuration(
+    context: typer.Context,
+    *,
+    filters: Mapping[str, str | None] | None = None,
+    changes: list[dict[str, object]] | None = None,
+) -> None:
+    from powercontext.client.cli import client_options
+    from powercontext.client.client import PowerContextClient
+    from powercontext.client.errors import ClientError
+    from powercontext.http._generated.models import GetConfigRequest, UpdateConfigRequest
+
+    async def execute() -> str:
+        settings = client_options(context)
+        async with PowerContextClient(
+            settings.server_url,
+            token=settings.api_token.get_secret_value() if settings.api_token else None,
+            timeout=settings.timeout,
+            allow_insecure_http=settings.allow_insecure_http,
+        ) as client:
+            if changes is not None:
+                response = await client.update_config(UpdateConfigRequest.model_validate({"items": changes}))
+            else:
+                response = await client.get_config(
+                    GetConfigRequest.model_validate({k: v for k, v in (filters or {}).items() if v is not None})
+                )
+            return response.model_dump_json(exclude_unset=True, indent=2)
+
+    try:
+        typer.echo(asyncio.run(execute()))
+    except (ClientError, ValueError) as error:
+        _fail(
+            f"Cannot access Server configuration ({type(error).__name__}). Check the connection, permissions and values."
+        )
+
+
+@app.command("set")
+def set_command(
+    context: typer.Context,
+    name: Annotated[str | None, typer.Argument(help="Managed parameter name.")] = None,
+    value: Annotated[str | None, typer.Argument(help="JSON value or a plain string.")] = None,
+    config_id: Annotated[
+        str | None, typer.Option(help="Instance configuration ID. Defaults to default for instance parameters.")
+    ] = None,
+    batch: Annotated[str | None, typer.Option(help="JSON array of changes to submit in one transaction.")] = None,
+) -> None:
+    """Change saved Server configuration using the current client connection."""
+    if batch is not None:
+        if name is not None or value is not None or config_id is not None:
+            _fail("Use --batch alone.")
+        try:
+            items = json.loads(batch)
+        except ValueError:
+            _fail("Expected a JSON array of changes.")
+        if not isinstance(items, list):
+            _fail("Expected a JSON array of changes.")
+    else:
+        if not name or value is None:
+            _fail("Provide NAME VALUE or --batch.")
+        try:
+            parsed = json.loads(value)
+        except ValueError:
+            parsed = value
+        items = [{"name": name, "value": parsed, **({"config_id": config_id} if config_id is not None else {})}]
+    _live_configuration(context, changes=items)
+
+
 @app.command("show")
 def show_command(
+    context: typer.Context,
     env_file: Annotated[Path, typer.Option(help="Environment file to inspect.")] = Path(".env"),
+    live: Annotated[bool, typer.Option("--live", help="Read saved settings from the Server.")] = False,
+    name: Annotated[str | None, typer.Option()] = None,
+    section: Annotated[str | None, typer.Option()] = None,
+    level: Annotated[str | None, typer.Option()] = None,
+    config_id: Annotated[str | None, typer.Option()] = None,
 ) -> None:
-    """Print effective assignments with credentials redacted."""
+    """Print file assignments with credentials redacted, or fetch saved settings."""
+    filters = {"name": name, "section": section, "level": level, "config_id": config_id}
+    if live:
+        _live_configuration(context, filters=filters)
+        return
+    if any(value is not None for value in filters.values()):
+        _fail("Configuration filters require --live.")
 
     try:
         content = env_file.read_text(encoding="utf-8")
@@ -432,6 +517,7 @@ def show_command(
     for name in sorted(values):
         value = "<redacted>" if _is_secret_name(name) or name in recorded_credentials else values[name]
         typer.echo(f"{name}={value}")
+    typer.echo(_FILE_NOTICE, err=True)
 
 
 @app.command("validate")
@@ -451,6 +537,7 @@ def validate_command(
     except (ConfigError, EnvironmentFileError, OSError, UnicodeError, ValidationError) as error:
         _fail(str(error))
     typer.echo(f"Configuration is valid: {env_file.resolve()}")
+    typer.echo(_FILE_NOTICE, err=True)
 
 
 def _print_summary(configuration: GeneratedConfiguration) -> None:

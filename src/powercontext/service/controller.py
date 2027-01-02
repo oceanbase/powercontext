@@ -1140,7 +1140,9 @@ class ServiceController:
             with (
                 clean_home_context,
                 server_settings_context(
-                    environment=loaded_env.values if loaded_env is not None else None, observability=observability
+                    environment=loaded_env.values if loaded_env is not None else None,
+                    observability=observability,
+                    managed=True,
                 ) as settings,
             ):
                 if settings.http.uds is not None:

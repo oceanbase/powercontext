@@ -238,6 +238,7 @@ def summarize_model_configuration(
     values: Mapping[str, str],
     *,
     data_dir: Path | None = None,
+    managed: bool = False,
 ) -> dict[str, Any]:
     """Extract non-sensitive generation and embedding configuration summary from environment values."""
 
@@ -247,7 +248,7 @@ def summarize_model_configuration(
     try:
         with (
             environment_context({}, clear=_ambient_configuration_names()),
-            server_settings_context(environment=values, data_dir=data_dir) as settings,
+            server_settings_context(environment=values, data_dir=data_dir, managed=managed) as settings,
         ):
             inference = settings.inference
     except (ServerConfigurationError, OSError, ValueError) as error:

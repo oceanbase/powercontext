@@ -16,11 +16,14 @@
 
 from __future__ import annotations
 
+import json
 import os
 from contextlib import AsyncExitStack, asynccontextmanager
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
+from sqlalchemy import Connection, select
 from sqlalchemy.engine import make_url
 
 from powercontext.builtin.artifacts.memory import EmbeddingProfile
@@ -73,19 +76,20 @@ MigrationRunner = (
 )
 
 
-def _migration_configuration(settings: ServerSettings) -> dict[str, Any]:
-    config = BuiltinConfig(
-        code=settings.code,
-        runtime=settings.runtime,
-        database=settings.database,
-        handoff_report=settings.handoff_report,
-        inference=settings.inference,
-        external_skills=settings.external_skills,
+def _managed_processing_manifest(config: BuiltinConfig, connection: Connection) -> dict[str, Any]:
+    from powercontext.server.configuration_store import heads, parameters
+
+    # Use the maintenance snapshot for capability inference only. A saved JSON
+    # null still wins over a proposed model and endpoint in the operator's file.
+    stored = connection.scalar(
+        select(parameters.c.value)
+        .join(heads, (heads.c.level == parameters.c.level) & (heads.c.config_id == parameters.c.config_id))
+        .where(parameters.c.level == "global", parameters.c.config_id == "", parameters.c.name == "generation_model")
     )
-    return {
-        "database": migration_database_config(settings.database),
-        "processing_manifest": canonical_processing_manifest(config),
-    }
+    if stored is not None:
+        inference = config.inference.model_copy(update={"generation_model": json.loads(stored)})
+        config = config.model_copy(update={"inference": inference})
+    return canonical_processing_manifest(config)
 
 
 def configured_embedding_profile(settings: ServerSettings) -> EmbeddingProfile | None:
@@ -131,7 +135,23 @@ def deployment_runner(  # noqa: C901 -- Ordered backend admission checks.
 ) -> MigrationRunner:
     """Use the real configured identity without opening a business profile."""
     database = settings.database
-    configuration = _migration_configuration(settings)
+    config = BuiltinConfig(
+        code=settings.code,
+        runtime=settings.runtime,
+        database=database,
+        handoff_report=settings.handoff_report,
+        inference=settings.inference,
+        external_skills=settings.external_skills,
+    )
+    configuration: dict[str, Any] = {
+        "database": migration_database_config(database),
+        "processing_manifest": canonical_processing_manifest(config),
+    }
+    resolve_processing = (
+        partial(_managed_processing_manifest, config)
+        if bundle == "server" and config.runtime.artifact_processing_families is None
+        else None
+    )
     profile = embedding_profile or configured_embedding_profile(settings)
     gateway_state = settings.gateway_state_token is not None
     if bundle in {"server", "processing", "atomic-projection"}:
@@ -158,7 +178,9 @@ def deployment_runner(  # noqa: C901 -- Ordered backend admission checks.
         else ()
     )
     maintenance_runner = (
-        AtomicProjectionMigrationRunner if bundle == "atomic-projection" else ProcessingConfigurationMigrationRunner
+        AtomicProjectionMigrationRunner
+        if bundle == "atomic-projection"
+        else partial(ProcessingConfigurationMigrationRunner, settings=settings)
     )
     if bundle == "topic-memory-recovery":
         if not isinstance(database, (SQLiteConfig, SeekDBConfig, OceanBaseConfig)):
@@ -204,6 +226,7 @@ def deployment_runner(  # noqa: C901 -- Ordered backend admission checks.
         return MySQLMigrationRunner(
             connections,
             selected,
+            resolve_processing=resolve_processing,
             source_bundles=sources,
             evidence_directory=evidence_dir,
             configuration=configuration,
@@ -232,6 +255,7 @@ def deployment_runner(  # noqa: C901 -- Ordered backend admission checks.
     return SQLiteMigrationRunner(
         target,
         selected,
+        resolve_processing=resolve_processing,
         source_bundles=sources,
         configuration=configuration,
         evidence_directory=evidence_dir,

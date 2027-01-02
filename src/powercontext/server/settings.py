@@ -235,6 +235,7 @@ class ServerSettings(BaseSettings):
         populate_by_name=True,
     )
 
+    config_id: str = Field(default="default", min_length=1, max_length=128)
     http: HttpConfig = Field(default_factory=HttpConfig)
     workspace: Path = Field(default_factory=Path.cwd)
     public_url: str | None = None

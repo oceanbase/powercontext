@@ -270,7 +270,7 @@ CONFIG_PARAMETERS: tuple[Parameter, ...] = (
         RuntimeConfig,
         "decision_observation_retention_days",
         GLOBAL,
-        STATIC,
+        DYNAMIC,
         "决策观察记录保留天数。null 不按天数清理, 设置后追加记录时会清理过期数据",
         unit="d",
     ),

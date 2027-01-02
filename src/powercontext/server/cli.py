@@ -873,6 +873,7 @@ def run(
                 uds=uds,
                 env_file=selected_env_file,
                 process_environment_overrides=True,
+                managed=True,
                 observability=observability,
             ) as settings,
         ):
@@ -901,6 +902,10 @@ def run(
         raise typer.BadParameter(_MISSING_BEARER_CLI_MESSAGE) from error
 
 
+def _configuration_notice(summary: str) -> None:
+    typer.echo(f"Server configuration: {summary}", err=True)
+
+
 def _run_configured_server(settings: ServerSettings) -> None:
     """Run one already-validated configuration in the current process."""
 
@@ -922,7 +927,9 @@ def _run_configured_server(settings: ServerSettings) -> None:
                 _run_background(settings, tracing)
                 return
             if settings.http.uds is None:
-                application = create_server_app(settings=settings, tracing=tracing)
+                application = create_server_app(
+                    settings=settings, tracing=tracing, configuration_notice=_configuration_notice
+                )
                 _run_server(application, host=settings.http.host, port=settings.http.port)
             else:
                 from powercontext.server.uds import UnixSocketError, UnixSocketExternalScheme, unix_socket_listener
@@ -930,7 +937,9 @@ def _run_configured_server(settings: ServerSettings) -> None:
                 try:
                     with ExitStack() as resources:
                         listener = resources.enter_context(unix_socket_listener(settings.http.uds))
-                        application = create_server_app(settings=settings, tracing=tracing)
+                        application = create_server_app(
+                            settings=settings, tracing=tracing, configuration_notice=_configuration_notice
+                        )
                         uds_application = (
                             UnixSocketExternalScheme(application, settings.http.uds_external_scheme)
                             if settings.http.uds_external_scheme is not None
@@ -1029,6 +1038,15 @@ async def _run_background_async(settings: ServerSettings, tracing: Any) -> None:
     try:
         async with AsyncExitStack() as resources:
             async with server_startup_storage(settings):
+                from powercontext.server.configuration_store import read_retention_days
+                from powercontext.server.managed_configuration import open_configuration
+
+                managed = await resources.enter_async_context(
+                    open_configuration(settings, notice=_configuration_notice)
+                )
+                if managed is not None:
+                    settings = managed.settings
+                    config = config.model_copy(update={"runtime": settings.runtime, "inference": settings.inference})
                 configured_target = tracing.provider.resource.attributes.get("powercontext.service.target")
                 worker_target = configured_target if isinstance(configured_target, str) else None
                 logging_bootstrap = resources.enter_context(
@@ -1053,6 +1071,9 @@ async def _run_background_async(settings: ServerSettings, tracing: Any) -> None:
                     open_builtin_runtime(
                         config,
                         instrumentation=tracing.instrumentation,
+                        configuration=(lambda: managed.manager.current.values) if managed else None,
+                        refresh_configuration=managed.manager.refresh if managed else None,
+                        read_retention_days=read_retention_days if managed else None,
                         tracing=tracing,
                         worker_security=worker_security,
                         model_usage_observer=None if metrics is None else metrics.observe_model_usage,

@@ -76,7 +76,7 @@ def install(
         raise typer.Exit(code=2)
     expanded_env_file = env_file.expanduser() if env_file is not None else None
     try:
-        with server_settings_context(env_file=expanded_env_file, observability=observability) as settings:
+        with server_settings_context(env_file=expanded_env_file, observability=observability, managed=True) as settings:
             generation_model = settings.inference.generation_model
             embedding_model = settings.inference.embedding_model
         controller = _controller()

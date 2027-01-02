@@ -17,6 +17,33 @@ limitations under the License.
 <div class="runtime-view">
 {% from 'components/page-heading.html' import page_heading %}
 {{ page_heading(t.runtime, t.runtime_subtitle) }}
+{% if parameters %}
+<details class="my-3" id="parameters" {% if configuration_result %}open{% endif %}>
+  <summary>{{ t.config_title }}</summary>
+  {% if configuration_result %}<p role="status">{{ t.config_success if configuration_result == '1' else t.config_failed }}</p>{% endif %}
+  <div class="table-responsive"><table class="table">
+    <thead><tr><th>{{ t.config_scope }}</th><th>{{ t.config_name }}</th><th>{{ t.config_value }}</th></tr></thead>
+    <tbody>
+    {% for param in parameters %}
+      <tr>
+        <td>{{ param.get('config_id') or param.get('level') or '—' }}</td>
+        <td><code>{{ param.name }}</code><br><small>{{ param.section }} · {{ param.edit_level }}</small></td>
+        <td>
+        {% if configuration_write and param.edit_level != 'readonly' %}
+          <form method="post" action="/dashboard/runtime/config" hx-boost="false" class="d-flex gap-2">
+            <input type="hidden" name="name" value="{{ param.name }}">
+            {% if param.get('config_id') %}<input type="hidden" name="config_id" value="{{ param.config_id }}">{% endif %}
+            <input class="form-control form-control-sm" aria-label="{{ param.name }}" name="value" required value="{{ param.value|tojson|forceescape }}">
+            <button class="btn btn-sm" type="submit">{{ t.config_save }}</button>
+          </form>
+        {% else %}<code>{{ param.value|tojson }}</code>{% endif %}
+        </td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+</details>
+{% endif %}
 <div class="observation-toolbar"><span><strong>{{ t.runtime_all_services }}</strong> · {{ t.runtime_checked }} <time>{{ runtime_checked_at|display_time }}</time></span><a class="btn btn-sm" href="{{ link() }}">{{ t.runtime_refresh }} ↻</a></div>
 <div class="runtime-health-grid">
   {% set live = runtime_health.get('live') %}{% set ready = runtime_health.get('ready') %}

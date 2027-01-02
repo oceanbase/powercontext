@@ -87,6 +87,7 @@ def main(arguments: list[str] | None = None) -> int:
                 environment_context(observability_environment, override=True),
                 server_settings_context(
                     environment=environment,
+                    managed=True,
                     data_dir=options.data_dir,
                     observability=options.observability_home is not None,
                 ) as settings,

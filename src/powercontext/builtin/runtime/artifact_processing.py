@@ -52,7 +52,7 @@ else:
 
 from powercontext._blas import set_default_openblas_threads
 from powercontext._logging import error_category, is_inference_failure_code, log_context, log_safely
-from powercontext.builtin.dynamic import DynamicSource, Values
+from powercontext.builtin.dynamic import DynamicSource, RefreshConfiguration, Values
 from powercontext.builtin.inference.observability import (
     ProviderObservationCollector,
     ProviderObservationReport,
@@ -970,6 +970,7 @@ class ArtifactProcessingSupervisor:
         queue: ArtifactProcessingQueue | None = None,
         queue_limit: int = _QUEUE_LIMIT,
         configuration: DynamicSource | None = None,
+        refresh_configuration: RefreshConfiguration | None = None,
         scan_interval_seconds: float = _SCAN_INTERVAL_SECONDS,
         pop_interval_seconds: float = _POP_INTERVAL_SECONDS,
         pending_observation_interval_seconds: float = 30.0,
@@ -1007,6 +1008,8 @@ class ArtifactProcessingSupervisor:
             raise ValueError("queue limit, scan interval and pop interval must be positive")  # noqa: TRY003
         self._queue = queue or InMemoryArtifactProcessingQueue()
         self._configuration = configuration
+        self._refresh_configuration = refresh_configuration
+        self._takeover_check_at: float | None = None
         self._applied_values: Values | None = None
         self._queue_limit = queue_limit
         self._scan_interval = scan_interval_seconds
@@ -1254,10 +1257,12 @@ class ArtifactProcessingSupervisor:
                         await self._lose_leadership()
                     if self._fence is None:
                         await self._acquire()
+                    await self._apply_rules()
                     if (
                         self._queue.shared
                         and self._families
                         and self._fence is not None
+                        and self._takeover_check_at is None
                         and self._discovery_task is None
                     ):
                         self._discovery_task = asyncio.create_task(
@@ -1356,6 +1361,7 @@ class ArtifactProcessingSupervisor:
         fence = acquired.fence(self._lease_mode)
         self._own_terms = {(fence.holder_id, fence.supervisor_generation)}
         self._fence = fence
+        self._takeover_check_at = 0.0 if self._refresh_configuration is not None else None
         self._lease_lost = False
         self._status = ArtifactProcessingSupervisorStatus.LEADER
         for state in self._families.values():
@@ -1463,23 +1469,34 @@ class ArtifactProcessingSupervisor:
         self._applied_values = values
         self._discovery_wake.set()
 
-    def _apply_rules(self) -> None:
+    async def _apply_rules(self) -> None:
         try:
+            # Confirm this term against the primary even if the local poller has not run yet.
+            if self._takeover_check_at is not None and self._refresh_configuration is not None:
+                if asyncio.get_running_loop().time() < self._takeover_check_at:
+                    return
+                await self._refresh_configuration()
             self._refresh_rules()
+            self._takeover_check_at = None
         except Exception:
             if self._applied_values is None:
                 raise
+            if self._takeover_check_at is not None:
+                # Worker wakeups must not trigger a query and warning on every pass during an outage.
+                if self._takeover_check_at == 0:
+                    log_safely(logger, logging.WARNING, "Processing policy refresh failed, delaying leader scans")
+                self._takeover_check_at = asyncio.get_running_loop().time() + self._tick
+                return
             log_safely(logger, logging.WARNING, "Processing policy refresh failed, retaining previous rules")
 
     async def _cycle(self) -> None:
-        self._apply_rules()
         await self._reap_orphans()
         states = tuple(self._families.values())
         if not states:
             return
         ordered = states[self._rotation :] + states[: self._rotation]
         self._rotation = (self._rotation + 1) % len(states)
-        leading = self._fence is not None and not self._lease_lost
+        leading = self._fence is not None and not self._lease_lost and self._takeover_check_at is None
         for state in ordered:
             await self._reap(state)
             now = asyncio.get_running_loop().time()
@@ -2458,6 +2475,7 @@ class ArtifactProcessingSupervisor:
 
         await self._stop_discovery()
         fence, self._fence = self._fence, None
+        self._takeover_check_at = None
         self._status = ArtifactProcessingSupervisorStatus.STANDBY
         self._lease_lost = False
         if self._renew_task is not None:
@@ -2631,7 +2649,12 @@ class ArtifactProcessingSupervisor:
             # cycle that failed before popping is not retried at once.
             if self._used_workers(state) < state.binding.max_workers and state.next_pop_at > now:
                 wait = min(wait, state.next_pop_at - now)
-        if not self._queue.shared and self._fence is not None and not self._lease_lost:
+        if (
+            not self._queue.shared
+            and self._fence is not None
+            and not self._lease_lost
+            and self._takeover_check_at is None
+        ):
             wait = min(wait, self._next_discovery_seconds(now))
         return wait
 

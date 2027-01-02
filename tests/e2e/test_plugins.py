@@ -15,9 +15,15 @@
 """A deployed plugin is called by the Server and read through the public Artifact API."""
 
 import asyncio
+from contextlib import nullcontext
 
 import httpx
 
+from powercontext.builtin.persistence.sqlite import SQLiteConfig
+from powercontext.builtin.runtime.config import RuntimeConfig
+from powercontext.server.config_manager import ConfigManager
+from powercontext.server.factory import create_server_app
+from powercontext.server.settings import ServerSettings
 from tests.e2e.plugin_server import capture, create_scope, items, running_server, wait_for
 from tests.plugin_support import write_plugin
 
@@ -92,6 +98,56 @@ async def governance(client, path):
 BROKEN = """
 raise ImportError("missing dependency")
 """
+
+
+def test_plugin_only_supervisor_uses_the_current_scan_interval(tmp_path, monkeypatch):
+    monkeypatch.setenv("POWERCONTEXT_HOME", str(tmp_path / "home"))
+    # Only the first plugin's leadership check can refresh the startup snapshot.
+    monkeypatch.setattr(ConfigManager, "polling", lambda self: nullcontext())
+    plugins = tmp_path / "plugins"
+    plugins.mkdir()
+    settings = ServerSettings(
+        database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'server.db'}"),
+        runtime=RuntimeConfig(artifact_processing_families=(), artifact_processing_scan_interval_seconds=600),
+        plugins_dir=plugins,
+        plugins_rescan_seconds=0,
+    )
+
+    async def scenario():
+        app = create_server_app(settings=settings)
+        async with (
+            app.router.lifespan_context(app),
+            httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://localhost") as client,
+        ):
+            assert app.state.application.artifact_processing_supervisor is None
+            key = "artifact_processing_scan_interval_seconds"
+            response = await client.put("/v1/config", json={"items": [{"name": key, "value": 0.05}]})
+            assert response.status_code == 200, response.text
+
+            async def rescan():
+                # Plugin additions and removals must be stable across two scans.
+                await app.state.plugin_manager.scan()
+                await app.state.plugin_manager.scan()
+
+            directory = write_plugin(plugins, "scannotes", NOTES)
+            try:
+                await rescan()
+                supervisor = app.state.application.artifact_processing_supervisor
+                assert supervisor is not None
+                assert app.state.managed_configuration.manager.current.values[key] == 0.05
+                # Scans must continue after the initial binding and its wakeup, without new Sources.
+                scans = set()
+                async with asyncio.timeout(5):
+                    while len(scans) < 3:
+                        timestamp = supervisor.family_status["scannotes"]["discovered_timestamp_seconds"]
+                        if timestamp:
+                            scans.add(timestamp)
+                        await asyncio.sleep(0.02)
+            finally:
+                directory.rename(tmp_path / "removed")
+                await rescan()
+
+    asyncio.run(scenario())
 
 
 def test_server_loads_plugins_dispatches_on_sources_and_serves_the_artifact_api(tmp_path):

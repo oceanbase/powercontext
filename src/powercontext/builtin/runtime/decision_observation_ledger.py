@@ -16,8 +16,6 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
-
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from powercontext.builtin.decision_observations import DecisionObservation
@@ -46,13 +44,7 @@ class RelationalDecisionObservationSink:
         """Append one sidecar, opening a short transaction only when no connection is bound."""
 
         async with self._database.connection(self._connection) as connection:
-            await self._repository.append(connection, observation)
-            if self._retention_days is not None:
-                await self._repository.prune_before(
-                    connection,
-                    observation.scope_id,
-                    datetime.now(UTC) - timedelta(days=self._retention_days),
-                )
+            await self._repository.append_with_retention(connection, observation, self._retention_days)
 
 
 __all__ = ["RelationalDecisionObservationSink"]

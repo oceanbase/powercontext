@@ -76,7 +76,10 @@ powercontext server run
 
 The process must be able to create and update this directory. The default SQLite database and scheduler state are stored below it. Supply the same environment variables whenever your service manager restarts the process.
 
-`server run` loads `.env` from its current directory when present. Managed deployments should export the variables, configure them in the service manager or container platform, or pass one explicit file so startup does not depend on the working directory:
+`server run` automatically loads `.env` from its working directory when present. For managed deployments, pass
+`--env-file` explicitly or supply environment variables through your service manager. After initialization, change
+managed parameters through the [Dashboard or CLI](configuration.md#manage-server-configuration). When sharing an OceanBase primary database,
+set `POWERCONTEXT_SERVER_CONFIG_ID` before the first start for replicas that need independent instance settings.
 
 ```bash
 powercontext config validate --env-file /etc/powercontext/powercontext.env

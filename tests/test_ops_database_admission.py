@@ -220,3 +220,25 @@ def test_target_admission_ignores_shifted_or_omitted_env_file_device(database):
         result = admit_database(candidate, version("powercontext"), python_executable=Path(sys.executable))
         assert result.allowed_to_start, result
         assert result.classification == "existing_ready"
+
+
+def test_admission_uses_initialized_settings_from_private_snapshot(tmp_path):
+    from fastapi.testclient import TestClient
+
+    from powercontext.server.factory import create_server_app
+
+    data = tmp_path / "data"
+    env = tmp_path / "configuration" / "server.env"
+    content = new_configuration(data)
+    write_protected_file(env, content)
+    with (
+        server_settings_context(env_file=env, data_dir=data, managed=True) as settings,
+        TestClient(create_server_app(settings=settings)),
+    ):
+        pass
+    write_protected_file(env, content + b"POWERCONTEXT_SERVER_RUNTIME_MEMORY_MAX_WORKERS=0\n")
+    summary = inspect_existing_configuration(env, data_dir=data)
+    before = summary.database_path.read_bytes()
+    result = admit_database(summary, version("powercontext"), python_executable=Path(sys.executable))
+    assert result.allowed_to_start, result.reason
+    assert summary.database_path.read_bytes() == before

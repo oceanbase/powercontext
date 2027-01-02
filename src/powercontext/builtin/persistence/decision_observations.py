@@ -17,15 +17,16 @@
 from __future__ import annotations
 
 import re
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import delete, insert, select
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from powercontext.builtin.decision_observations import DecisionObservation
 from powercontext.builtin.decision_projection_contract import DecisionProjectionFact
+from powercontext.builtin.dynamic import RetentionReader, option
 from powercontext.builtin.persistence.codec import dump_model, load_model, stored_bytes
 from powercontext.builtin.persistence.errors import StoredPayloadConflictError
 from powercontext.builtin.persistence.tables import DECISION_OBSERVATIONS_TABLE
@@ -42,6 +43,39 @@ _SAFE_REDACTION_FACTS = frozenset(fact.value for fact in DecisionProjectionFact)
 
 class DecisionObservationRepository:
     """Append and read bounded decision sidecars without retaining input bodies."""
+
+    def __init__(self, *, read_retention_days: RetentionReader | None = None) -> None:
+        self._read_retention_days = read_retention_days
+
+    async def append_with_retention(
+        self, connection: AsyncConnection, observation: DecisionObservation, retention_days: int | None, /
+    ) -> None:
+        await self.append(connection, observation)
+        # HTTP calls pin the request snapshot. Workers receive this value at dispatch.
+        if self._read_retention_days is not None:
+            retention_days = option("decision_observation_retention_days", retention_days)
+        if retention_days is None:
+            return
+        now = datetime.now(UTC)
+        if self._read_retention_days is not None:
+            try:
+                expired = await connection.scalar(
+                    select(1)
+                    .where(
+                        DECISION_OBSERVATIONS_TABLE.c.scope_id == observation.scope_id,
+                        DECISION_OBSERVATIONS_TABLE.c.created_at < now - timedelta(days=retention_days),
+                    )
+                    .limit(1)
+                )
+                if not expired:
+                    return
+                retention_days = await self._read_retention_days(connection)
+            except (SQLAlchemyError, ValueError):
+                # Keep the new observation. A stale retention limit could delete valid evidence.
+                return
+            if retention_days is None:
+                return
+        await self.prune_before(connection, observation.scope_id, now - timedelta(days=retention_days))
 
     async def append(self, connection: AsyncConnection, observation: DecisionObservation, /) -> bool:
         """Append an observation, accepting only an exact idempotent replay."""

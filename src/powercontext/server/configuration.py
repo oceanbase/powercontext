@@ -172,6 +172,8 @@ def server_settings_context(
     environment: Mapping[str, str] | None = None,
     data_dir: Path | None = None,
     process_environment_overrides: bool = False,
+    managed: bool = False,
+    admission_snapshot: Path | None = None,
     observability: bool = False,
 ) -> Iterator[ServerSettings]:
     """Load one reproducible Server configuration for the lifetime of a process operation.
@@ -227,7 +229,17 @@ def server_settings_context(
         }
         settings_kwargs: dict[str, Any] = {"http": http_overrides} if http_overrides else {}
         try:
-            settings = settings_class(**settings_kwargs)
+            if managed or admission_snapshot is not None:
+                from powercontext.server.managed_configuration import startup_settings
+
+                settings = startup_settings(
+                    _SERVER_ENVIRONMENT_FILE.get() or {},
+                    os.environ,
+                    settings_kwargs,
+                    admission_snapshot=admission_snapshot,
+                )
+            else:
+                settings = settings_class(**settings_kwargs)
         except (SettingsError, ValidationError) as error:
             raise ServerConfigurationError(error) from error
         if settings.http.uds is not None and (host is not None or port is not None):

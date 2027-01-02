@@ -31,8 +31,8 @@ def test_registered_values_round_trip_without_importing_deployment_fields():
     assert Counter((item.level, item.edit_level) for item in CONFIG_PARAMETERS) == {
         ("server", "dynamic"): 25,
         ("server", "static"): 16,
-        ("global", "dynamic"): 36,
-        ("global", "static"): 40,
+        ("global", "dynamic"): 37,
+        ("global", "static"): 39,
     }
     assert set(MIRRORS) == {"database_kind", "artifact_processing_supervisor_mode", "artifact_processing_families"}
     assert {item.name for item in READONLY_PARAMETERS if item.read_mode == "direct"} == {

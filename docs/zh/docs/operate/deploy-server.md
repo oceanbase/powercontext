@@ -64,7 +64,7 @@ export POWERCONTEXT_HOME=/srv/powercontext
 powercontext server run
 ```
 
-当工作目录存在 `.env` 时，`server run` 会自动加载；托管部署建议显式传入 `--env-file` 或由服务管理器直接注入环境变量，避免依赖工作目录（进程环境变量优先级高于环境文件）：
+`server run` 自动加载工作目录中的 `.env`。托管部署建议显式传入 `--env-file` 或由服务管理器直接注入环境变量，进程环境变量优先于文件。已初始化的受管参数请通过 [Dashboard 或 CLI](configuration.md#管理-server-配置) 修改。共享 OceanBase 主库时，在首次启动前为需要独立配置的副本设置 `POWERCONTEXT_SERVER_CONFIG_ID`。
 
 ```bash
 powercontext config validate --env-file /etc/powercontext/powercontext.env

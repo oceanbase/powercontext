@@ -91,6 +91,8 @@ pub fn run() {
             commands::observe_runtime_liveness,
             commands::observe_runtime_capabilities,
             commands::probe_runtime_readiness,
+            commands::read_server_configuration,
+            commands::update_server_configuration,
             commands::cancel_runtime_reads,
             commands::get_stats,
             commands::cancel_stats_reads,

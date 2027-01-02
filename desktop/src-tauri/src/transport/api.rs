@@ -439,6 +439,24 @@ impl ServerApi {
         }
         Ok(result)
     }
+    pub async fn configuration(&self) -> Result<ServerConfigurationResponse, ApiFailure> {
+        self.execute(ObservedOperation::GetConfig, None, &[], None, false)
+            .await
+    }
+    pub async fn update_configuration(
+        &self,
+        request: UpdateConfigRequest,
+    ) -> Result<UpdateConfigResponse, ApiFailure> {
+        let body = serde_json::to_value(request).map_err(|_| SafeError::InvalidResponse)?;
+        self.execute(
+            ObservedOperation::UpdateConfig,
+            None,
+            &[],
+            Some(body),
+            false,
+        )
+        .await
+    }
     pub async fn server_info(&self) -> Result<DiscoveryDocument, ApiFailure> {
         self.execute(ObservedOperation::GetServerInfo, None, &[], None, false)
             .await

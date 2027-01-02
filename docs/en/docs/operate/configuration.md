@@ -1,17 +1,22 @@
 ---
 title: Configuration options
-description: PowerContext paths, Server, Client, and inference environment variables.
+description: Manage Server parameters through the Dashboard or CLI and learn about configuration scopes, when changes take effect, and deployment environment variables.
 ---
 
 # Configuration options
 
 Windows support is `experimental`.
 
-PowerContext reads configuration from environment variables when each process starts. `server run` loads `.env` from the
-current working directory when that file exists. Pass `--env-file <path>` to select a different file without also
-merging `.env`, or pass `--no-env-file` to disable file loading. For `server run`, CLI options override process
-environment variables, process variables override values from the selected file, and defaults apply last. Agent hosts
-can load their own environment files according to their host-specific rules.
+Use an environment file or process environment variables for deployment settings such as the database connection,
+listener address, port, and credentials. The Server stores managed parameters in the primary database.
+After initialization, use the Dashboard or CLI to change them.
+
+`server run` loads `.env` from the current working directory by default. Pass `--env-file <path>` to select a
+different file or `--no-env-file` to skip file loading. For deployment settings and initial parameter values,
+**CLI options take precedence over process environment variables, then the selected file, then defaults**.
+On subsequent starts, the Server uses the values saved in the primary database for initialized parameters.
+To [add Generation to an existing deployment for the first time](../get-started/configure-models.md#add-generation-models-to-an-initialized-deployment),
+use the offline maintenance command. Agent hosts can load their own environment files according to their host-specific rules.
 
 For the configuration-file workflow, including generation, redacted inspection, validation, and launch, see
 [Configure a Server environment](../get-started/configure-server-environment.md). Treat every environment file as a
@@ -20,6 +25,87 @@ secret-bearing deployment artifact.
 `service install` additionally requires the file to be a regular, non-symlink file owned by the current user with no
 group or other permissions. The service records its identity and refuses to launch if the file is replaced or its
 ownership, permissions, or contents change; run `service install` again after an intentional update.
+
+## Manage Server configuration
+
+Servers using persistent SQLite, embedded seekDB, or OceanBase support unified configuration management.
+In-memory SQLite does not support it.
+
+### First startup and multiple replicas
+
+Servers that share a primary database have two configuration scopes. Each writable parameter belongs to exactly one scope.
+
+| Scope | Processes that share the value | Examples |
+| --- | --- | --- |
+| `global` | All Servers | Generation model `generation_model`, full-text retrieval weight `recall_fts_weight` |
+| `server` | Servers with the same `config_id` | Memory Worker concurrency limit `memory_max_workers`, log level `logging_level` |
+
+For a single Server, you can omit `POWERCONTEXT_SERVER_CONFIG_ID`. It defaults to `default`. If replicas need
+different instance settings, assign stable IDs such as `worker-a` and `worker-b` before their first start.
+Keep the same ID across restarts. A new ID initializes a separate set of instance parameters without copying the old values.
+
+At startup, the Server initializes the shared configuration and the instance configuration for its ID separately.
+The first process to successfully write each scope determines its initial values. Other replicas reuse the saved
+values. If the replicas start with different shared settings, start the one with the intended values first and
+confirm the saved configuration before starting the rest. Before upgrading an existing deployment, see
+[Database migrations](database-migrations.md#stopping-starting-and-upgrading-services).
+
+### View and change parameters
+
+In the Dashboard, open **Runtime state**, expand **Configuration**, and find the row by scope and parameter name.
+Enter the value as JSON, such as `4` for a concurrency limit or `"INFO"` for the log level. Select **Save** to update
+that row only.
+
+The CLI connects to the Server using the [client connection settings](#cli-server-connection). This example lists
+saved parameters, sets the Memory Worker concurrency limit for `default` to 4, and checks the saved result.
+
+```bash
+powercontext config show --live
+powercontext config show --live --name memory_max_workers --config-id default
+powercontext config set memory_max_workers 4 --config-id default
+powercontext config show --live --name memory_max_workers --config-id default
+```
+
+Omit `--config-id` on a query to see matching records for all initialized instances. When changing a `server`
+parameter, omitting `--config-id` targets `default` even if you connect to another instance. The update fails if
+the target ID has not been initialized. Omit `--config-id` when changing a `global` parameter.
+
+Use `--batch` to change both retrieval weights together. The Server checks the resulting combination.
+The two weights cannot both be zero. If any change fails validation, the entire batch is rejected.
+
+```bash
+powercontext config set --batch '[{"name":"recall_fts_weight","value":2},{"name":"recall_vector_weight","value":1}]'
+```
+
+The Dashboard and CLI both use `GET /v1/config` and `PUT /v1/config`. With access control enabled, reading
+requires `server.observe` or `server.admin` and writing requires `server.admin`. Only administrators can see the
+lists of Scopes eligible for automatic Experience and Skill approval. With authentication disabled, only trusted
+local connections can manage configuration.
+
+### When changes take effect
+
+The Dashboard and `config show --live` show saved values. Processes may adopt them at different times.
+Check `edit_level` to see how each parameter takes effect.
+
+| Edit level | What happens after a change |
+| --- | --- |
+| `dynamic` | No restart is required. Each Server process checks the configuration version every 5 seconds by default. After a refresh, new requests and newly dispatched tasks use the new value. Work in progress keeps the old value. |
+| `static` | Each process that uses the parameter picks up the new value on restart. For shared parameters, restart every replica that uses them. |
+| `readonly` | Available for inspection only. Examples include the database type and Embedding Profile. |
+
+For example, lowering `memory_max_workers` from 4 to 2 lets all 4 running Workers finish. The scheduler dispatches
+new Memory tasks only when fewer than 2 Workers are running. This limit applies per process.
+
+Query a static parameter by name to see whether the process answering the request needs a restart. For instance
+parameters, specify the `--config-id` of that process. With access control enabled, viewing restart status also
+requires `server.observe`.
+
+```bash
+powercontext config show --live --name logging_level --config-id default
+```
+
+If `pending_restart` is `true`, the process still needs a restart. If it is `false`, this change requires no
+further restart. If the field is absent or `null`, the status is unknown. Check other replicas separately.
 
 ## Deployment system prompts
 
@@ -73,10 +159,10 @@ changes authoritative history. For a hosted decision backend, set `MEMORY_WRITE_
 and explicitly select `MEMORY_WRITE_GATE_SANITIZER=known_secrets`. The sanitizer covers known sensitive environment/Codex
 values and a bounded set of provider-key prefixes; it is not a general PII or password detector. The sanitizer selection
 defaults to `none`, and hosted-redacted composition fails with a named configuration error until one is selected.
-The deployment's Artifact tag limit applies to a merge result. It is 32 tags by default and can be raised to 256 with
-`POWERCONTEXT_SERVER_RUNTIME_TAG_MAX_PER_ARTIFACT`; the query-label limit is 16 by default and can be raised to 64 with
-`POWERCONTEXT_SERVER_RUNTIME_TAG_MAX_QUERY_LABELS`. Both settings take effect on restart. Clients built from this contract
-are required to read or write more than 32 labels; a client built from an earlier contract rejects them. When a merge's inputs carry more normalized labels than the effective
+The **tag limit per Artifact**, `tag_max_per_artifact`, defaults to 32 and can be raised to 256. Reading or writing
+more than 32 labels requires a client built from the current contract. The query-label limit, `tag_max_query_labels`,
+defaults to 16 and can be raised to 64. Both are shared static parameters. Restart the affected processes after
+changing them. When a merge's inputs carry more normalized labels than the effective
 limit, the result keeps a deterministic selection of that size, and the merge and its Source window commit normally. See [Organize with tags](../workflows/manage-artifact-tags.md#label-rules-and-storage) for the selection order.
 
 ## User data
@@ -138,6 +224,7 @@ still occupies an HTTP slot until it finishes; reserve other slots for concurren
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
+| `POWERCONTEXT_SERVER_CONFIG_ID` | `default` | Selects the [instance configuration](#first-startup-and-multiple-replicas) for this process |
 | `POWERCONTEXT_SERVER_HTTP_HOST` | `127.0.0.1` | TCP listener address; ignored when `HTTP_UDS` is set |
 | `POWERCONTEXT_SERVER_HTTP_PORT` | `8000` | TCP listener port; ignored when `HTTP_UDS` is set; the configuration wizard suggests `17429` for new setups |
 | `POWERCONTEXT_SERVER_HTTP_UDS` | unset | HTTP Unix socket path for `server run` on Linux/macOS; selects UDS only, with no TCP listener; absolute path, at most 103 filesystem-encoded bytes, without `..` or NUL |
@@ -575,6 +662,15 @@ publication guards still apply. If an empty database is reconfigured to another 
 profile, reopen existing Runtimes with the same configuration: stale Runtimes reject Topic search, exact get, and
 current-head browsing with a retrieval-shape error instead of reading another vector space.
 
+This example selects a SQLite file and enables scheduled extraction on the first start.
+
+```bash
+export POWERCONTEXT_SERVER_DATABASE_URL=sqlite+aiosqlite:////srv/powercontext/runtime.db
+export POWERCONTEXT_SERVER_RUNTIME_SCHEDULE_SECONDS=30
+export POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL=provider:model-name
+powercontext server run
+```
+
 Provider credentials, such as `OPENAI_API_KEY`, are read by the configured inference provider. Do not place secrets in
 command-line arguments, documentation, or Memory. Replace `provider:model-name` with a model identifier supported by
 Pydantic AI. Scheduled extraction requires both a generation model and
@@ -645,23 +741,23 @@ server, supports any number of processes in each role. The processing queue deci
 The table assumes the default `global` Supervisor mode. In `dedicated` mode each Family has its own Lease, so with the
 `memory` queue the Workers of each Family run in the process that holds that Family's Lease.
 
-With several processes, start them all from one environment file, so that they share these settings:
+Processes can share an environment file or use separate files. Keep the following settings consistent.
 
 - **Database.** `DATABASE_KIND=oceanbase` and the same `DATABASE_URL`. Before the first start, prepare the database and
   run `server db-migrate` with this file; see [Use OceanBase](../get-started/install-and-run.md#use-oceanbase).
-- **Processing configuration.** `db-migrate` records the Supervisor mode and the processing Families. Each process
-  compares its own with that record at startup and stops with `Processing configuration differs from the completed
-  maintenance manifest` when they differ. The Families are inferred from the model settings, so a process without a
-  model infers none. Give every process the same model settings, or set the same `ARTIFACT_PROCESSING_FAMILIES` list
-  on every process, which lets API processes run without model settings. Changing the mode or the Families takes
-  [processing configuration maintenance](database-migrations.md#processing-configuration-maintenance).
+- Each process must use the **Supervisor mode and processing Families** recorded in the database or startup fails.
+  After initialization, replicas infer processing capabilities from the shared model saved in the primary database.
+  If you explicitly set `POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_FAMILIES`, use the same list on all replicas.
+  Changing the mode or Families requires [Processing configuration maintenance](database-migrations.md#processing-configuration-maintenance).
 - **Cursor signing secret.** Set `CURSOR_SIGNING_SECRET`. Without it, each host creates its own key, and a pagination
   cursor issued by a process on one host is rejected by the processes on other hosts.
 - **Queue.** `ARTIFACT_PROCESSING_QUEUE` and its Redis URL are read only by `all` and `background` processes, which
   must all use the same value.
 
-Per process, set only:
+You can specify the following settings per process.
 
+- Use `POWERCONTEXT_SERVER_CONFIG_ID` to select the [instance configuration](#first-startup-and-multiple-replicas).
+  Separate IDs let you set different Worker concurrency limits and other instance parameters.
 - **Role.** `server run --role all|api|background`, or `ARTIFACT_PROCESSING_ROLE`.
 - **Ports, when processes share a host.** Each `all` or `api` process listens on its own `--port` (`HTTP_PORT`, default
   `8000`). While metrics are enabled, each `background` process serves `/metrics` and `/health/live` on its own
@@ -772,11 +868,11 @@ The metrics to watch are in [Logs, metrics, and tracing](observability.md): `dis
 
 ### Automatic approval by Scope
 
-Each setting lists the exact Scope IDs eligible for one family. Both lists default to empty. Before enabling automatic approval, update clients that read candidates or generation results to support the approval identity and the `approved` generation status. Replace the example ID with an existing Scope ID, apply the same settings to all API and background processes, and restart them.
+Each setting lists the exact Scope IDs eligible for one family. Both lists default to empty. Before enabling automatic approval, update clients that read candidates or generation results to support the approval identity and the `approved` generation status. Replace the example ID with an existing Scope ID. Each update replaces the entire list, so include all IDs that should retain automatic approval. Restart all affected API and background processes after saving.
 
-```dotenv
-POWERCONTEXT_SERVER_RUNTIME_EXPERIENCE_AUTO_APPROVE_SCOPES='["SCOPE_ID"]'
-POWERCONTEXT_SERVER_RUNTIME_SKILL_AUTO_APPROVE_SCOPES='["SCOPE_ID"]'
+```bash
+powercontext config set experience_auto_approve_scopes '["SCOPE_ID"]'
+powercontext config set skill_auto_approve_scopes '["SCOPE_ID"]'
 ```
 
 The Experience setting covers new Experience from explicit generation and scheduled incubation. The Skill setting covers new Skills generated from approved Experience. The service applies the existing approval checks, publishes in the candidate creation transaction, and records `auto_approved_by`. Enabling a setting accepts publication without human review or independent validation of effectiveness. Skill export, installation and execution remain explicit operations.

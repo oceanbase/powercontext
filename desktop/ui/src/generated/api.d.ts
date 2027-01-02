@@ -244,6 +244,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/config": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read the saved Server configuration
+         * @description Requires server.observe or server.admin. Only server.observe may view restart status. Only server.admin may read the Experience and Skill auto-approval scope lists. In unauthenticated deployments the interface is restricted to the local listener. Omit config_id to include all initialized instances.
+         */
+        get: operations["get_config"];
+        /**
+         * Save one atomic batch of Server configuration changes
+         * @description Requires server.admin or trusted local access when authentication is disabled. Addresses determine where model requests and credentials are sent. Omitted instance identifiers select default. Static changes require a restart.
+         */
+        put: operations["update_config"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/server-info": {
         parameters: {
             query?: never;
@@ -6708,6 +6732,42 @@ export interface components {
             applied: components["schemas"]["OwnershipGapItem"][];
             conflicts: components["schemas"]["OwnershipGapItem"][];
         };
+        GetConfigRequest: {
+            name?: string;
+            section?: string;
+            level?: string;
+            config_id?: string;
+        };
+        ServerConfigurationItem: {
+            name: string;
+            section: string;
+            edit_level: string;
+            description: string;
+            data_type?: string;
+            default_value?: unknown;
+            value: unknown;
+            level?: string;
+            config_id?: string;
+            is_explicit?: boolean;
+            revision?: number;
+            pending_restart?: boolean | null;
+        };
+        ServerConfigurationResponse: {
+            items: components["schemas"]["ServerConfigurationItem"][];
+            config_ids: string[];
+        };
+        ServerConfigurationChange: {
+            name: string;
+            value: unknown;
+            level?: string;
+            config_id?: string;
+        };
+        UpdateConfigRequest: {
+            items: components["schemas"]["ServerConfigurationChange"][];
+        };
+        UpdateConfigResponse: {
+            items: components["schemas"]["ServerConfigurationChange"][];
+        };
     };
     responses: {
         /** @description Total monotonic work deadline exceeded. Best effort only while HTTP status can still be sent; an expired deadline or unavailable connection may prevent delivery. Does not imply zero cost or permit retry. */
@@ -7317,6 +7377,65 @@ export interface operations {
                     "application/json": components["schemas"]["ReadinessResponse"] | components["schemas"]["ErrorResponse"];
                 };
             };
+        };
+    };
+    get_config: {
+        parameters: {
+            query?: {
+                name?: string;
+                section?: string;
+                level?: string;
+                config_id?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Saved settings and approved read-only fields. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ServerConfigurationResponse"];
+                };
+            };
+            400: components["responses"]["InvalidRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            422: components["responses"]["InvalidRequest"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    update_config: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateConfigRequest"];
+            };
+        };
+        responses: {
+            /** @description Values committed by this request. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpdateConfigResponse"];
+                };
+            };
+            400: components["responses"]["InvalidRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            422: components["responses"]["InvalidRequest"];
+            503: components["responses"]["Unavailable"];
         };
     };
     get_server_info: {

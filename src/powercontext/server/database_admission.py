@@ -110,7 +110,7 @@ def _admit(request: object) -> dict[str, object]:
         or snapshot.resolve() == database.resolve()
     ):
         raise MigrationError("unsupported_target", "Admission requires a separate private snapshot.")
-    with server_settings_context(environment=loaded.values, data_dir=data_dir) as settings:
+    with server_settings_context(environment=loaded.values, data_dir=data_dir, admission_snapshot=snapshot) as settings:
         runner = deployment_runner(settings)
         if not isinstance(runner, SQLiteMigrationRunner) or runner.database != database.resolve():
             raise MigrationError("unsupported_target", "The configured database differs from the admission target.")
