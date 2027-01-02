@@ -16,6 +16,8 @@
 
 import asyncio
 
+import pytest
+
 from tests.e2e.plugin_server import wait_for
 from tests.e2e.test_knowledge_base_dashboard import dashboard, library, select_library, upload
 
@@ -231,5 +233,81 @@ def test_dashboard_long_document_names_stay_compact_and_remain_accessible(tmp_pa
                 await frame.get_by_role("button", name="short.md", exact=True).click()
                 await expect(frame.locator(".reader-content .markdown-body")).to_contain_text("Short filename content")
                 await frame.get_by_role("button", name="back", exact=True).click()
+
+    asyncio.run(scenario())
+
+
+async def _hold_vector_response(page, url):
+    held = asyncio.Event()
+    release = asyncio.Event()
+
+    async def delay_vector(route):
+        if route.request.post_data_json["mode"] != "vector":
+            await route.continue_()
+            return
+        response = await route.fetch()
+        assert response.ok and (await response.json())["hits"]
+        held.set()
+        await release.wait()
+        await route.fulfill(response=response)
+
+    await page.route(url + "/api/retrieve", delay_vector)
+    return held, release
+
+
+@pytest.mark.parametrize("picker", ["scope-options", "history", "spaces", "knowledge-bases"])
+def test_dashboard_picker_expiry_discards_pending_comparison(tmp_path, picker):
+    async def scenario():
+        async with dashboard(tmp_path) as (call, page, frame, origin, expect):
+            space = (await call("GET", "/me/default-space"))["space_scope_id"]
+            kb = await library(call, "Picker test", space)
+            await upload(call, tmp_path, kb, "backup.md", "# Backup\n\nBackup before deployment.")
+            url = origin + "/dashboard/plugins/knowledge-base"
+            await page.goto(url + "?scope=" + kb["scope_id"])
+            host = picker in {"scope-options", "history"}
+            if picker == "history":
+                await page.locator('a.nav-link[href*="/dashboard/notes"]:visible').first.click()
+                await page.wait_for_url("**/dashboard/notes?*")
+                await page.locator('a.nav-link[href*="/dashboard/plugins/knowledge-base"]:visible').first.click()
+                await page.wait_for_url("**/dashboard/plugins/knowledge-base?*")
+            await frame.get_by_role("tab", name="检索测试").click()
+            await frame.get_by_role("textbox", name="检索问题").fill("Backup")
+            held, release = await _hold_vector_response(page, url)
+            expire = asyncio.Event()
+
+            async def delay_picker(route):
+                await expire.wait()
+                await route.fulfill(status=401, json={"error": {"message": "Session expired"}})
+
+            if not host:
+                # Start a picker refresh before the searches so manual refresh doesn't clear them.
+                await page.route(url + "/api/" + picker + "*", delay_picker)
+                await frame.get_by_role("button", name="刷新知识库").click()
+            await frame.get_by_role("button", name="检索", exact=True).click()
+            await expect(frame.get_by_text("找到 1 个相关分块")).to_be_visible()
+            await frame.get_by_role("button", name="对比三种方式").click()
+            await asyncio.wait_for(held.wait(), timeout=15)
+            await expect(frame.locator(".compare-hit-card")).to_have_count(2)
+            if host:
+                await page.context.clear_cookies()
+            endpoint = "/dashboard/notes" if picker == "history" else picker
+            async with page.expect_response(lambda r: endpoint in r.url and r.status == 401):
+                if picker == "history":
+                    await page.evaluate("history.back()")
+                elif picker == "scope-options":
+                    await page.locator(".scope-picker .ts-control").click()
+                    await page.locator(".scope-picker .dropdown-input").fill("expired")
+                else:
+                    expire.set()
+            async with page.expect_response(lambda r: r.url.endswith("/retrieve") and r.status == 200):
+                release.set()
+            if host:
+                await expect(page.locator("iframe")).to_have_count(0)
+                await expect(page.locator("[data-plugin-denied]")).to_be_visible()
+            else:
+                await expect(frame.get_by_text("401", exact=False)).to_be_visible()
+                await expect(frame.get_by_role("button", name="切换知识库")).to_have_count(0)
+                await expect(frame.locator(".compare-hit-card")).to_have_count(0)
+                await expect(frame.get_by_role("button", name="定位分块")).to_have_count(0)
 
     asyncio.run(scenario())

@@ -24,6 +24,9 @@ limitations under the License.
   <div class="alert alert-warning" role="alert" data-plugin-stopped hidden>
     {{ t.plugin_page_stopped }} <a href="{{ plugin_page.path }}">{{ t.retry }}</a>
   </div>
+  <div class="alert alert-warning" role="alert" data-plugin-denied hidden>
+    {{ t.error_401 }} <a href="{{ plugin_page.path }}">{{ t.retry }}</a>
+  </div>
   <div class="plugin-frame" aria-busy="true">
     <div class="text-secondary" data-plugin-loading role="status">
       <span class="spinner-border spinner-border-sm me-2" aria-hidden="true"></span>{{ t.loading }}
@@ -57,6 +60,7 @@ limitations under the License.
       let forwarding = true;
       const send = message => { if (forwarding) frame.contentWindow.postMessage(message, '*'); };
       frame.addEventListener('load', () => {
+        if (!frame.isConnected) return;
         loads += 1;
         // The page and its scripts have loaded; anything slower is the plugin's own to show.
         loading.remove();
@@ -69,7 +73,7 @@ limitations under the License.
         }
       });
       async function forward(event) {
-        if (!frame.isConnected) { window.removeEventListener('message', forward); return; }
+        if (!frame.isConnected) { stop(); return; }
         if (!forwarding || event.source !== frame.contentWindow) return;
         const data = event.data || {};
         if (data.type === 'powercontext.ready') { send({ type: 'powercontext.context', context: pageContext }); return; }
@@ -124,7 +128,29 @@ limitations under the License.
           reply({ status: 0, error: 'network_error' });
         }
       }
-      window.addEventListener('message', forward);
+      // A host-side 401 must also discard the sandbox and stop forwarding late replies.
+      const controller = new AbortController();
+      const options = {signal: controller.signal};
+      function stop() {
+        forwarding = false;
+        controller.abort();
+      }
+      function expire() {
+        stop();
+        frame.closest('.plugin-frame').remove();
+        notice.hidden = true;
+        me('[data-plugin-denied]', section).hidden = false;
+      }
+      function checkSession(event) {
+        if (event.detail.xhr?.status === 401) expire();
+      }
+      section.addEventListener('htmx:beforeCleanupElement', event => {
+        if (event.detail.elt === section) stop();
+      }, options);
+      document.addEventListener('powercontext:access-denied', expire, options);
+      document.addEventListener('htmx:historyCacheMissLoadError', checkSession, options);
+      document.addEventListener('htmx:responseError', checkSession, options);
+      window.addEventListener('message', forward, options);
       // Load only after the listeners exist, so the first load counted is the plugin page.
       frame.src = config.src;
     });

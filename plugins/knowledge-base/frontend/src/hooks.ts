@@ -93,12 +93,12 @@ export const useChunks = (scope: string, id: string, revision: number) =>
     getNextPageParam: (page) => page.next_offset ?? undefined,
     enabled: revision > 0,
   });
-export const useChunk = (scope: string, id: string, revision: number, chunk: string) =>
+export const useChunk = (scope: string, id: string, revision: number, chunk: string, enabled = true) =>
   useQuery({
     queryKey: ["chunk", scope, id, revision, chunk],
     meta: { documentScope: scope },
     queryFn: () => service.chunk(scope, id, revision, chunk),
-    enabled: revision > 0 && !!chunk,
+    enabled: enabled && revision > 0 && !!chunk,
   });
 export function useRefresh() {
   const client = useQueryClient();

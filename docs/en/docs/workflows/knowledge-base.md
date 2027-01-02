@@ -27,6 +27,15 @@ or WebP images. PDF, Office, and EPUB files are not parsed in this release.
    accepts the request; parsing, embedding, and index publication run in the Worker.
 4. Open **Retrieval test**, keep the knowledge base selected, choose **full-text** (`fts`), and search for
    `backup timestamp`.
+   To compare all three retrieval modes side by side, click **Compare three modes** (shown as **对比三种方式**).
+   The page requests up to five results from each of `fts`, `vector`, and `hybrid` for the same question, space, and
+   selected knowledge bases (1–20 bases, non-blank question). Results are aligned by `(scope_id, document_id, revision, chunk_id)`
+   without comparing raw scores across modes, and chunks from different revisions remain separate. If one mode fails,
+   the other columns remain readable and only the failed mode shows a retry action; exclusive-match badges appear only
+   after all three modes succeed. Zero matches and errors are shown separately. Session expiry (`401`), access denial (`403`), or scope/query
+   changes clear previous results, and late responses from earlier requests are ignored. Clicking a result opens the
+   exact document revision and chunk; if that revision is unavailable (`404`/`410`), the reader shows a clear notice
+   instead of silently opening the latest revision.
 5. The hit shows the matching passage, the knowledge base, the document revision, and the original source path (`restart.md`).
    Click **Locate chunk** (shown as **定位分块**) to open that revision in the reader. The reader shows the chunk number
    (for example, `#1`) and the source line range. Use the [authenticated HTTP example](#access-and-permissions) if you need
@@ -294,7 +303,7 @@ and let the current Workers finish all pending and processing image requests.
 from the usable revision. `POST .../imports/{request_id}/retry` accepts a **new** `idempotency_key` and creates a new request.
 The recent requests returned by `GET P/scopes/{s}/documents` use the same publication check, so committed work is reported as
 completed even if its processing observation still says processing.
-The status and recent-request entries include `published_revision` when the request published a revision, or null otherwise. A successful unchanged import keeps its current revision. When a selected knowledge base publishes a change or a document read returns HTTP 403, the Dashboard clears the displayed search results and keeps the search criteria. Run the search again to see current results.
+The status and recent-request entries include `published_revision` when the request published a revision, or null otherwise. A successful unchanged import keeps its current revision. When a selected knowledge base publishes a change or a document read returns HTTP 401 or 403, the Dashboard clears the displayed search results and keeps the search criteria. Run the search again to see current results.
 `POST P/scopes/{s}/documents/{d}/reprocess` reparses with current settings. Its optional `manual_edits_policy:"replace"` explicitly
 permits replacing manual edits; otherwise conflicting reprocessing fails. Optional `expected_revision` rejects a new request
 with HTTP 409 if the document has changed since selection; the Dashboard always supplies it. Reprocessing pins the original snapshot and its

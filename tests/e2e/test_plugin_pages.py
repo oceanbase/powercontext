@@ -24,6 +24,7 @@ import httpx
 import pytest
 
 from tests.e2e.plugin_server import ADMIN_AUTHORIZATION_VALUE, create_scope, running_server
+from powercontext.server.dashboard.plugin_pages import _scope_path
 
 PLUGIN = """
 from pydantic import BaseModel
@@ -223,8 +224,8 @@ const frame = {
 };
 let listener;
 globalThis.me = selector =>
-  selector === undefined ? { run: body => body({}) } : selector === 'iframe' ? frame : { remove() {}, hidden: true };
-globalThis.document = { documentElement: { getAttribute: () => 'light' } };
+  selector === undefined ? { run: body => body(new EventTarget()) } : selector === 'iframe' ? frame : { remove() {}, hidden: true };
+globalThis.document = Object.assign(new EventTarget(), { documentElement: { getAttribute: () => 'light' } });
 globalThis.location = new URL('http://dashboard.test/dashboard/plugins/demo');
 globalThis.window = { addEventListener: (type, handler) => { listener = handler; }, removeEventListener() {} };
 globalThis.fetch = async (url, init) => {
@@ -299,3 +300,9 @@ def test_host_page_forwards_only_destinations_inside_its_plugin(tmp_path):
     ]
     refused = {reply["id"]: reply.get("error") for reply in result["replies"] if reply.get("status") == 404}
     assert refused == {message["id"]: "route_not_declared" for message in escapes}
+
+
+def test_plugin_retry_path_preserves_selected_scope() -> None:
+    assert _scope_path("/dashboard/plugins/demo", "scope A/1") == "/dashboard/plugins/demo?scope=scope%20A%2F1"
+    assert _scope_path("/dashboard/plugins/demo?lang=en", "scope/2") == "/dashboard/plugins/demo?lang=en&scope=scope%2F2"
+    assert _scope_path("/dashboard/plugins/demo", None) == "/dashboard/plugins/demo"

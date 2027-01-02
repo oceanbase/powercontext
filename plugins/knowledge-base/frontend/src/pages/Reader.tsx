@@ -27,7 +27,8 @@ import {
   trackProcessing,
 } from "../hooks";
 import { useQueryClient } from "@tanstack/react-query";
-import { isForbidden } from "../services";
+import { isForbidden, isUnavailable } from "../services";
+import { unavailableRevisionMessage } from "../retrievalCompare";
 import type { Location } from "../types";
 import { Failure } from "../components/Feedback";
 import { Markdown } from "../components/Markdown";
@@ -69,7 +70,14 @@ export function Reader({
       : location.revision === revision && location.chunk
         ? location.chunk
         : chunks[0]?.chunk_id || "";
-  const body = useChunk(scope, id, revision, selectedId);
+  const revisionUnavailable = location.revision !== undefined && isUnavailable(directory.error);
+  const body = useChunk(scope, id, revision, selectedId, !revisionUnavailable && !isForbidden(directory.error));
+  const chunkUnavailable =
+    !revisionUnavailable &&
+    location.revision === revision &&
+    !!location.chunk &&
+    selectedId === location.chunk &&
+    isUnavailable(body.error);
   if ([documents, head, governance, history, directory, body].some((query) => isForbidden(query.error))) {
     return (
       <PageContainer className="kb-page reader-page" title="文档详情" onBack={onBack}>
@@ -131,7 +139,10 @@ export function Reader({
               style={{ minWidth: 155 }}
               options={versions.map((v) => ({
                 value: v,
-                label: `v${v}${v === head.data?.revision ? " · 当前版本" : " · 历史版本"}`,
+                label:
+                  revisionUnavailable && v === revision
+                    ? `v${v} · 不可用`
+                    : `v${v}${v === head.data?.revision ? " · 当前版本" : " · 历史版本"}`,
               }))}
               onChange={(value) => {
                 setSelection({ revision: value, ids: [] });
@@ -147,7 +158,12 @@ export function Reader({
             )}
           </Space>
         </Flex>
-        <Failure error={head.error || governance.error || directory.error || history.error} />
+        {revisionUnavailable && (
+          <Alert type="warning" showIcon {...unavailableRevisionMessage(revision, "revision")} />
+        )}
+        {!revisionUnavailable && (
+          <Failure error={head.error || governance.error || directory.error || history.error} />
+        )}
         {pending && (
           <Alert
             type="info"
@@ -291,7 +307,11 @@ export function Reader({
               )
             }
           >
-            <Failure error={body.error} />
+            {chunkUnavailable ? (
+              <Alert type="warning" showIcon {...unavailableRevisionMessage(revision, "chunk")} />
+            ) : (
+              <Failure error={body.error} />
+            )}
             {body.isFetching && <Spin />}
             {body.data && (
               <Flex vertical gap="middle">
