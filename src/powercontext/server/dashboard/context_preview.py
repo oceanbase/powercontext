@@ -149,7 +149,19 @@ def _is_context_assembly_entry_limit(response: Any) -> bool:
         return False
     if not isinstance(payload, dict):
         return False
-    # Core may wrap the error envelope under an outer error object.\n    # Accept both the documented envelope and the legacy top-level shape.\n    candidates = [payload]\n    nested = payload.get("error")\n    if isinstance(nested, dict):\n        candidates.append(nested)\n    for candidate in candidates:\n        details = candidate.get("details")\n        if isinstance(details, dict) and details.get("reason") == "context-assembly-entry-limit":\n            return True\n        if candidate.get("reason") == "context-assembly-entry-limit":\n            return True\n    return False
+    # Core may wrap the error envelope under an outer error object.
+    # Accept both the documented envelope and the legacy top-level shape.
+    candidates = [payload]
+    nested = payload.get("error")
+    if isinstance(nested, dict):
+        candidates.append(nested)
+    for candidate in candidates:
+        details = candidate.get("details")
+        if isinstance(details, dict) and details.get("reason") == "context-assembly-entry-limit":
+            return True
+        if candidate.get("reason") == "context-assembly-entry-limit":
+            return True
+    return False
 
 
 def _build_preview_result(
