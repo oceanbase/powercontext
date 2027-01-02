@@ -64,6 +64,13 @@ While disconnected, this module owns installation and connection. The service st
 
 ## 4. Connected: Home
 
+Open the space switcher in the top bar and type a contiguous part of a space name. The Server searches titles
+across all accessible pages. Clear the field to browse again. Search results and duplicate names show the full space ID.
+Use the arrow keys to highlight a result, check its
+full ID and press Enter to switch. Escape closes the menu without switching. Load more keeps the same filter.
+After a request error, retry in the menu. An expired cursor requires restarting from the first page.
+If listing is unavailable, **Select space by ID** remains available when this connection permits an exact lookup.
+
 ### 4.1 Space with no Agent and no data
 
 The top of Home shows the current service and space. Home offers the same setup guidance as Services & Agents. An unchecked connection tells us nothing about which Agents are installed. The memory overview on the right shows a real zero. The usage area explains that the period has no activity. Do not invent a trend.
