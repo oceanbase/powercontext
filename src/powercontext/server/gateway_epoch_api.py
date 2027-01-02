@@ -80,34 +80,42 @@ class CloseRequest(SessionRequest):
     lifecycle: Literal["closed", "invalidated"]
 
 
-def mount_gateway_epoch_api(app: FastAPI, store: EpochStore, token: str) -> None:  # noqa: C901
+def gateway_channel(token: str):
     async def channel(state_token: Annotated[str | None, Header(alias="X-PowerContext-Gateway-State")] = None) -> None:
         if state_token is None or not hmac.compare_digest(state_token, token):
             raise HTTPException(403, "Gateway state channel required")
 
+    return channel
+
+
+async def authorized_session(request: Request, command: SessionRequest, store: EpochStore) -> Session:
+    principal = current_principal()
+    access = access_control_for_mode(request.app.state.access_control, mode=request.app.state.access_mode)
+    if principal is None or access is None:
+        raise HTTPException(503, "Gateway epoch authorization is unavailable")
+    await access.require(
+        principal,
+        AccessAction.GATEWAY_INVOKE,
+        ResourceRef.scope(command.scope_id),
+        context=AccessAuditContext(transport="http", operation="gateway_epoch", request_id=current_request_id()),
+    )
+    if command.generation != store.generation:
+        raise HTTPException(412, "Gateway generation changed")
+    return Session(
+        request.app.state.server_info.server_id,
+        f"{principal.type}:{principal.id}",
+        command.scope_id,
+        command.conversation_id,
+        command.generation,
+    )
+
+
+def mount_gateway_epoch_api(app: FastAPI, store: EpochStore, token: str) -> None:  # noqa: C901
+    channel = gateway_channel(token)
+
     def require_generation(generation: str) -> None:
         if generation != store.generation:
             raise HTTPException(412, "Gateway generation changed")
-
-    async def session(request: Request, command: SessionRequest) -> Session:
-        principal = current_principal()
-        access = access_control_for_mode(request.app.state.access_control, mode=request.app.state.access_mode)
-        if principal is None or access is None:
-            raise HTTPException(503, "Gateway epoch authorization is unavailable")
-        await access.require(
-            principal,
-            AccessAction.GATEWAY_INVOKE,
-            ResourceRef.scope(command.scope_id),
-            context=AccessAuditContext(transport="http", operation="gateway_epoch", request_id=current_request_id()),
-        )
-        require_generation(command.generation)
-        return Session(
-            request.app.state.server_info.server_id,
-            f"{principal.type}:{principal.id}",
-            command.scope_id,
-            command.conversation_id,
-            command.generation,
-        )
 
     async def run(operation):
         try:
@@ -137,7 +145,7 @@ def mount_gateway_epoch_api(app: FastAPI, store: EpochStore, token: str) -> None
     )
 
     async def open_epoch(request: Request, command: Annotated[OpenRequest, Body()]):
-        current = await session(request, command)
+        current = await authorized_session(request, command, store)
         spec = EpochSpec(
             establishment_reference=command.establishment_reference,
             expires_at=command.expires_at,
@@ -146,7 +154,7 @@ def mount_gateway_epoch_api(app: FastAPI, store: EpochStore, token: str) -> None
         return asdict(await run(store.open(current, spec)))
 
     async def transition_epoch(request: Request, command: Annotated[TransitionRequest, Body()]):
-        current = await session(request, command)
+        current = await authorized_session(request, command, store)
         spec = EpochSpec(
             establishment_reference=command.establishment_reference,
             expires_at=command.expires_at,
@@ -158,24 +166,24 @@ def mount_gateway_epoch_api(app: FastAPI, store: EpochStore, token: str) -> None
         return asdict(epoch)
 
     async def resolve_epoch(request: Request, command: Annotated[ResolveRequest, Body()]):
-        current = await session(request, command)
+        current = await authorized_session(request, command, store)
         epoch = await run(
             store.resolve(current, handle=command.handle, establishment_reference=command.establishment_reference)
         )
         return asdict(epoch)
 
     async def acquire_epoch(request: Request, command: Annotated[ExecutionRequest, Body()]):
-        current = await session(request, command)
+        current = await authorized_session(request, command, store)
         execution = await run(store.acquire(current, command.handle, command.version, command.owner))
         return execution.model_dump()
 
     async def advance_epoch(request: Request, command: Annotated[AdvanceRequest, Body()]) -> Response:
-        current = await session(request, command)
+        current = await authorized_session(request, command, store)
         await run(store.advance(current, command.execution, command.step))
         return Response(status_code=204)
 
     async def close_epoch(request: Request, command: Annotated[CloseRequest, Body()]) -> Response:
-        current = await session(request, command)
+        current = await authorized_session(request, command, store)
         await run(store.close(current, command.handle, command.version, command.lifecycle))
         return Response(status_code=204)
 
@@ -183,7 +191,7 @@ def mount_gateway_epoch_api(app: FastAPI, store: EpochStore, token: str) -> None
         request: Request,
         command: Annotated[TransitionResultRequest, Body()],
     ):
-        current = await session(request, command)
+        current = await authorized_session(request, command, store)
         epoch = await run(store.transition_result(current, command.transition_id))
         return asdict(epoch)
 

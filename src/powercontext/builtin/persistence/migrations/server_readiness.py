@@ -26,7 +26,7 @@ from sqlalchemy import inspect
 from sqlalchemy.engine import make_url
 
 from .bundle import sqlite_inventory
-from .models import MigrationError, digest
+from .models import GATEWAY_REPLAY_REQUIRED, MigrationError, digest
 
 
 @dataclass
@@ -150,16 +150,13 @@ def check_server_schema(
     bundle.domains.validate(connection, bundle.head, backend=backend, configuration=configuration)
 
 
-def check_server_layout(connection):
-    """Validate the exact managed layout before a registered domain repair."""
+def check_server_layout(connection, *, require_gateway_replay: bool = False):
+    """Validate the managed layout for startup or a registered domain repair."""
     from .deployment import server_bundle
     from .mysql_schema import MySQLSchema, mysql_inventory
     from .vector_profile import load_sqlite_vector_extension, read_embedding_profile
 
-    bundle = server_bundle(
-        embedding_profile=read_embedding_profile(connection),
-        gateway_state=inspect(connection).has_table("pc_gateway_conversations"),
-    )
+    bundle = server_bundle(embedding_profile=read_embedding_profile(connection))
     if connection.dialect.name == "sqlite" and bundle.vector_profile is not None:
         load_sqlite_vector_extension(connection)
     revisions = connection.exec_driver_sql("SELECT version_num FROM pc_schema_revision").scalars().all()
@@ -167,6 +164,7 @@ def check_server_layout(connection):
         raise MigrationError("migration_required", "The full Server revision chain is incomplete.")
     if connection.dialect.name == "sqlite":
         inventory = sqlite_inventory(connection)
+        pending_replay = bundle.sqlite_replay_statements(inventory)
         for name in bundle.retained_objects:
             objects = [row for row in inventory if row[1] == name or row[2] == name]
             if objects and digest(objects) not in bundle.retained_fingerprints[name]:
@@ -193,6 +191,9 @@ def check_server_layout(connection):
         )
         schema = MySQLSchema(bundle, embedded_code=embedded_code)
         schema.verify(inventory, bundle.head)
+        pending_replay = schema.replay_recovery(inventory, active=False).pending_statements
+    if require_gateway_replay and pending_replay:
+        raise MigrationError("incompatible_schema", GATEWAY_REPLAY_REQUIRED)
     return bundle
 
 
@@ -216,8 +217,7 @@ def _check_sqlite_startup_history(connection, bundle):
             raise MigrationError("recovery_required", "Complete the recorded full Server maintenance before startup.")
         profile = bundle.vector_profile.profile if bundle.vector_profile is not None else None
         bundle = MigrationSources(
-            bundle,
-            (server_bundle(embedding_profile=profile, source_release="1.4.0", gateway_state=bundle.gateway_state),),
+            bundle, (server_bundle(embedding_profile=profile, source_release="1.4.0"),)
         ).from_evidence(evidence)
         from .vector_enablement import verify_enablement_history
 
@@ -276,7 +276,7 @@ def _prepare_server_storage(settings, *, injected_embedding=False, embedding_pro
                 raise MigrationError(
                     "migration_required", "Initialize the remote database with an explicit db-migrate job."
                 )
-            bundle = check_server_layout(connection)
+            bundle = check_server_layout(connection, require_gateway_replay=settings.gateway_state_token is not None)
             stored = bundle.vector_profile.profile if bundle.vector_profile is not None else None
             require_matching_embedding_profile(stored, profile)
             check_server_schema(connection, _bundle=bundle)

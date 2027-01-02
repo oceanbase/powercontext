@@ -136,7 +136,7 @@ fn can_forward_to_core(path: &str) -> bool {
             ".." => {
                 segments.pop();
             }
-            "private" if segments == ["_powercontext"] => return false,
+            "private" if segments.is_empty() || segments == ["_powercontext"] => return false,
             _ => segments.push(segment),
         }
     }

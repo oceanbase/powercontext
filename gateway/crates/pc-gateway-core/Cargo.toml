@@ -25,6 +25,8 @@ pc-gateway-protocol = { workspace = true }
 pc-gateway-transport = { workspace = true }
 pc-gateway-evidence = { workspace = true }
 bytes = { workspace = true }
+base64 = "0.22"
+ring = "0.17"
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }

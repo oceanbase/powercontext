@@ -163,7 +163,9 @@ On managed routes, Core checks the final target, model and protocol against `PC_
 | Gemini | Use `google-codeassist-chat` with the actual Code Assist endpoint and model. Core checks the final Code Assist input and converted Chat output. |
 | Claude | Use `claude-cli-prompt` with `endpoint: "claude-cli://execute"`. Checks cover the stdin prompt and normalized result. Enforcing or unknown Core protection rejects execution. |
 
-Codex's endpoint rejects `max_output_tokens`. The Codex CLI sends none, but other agents (OpenCode, Pi, DeepSeek Harness) set one on every request, so the Gateway leaves the field out of a request to this endpoint and the reply has no output limit. A Core policy requiring that explicit output cap withholds the request with `output_limit_required`; a configured profile limit cannot make the upstream enforce an unsupported parameter.
+When Core advertises enforcing protection, the Codex subscription adapter preserves an explicit `max_output_tokens` on the final Responses request. Configure the host to supply a positive bound within the approved profile on every call, including summaries and tool continuations. A profile ceiling alone does not supply a missing bound. Core withholds missing limits and checks the complete response before release. The Gateway never retries a rejected request without its bound.
+
+Endpoint support varies. Validate a completed turn and a limit-truncated turn with the target model before deployment. Incomplete results and encrypted reasoning are withheld. The non-enforcing adapter continues to omit this field for compatibility with endpoints that reject it.
 
 The Codex subscription adapter also omits `temperature`, `top_p`, and `prompt_cache_options` before Core checks the final request. The endpoint uses its own sampling and cache defaults. For multi-turn sessions, use `store: false` and send the conversation history, including tool calls and their results, in `input`. The endpoint rejects `previous_response_id`, which refers to stored response state.
 

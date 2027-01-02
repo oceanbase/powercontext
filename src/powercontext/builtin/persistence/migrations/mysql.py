@@ -39,7 +39,7 @@ from powercontext.builtin.persistence.seekdb import SeekDBConfig
 from .backup import BackupContext, BackupProvider, BackupRef, ForkBackupProvider
 from .bundle import ALEMBIC_CONTEXT_LOCK, MigrationBundle
 from .connections import BackendIdentity, MaintenanceConnections
-from .models import MigrationError, MigrationPlan, MigrationResult, digest
+from .models import GATEWAY_REPLAY_REQUIRED, MigrationError, MigrationPlan, MigrationResult, digest
 from .mysql_schema import MySQLSchema, mysql_inventory, read_revision
 from .server_baselines import recognize_mysql_server_baseline
 from .sources import MigrationSources
@@ -485,6 +485,7 @@ class MySQLMigrationRunner:
             and not initial.adopt_baseline
             and self._vector_target is None
             and (previous is None or previous.state == "complete")
+            and "gateway_replay" not in initial.domain_steps
         ):
             # A completed migration can retain its run receipt after an
             # interrupted connection close. Acknowledgement still requires
@@ -536,6 +537,8 @@ class MySQLMigrationRunner:
             evidence.release_checksums[target] = self.checksums[target]
             journal.write(evidence)
             current = target
+        if self.configuration.get("gateway_replay"):
+            self._provision_replay(connection, guard)
         if self._vector_target is not None:
             from .vector_enablement import NativeVectorEnablement
 
@@ -574,6 +577,17 @@ class MySQLMigrationRunner:
             backup_state=evidence.backup_state,
             backup_ref=evidence.backup.location if evidence.backup else evidence.manual_ref,
         )
+
+    def _provision_replay(self, connection: Connection, guard: Callable[[], None]) -> None:
+        # The Server head may have been installed earlier without this component.
+        recovery = self.schema.replay_recovery(mysql_inventory(connection), active=True)
+        for position, statement in enumerate(recovery.pending_statements, 1):
+            guard()
+            self.schema.execute(connection, statement, self.configuration, revision=recovery.revision)
+            guard()
+            observed = self.schema.replay_recovery(mysql_inventory(connection), active=True)
+            if observed.pending_statements != recovery.pending_statements[position:]:
+                raise MigrationError("verification_failed", "Gateway replay DDL did not reach its registered layout.")
 
     def _adopt(
         self,
@@ -814,9 +828,23 @@ class MySQLMigrationRunner:
                 connection, current, backend=identity.product, configuration=self._domain_configuration
             )
         fingerprint = self.schema.fingerprint(inventory)
+        active = evidence is not None and evidence.state == "active"
+        replay = (
+            self.configuration.get("gateway_replay")
+            and self.schema.replay_recovery(inventory, active=active).pending_statements
+        )
+        # Server commits the head before provisioning Gateway tables. An active
+        # journal already binds this retry to the original bundle and configuration.
+        if (
+            replay
+            and current == self.bundle.head
+            and not active
+            and not self.configuration.get("gateway_explicit_provision")
+        ):
+            raise MigrationError("incompatible_schema", GATEWAY_REPLAY_REQUIRED)
         state = (
             "migration_required"
-            if self.bundle.pending(current) or adopt or self._vector_target is not None
+            if self.bundle.pending(current) or adopt or replay or self._vector_target is not None
             else "ready"
         )
         if not initialized and current is None:
@@ -871,6 +899,13 @@ class MySQLMigrationRunner:
             fields["compatibility_checksum"] = checksum()
             fields["affected_objects"] = tuple(
                 sorted(set(self.bundle.affected_objects) | set(self._compatibility_objects))
+            )
+        if replay:
+            fields["domain_steps"] = (*fields["domain_steps"], "gateway_replay")
+            fields["affected_objects"] = (
+                *fields["affected_objects"],
+                *self.bundle.gateway_replay["objects"],
+                "pc_gateway_epoch_admission",
             )
         return MigrationPlan.model_validate({"plan_id": digest(fields), **fields})
 

@@ -15,8 +15,22 @@ PowerContext 使用 Alembic 管理受管数据库版本，仅在目标库中新�
 
 完整 Server 框架通过两个归一化检查点接入共享迁移链：
 
-- **1.3.0**：`s1300 → s1400 → s1401 → s1402 → v1_4_1_004 → v1_4_1_005 → v1_4_1_006 → v1_5_0_001 → v1_5_0_002 → v1_5_0_003 → v1_5_0_004 → v1_5_0_005 → v1_5_0_006 → v1_6_0 → v1_6_3 → v1_6_4 → v1_6_5`
-- **1.4.0**：通过独立冻结的来源桥接接入，`r1400 → s1400 → s1401 → s1402 → v1_4_1_004 → v1_4_1_005 → v1_4_1_006 → v1_5_0_001 → v1_5_0_002 → v1_5_0_003 → v1_5_0_004 → v1_5_0_005 → v1_5_0_006 → v1_6_0 → v1_6_3 → v1_6_4 → v1_6_5`
+- **1.3.0**：`s1300 → s1400 → s1401 → s1402 → v1_4_1_004 → v1_4_1_005 → v1_4_1_006 → v1_5_0_001 → v1_5_0_002 → v1_5_0_003 → v1_5_0_004 → v1_5_0_005 → v1_5_0_006 → v1_6_0 → v1_6_3 → v1_6_4 → v1_6_5 → 000`
+- **1.4.0**：通过独立冻结的来源桥接接入，`r1400 → s1400 → s1401 → s1402 → v1_4_1_004 → v1_4_1_005 → v1_4_1_006 → v1_5_0_001 → v1_5_0_002 → v1_5_0_003 → v1_5_0_004 → v1_5_0_005 → v1_5_0_006 → v1_6_0 → v1_6_3 → v1_6_4 → v1_6_5 → 000`
+
+两条路径都在 `v1_6_5` 之后接入共享修订 `000`。配置 `POWERCONTEXT_SERVER_GATEWAY_STATE_TOKEN` 后，Server 升级至 `000` 时会配置 Gateway 会话和重放存储。未配置令牌时，默认迁移保持 Gateway 存储不变。若数据库已到达 `000` 且缺少重放存储，请在启用令牌前显式补装。需要重放存储时，在每一步（包括验证）都指定 `--bundle gateway-state`。该操作执行完整 Server 迁移，也能为已到达 Server 最新修订的数据库补装组件。请先停止写入，并遵循 Server 维护的备份与协调要求。已有的 1.6.5 Gateway 会话会保留，快照修订号从零开始。
+
+```bash
+powercontext server db-migrate plan --bundle gateway-state --env-file .env
+powercontext server db-migrate apply --bundle gateway-state --env-file .env
+powercontext server db-migrate verify --bundle gateway-state --env-file .env
+```
+
+该组件校验 `pc_gateway_conversations`、`pc_gateway_replay_blocks` 和 `pc_gateway_tool_calls`，以及 Epoch 过期索引、重放排序索引和工具回执过期索引。使用较早的未发布 `000` 结构创建的开发数据库需要重建。MySQL 还通过 `pc_gateway_epoch_admission` 中的单行记录串行执行容量检查，即使尚无 Epoch 也生效。后续运行默认迁移会保留这些表及其数据。配置存储不会启用模型路由或开发用 IPC 接口。
+
+Server 默认不开启重放路由。显式安装开发用重放路由后，Server 使用独立且仅由 Server 持有的存储密钥，将召回文本、Core 绑定和元数据一起加密后写入 `pc_gateway_replay_blocks`。累计存储量没有上限。
+
+在 seekDB 和 OceanBase 上，Server 修订号可能在 Gateway 存储准备完成前就已更新。若维护在添加 `snapshot_revision` 列之前或之后中断，请保持写入停止，沿用原配置、bundle、证据目录和备份策略。确认上次操作已经停止，按需完成维护确认流程，然后重新执行 `plan`、`apply` 和 `verify`。恢复时会核对实际表结构，从第一项未完成的操作继续。请勿手动修改修订表或删除维护日志。
 
 应用发布版本与 schema revision 分别编号。1.4.0 发行包的 Candidate 结构已是当前格式，但其 Topic 尝试状态仍需通过 `r1400` 桥接。两条路径均保留既有引用和历史，最终到达相同的受管目标结构。
 
@@ -117,6 +131,7 @@ SQLite、嵌入式 seekDB（自 `0.1.0` 起引入）与 OceanBase 共用同一�
 | `v1_6_3` | 1.6.3 | — | `v1_6_3` | Processing 待处理标记及索引 |
 | `v1_6_4` | 1.6.4 | — | `v1_6_4` | Processing 任务认领、处理报告和数据库队列 |
 | `v1_6_5` | 1.6.5 | — | `v1_6_5` | Dream 和访问关系索引，按配置创建向量补算和 Gateway 状态表 |
+| `000` | — | — | `000` | 可选的 Gateway 重放存储 |
 
 迁移 `v1_6_3` 为 `pc_artifact_processing_intents` 新增 `is_requested` 和 `is_dirty` 两列，分别与 `binding_name`、`pending_sequence` 组成索引。迁移根据已有的代次计数器回填标记，保留计数器原值。
 
@@ -127,7 +142,9 @@ SQLite、嵌入式 seekDB（自 `0.1.0` 起引入）与 OceanBase 共用同一�
 - `pc_dream_runs` 上的 `ix_pc_dream_operation_list` 支持按操作分页读取 Dream 运行历史。
 - `pc_access_relationships` 上的 `ix_pc_access_relationships_subject_resource` 和 `ix_pc_access_relationships_scope_binding` 支持权限查询和按 Scope 分页列出绑定。
 
-启用向量存储时，迁移还会创建 `pc_vector_backfill_state`，用于记录历史向量的补算进度。启用 Gateway 会话状态时，迁移会创建 `pc_gateway_conversations` 和索引 `ix_pc_gateway_expiry`，MySQL 兼容后端还会创建 `pc_gateway_epoch_admission`。关闭 Gateway 会话状态会保留已有表。
+启用向量存储时，迁移还会创建 `pc_vector_backfill_state`，用于记录历史向量的补算进度。
+
+1.6.5 版本可单独创建 Gateway 会话存储，不含重放存储。启用 Gateway 会话状态并从 1.6.4 升级时，修订 `000` 会创建 `pc_gateway_conversations` 和索引 `ix_pc_gateway_expiry`，MySQL 兼容后端还会创建 `pc_gateway_epoch_admission`。如果已有 1.6.5 的会话表，`000` 会保留原有记录，并新增默认值为零的 `snapshot_revision` 列。两种情况下，`000` 都会创建 `pc_gateway_replay_blocks` 和索引 `ix_pc_gateway_replay_blocks_order`，以及 `pc_gateway_tool_calls` 和索引 `ix_pc_gateway_tool_expiry`。关闭 Gateway 会话状态会保留已有表。
 
 即使未启用向量和 Gateway 会话状态，已有受管数据库也需要离线完成整库迁移。迁移前停止所有旧版 Server、Worker 及其他写入者，并暂停自动重启。新旧节点不能混用，旧版节点可能无法及时识别按 Scope 撤销的权限。请[备份数据库及其维护证据](#备份选择)，再依次执行 `powercontext server db-migrate` 的 `plan`、`apply` 和 `verify` 子命令。验证通过后再启动服务。
 
@@ -137,7 +154,7 @@ SQLite、嵌入式 seekDB（自 `0.1.0` 起引入）与 OceanBase 共用同一�
 flowchart LR
   V13["1.3.0: v1_3_0_000"] --> M1["v1_4_1_001 -> v1_4_1_006"]
   V14["1.4.0: v1_4_0_000"] --> M1
-  M1 --> M2["v1_5_0_001 -> v1_5_0_002 -> v1_5_0_003 -> v1_5_0_004 -> v1_5_0_005 -> v1_5_0_006"] --> V16["v1_6_0"] --> V163["v1_6_3"] --> V164["v1_6_4"] --> V165["v1_6_5"]
+  M1 --> M2["v1_5_0_001 -> v1_5_0_002 -> v1_5_0_003 -> v1_5_0_004 -> v1_5_0_005 -> v1_5_0_006"] --> V16["v1_6_0"] --> V163["v1_6_3"] --> V164["v1_6_4"] --> V165["v1_6_5"] --> Draft["000"]
 ```
 
 `status` 与 `plan` 在机器字段前输出 `source_migration`、`target_migration` 与 `pending_migrations`；`apply` 与 `verify` 输出 `migration`。

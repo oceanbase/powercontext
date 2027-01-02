@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from contextlib import suppress
 from ipaddress import ip_address
@@ -248,6 +249,7 @@ class ServerSettings(BaseSettings):
     metrics: MetricsConfig = Field(default_factory=MetricsConfig)
     tracing: TracingConfig = Field(default_factory=TracingConfig)
     cursor_signing_secret: SecretStr | None = Field(default=None, repr=False)
+    gateway_tool_key: SecretStr | None = Field(default=None, repr=False)
     gateway_state_token: SecretStr | None = Field(default=None, min_length=1, repr=False)
     handoff_generation_verification_secrets: tuple[SecretStr, ...] = Field(default=(), max_length=8, repr=False)
     code: CodeConfig = Field(default_factory=CodeConfig)
@@ -399,6 +401,18 @@ class ServerSettings(BaseSettings):
             raise ValueError("ACCESS_BACKGROUND_PRINCIPAL_DESCRIPTION requires BACKGROUND_PRINCIPAL_ID")  # noqa: TRY003
         if self.auth.enabled:
             self.access.mode = "enforced"
+        if self.gateway_tool_key is not None:
+            if self.gateway_state_token is None:
+                raise ValueError("GATEWAY_TOOL_KEY requires GATEWAY_STATE_TOKEN")  # noqa: TRY003
+            key = self.gateway_tool_key.get_secret_value()
+            if not re.fullmatch("[0-9a-fA-F]{64}", key):
+                raise ValueError("GATEWAY_TOOL_KEY requires 32 hex-encoded bytes")  # noqa: TRY003
+            if any(
+                key.lower() == secret.get_secret_value().lower()
+                for secret in (self.gateway_state_token, self.auth.token, self.cursor_signing_secret)
+                if secret is not None
+            ):
+                raise ValueError("GATEWAY_TOOL_KEY must be an independent secret")  # noqa: TRY003
         if self.gateway_state_token is not None and (self.http.uds is None or self.access.mode != "enforced"):
             raise ValueError("GATEWAY_STATE_TOKEN requires an authenticated UDS listener")  # noqa: TRY003
         if self.auth.identities_file is not None:

@@ -837,6 +837,9 @@ async fn combined_deployment_keeps_the_core_metrics_route() {
 async fn fallback_isolates_private_routes_and_preserves_public_uris() {
     let gateway = Gateway::start(capabilities(json!(256)), 4096, false, false, false, true).await;
     for path in [
+        "/private/gateway-sessions/v1/tools/claim",
+        "/priv%61te/gateway-sessions/v1/tools/claim",
+        "/fixture/.././private/gateway-sessions/v1/tools/claim",
         "/_powercontext/private",
         "/_powercontext/private/fixture",
         "/_powercontext/priv%61te/fixture",

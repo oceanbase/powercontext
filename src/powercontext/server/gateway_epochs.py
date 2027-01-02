@@ -29,16 +29,8 @@ from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import (
-    BigInteger,
-    Column,
     ColumnElement,
-    Index,
-    Integer,
     LargeBinary,
-    MetaData,
-    String,
-    Table,
-    UniqueConstraint,
     case,
     cast,
     delete,
@@ -55,40 +47,17 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from powercontext._logging import log_safely
 from powercontext.builtin.persistence.database import AsyncDatabase
 from powercontext.builtin.persistence.errors import PersistenceError
+from powercontext.builtin.persistence.gateway_tools import cleanup_tools
 from powercontext.builtin.persistence.schema import create_tables
+from powercontext.builtin.persistence.tables import GATEWAY_CONVERSATIONS_TABLE as EPOCHS
+from powercontext.builtin.persistence.tables import GATEWAY_EPOCH_ADMISSION_TABLE as EPOCH_ADMISSION
+from powercontext.builtin.persistence.tables import GATEWAY_PERSISTENCE_TABLES
 
 if TYPE_CHECKING:
     from powercontext.server.metrics import ServerMetrics
 
 logger = logging.getLogger(__name__)
 
-EPOCHS = Table(
-    "pc_gateway_conversations",
-    MetaData(),
-    Column("handle", String(64), primary_key=True),
-    Column("session_key", String(64), nullable=False),
-    Column("active_key", String(64), unique=True),
-    Column("establishment_reference", String(128), nullable=False),
-    Column("compatibility", String(1024), nullable=False),
-    Column("lifecycle", String(16), nullable=False),
-    Column("expires_at", BigInteger, nullable=False),
-    Column("updated_at", BigInteger, nullable=False),
-    Column("execution_state", String(24), nullable=False),
-    Column("owner", String(128)),
-    Column("process_generation", String(64), nullable=False),
-    Column("version", BigInteger, nullable=False),
-    Column("last_transition_id", String(128)),
-    Column("request_hash", String(64)),
-    Column("result_version", BigInteger),
-    UniqueConstraint("session_key", "establishment_reference"),
-    UniqueConstraint("session_key", "last_transition_id"),
-    Index("ix_pc_gateway_expiry", "owner", "expires_at"),
-)
-EPOCH_ADMISSION = Table(
-    "pc_gateway_epoch_admission",
-    EPOCHS.metadata,
-    Column("singleton", Integer, primary_key=True, autoincrement=False),
-)
 RECOVERY_SECONDS = 86400
 CLEANUP_LIMIT = 100
 # Fixed row metadata covers the bounded owner field and indexes; variable
@@ -226,9 +195,9 @@ class EpochStore:
     async def initialize(self) -> None:
         async with self.database.transaction() as connection:
             if connection.dialect.name == "sqlite":
-                await create_tables(connection, (EPOCHS,))
+                await create_tables(connection, GATEWAY_PERSISTENCE_TABLES)
             else:
-                await create_tables(connection, (EPOCH_ADMISSION, EPOCHS))
+                await create_tables(connection, (EPOCH_ADMISSION, *GATEWAY_PERSISTENCE_TABLES))
                 seed = mysql_insert(EPOCH_ADMISSION).values(singleton=1)
                 await connection.execute(seed.on_duplicate_key_update(singleton=EPOCH_ADMISSION.c.singleton))
         await self.start_generation()
@@ -388,12 +357,46 @@ class EpochStore:
             if result.rowcount != 1:
                 raise EpochConflict
 
+    async def compaction_source(self, session: Session, handle: str) -> tuple[int, int, str, int]:
+        """Pin a quiescent source without taking ownership during summarization."""
+        self._check_generation(session)
+        c = EPOCHS.c
+        async with self.database.transaction() as connection:
+            row = (
+                await connection.execute(
+                    select(c.version, c.snapshot_revision, c.compatibility, c.expires_at).where(
+                        c.active_key == session.key,
+                        c.handle == handle,
+                        c.process_generation == self.generation,
+                        c.expires_at > int(self.clock()),
+                        c.owner.is_(None),
+                        c.execution_state.in_(("idle", "completed", "failed")),
+                    )
+                )
+            ).one_or_none()
+            if row is None:
+                raise EpochConflict
+            return row.version, row.snapshot_revision, row.compatibility, row.expires_at
+
     async def transition(
-        self, session: Session, predecessor_handle: str, expected_version: int, transition_id: str, spec: EpochSpec
+        self,
+        session: Session,
+        predecessor_handle: str,
+        expected_version: int,
+        transition_id: str,
+        spec: EpochSpec,
+        *,
+        expected_revision: int | None = None,
     ) -> Epoch:
         async with self.database.transaction() as connection:
             epoch, _ = await self.transition_in_transaction(
-                connection, session, predecessor_handle, expected_version, transition_id, spec
+                connection,
+                session,
+                predecessor_handle,
+                expected_version,
+                transition_id,
+                spec,
+                expected_revision=expected_revision,
             )
             return epoch
 
@@ -405,6 +408,8 @@ class EpochStore:
         expected_version: int,
         transition_id: str,
         spec: EpochSpec,
+        *,
+        expected_revision: int | None = None,
     ) -> tuple[Epoch, bool]:
         """Return (successor, created) inside the caller's transaction.
 
@@ -418,6 +423,8 @@ class EpochStore:
         columns = EPOCHS.c
         now = int(self.clock())
         request = json.dumps([predecessor_handle, expected_version, spec.model_dump()], sort_keys=True)
+        if expected_revision is not None:
+            request = json.dumps([request, expected_revision])
         request_hash = sha256(request.encode()).hexdigest()
         epoch, values = self._build_insert(session, spec, now, expected_version + 1, transition_id, request_hash)
         result = await connection.execute(
@@ -425,6 +432,7 @@ class EpochStore:
             .where(
                 columns.active_key == session.key,
                 columns.handle == predecessor_handle,
+                *(() if expected_revision is None else (columns.snapshot_revision == expected_revision,)),
                 columns.version == expected_version,
                 columns.expires_at > now,
                 columns.owner.is_(None),
@@ -500,18 +508,18 @@ class EpochStore:
 
     async def cleanup(self, limit: int = CLEANUP_LIMIT) -> int:
         columns = EPOCHS.c
-        cutoff = int(self.clock()) - RECOVERY_SECONDS
+        limit = min(max(limit, 0), CLEANUP_LIMIT)
+        now = int(self.clock())
+        cutoff = now - RECOVERY_SECONDS
         eligible = (columns.owner.is_(None), columns.expires_at <= cutoff, columns.updated_at <= cutoff)
         async with self.database.transaction() as connection:
             handles = await connection.scalars(
-                select(columns.handle)
-                .where(*eligible)
-                .order_by(columns.expires_at)
-                .limit(min(max(limit, 0), CLEANUP_LIMIT))
+                select(columns.handle).where(*eligible).order_by(columns.expires_at).limit(limit)
             )
             expired = handles.all()
+            removed = await cleanup_tools(connection, now, limit - len(expired)) if len(expired) < limit else 0
             if not expired:
-                return 0
+                return removed
             batch = columns.handle.in_(expired)
             await connection.execute(
                 update(EPOCHS)
@@ -519,7 +527,7 @@ class EpochStore:
                 .values(lifecycle="expired", active_key=None)
             )
             result = await connection.execute(delete(EPOCHS).where(batch, *eligible, columns.lifecycle != "active"))
-            return result.rowcount
+            return removed + result.rowcount
 
     async def resolve(
         self, session: Session, *, handle: str | None = None, establishment_reference: str | None = None
@@ -565,6 +573,22 @@ class EpochStore:
                 raise EpochConflict
         return execution
 
+    async def assert_active(self, connection: AsyncConnection, session: Session, handle: str) -> int:
+        """Return the snapshot revision for the active Epoch of this session."""
+        self._check_generation(session)
+        columns = EPOCHS.c
+        revision = await connection.scalar(
+            select(columns.snapshot_revision).where(
+                columns.handle == handle,
+                columns.active_key == session.key,
+                columns.process_generation == self.generation,
+                columns.expires_at > int(self.clock()),
+            )
+        )
+        if revision is None:
+            raise EpochConflict
+        return revision
+
     def _execution_conditions(self, session: Session, execution: Execution, step: Step) -> list[ColumnElement[bool]]:
         self._check_generation(session)
         if execution.process_generation != self.generation:
@@ -586,16 +610,35 @@ class EpochStore:
         Use the same primary database transaction for all writes. SQLite needs
         a write to acquire the lock. Check expiry after any lock wait.
         """
+        await self._lock_epoch(connection, self._execution_conditions(session, execution, "preparing"))
+
+    async def lock_active(
+        self, connection: AsyncConnection, session: Session, handle: str, *, completing_tool: bool = False
+    ) -> None:
+        self._check_generation(session)
+        columns = EPOCHS.c
+        await self._lock_epoch(
+            connection,
+            [
+                columns.handle == handle,
+                (columns.session_key if completing_tool else columns.active_key) == session.key,
+                columns.process_generation == self.generation,
+            ],
+            require_live=not completing_tool,
+        )
+
+    async def _lock_epoch(
+        self, connection: AsyncConnection, conditions: list[ColumnElement[bool]], *, require_live: bool = True
+    ) -> None:
         if not connection.in_transaction():
             raise EpochConflict
         columns = EPOCHS.c
-        conditions = self._execution_conditions(session, execution, "preparing")
         if connection.dialect.name == "sqlite":
             statement = update(EPOCHS).where(*conditions).values(version=columns.version).returning(columns.expires_at)
         else:
             statement = select(columns.expires_at).where(*conditions).with_for_update()
         expires_at = await connection.scalar(statement)
-        if expires_at is None or expires_at <= int(self.clock()):
+        if expires_at is None or (require_live and expires_at <= int(self.clock())):
             raise EpochConflict
 
     async def advance(self, session: Session, execution: Execution, step: Step) -> None:

@@ -192,6 +192,19 @@ def _sse_events(text: str) -> list[str]:
     return events
 
 
+def _opaque_responses_event(event: dict[str, object]) -> bool:
+    snapshot = event.get("response")
+    if isinstance(snapshot, dict):
+        # Only the known root setting is metadata. Keep inspecting all content
+        # and reject opaque fields in partial snapshots as well as terminal ones.
+        if snapshot.get("object") == "response" and snapshot.get("image") == {"context_compression": "disabled"}:
+            snapshot = {key: item for key, item in snapshot.items() if key != "image"}
+            event = {**event, "response": snapshot}
+        if contains_opaque_content(snapshot, protocol="openai-responses"):
+            return True
+    return contains_opaque_content(event, protocol="openai-responses")
+
+
 def inspect_upstream_response(  # noqa: C901 - JSON uses its native checker; SSE retains frame and fragment evidence
     policy: PrivacyPolicy, body: bytes, headers: dict[str, str], profile_id: str
 ) -> PrivacyDecision:
@@ -224,7 +237,7 @@ def inspect_upstream_response(  # noqa: C901 - JSON uses its native checker; SSE
                 return policy.decision(phase, "block", "forbidden_content", complete=True)
             if duplicate or repeated:
                 return policy.decision(phase, "withhold", "json_duplicate_key")
-            if contains_opaque_content(value, protocol="openai-responses"):
+            if _opaque_responses_event(value):
                 return policy.decision(phase, "withhold", "content_unsupported")
             event_type = value.get("type")
             if (

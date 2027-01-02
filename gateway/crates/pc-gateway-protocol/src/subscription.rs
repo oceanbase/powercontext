@@ -19,6 +19,7 @@ use serde_json::{json, Value};
 pub enum SubscriptionProtocol {
     Grok,
     Codex,
+    CodexWithOutputLimit,
     Kimi,
     Gemini { project: String },
     Claude,
@@ -51,8 +52,12 @@ impl WireRenderer for SubscriptionRenderer {
         };
         let mut body: Value = serde_json::from_slice(&payload.bytes).map_err(|_| invalid())?;
         match subscription {
-            SubscriptionProtocol::Codex => {
-                crate::codex::adapt(&mut body, self.message_list_key())?;
+            SubscriptionProtocol::Codex | SubscriptionProtocol::CodexWithOutputLimit => {
+                crate::codex::adapt(
+                    &mut body,
+                    self.message_list_key(),
+                    matches!(subscription, SubscriptionProtocol::CodexWithOutputLimit),
+                )?;
             }
             SubscriptionProtocol::Grok => {
                 if self.message_list_key() == "input" {

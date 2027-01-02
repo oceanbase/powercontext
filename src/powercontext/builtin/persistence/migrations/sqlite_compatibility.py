@@ -68,11 +68,7 @@ def layout(bundle: MigrationBundle, revision: str | None) -> list[list[Any]]:
         return []
     if revision not in bundle.fingerprints:
         raise MigrationError("incompatible_schema", "The database revision is not registered.")
-    key = digest((
-        bundle.checksum,
-        bundle.vector_profile.checksum if bundle.vector_profile else None,
-        bundle.gateway_state,
-    ))
+    key = digest((bundle.checksum, bundle.vector_profile.checksum if bundle.vector_profile else None))
     with ALEMBIC_CONTEXT_LOCK:
         if key not in _layouts:
             # Derive requirements from the immutable scripts on an empty,

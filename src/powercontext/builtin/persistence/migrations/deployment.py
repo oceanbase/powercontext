@@ -44,17 +44,13 @@ if TYPE_CHECKING:
 
 
 def server_bundle(
-    *,
-    embedding_profile: EmbeddingProfile | None = None,
-    source_release: Literal["1.4.0"] | None = None,
-    gateway_state: bool = False,
+    *, embedding_profile: EmbeddingProfile | None = None, source_release: Literal["1.4.0"] | None = None
 ) -> MigrationBundle:
     """The shared Server chain, optionally reached through a frozen source bridge."""
     root = Path(__file__).parent
     return MigrationBundle(
         root / "server_resources",
         embedding_profile=embedding_profile,
-        gateway_state=gateway_state,
         source_directory=root / "server_sources" / source_release if source_release else None,
     )
 
@@ -124,7 +120,9 @@ def deployment_runner(  # noqa: C901 -- Ordered backend admission checks.
     evidence_dir: Path | None = None,
     lock_coordination: Literal["single-host"] | None = None,
     acknowledge_previous_run: str | None = None,
-    bundle: Literal["server", "artifacts", "topic-memory-recovery", "processing", "atomic-projection"] = "server",
+    bundle: Literal[
+        "server", "gateway-state", "artifacts", "topic-memory-recovery", "processing", "atomic-projection"
+    ] = "server",
     migration_id: str = "rfc1515",
     batch_size: int = 100,
     embedding_profile: EmbeddingProfile | None = None,
@@ -133,30 +131,23 @@ def deployment_runner(  # noqa: C901 -- Ordered backend admission checks.
     database = settings.database
     configuration = _migration_configuration(settings)
     profile = embedding_profile or configured_embedding_profile(settings)
-    gateway_state = settings.gateway_state_token is not None
-    if bundle in {"server", "processing", "atomic-projection"}:
+    if bundle == "gateway-state" or (bundle == "server" and settings.gateway_state_token is not None):
+        configuration["gateway_replay"] = True
+        configuration["gateway_explicit_provision"] = bundle == "gateway-state"
+    server_chain = bundle in {"server", "gateway-state", "processing", "atomic-projection"}
+    if server_chain:
         if profile is not None and bundle == "atomic-projection":
             raise MigrationError(
                 "unsupported_upgrade_configuration",
                 "This partial maintenance bundle has no registered vector configuration path.",
             )
         configuration["embedding_enabled"] = profile is not None
-        if gateway_state:
-            configuration["gateway_state"] = True
         if profile is not None:
             configuration["embedding_profile"] = profile.model_dump(mode="json")
         if settings.code.enabled and isinstance(database, SeekDBConfig):
             configuration["embedded_code_enabled"] = True
-    selected = (
-        server_bundle(embedding_profile=profile, gateway_state=gateway_state)
-        if bundle in {"server", "processing", "atomic-projection"}
-        else production_bundle()
-    )
-    sources = (
-        (server_bundle(embedding_profile=profile, source_release="1.4.0", gateway_state=gateway_state),)
-        if bundle in {"server", "processing", "atomic-projection"}
-        else ()
-    )
+    selected = server_bundle(embedding_profile=profile) if server_chain else production_bundle()
+    sources = (server_bundle(embedding_profile=profile, source_release="1.4.0"),) if server_chain else ()
     maintenance_runner = (
         AtomicProjectionMigrationRunner if bundle == "atomic-projection" else ProcessingConfigurationMigrationRunner
     )

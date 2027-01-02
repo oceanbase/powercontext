@@ -100,6 +100,57 @@ def server_schema() -> MySQLSchema:
     return MySQLSchema(server_bundle())
 
 
+def test_replay_recovery_requires_active_intent_and_exact_ddl_prefix(server_schema: MySQLSchema) -> None:
+    database = _ReflectedDatabase({})
+    statements = server_schema.replay_recovery(_inventory(database), active=False).pending_statements
+    admission, conversation, _expiry, blocks, index, tools, expiry = statements
+    database.tables["pc_gateway_replay_blocks"] = blocks
+    with pytest.raises(MigrationError, match="incompatible_schema"):
+        server_schema.replay_recovery(_inventory(database), active=True)
+    database.tables["pc_gateway_epoch_admission"] = admission
+    database.tables["pc_gateway_conversations"] = (
+        conversation.rstrip()[:-1].rstrip() + ", KEY ix_pc_gateway_expiry (owner, expires_at))"
+    )
+    with pytest.raises(MigrationError, match="recovery_required"):
+        server_schema.replay_recovery(_inventory(database), active=False)
+    assert server_schema.replay_recovery(_inventory(database), active=True).pending_statements == (index, tools, expiry)
+    database.tables["pc_gateway_replay_blocks"] = (
+        blocks.rstrip()[:-1].rstrip()
+        + ", KEY ix_pc_gateway_replay_blocks_order (epoch_handle, message_position, insertion_position, ordinal))"
+    )
+    database.tables["pc_gateway_tool_calls"] = tools
+    assert server_schema.replay_recovery(_inventory(database), active=True).pending_statements == (expiry,)
+
+
+def test_released_gateway_can_upgrade_to_replay(server_schema: MySQLSchema) -> None:
+    source = server_schema.bundle.snapshot_directory / "schemas/mysql-v1_6_5.json"
+    admission, conversations = json.loads(source.read_text())["revisions"]["v1_6_5"]["gateway_state"]
+    database = _ReflectedDatabase({"pc_gateway_epoch_admission": admission, "pc_gateway_conversations": conversations})
+    plan = server_schema.replay_recovery(_inventory(database), active=False)
+    pending = plan.pending_statements
+    assert pending[0].startswith("ALTER TABLE pc_gateway_conversations ADD COLUMN snapshot_revision ")
+    assert server_schema.replay_recovery(_inventory(database), active=True) == plan
+    # Exercise the native execution path with the portable ALTER on an existing row.
+    engine = create_engine("sqlite://")
+    try:
+        with engine.begin() as connection:
+            connection.exec_driver_sql("CREATE TABLE pc_gateway_conversations (handle TEXT PRIMARY KEY)")
+            connection.exec_driver_sql("INSERT INTO pc_gateway_conversations VALUES ('existing')")
+            server_schema.execute(connection, pending[0], {}, revision=plan.revision)
+            assert connection.exec_driver_sql(
+                "SELECT handle, snapshot_revision FROM pc_gateway_conversations"
+            ).one() == (
+                "existing",
+                0,
+            )
+    finally:
+        engine.dispose()
+    database.tables["pc_gateway_conversations"] = conversations.replace(
+        "PRIMARY KEY (handle)", "snapshot_revision BIGINT NOT NULL DEFAULT '0', PRIMARY KEY (handle)"
+    )
+    assert server_schema.replay_recovery(_inventory(database), active=True).pending_statements == pending[1:]
+
+
 def test_server_schema_accepts_compatible_extensions_without_changing_evidence(server_schema: MySQLSchema) -> None:
     revision = server_schema.bundle.revisions[0]
     inventory = server_schema.required(revision)

@@ -217,7 +217,7 @@ generation_model = OpenAIResponsesModel("<model-name>", provider=provider)
 
 Code Assist profile 要求批准的目标与模型、项目，以及显式 `request.generationConfig.maxOutputTokens`。不透明图片、文件及 thought signature 会被暂缓。准备上下文必须定位到 `/request/contents/<index>/parts/<index>/text` 的用户文本。
 
-Responses profile 对流式请求要求 `allow_streaming=true`，执行器须缓冲完整终态后才能进行释放检查。Codex 不接受 `max_output_tokens`，因此要求该显式输出上限的 Core 策略会暂缓请求。Python 的 protected transport 不解析 Responses SSE。
+Responses profile 对流式请求要求 `allow_streaming=true`，执行器须缓冲完整终态后才能进行释放检查。Core 为 `enforcing` 时，Rust Gateway 为 Codex 订阅保留显式的 `max_output_tokens`。宿主必须提供此上限，端点也必须支持该字段。Python 的 protected transport 不解析 Responses SSE。
 
 Core 在 enforcing 模式下始终以 `cli_http_unobservable` 暂缓 `claude-cli-prompt`，运行时切换策略后同样如此。prompt 检查不能覆盖 CLI 内部的 HTTP 调用或重试。
 
