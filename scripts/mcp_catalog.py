@@ -30,11 +30,14 @@ from mcp.types import Tool
 
 from powercontext.server.app import create_app
 from powercontext.server.mcp import create_mcp_server
+from powercontext.server.settings import HandoffReportConfig
+
+DEFAULT_HANDOFF_REPORT_ENABLED = HandoffReportConfig().enabled
 
 
 @lru_cache(maxsize=1)
 def server_mcp_tools() -> tuple[Tool, ...]:
-    """List the complete catalog, including opt-in Handoff reporting tools."""
+    """List the complete catalog, including Handoff reporting tools."""
 
     async def inspect() -> tuple[Tool, ...]:
         async with Client(create_mcp_server(create_app(handoff_report_enabled=True))) as client:
@@ -43,8 +46,11 @@ def server_mcp_tools() -> tuple[Tool, ...]:
     return asyncio.run(inspect())
 
 
-def export_tools_list_response(*, handoff_report_enabled: bool = False) -> dict[str, Any]:
-    """Build a complete JSON-RPC tools/list response matching the Server's MCP wire format."""
+def export_tools_list_response(*, handoff_report_enabled: bool = DEFAULT_HANDOFF_REPORT_ENABLED) -> dict[str, Any]:
+    """Build a complete JSON-RPC tools/list response matching the Server's MCP wire format.
+
+    Defaults to the Server's Handoff reporting setting (enabled).
+    """
 
     async def inspect() -> list[dict[str, Any]]:
         async with Client(create_mcp_server(create_app(handoff_report_enabled=handoff_report_enabled))) as client:
@@ -72,14 +78,25 @@ def _main(argv: Sequence[str] | None = None) -> int:
     )
     parser.add_argument(
         "--handoff-report-enabled",
-        action="store_true",
-        help="Include opt-in Handoff reporting tools (get_handoff_report) in the exported catalog.",
+        action=argparse.BooleanOptionalAction,
+        default=DEFAULT_HANDOFF_REPORT_ENABLED,
+        help=(
+            "Include Handoff reporting tools (get_handoff_report) in the exported catalog "
+            "(enabled by default to match Server defaults; pass --no-handoff-report-enabled to omit them)."
+        ),
     )
     args = parser.parse_args(argv)
     payload = export_tools_list_response(handoff_report_enabled=args.handoff_report_enabled)
     serialized = json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
     if args.output is None:
-        sys.stdout.write(serialized)
+        buffer = getattr(sys.stdout, "buffer", None)
+        if buffer is not None:
+            sys.stdout.flush()
+            buffer.write(serialized.encode("utf-8"))
+            buffer.flush()
+        else:
+            sys.stdout.write(serialized)
+            sys.stdout.flush()
     else:
         args.output.write_text(serialized, encoding="utf-8")
     return 0

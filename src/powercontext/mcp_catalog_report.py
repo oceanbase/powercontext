@@ -22,7 +22,7 @@ import sys
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal, NoReturn, cast
+from typing import Any, Literal, NoReturn, TextIO, cast
 
 DEFAULT_TOP_N = 10
 BYTES_PER_ESTIMATED_TOKEN = 4
@@ -83,6 +83,10 @@ class McpCatalogReportError(ValueError):
     @classmethod
     def invalid_tool_name(cls, index: int) -> McpCatalogReportError:
         return cls(f"Tool definition at result.tools[{index}] must define a non-empty string 'name'.")
+
+    @classmethod
+    def invalid_tool_input_schema(cls, index: int) -> McpCatalogReportError:
+        return cls(f"Tool definition at result.tools[{index}] must define a JSON object 'inputSchema'.")
 
     @classmethod
     def duplicate_tool_names(cls, duplicates: Sequence[str]) -> McpCatalogReportError:
@@ -248,6 +252,8 @@ def _extract_validated_tools(payload: object) -> list[dict[str, Any]]:
         name = tool_dict.get("name")
         if not isinstance(name, str) or not name.strip():
             raise McpCatalogReportError.invalid_tool_name(index)
+        if not isinstance(tool_dict.get("inputSchema"), dict):
+            raise McpCatalogReportError.invalid_tool_input_schema(index)
         if name in seen_names:
             duplicate_names.add(name)
         seen_names.add(name)
@@ -509,6 +515,21 @@ def render_report(report: McpCatalogReport, output_format: OutputFormat) -> str:
     return format_report_text(report)
 
 
+def write_utf8_line(text: str, *, stream: TextIO | None = None) -> None:
+    """Write a complete UTF-8 line regardless of the target stream's default text encoding."""
+
+    target = sys.stdout if stream is None else stream
+    payload = f"{text}\n"
+    buffer = getattr(target, "buffer", None)
+    if buffer is not None:
+        target.flush()
+        buffer.write(payload.encode("utf-8"))
+        buffer.flush()
+        return
+    target.write(payload)
+    target.flush()
+
+
 def _build_argument_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m powercontext.mcp_catalog_report",
@@ -555,9 +576,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         excludes = parse_exclude_arguments(args.exclude)
         report = analyze_mcp_catalog_file(args.input_file, exclude=excludes)
     except McpCatalogReportError as error:
-        print(f"error: {error}", file=sys.stderr)
+        write_utf8_line(f"error: {error}", stream=sys.stderr)
         return 2
-    print(render_report(report, resolved_format))
+    write_utf8_line(render_report(report, resolved_format))
     return 0
 
 

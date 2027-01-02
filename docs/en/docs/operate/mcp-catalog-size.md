@@ -36,11 +36,11 @@ If Server authentication is enabled, include `-H "Authorization: Bearer $POWERCO
 From a repository checkout, use `scripts/mcp_catalog.py` to write a complete JSON-RPC `tools/list` payload matching the Server's wire representation:
 
 ```bash
-# Default Server MCP catalog
+# Handoff reporting on (Server default, includes get_handoff_report)
 uv run python scripts/mcp_catalog.py --output tools-list.json
 
-# Include opt-in Handoff reporting tools (get_handoff_report)
-uv run python scripts/mcp_catalog.py --handoff-report-enabled --output tools-list-full.json
+# Handoff reporting off (omits get_handoff_report)
+uv run python scripts/mcp_catalog.py --no-handoff-report-enabled --output tools-list-no-handoff-report.json
 ```
 
 ## Step 2: Run the offline size report
@@ -93,8 +93,8 @@ Preview behavior:
 | Largest tools | Top 10 tools ordered by descending compact UTF-8 byte size, with ascending tool `name` as the deterministic tie-breaker. |
 | Optional tools | Count and sizes are derived strictly from the definitions present in `result.tools`, including optional tools when exported. |
 | Empty catalog | `result.tools: []` is valid and measures `0` tools and `2` UTF-8 bytes (`[]`). |
-| Unicode | Non-ASCII tool names and descriptions are serialized without `\uXXXX` escaping and measured in exact UTF-8 bytes. |
-| Rejected inputs | Fails with exit code `2` and an actionable error on unreadable files, malformed JSON, non-standard JSON constants (`NaN`/`Infinity`), JSON-RPC error responses, missing or invalid `result.tools`, duplicate tool names, or incomplete paginated responses (non-null, non-empty `result.nextCursor`). |
+| Unicode | Non-ASCII tool names and descriptions are serialized without `\uXXXX` escaping, measured in exact UTF-8 bytes, and written as UTF-8 in both text and JSON modes regardless of the redirected stream's default encoding. |
+| Rejected inputs | Fails with exit code `2` and an actionable error on unreadable files, malformed JSON, non-standard JSON constants (`NaN`/`Infinity`), JSON-RPC error responses, missing or invalid `result.tools`, tool definitions missing a non-empty string `name` or JSON object `inputSchema`, duplicate tool names, or incomplete paginated responses (non-null, non-empty `result.nextCursor`). |
 
 ## Token estimate disclaimer
 

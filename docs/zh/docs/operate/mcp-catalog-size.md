@@ -36,11 +36,11 @@ curl -sS -X POST http://127.0.0.1:8000/mcp/ \
 在本地代码仓库中使用 `scripts/mcp_catalog.py` 生成与 Server 协议格式一致的完整 `tools/list` JSON 响应：
 
 ```bash
-# 默认 Server MCP 工具目录
+# 开启 Handoff 报告（Server 默认，包含 get_handoff_report）
 uv run python scripts/mcp_catalog.py --output tools-list.json
 
-# 包含可选 Handoff 报告工具（get_handoff_report）
-uv run python scripts/mcp_catalog.py --handoff-report-enabled --output tools-list-full.json
+# 关闭 Handoff 报告（不包含 get_handoff_report）
+uv run python scripts/mcp_catalog.py --no-handoff-report-enabled --output tools-list-no-handoff-report.json
 ```
 
 ## 步骤 2：运行离线体积报告
@@ -93,8 +93,8 @@ powercontext mcp-catalog-report tools-list.json \
 | Top 10 最大工具 | 按单个工具紧凑 UTF-8 字节数降序排列，字节数相同时按工具 `name` 升序做确定性排序。 |
 | 可选工具 | 工具数量和体积完全根据 `result.tools` 中实际存在的定义计算，导出包含可选工具时自动计入。 |
 | 空目录 | `result.tools: []` 为合法输入，统计为 `0` 个工具、`2` 个 UTF-8 字节（`[]`）。 |
-| Unicode 处理 | 非 ASCII 工具名和描述不做 `\uXXXX` 转义，按实际 UTF-8 字节数精确计量。 |
-| 拒绝无效输入 | 遇到文件不可读、非法 JSON、非标准 JSON 常量（`NaN`/`Infinity`）、JSON-RPC 错误响应、缺失或非法的 `result.tools`、重复工具名，或未完成分页的响应（非空 `result.nextCursor`）时，以退出码 `2` 返回明确错误信息。 |
+| Unicode 处理 | 非 ASCII 工具名和描述不做 `\uXXXX` 转义，按实际 UTF-8 字节数精确计量；无论重定向输出流的默认编码为何，文本与 JSON 模式均以完整 UTF-8 输出。 |
+| 拒绝无效输入 | 遇到文件不可读、非法 JSON、非标准 JSON 常量（`NaN`/`Infinity`）、JSON-RPC 错误响应、缺失或非法的 `result.tools`、缺少非空字符串 `name` 或 JSON 对象 `inputSchema` 的工具定义、重复工具名，或未完成分页的响应（非空 `result.nextCursor`）时，以退出码 `2` 返回明确错误信息。 |
 
 ## Token 估算说明
 

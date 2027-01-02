@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 from typing import Annotated, Literal
 
@@ -27,6 +28,7 @@ from powercontext.mcp_catalog_report import (
     parse_exclude_arguments,
     render_report,
     resolve_output_format,
+    write_utf8_line,
 )
 
 
@@ -61,6 +63,6 @@ def mcp_catalog_report(
         excludes = parse_exclude_arguments(exclude)
         report = analyze_mcp_catalog_file(input_file, exclude=excludes)
     except McpCatalogReportError as error:
-        typer.echo(f"error: {error}", err=True)
+        write_utf8_line(f"error: {error}", stream=sys.stderr)
         raise typer.Exit(code=2) from None
-    typer.echo(render_report(report, resolved_format))
+    write_utf8_line(render_report(report, resolved_format))

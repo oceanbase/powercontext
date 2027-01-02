@@ -16,17 +16,24 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import math
+import os
 import re
+import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
 import pytest
-from mcp_catalog import export_tools_list_response
+from fastmcp import Client
+from mcp_catalog import _main as export_catalog_main
+from mcp_catalog import export_tools_list_response, server_mcp_tools
 from typer.testing import CliRunner
 
+from powercontext.builtin.persistence.sqlite import SQLiteConfig
 from powercontext.cli.app import create_cli
 from powercontext.mcp_catalog_report import (
     McpCatalogReportError,
@@ -37,6 +44,9 @@ from powercontext.mcp_catalog_report import (
     main,
     report_to_dict,
 )
+from powercontext.server.factory import create_server_app
+from powercontext.server.mcp import create_mcp_server
+from powercontext.server.settings import ServerSettings
 
 
 def _compact_utf8_len(value: Any) -> int:
@@ -248,7 +258,42 @@ def test_empty_catalog_and_null_or_empty_next_cursor_are_accepted() -> None:
             "non-empty string 'name'",
         ),
         (
-            '{"jsonrpc": "2.0", "id": 1, "result": {"tools": [{"name": "dup"}, {"name": "ok"}, {"name": "dup"}]}}',
+            '{"jsonrpc": "2.0", "id": 1, "result": {"tools": [{"name": "lookup"}]}}',
+            "result.tools[0] must define a JSON object 'inputSchema'",
+        ),
+        (
+            '{"result": {"tools": [{"name": "lookup", "inputSchema": null}]}}',
+            "result.tools[0] must define a JSON object 'inputSchema'",
+        ),
+        (
+            (
+                '{"jsonrpc": "2.0", "id": 1, "result": {"tools": ['
+                '{"name": "ok", "inputSchema": {"type": "object"}}, '
+                '{"name": "bad_list", "inputSchema": ["SECRET_SCHEMA_VALUE"]}'
+                "]}}"
+            ),
+            "result.tools[1] must define a JSON object 'inputSchema'",
+        ),
+        (
+            (
+                '{"jsonrpc": "2.0", "id": 1, "result": {"tools": ['
+                '{"name": "bad_str", "inputSchema": "SECRET_SCHEMA_VALUE"}'
+                "]}}"
+            ),
+            "result.tools[0] must define a JSON object 'inputSchema'",
+        ),
+        (
+            ('{"jsonrpc": "2.0", "id": 1, "result": {"tools": [{"name": "bad_int", "inputSchema": 42}]}}'),
+            "result.tools[0] must define a JSON object 'inputSchema'",
+        ),
+        (
+            (
+                '{"jsonrpc": "2.0", "id": 1, "result": {"tools": ['
+                '{"name": "dup", "inputSchema": {"type": "object"}}, '
+                '{"name": "ok", "inputSchema": {"type": "object"}}, '
+                '{"name": "dup", "inputSchema": {"type": "object"}}'
+                "]}}"
+            ),
             "Duplicate tool name(s) in result.tools: dup",
         ),
     ],
@@ -262,6 +307,7 @@ def test_validation_rejects_invalid_exports_without_leaking_body(
     with pytest.raises(McpCatalogReportError, match=re.escape(expected_fragment)) as exc:
         analyze_mcp_catalog_file(export_file)
     assert "SECRET_ERR" not in str(exc.value)
+    assert "SECRET_SCHEMA_VALUE" not in str(exc.value)
 
 
 def test_text_and_json_agreement_no_leakage_and_input_file_unchanged(
@@ -394,37 +440,148 @@ def test_text_and_json_agreement_no_leakage_and_input_file_unchanged(
     assert export_file.stat().st_mtime_ns == before_mtime_ns
 
 
-def test_cli_error_exit_codes_for_missing_file_and_conflicting_format(
+def test_cli_error_exit_codes_for_missing_file_null_input_schema_and_conflicting_format(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     missing = tmp_path / "missing.json"
     assert main([str(missing)]) == 2
     assert "Cannot read MCP catalog export" in capsys.readouterr().err
 
+    null_schema_file = tmp_path / "null-schema.json"
+    null_schema_file.write_text(
+        '{"result":{"tools":[{"name":"lookup","inputSchema":null}]}}',
+        encoding="utf-8",
+    )
+    assert main([str(null_schema_file), "--json"]) == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "result.tools[0]" in captured.err
+    assert "inputSchema" in captured.err
+
+    runner = CliRunner()
+    cli_null_schema = runner.invoke(create_cli([]), ["mcp-catalog-report", str(null_schema_file), "--json"])
+    assert cli_null_schema.exit_code == 2
+    assert cli_null_schema.stdout == ""
+    assert "result.tools[0]" in cli_null_schema.stderr
+    assert "inputSchema" in cli_null_schema.stderr
+
     valid_file = _write_json(tmp_path / "valid.json", _two_tool_unicode_payload())
     assert main([str(valid_file), "--format", "text", "--json"]) == 2
     assert "Cannot combine --format text with --json" in capsys.readouterr().err
 
-    runner = CliRunner()
     result = runner.invoke(create_cli([]), ["mcp-catalog-report", str(valid_file), "--format", "text", "--json"])
     assert result.exit_code == 2
     assert "Cannot combine --format text with --json" in result.stderr
 
 
-def test_real_local_powercontext_mcp_export_matches_independent_serialization(tmp_path: Path) -> None:
-    default_payload = export_tools_list_response(handoff_report_enabled=False)
-    full_payload = export_tools_list_response(handoff_report_enabled=True)
+@pytest.mark.parametrize("output_mode", ["text", "json"])
+@pytest.mark.parametrize("entrypoint", ["module", "cli"])
+def test_unicode_tool_names_succeed_when_stdout_redirected_with_cp1252(
+    tmp_path: Path,
+    entrypoint: str,
+    output_mode: str,
+) -> None:
+    payload = {
+        "result": {
+            "tools": [
+                {
+                    "name": "查找",
+                    "inputSchema": {"type": "object"},
+                }
+            ]
+        }
+    }
+    catalog_file = _write_json(tmp_path / "unicode-catalog.json", payload)
+    output_file = tmp_path / f"report-{entrypoint}-{output_mode}.out"
+
+    if entrypoint == "module":
+        command = [sys.executable, "-m", "powercontext.mcp_catalog_report", str(catalog_file)]
+    else:
+        command = [
+            sys.executable,
+            "-c",
+            "from powercontext.cli.app import main; main()",
+            "mcp-catalog-report",
+            str(catalog_file),
+        ]
+    if output_mode == "json":
+        command.append("--json")
+
+    src_dir = str(Path(__file__).resolve().parents[1] / "src")
+    env = dict(os.environ)
+    env["PYTHONIOENCODING"] = "cp1252"
+    existing_pythonpath = env.get("PYTHONPATH")
+    env["PYTHONPATH"] = f"{src_dir}{os.pathsep}{existing_pythonpath}" if existing_pythonpath else src_dir
+
+    with output_file.open("wb") as redirected_stdout:
+        completed = subprocess.run(
+            command,
+            env=env,
+            stdout=redirected_stdout,
+            stderr=subprocess.PIPE,
+            check=False,
+        )
+
+    assert completed.returncode == 0, completed.stderr.decode("utf-8", errors="replace")
+    assert completed.stderr == b""
+    raw_bytes = output_file.read_bytes()
+    assert raw_bytes
+    decoded = raw_bytes.decode("utf-8")
+    expected_bytes = _compact_utf8_len(payload["result"]["tools"])
+
+    if output_mode == "json":
+        parsed = json.loads(decoded)
+        assert parsed["catalog"]["total_tools"] == 1
+        assert parsed["catalog"]["total_utf8_bytes"] == expected_bytes
+        assert parsed["largest_tools"][0]["name"] == "查找"
+    else:
+        assert "Total tools: 1" in decoded
+        assert f"Total compact JSON size: {expected_bytes} UTF-8 bytes" in decoded
+        assert "1. 查找:" in decoded
+
+
+def test_real_local_powercontext_mcp_export_matches_default_server_and_serialization(tmp_path: Path) -> None:
+    default_app = create_server_app(
+        settings=ServerSettings(database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'default.db'}"))
+    )
+
+    async def list_default_server_tool_names() -> set[str]:
+        async with Client(create_mcp_server(default_app)) as client:
+            return {tool.name for tool in await client.list_tools()}
+
+    expected_default_server_names = asyncio.run(list_default_server_tool_names())
+    assert expected_default_server_names == {tool.name for tool in server_mcp_tools()}
+    assert "get_handoff_report" in expected_default_server_names
+
+    default_payload = export_tools_list_response()
+    handoff_off_payload = export_tools_list_response(handoff_report_enabled=False)
 
     default_names = {tool["name"] for tool in default_payload["result"]["tools"]}
-    full_names = {tool["name"] for tool in full_payload["result"]["tools"]}
-    assert "get_handoff_report" not in default_names
-    assert full_names - default_names == {"get_handoff_report"}
+    handoff_off_names = {tool["name"] for tool in handoff_off_payload["result"]["tools"]}
+    assert default_names == expected_default_server_names
+    assert default_names - handoff_off_names == {"get_handoff_report"}
+
+    cli_default_file = tmp_path / "cli-default.json"
+    cli_off_file = tmp_path / "cli-handoff-off.json"
+    assert export_catalog_main(["--output", str(cli_default_file)]) == 0
+    assert export_catalog_main(["--no-handoff-report-enabled", "--output", str(cli_off_file)]) == 0
+    assert {
+        tool["name"] for tool in json.loads(cli_default_file.read_text(encoding="utf-8"))["result"]["tools"]
+    } == expected_default_server_names
+    assert {
+        tool["name"] for tool in json.loads(cli_off_file.read_text(encoding="utf-8"))["result"]["tools"]
+    } == handoff_off_names
 
     export_file = _write_json(tmp_path / "powercontext-tools-list.json", default_payload)
     baseline = analyze_mcp_catalog_file(export_file)
     assert baseline.catalog.total_tools == len(default_payload["result"]["tools"])
     assert baseline.catalog.total_utf8_bytes == _compact_utf8_len(default_payload["result"]["tools"])
     assert len(baseline.largest_tools) == 10
+
+    handoff_preview = analyze_mcp_catalog_file(export_file, exclude=["get_handoff_report"])
+    assert handoff_preview.preview is not None
+    assert handoff_preview.preview.removed_tools == ("get_handoff_report",)
+    assert handoff_preview.preview.unknown_exclusions == ()
 
     largest_name = baseline.largest_tools[0].name
     preview_report = analyze_mcp_catalog_file(export_file, exclude=[largest_name])
