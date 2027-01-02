@@ -775,7 +775,7 @@ def test_no_proxy_matches_httpx_scheme_and_default_port_rules() -> None:
     """Scheme-qualified NO_PROXY follows HTTPX, including implicit default ports."""
     assert checker._matches_no_proxy_entry(
         "127.0.0.1", None, "http://127.0.0.1:80", scheme="http"
-    ) is False
+    ) is True
     assert checker._matches_no_proxy_entry(
         "127.0.0.1", None, "http://127.0.0.1", scheme="http"
     ) is True
@@ -788,12 +788,19 @@ def test_no_proxy_matches_httpx_scheme_and_default_port_rules() -> None:
     assert checker._matches_no_proxy_entry(
         "127.0.0.1", 8787, "127.0.0.1", scheme="http"
     ) is True
+    assert checker._matches_no_proxy_entry(
+        "gateway.example.org", None, "https://example.org", scheme="https"
+    ) is False
+    assert checker._matches_no_proxy_entry(
+        "gateway.example.org", None, "https://gateway.example.org:443", scheme="https"
+    ) is True
 
 
 def test_azure_endpoint_and_openai_custom_header_are_resolved() -> None:
     environment = {
         "POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL": "azure:gpt-4o-mini",
         "AZURE_OPENAI_ENDPOINT": "http://127.0.0.1:8787/gateway/v1",
+        "OPENAI_BASE_URL": "https://unrelated.example/v1",
         "OPENAI_CUSTOM_HEADERS": "X-PowerContext-Turn: Internal",
     }
     report = checker.evaluate_gateway_capture_loop(
