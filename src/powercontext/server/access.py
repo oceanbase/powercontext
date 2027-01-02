@@ -18,9 +18,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from time import perf_counter
 from typing import Any
 
+import httpx
 from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from typing_extensions import override
@@ -102,13 +104,16 @@ class McpAccessLogMiddleware(Middleware):
                 request_id=current_request_id(),
             )
             raise
-        except Exception:
+        except Exception as error:
+            status_code, error_code = _mcp_http_failure(error)
             _log_transport_completion(
                 transport="mcp",
                 operation=_mcp_operation(context),
                 outcome="failure",
                 started_at=started_at,
                 request_id=current_request_id(),
+                status_code=status_code,
+                error_code=error_code,
             )
             raise
         _log_transport_completion(
@@ -119,6 +124,30 @@ class McpAccessLogMiddleware(Middleware):
             request_id=current_request_id(),
         )
         return result
+
+
+def _mcp_http_failure(error: BaseException) -> tuple[int | None, str | None]:
+    """Find the HTTP status behind a FastMCP projection wrapper without its body text."""
+
+    seen: set[int] = set()
+    cause: BaseException | None = error
+    while cause is not None and id(cause) not in seen:
+        seen.add(id(cause))
+        if isinstance(cause, httpx.HTTPStatusError):
+            response = cause.response
+            code: str | None = None
+            try:
+                payload = response.json()
+            except Exception:
+                payload = None
+            if isinstance(payload, dict):
+                error_payload = payload.get("error")
+                candidate = error_payload.get("code") if isinstance(error_payload, dict) else None
+                if isinstance(candidate, str) and re.fullmatch(r"[a-z][a-z0-9_]{0,63}", candidate):
+                    code = candidate
+            return response.status_code, code
+        cause = cause.__cause__ or cause.__context__
+    return None, None
 
 
 def _http_operation(scope: Scope, operations: dict[tuple[str, str], str]) -> str:
@@ -150,6 +179,7 @@ def _log_transport_completion(
     started_at: float,
     request_id: str | None,
     status_code: int | None = None,
+    error_code: str | None = None,
 ) -> None:
     extra = {
         "event": "transport.request.completed",
@@ -162,6 +192,8 @@ def _log_transport_completion(
     }
     if status_code is not None:
         extra["status_code"] = status_code
+    if error_code is not None:
+        extra["error_code"] = error_code
     level = logging.ERROR if status_code is not None and status_code >= 500 else logging.INFO
     log_safely(logger, level, "PowerContext transport request completed", extra=extra)
 

@@ -37,6 +37,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from typing_extensions import override
 
 from powercontext._logging import current_log_context, error_category
+from powercontext.server.access import _mcp_http_failure
 from powercontext.server.context import bind_request_id, is_internal_bridge, reset_request_id
 from powercontext.server.settings import TracingConfig
 from powercontext.server.telemetry import service_resource
@@ -463,7 +464,16 @@ class McpTracingMiddleware(Middleware):
             span.finish("cancelled", error=error)
             raise
         except Exception as error:
-            span.finish("failure", error=error)
+            status_code, error_code = _mcp_http_failure(error)
+            attributes: dict[str, Any] = {}
+            if status_code is not None:
+                attributes["http.response.status_code"] = status_code
+            if error_code is not None:
+                attributes["powercontext.error.code"] = error_code
+            category = error_category(error_code, status_code=status_code, outcome="failure")
+            if category is not None:
+                attributes["powercontext.error.category"] = category
+            span.finish("failure", error=error, attributes=attributes or None)
             raise
         finally:
             reset_request_id(request_id_token)
