@@ -63,6 +63,7 @@ from powercontext.builtin.artifacts.atomic_memory.processing import (
     AtomicMemoryBlockSourceIneligibleError,
     AtomicMemoryInputBudgetError,
     AtomicMemoryRecoveryUnavailableError,
+    AtomicMemoryRetryBudgetError,
     AtomicMemoryRetryResult,
 )
 from powercontext.builtin.artifacts.atomic_memory.reconciliation import (
@@ -280,7 +281,13 @@ class AtomicMemorySourceWindowProcessor:
                 raise AtomicMemoryRecoveryUnavailableError
             async with self._bind_processing_prompts(scope_id):
                 value = await self._extraction_input(scope_id, eligible)
-                await self._check_extraction_budget(self.pipeline, value)
+                try:
+                    await self._check_extraction_budget(self.pipeline, value)
+                except AtomicMemoryInputBudgetError as error:
+                    raise attach_diagnostics(
+                        AtomicMemoryRetryBudgetError(error.input_fingerprint, rejection=error.rejection),
+                        diagnostics_of(error),
+                    ) from error
                 async with self.application.database.transaction() as connection:
                     await lock_memory_frontier(connection, scope_id)
                     await self.application.security.authorize(connection, scope_id, context, "read")
@@ -1728,27 +1735,25 @@ class AtomicMemorySourceWindowProcessor:
             if rendered is None:
                 rendered = self._budget_input(pipeline, value, key)
             budget = pipeline.request_budgets.get(key)
-            rejection = None
-            if budget is not None:
-                dimension = (
-                    budget.binding_dimension
-                    if budget.allowed_input_tokens <= self.config.input_tokens_limit
-                    else "input_tokens"
+            dimension = (
+                budget.binding_dimension
+                if budget is not None and budget.allowed_input_tokens <= self.config.input_tokens_limit
+                else "input_tokens"
+            )
+            rejection = InferenceBudgetExceededError(
+                AdmissionDecision(
+                    allowed=False,
+                    operation=key,
+                    dimension=dimension,
+                    estimated_value=estimated,
+                    limit_value=limit,
+                    phase="selection",
+                    estimator_id=pipeline.estimator.profile.estimator_id,
+                    estimator_version=pipeline.estimator.profile.version,
+                    output_reserve_tokens=0 if budget is None else budget.output_reserve_tokens,
+                    safety_margin_tokens=0 if budget is None else budget.safety_margin_tokens,
                 )
-                rejection = InferenceBudgetExceededError(
-                    AdmissionDecision(
-                        allowed=False,
-                        operation=key,
-                        dimension=dimension,
-                        estimated_value=estimated,
-                        limit_value=limit,
-                        phase="selection",
-                        estimator_id=pipeline.estimator.profile.estimator_id,
-                        estimator_version=pipeline.estimator.profile.version,
-                        output_reserve_tokens=budget.output_reserve_tokens,
-                        safety_margin_tokens=budget.safety_margin_tokens,
-                    )
-                )
+            )
             error = AtomicMemoryInputBudgetError(sha256(rendered.encode("utf-8")).hexdigest(), rejection=rejection)
         elif key in pipeline.request_budgets:
             budget = pipeline.request_budgets[key]
@@ -1768,7 +1773,9 @@ class AtomicMemorySourceWindowProcessor:
             )
         else:
             # Reconcile retains its existing recovery behavior and no fingerprint.
-            error = AtomicMemoryInputBudgetError()
+            error = InvalidInferenceOutputError(
+                "atomic-memory-input-budget", "A complete comparison input exceeds its token budget"
+            )
         raise attach_diagnostics(
             error,
             ProcessingDiagnostics(

@@ -68,8 +68,8 @@ from powercontext.builtin.artifacts.atomic_memory.processing import (
     AtomicMemoryBlockConflictError,
     AtomicMemoryBlockNotFoundError,
     AtomicMemoryBlockSourceIneligibleError,
-    AtomicMemoryInputBudgetError,
     AtomicMemoryRecoveryUnavailableError,
+    AtomicMemoryRetryBudgetError,
 )
 from powercontext.builtin.artifacts.experience import Experience
 from powercontext.builtin.artifacts.handoff import (
@@ -8079,7 +8079,7 @@ def _map_atomic_recovery_error(error: Exception) -> tuple[int, str, str, dict[st
             "The blocked Source no longer qualifies for Memory processing; the block remains blocked.",
             {"block_id": error.block_id, "source_ref": error.source_ref.model_dump(mode="json")},
         )
-    if isinstance(error, AtomicMemoryInputBudgetError):
+    if isinstance(error, AtomicMemoryRetryBudgetError):
         return (
             status.HTTP_409_CONFLICT,
             "input_budget_exceeded",

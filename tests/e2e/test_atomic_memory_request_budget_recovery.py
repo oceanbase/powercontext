@@ -24,12 +24,19 @@ from typing import cast
 import httpx
 import pytest
 
+from powercontext.builtin.artifacts.atomic_memory import AtomicMemoryContent
+from powercontext.builtin.artifacts.atomic_memory.extraction import (
+    AtomicMemoryCandidate,
+    AtomicMemoryExtractionOutput,
+    AtomicMemoryGenerationPipeline,
+)
 from powercontext.builtin.artifacts.atomic_memory.prefixed_extraction import (
     GatewayPrefixedConversation,
     GatewayPrefixedExtractor,
 )
 from powercontext.builtin.artifacts.atomic_memory.processing import AtomicMemoryInputBudgetError
-from powercontext.builtin.inference import InferenceBudgetExceededError, TokenEstimator
+from powercontext.builtin.artifacts.atomic_memory.reconciliation import AtomicMemoryReconciliationInput
+from powercontext.builtin.inference import InferenceBudgetExceededError, TokenEstimator, TokenEstimatorProfile
 from powercontext.builtin.inference.budget import AdmissionDecision, EffectiveRequestBudget
 from powercontext.builtin.inference.models import ConversationReply, GenerationResult
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
@@ -810,6 +817,147 @@ def test_http_flush_window_reduction_reports_context_binding_dimension(tmp_path,
                             assert response.status_code == 200, response.text
                             assert response.json()["current_cursor"] == sequence
                         assert (await runtime.atomic_memory.for_scope(scope).processing_status()).block is None
+        finally:
+            await provider.aclose()
+
+    asyncio.run(scenario())
+
+
+def test_http_flush_without_request_budgets_returns_ordinary_budget_error_for_reduced_window(tmp_path, monkeypatch):
+    async def scenario():
+        provider = _Provider(['{"candidates":[]}'] * 3)
+        try:
+            async with AsyncExitStack() as resources:
+                pipeline = await _pipeline(provider, resources, monkeypatch, 100_000)
+                estimator = pipeline.estimator
+                pipeline = replace(
+                    pipeline,
+                    extraction_instructions="",
+                    input_renderer=lambda value: "X" * (100 * len(value.evidence)),
+                    estimator=TokenEstimator(estimator.profile, lambda text: len(text)),
+                    request_budgets={},
+                )
+                config = _config(tmp_path)
+                config = config.model_copy(
+                    update={"runtime": config.runtime.model_copy(update={"atomic_memory_input_tokens_limit": 150})}
+                )
+                async with open_builtin_runtime(config, candidate_pipeline=pipeline) as runtime:
+                    assert runtime.atomic_memory is not None
+                    scope = await _capture(runtime, count=3)
+                    async with httpx.AsyncClient(
+                        transport=httpx.ASGITransport(app=create_app(application=cast(ServerApplication, runtime))),
+                        base_url="http://test",
+                    ) as client:
+                        response = await client.post("/v1/memory/flush", json={"scope_id": scope})
+                        assert response.status_code == 422, response.text
+                        error = response.json()["error"]
+                        assert error["code"] == "inference_budget_exceeded"
+                        details = error["details"]
+                        assert details["operation"] == "atomic_memory.extract"
+                        assert details["phase"] == "selection"
+                        assert details["dimension"] == "input_tokens"
+                        assert details["estimated_value"] > details["limit_value"] == 150
+                        assert details["estimator_id"]
+                        assert (await runtime.atomic_memory.for_scope(scope).processing_status()).block is None
+                        for sequence in range(1, 4):
+                            response = await client.post("/v1/memory/flush", json={"scope_id": scope})
+                            assert response.status_code == 200, response.text
+                            assert response.json()["current_cursor"] == sequence
+                        assert (await runtime.atomic_memory.for_scope(scope).processing_status()).block is None
+        finally:
+            await provider.aclose()
+
+    asyncio.run(scenario())
+
+
+def test_http_reconcile_without_request_budgets_preserves_existing_error_behavior(tmp_path):
+    class Extractor:
+        async def generate(self, value):
+            return GenerationResult(
+                output=AtomicMemoryExtractionOutput(
+                    candidates=(
+                        AtomicMemoryCandidate(
+                            kind="fact",
+                            text="Related fact for reconciliation.",
+                            description="Related reconciliation fact",
+                            evidence_ids=("source:1",),
+                        ),
+                    )
+                )
+            )
+
+    class Reconciler:
+        async def generate(self, value):
+            raise AssertionError
+
+    async def scenario():
+        pipeline = AtomicMemoryGenerationPipeline(
+            extractor=Extractor(),
+            reconciler=Reconciler(),
+            estimator=TokenEstimator(
+                TokenEstimatorProfile(estimator_id="fixture", version="1"), lambda text: len(text)
+            ),
+            extraction_instructions="",
+            input_renderer=lambda value: "R" * 300 if isinstance(value, AtomicMemoryReconciliationInput) else "E" * 100,
+        )
+        config = _config(tmp_path)
+        config = config.model_copy(
+            update={"runtime": config.runtime.model_copy(update={"atomic_memory_input_tokens_limit": 150})}
+        )
+        async with open_builtin_runtime(config, candidate_pipeline=pipeline) as runtime:
+            assert runtime.atomic_memory is not None
+            assert runtime.scopes is not None
+            scope = (
+                await runtime.scopes.create(
+                    ScopeDraft(title="Reconcile", summary="Reconcile", idempotency_key="reconcile-budget")
+                )
+            ).scope_id
+            await runtime.atomic_memory.for_scope(scope).create((
+                AtomicMemoryContent(
+                    kind="fact", text="Related fact for reconciliation.", description="Existing related fact"
+                ),
+            ))
+            await runtime.sources.for_scope(scope).capture(
+                CaptureSource(source_id="new-fact", content="New evidence for reconciliation.", metadata={})
+            )
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=create_app(application=cast(ServerApplication, runtime))),
+                base_url="http://test",
+            ) as client:
+                response = await client.post("/v1/memory/flush", json={"scope_id": scope})
+                assert response.status_code == 503, response.text
+                assert response.json()["error"]["code"] == "invalid_model_output"
+            assert (await runtime.atomic_memory.for_scope(scope).processing_status()).block is None
+            assert (await runtime.atomic_memory.for_scope(scope).cursor()).sequence == 0
+
+    asyncio.run(scenario())
+
+
+def test_http_retry_preflight_reports_input_budget_conflict(tmp_path, monkeypatch):
+    async def scenario():
+        provider = _Provider()
+        try:
+            async with AsyncExitStack() as resources:
+                pipeline = await _pipeline(provider, resources, monkeypatch, 1500)
+                async with open_builtin_runtime(_config(tmp_path), candidate_pipeline=pipeline) as runtime:
+                    assert runtime.atomic_memory is not None
+                    scope = await _capture(runtime)
+                    memory = runtime.atomic_memory.for_scope(scope)
+                    with pytest.raises(ArtifactProcessingBlockedError):
+                        await memory.flush(limit=1)
+                    block = (await memory.processing_status()).block
+                    assert block is not None
+                    async with httpx.AsyncClient(
+                        transport=httpx.ASGITransport(app=create_app(application=cast(ServerApplication, runtime))),
+                        base_url="http://test",
+                    ) as client:
+                        response = await client.post(
+                            "/v1/atomic-memory/processing/retry",
+                            json={"scope_id": scope, "block_id": block.block_id},
+                        )
+                        assert response.status_code == 409, response.text
+                        assert response.json()["error"]["code"] == "input_budget_exceeded"
+                    assert (await memory.processing_status()).block == block
         finally:
             await provider.aclose()
 

@@ -28,9 +28,8 @@ class AtomicMemoryInputBudgetError(InvalidInferenceOutputError):
     """A local budget rejection with an extraction-only input snapshot.
 
     ``input_fingerprint`` hashes the exact extraction instructions and rendered
-    input consumed by the estimator. Reconcile rejections have no fingerprint
-    and retain their existing recovery behavior. ``rejection`` preserves admission
-    facts so a reduced multi-Source window can surface the ordinary budget error.
+    input consumed by the estimator. ``rejection`` preserves admission facts so a
+    reduced multi-Source window can surface the ordinary budget error.
     """
 
     def __init__(
@@ -39,6 +38,10 @@ class AtomicMemoryInputBudgetError(InvalidInferenceOutputError):
         super().__init__("atomic-memory-input-budget", "A complete input exceeds its token budget")
         self.input_fingerprint = input_fingerprint
         self.rejection = rejection
+
+
+class AtomicMemoryRetryBudgetError(AtomicMemoryInputBudgetError):
+    """A recovery preflight still exceeds the extraction input budget."""
 
 
 class AtomicMemoryWorkBlock(BaseModel):

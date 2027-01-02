@@ -29,7 +29,7 @@ from powercontext.builtin.artifacts.atomic_memory.extraction import (
     AtomicMemoryExtractionOutput,
     project_atomic_memory_evidence,
 )
-from powercontext.builtin.inference import GenerationResult, InvalidInferenceOutputError
+from powercontext.builtin.inference import GenerationResult, InferenceBudgetExceededError
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
 from powercontext.builtin.runtime.composition import open_builtin_contexts
 from powercontext.builtin.runtime.config import BuiltinConfig, RuntimeConfig
@@ -335,8 +335,9 @@ def test_capture_coverage_cost_obeys_existing_budget_and_window_reduction(tmp_pa
                         metadata={**sample["metadata"], KEY: sample["coverage"]},
                     )
                 )
-            with pytest.raises(InvalidInferenceOutputError, match="atomic-memory-input-budget"):
+            with pytest.raises(InferenceBudgetExceededError) as rejected:
                 await contexts.process_memory("window", 2)
+            assert rejected.value.decision.operation == "atomic_memory.extract"
             assert (await context.triggers.cursor()).sequence == 0
             assert (await contexts.process_memory("window", 2)).source_count == 1
             assert (await contexts.process_memory("window", 2)).current_cursor == 2
