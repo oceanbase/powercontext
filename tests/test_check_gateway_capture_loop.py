@@ -769,3 +769,55 @@ def test_sdk_marker_matches_actual_loopback_request(
     assert report.checks.turn_header_status == ("valid_internal" if expected.lower() == "internal" else "invalid")
     assert report.finding == ("ruled_out" if expected.lower() == "internal" else "invalid_input")
     assert "fake-credential" not in json.dumps(report.to_dict())
+
+
+def test_no_proxy_matches_httpx_scheme_and_default_port_rules() -> None:
+    """Scheme-qualified NO_PROXY follows HTTPX, including implicit default ports."""
+    assert checker._matches_no_proxy_entry(
+        "127.0.0.1", None, "http://127.0.0.1:80", scheme="http"
+    ) is False
+    assert checker._matches_no_proxy_entry(
+        "127.0.0.1", None, "http://127.0.0.1", scheme="http"
+    ) is True
+    assert checker._matches_no_proxy_entry(
+        "127.0.0.1", 8787, "http://127.0.0.1:8787", scheme="http"
+    ) is True
+    assert checker._matches_no_proxy_entry(
+        "127.0.0.1", 8787, "https://127.0.0.1:8787", scheme="http"
+    ) is False
+    assert checker._matches_no_proxy_entry(
+        "127.0.0.1", 8787, "127.0.0.1", scheme="http"
+    ) is True
+
+
+def test_azure_endpoint_and_openai_custom_header_are_resolved() -> None:
+    environment = {
+        "POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL": "azure:gpt-4o-mini",
+        "AZURE_OPENAI_ENDPOINT": "http://127.0.0.1:8787/gateway/v1",
+        "OPENAI_CUSTOM_HEADERS": "X-PowerContext-Turn: Internal",
+    }
+    report = checker.evaluate_gateway_capture_loop(
+        environment=environment,
+        gateway_url="http://127.0.0.1:8787/gateway/v1",
+        gateway_capture="enabled",
+    )
+    assert report.finding == "ruled_out"
+    assert report.checks.generation_endpoint_source == "azure_openai_endpoint_env"
+    assert report.checks.turn_header_status == "valid_internal"
+
+
+def test_lowercase_no_proxy_precedence_reports_unresolved_route() -> None:
+    environment = {
+        "POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL": "openai-chat:gpt-4o-mini",
+        "POWERCONTEXT_SERVER_INFERENCE_GENERATION_BASE_URL": "http://127.0.0.1:8787/gateway/v1",
+        "HTTP_PROXY": "http://proxy.invalid:8080",
+        "NO_PROXY": "127.0.0.1",
+        "no_proxy": "unrelated.example",
+    }
+    report = checker.evaluate_gateway_capture_loop(
+        environment=environment,
+        gateway_url="http://127.0.0.1:8787/gateway/v1",
+        gateway_capture="enabled",
+    )
+    assert report.finding == "insufficient_information"
+    assert report.checks.route_status == "proxy_unresolved"
