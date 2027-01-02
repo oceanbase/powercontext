@@ -362,6 +362,17 @@ available. Original Sources and snapshots are retained. Source deletion, cascade
 
 ## Search and storage
 
+In **Retrieval test** (检索测试), select 1–20 knowledge bases and enter a question. **Search** or Enter still
+uses the selected mode. **Compare** (对比) requests up to five hits per mode for the same
+selection. Read the ranks under each snippet, or hover or focus a result to highlight the matching chunk in each column.
+A match requires the same knowledge base,
+document, revision and chunk. Scores from different modes are not comparable. Click a result to read that exact
+chunk. If the revision is unavailable, return and search again.
+
+For example, try “backup” with one guide about database backups and another about restoring snapshots. A
+failed column has a **Retry** button that leaves the other results in place. Only complete comparisons can mark
+a hit as exclusive. Changing the question or scope clears the comparison, as does a loss of access.
+
 ```json
 {"space_scope_id":"<space ID>","scope_ids":["<operations Scope>","<development Scope>"],"query":"restart prerequisites","mode":"hybrid","limit":10}
 ```
