@@ -16,6 +16,7 @@ limitations under the License.
 (() => {
   let panel;
   let navigation;
+  let pendingSkillRestore;
 
   function clear() {
     if (!panel) return;
@@ -130,18 +131,34 @@ limitations under the License.
     };
   }
 
+  // 从列表返回详情时还没有面板，单独跟踪这次历史读取。只取消被替代的 Skill 请求。
+  function cancelSkillRestore() {
+    const xhr = pendingSkillRestore;
+    pendingSkillRestore = null;
+    xhr?.abort();
+  }
+
   // 后退和前进不触发 beforeRequest。此时地址栏已经变化，旧面板不能再次请求旧版本。
   document.addEventListener('htmx:historyCacheMiss', event => {
+    cancelSkillRestore();
     const root = document.querySelector('[data-skill-package]');
-    if (!root) return;
-    delete root.dataset.url;
     const {xhr} = event.detail;
+    if (!root) {
+      if (location.pathname !== '/dashboard/skill') return;
+      pendingSkillRestore = xhr;
+      xhr.addEventListener('loadend', () => {
+        if (pendingSkillRestore === xhr) pendingSkillRestore = null;
+      }, {once: true});
+      return;
+    }
+    delete root.dataset.url;
     beginNavigation(root, xhr, true);
     xhr.addEventListener('loadend', () => finishNavigation(xhr), {once: true});
   });
 
   // 导航开始时停止旧页面的传输。导航失败且原页面仍在时允许重新读取。
   document.addEventListener('htmx:beforeRequest', event => {
+    if (event.detail.target?.id === 'workspace') cancelSkillRestore();
     const root = panel?.root || navigation?.root;
     if (!root || !event.detail.target?.contains(root)) return;
     const {xhr, requestConfig} = event.detail;
@@ -154,6 +171,6 @@ limitations under the License.
   });
   document.addEventListener('htmx:load', mount);
   document.addEventListener('DOMContentLoaded', mount);
-  window.addEventListener('pagehide', () => { navigation = null; clear(); });
+  window.addEventListener('pagehide', () => { cancelSkillRestore(); navigation = null; clear(); });
   window.addEventListener('pageshow', mount);
 })();

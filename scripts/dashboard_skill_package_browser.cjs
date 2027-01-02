@@ -53,14 +53,16 @@ async function main() {
     const endpoint = '**/dashboard/skill-package?*';
     // 先让服务端生成响应，等导航结束再交给浏览器。
     const deferResponse = async pattern => {
-      let release;
+      let release, received;
+      const status = new Promise(resolve => { received = resolve; });
       const held = new Promise(resolve => { release = resolve; });
       await page.route(pattern, async route => {
         const response = await route.fetch();
+        received(response.status());
         await held;
         await route.fulfill({response}).catch(() => {});
       }, {times: 1});
-      return {request: page.waitForRequest(pattern), release};
+      return {request: page.waitForRequest(pattern), status, release};
     };
     const revision = async number => {
       await page.locator('#revision-history summary').first().click();
@@ -101,6 +103,27 @@ async function main() {
     assert.equal(new URL(page.url()).searchParams.get('revision'), '1');
     assert.doesNotMatch(await manifest.innerText(), /scripts\/check.sh/);
     assert.equal(downloads.length, 0);
+
+    // 从没有文件面板的列表连续后退。迟到的 r2 不得覆盖 r1 或让用户下载 r2。
+    await revision(2);
+    await manifest.waitFor();
+    assert.match(await manifest.innerText(), /scripts\/check.sh/);
+    await page.locator('.skill-reading a.back-link').click();
+    await page.waitForURL(url => url.pathname === '/dashboard/methods' && url.searchParams.get('kind') === 'skill');
+    await root.waitFor({state: 'detached'});
+    const fromList = await deferResponse('**/dashboard/skill?*');
+    await page.goBack();
+    const firstRestore = await fromList.request;
+    assert.equal(await fromList.status, 200);
+    assert.equal(firstRestore.headers()['hx-history-restore-request'], 'true');
+    assert.equal(new URL(firstRestore.url()).searchParams.get('revision'), '2');
+    assert.equal(await root.count(), 0);
+    await page.goBack();
+    await manifest.waitFor();
+    fromList.release();
+    assert(!(await firstRestore.response()), 'List restore replaced the selected revision');
+    assert.equal(new URL(page.url()).searchParams.get('revision'), '1');
+    assert.doesNotMatch(await manifest.innerText(), /scripts\/check.sh/);
 
     const [file] = await Promise.all([page.waitForEvent('download'), download.click()]);
     const bytes = await readFile(await file.path());
@@ -193,7 +216,7 @@ async function main() {
     await page.locator('[name="token"]').waitFor();
     assert.equal(downloads.length, 1);
     assert.deepEqual(errors, []);
-    console.log('Passed: two revisions, verified old ZIP, rejected corruption, retries, rapid Back/Forward, cancelled reads, Scope and session change');
+    console.log('Passed: two revisions, verified old ZIP, rejected corruption, retries, rapid Back/Forward, double Back from list, cancelled reads, Scope and session change');
   } finally {
     await browser.close();
   }
