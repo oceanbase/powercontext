@@ -148,6 +148,51 @@ describe('PowerContext Pi extension', () => {
     expect(captured).toEqual(['A', 'C', 'D'])
   })
 
+  it('keeps each overlapping input decision until its matching callback is processed', async () => {
+    vi.stubEnv('POWERCONTEXT_PI_SCOPE_ID', 'project:demo')
+    const captured: string[] = []
+    vi.stubGlobal('fetch', scopeAwareFetch(async (url, init) => {
+      const body = JSON.parse(String(init?.body))
+      if (url.endsWith('/v1/context/prepare')) {
+        return Response.json({
+          schema: 'powercontext.prepared-context.v1',
+          status: 'empty',
+          content: null,
+          content_bytes: 0,
+        })
+      }
+      if (url.endsWith('/v1/sources/content')) {
+        captured.push(String(body.content))
+        return Response.json({ position: captured.length })
+      }
+      return Response.json(flushProgress(captured.length))
+    }))
+    const commands = vi.fn()
+    const handlers = installExtension(new Map(), commands)
+    const pc = commands.mock.calls.find(([name]) => name === 'pc')![1]
+    const ctx = {
+      cwd: '/workspace/repo',
+      hasUI: true,
+      ui: { notify: vi.fn() },
+      sessionManager: { getSessionId: () => 'overlap', getBranch: () => [] },
+    }
+    const input = (text: string) => handlers.get('input')?.({ type: 'input', source: 'rpc', text }, ctx)
+    const start = (prompt: string) => handlers.get('before_agent_start')!({ prompt, systemPrompt: 'Base' }, ctx)
+
+    // A is eligible, W arrives while paused, and P arrives after resuming. Pi may process
+    // P before the earlier callbacks return, so decisions must not be stored in one slot.
+    await input('A')
+    await pc.handler('capture pause', ctx)
+    await input('W')
+    await pc.handler('capture resume', ctx)
+    await input('P')
+    await start('P')
+    await start('W')
+    await start('A')
+
+    expect(captured).toEqual(['P', 'A'])
+  })
+
   it('injects prepared context and captures the submitted prompt in the current Scope', async () => {
     vi.stubEnv('POWERCONTEXT_PI_SCOPE_ID', 'project:demo')
     const fetch = scopeAwareFetch(async (url: string, _init?: RequestInit) => {
