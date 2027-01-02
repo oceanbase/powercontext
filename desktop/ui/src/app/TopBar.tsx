@@ -26,9 +26,9 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Field, FieldError, FieldLabel } from "@/components/ui/field";
-import { Input } from "@/components/ui/input";
+import { Input, InputIcon } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
-import { Check, ChevronsUpDown, Pencil, Plus } from "lucide-react";
+import { Check, ChevronsUpDown, Pencil, Plus, Search } from "lucide-react";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -104,7 +104,8 @@ export function TopBar({
     (profile) => profile.id === active?.connectionId,
   );
   const hasService = !!activeProfile;
-  const canListSpaces = canAttemptOperation(active?.report, "list_scopes");
+  const canListSpaces =
+    preview || canAttemptOperation(active?.report, "list_scopes");
   const canCreateSpace =
     preview || canAttemptOperation(active?.report, "create_scope");
   const canUpdateSpace =
@@ -254,7 +255,7 @@ export function TopBar({
                 </DropdownMenuTrigger>
                 <DropdownMenuContent
                   align="start"
-                  className="context-menu min-w-[260px] max-w-[360px]"
+                  className="context-menu flex max-w-[360px] min-w-[260px] flex-col"
                   onCloseAutoFocus={(event) => {
                     if (openingScopeDialog.current) {
                       event.preventDefault();
@@ -263,7 +264,10 @@ export function TopBar({
                   }}
                 >
                   <ScopeMenu
-                    key={active.generation}
+                    key={JSON.stringify([
+                      active.connectionId,
+                      active.generation,
+                    ])}
                     active={active.scope}
                     generation={active.generation}
                     list={canListSpaces && open === "scope"}
@@ -450,6 +454,11 @@ function ScopeMenu({
   onCreate: () => void;
   onRename: (scope: ScopeDescriptor) => void;
 }) {
+  const t = messages[language];
+  const input = useRef<HTMLInputElement>(null);
+  const movingFrom = useRef<HTMLElement | null>(null);
+  const [title, setTitle] = useState("");
+  const query = title.trim();
   const [request, setRequest] = useState<{ cursor: string | null }>();
   const [paginationPending, setPaginationPending] = useState(false);
   const [page, setPage] = useState<ScopePage>();
@@ -459,63 +468,190 @@ function ScopeMenu({
     let current = true;
     const cursor = request?.cursor ?? null;
     setError(null);
-    void desktopApi.scopes(generation, "", cursor).then(
-      (next) => {
-        if (!current) return;
-        setPage((previous) =>
-          cursor && previous
-            ? { ...next, items: appendScopes(previous.items, next.items) }
-            : next,
-        );
-        setPaginationPending(false);
-      },
-      (reason: unknown) => {
-        if (current) {
+    const load = () => {
+      void desktopApi.scopes(generation, query, cursor).then(
+        (next) => {
+          if (!current) return;
+          setPage((previous) => ({
+            ...next,
+            items: appendScopes(
+              cursor && previous ? previous.items : [],
+              next.items,
+            ),
+          }));
+          setPaginationPending(false);
+        },
+        (reason: unknown) => {
+          if (!current) return;
           setError(reason);
           setPaginationPending(false);
-        }
-        if (onState) void refreshConnectionState(onState);
-      },
-    );
+          if (onState)
+            void refreshConnectionState((next) => {
+              if (current) onState(next);
+            });
+        },
+      );
+    };
+    // Debounce typing only. Opening, clearing, paging and retrying are immediate.
+    const timer = query && !request ? window.setTimeout(load, 200) : undefined;
+    if (timer === undefined) load();
     return () => {
       current = false;
+      window.clearTimeout(timer);
     };
-  }, [request, generation, list, onState, preview]);
+  }, [request, query, generation, list, onState, preview]);
 
-  const nextCursor = page?.next_cursor;
-  // Keep page-one recovery available if the restart itself also fails.
+  const code = connectionErrorCode(error);
+  const denied = code === "forbidden" || code === "unauthorized";
+  const nextCursor = denied ? null : page?.next_cursor;
   const restart =
-    connectionErrorCode(error) === "cursor_expired" ||
-    (request?.cursor === null && (paginationPending || error != null));
-  const scopes = preview ? previewScopes(language) : (page?.items ?? []);
+    !denied &&
+    (code === "cursor_expired" ||
+      (!request?.cursor && (paginationPending || error != null)));
+  const scopes = preview
+    ? previewScopes(language).filter((scope) =>
+        scope.title.toLowerCase().includes(query.toLowerCase()),
+      )
+    : list && !denied
+      ? (page?.items ?? [])
+      : [];
   let choices = scopes;
-  if (active) {
+  if (active && !query) {
     choices = scopes.some((scope) => scope.scope_id === active.scope_id)
       ? scopes.map((scope) =>
           scope.scope_id === active.scope_id ? active : scope,
         )
       : [active, ...scopes];
   }
+  const titles = new Set<string>();
+  const duplicates = new Set<string>();
+  for (const scope of choices) {
+    if (titles.has(scope.title)) duplicates.add(scope.title);
+    titles.add(scope.title);
+  }
   const showRename = !!active && canRename;
   const showActions = showRename || canCreate;
+  // Keep exact-ID access first when the service has no usable list yet.
+  const exactFirst = !active && !page && !query && !preview;
+  const exact = onSelectById && (
+    <DropdownMenuItem className="menu-item" onSelect={onSelectById}>
+      {t.selectScopeById}
+    </DropdownMenuItem>
+  );
 
   return (
     <>
+      {exactFirst && exact}
+      {list && !denied && !exactFirst && (
+        <div className="shrink-0 border-b border-border p-1.5 pb-2 mb-1">
+          <label className="relative block">
+            <span className="sr-only">{t.findScopeByTitle}</span>
+            <InputIcon>
+              <Search />
+            </InputIcon>
+            <Input
+              ref={input}
+              adornment="leading"
+              className="[&::-webkit-search-cancel-button]:appearance-none"
+              placeholder={t.findScopeByTitle}
+              type="search"
+              maxLength={256}
+              autoComplete="off"
+              autoFocus
+              value={title}
+              onChange={(event) => {
+                const value = event.currentTarget.value;
+                setTitle(value);
+                if (value.trim() === query) return;
+                setRequest(undefined);
+                setPage(undefined);
+                setError(null);
+                setPaginationPending(false);
+              }}
+              onKeyDown={(event) => {
+                if (event.key === "Escape") return;
+                // Keep editing keys out of Radix typeahead. Hand navigation back
+                // to the menu as soon as the user leaves the field.
+                event.stopPropagation();
+                if (event.nativeEvent.isComposing) return;
+                if (!["ArrowDown", "ArrowUp", "Tab"].includes(event.key)) return;
+                event.preventDefault();
+                const menu = event.currentTarget.closest('[role="menu"]');
+                const items = menu?.querySelectorAll<HTMLElement>(
+                  '[role^="menuitem"]:not([data-disabled]):not([disabled])',
+                );
+                const target =
+                  event.key === "ArrowUp"
+                    ? items?.[items.length - 1]
+                    : items?.[0];
+                target?.focus();
+              }}
+            />
+          </label>
+        </div>
+      )}
+      {!list && onSelectById && (
+        <DropdownMenuItem disabled>{t.scopeListUnavailable}</DropdownMenuItem>
+      )}
+      {list && !error && (preview || page) && choices.length === 0 && (
+        <DropdownMenuItem disabled>
+          <span role="status">
+            {query ? t.noScopeMatches : t.noAvailableScopes}
+          </span>
+        </DropdownMenuItem>
+      )}
       <DropdownMenuRadioGroup
         value={active?.scope_id ?? ""}
         onValueChange={onSelect}
+        className="overflow-y-auto overscroll-contain"
       >
-        {choices.map((scope) => (
+        {choices.map((scope, index) => (
           <DropdownMenuRadioItem
             key={scope.scope_id}
             value={scope.scope_id}
+            title={`${scope.title}\n${scope.scope_id}`}
+            onBlur={() => {
+              movingFrom.current = null;
+            }}
+            onKeyDown={(event) => {
+              const item = event.currentTarget;
+              if (event.key === "ArrowUp" && index === 0 && input.current) {
+                event.preventDefault();
+                input.current.focus();
+              } else if (event.key === "ArrowUp" || event.key === "ArrowDown") {
+                movingFrom.current = item;
+              } else if (event.key === "Enter" && movingFrom.current === item) {
+                // Radix defers roving focus. A fast Enter must never select the
+                // old ID while that move is still queued.
+                event.preventDefault();
+                const group = item.parentElement;
+                window.setTimeout(() => {
+                  const next = document.activeElement;
+                  if (
+                    item.isConnected &&
+                    next instanceof HTMLElement &&
+                    next !== item &&
+                    group?.contains(next) &&
+                    next.getAttribute("role") === "menuitemradio"
+                  ) {
+                    next.click();
+                  }
+                }, 0);
+              }
+            }}
             className="menu-item"
           >
             <span className="min-w-0">
-              <span className="block">{scope.title}</span>
-              {!preview && (
-                <small className="block break-all">{scope.scope_id}</small>
-              )}
+              <span className="block wrap-anywhere">{scope.title}</span>
+              <span
+                className={
+                  duplicates.has(scope.title) || query
+                    ? "meta block"
+                    : "sr-only"
+                }
+              >
+                {scope.scope_id}
+              </span>
             </span>
           </DropdownMenuRadioItem>
         ))}
@@ -527,7 +663,7 @@ function ScopeMenu({
       )}
       {!preview && list && !page && error == null && (
         <DropdownMenuItem disabled>
-          {messages[language].loadingScopes}
+          <span role="status">{t.loadingScopes}</span>
         </DropdownMenuItem>
       )}
       {(restart || nextCursor) && (
@@ -542,20 +678,18 @@ function ScopeMenu({
           }}
         >
           {restart
-            ? messages[language].restartScopeSearch
+            ? request || page
+              ? t.restartScopeSearch
+              : t.retryRead
             : language === "zh"
               ? "加载更多空间"
               : "Load more spaces"}
         </DropdownMenuItem>
       )}
-      {onSelectById && (
+      {!exactFirst && exact && (
         <>
-          {(choices.length > 0 || list) && (
-            <DropdownMenuSeparator className="menu-separator" />
-          )}
-          <DropdownMenuItem className="menu-item" onSelect={onSelectById}>
-            {messages[language].selectScopeById}
-          </DropdownMenuItem>
+          <DropdownMenuSeparator className="menu-separator" />
+          {exact}
         </>
       )}
       {showActions && (

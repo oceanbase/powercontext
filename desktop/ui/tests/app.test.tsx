@@ -28,6 +28,7 @@ import userEvent from "@testing-library/user-event";
 import { StrictMode } from "react";
 import { readSavedStartupContext } from "../src/app/context";
 import { App } from "../src/app/App";
+import { TopBar } from "../src/app/TopBar";
 import { TooltipProvider } from "../src/components/ui/tooltip";
 import type {
   DesktopState,
@@ -5112,3 +5113,157 @@ test.each(["deleted", "edited"] as const)(
     }
   },
 );
+
+test("searches server titles, deduplicates pages and switches by the selected exact ID", async () => {
+  globalThis.localStorage.setItem("desktop-language", "en");
+  const connected = connectedMemoryState();
+  const active = connected.active!;
+  active.report.supportedOperations.push("list_scopes", "get_scope");
+  const scope = active.scope!;
+  const other = { ...scope, scope_id: "red", title: "Release Assistant" };
+  const target = { ...other, scope_id: "blue" };
+  vi.mocked(desktopApi.state).mockResolvedValue(connected);
+  vi.mocked(desktopApi.scopes).mockImplementation(async (_, query, cursor) => {
+    if (!query)
+      return {
+        items: Array.from({ length: 50 }, (_, i) => ({
+          ...scope,
+          scope_id: `work-${i}`,
+        })),
+        next_cursor: "unfiltered",
+      };
+    return cursor
+      ? { items: [other, target] }
+      : { items: [other], next_cursor: "filtered" };
+  });
+  vi.mocked(desktopApi.selectScope).mockResolvedValue({
+    ...connected,
+    generation: 2,
+    active: { ...active, generation: 2, scope: target },
+  });
+  const user = userEvent.setup();
+  render(<App />);
+  await user.click(
+    await screen.findByRole("button", {
+      name: /Current memory space: Original space/,
+    }),
+  );
+  await screen.findByText("work-49");
+  await user.type(
+    screen.getByRole("searchbox", { name: "Find spaces by name" }),
+    "ease Ass",
+  );
+  await screen.findByText("red");
+  expect(screen.queryByText("original-space")).toBeNull();
+  expect(desktopApi.scopes).toHaveBeenLastCalledWith(1, "ease Ass", null);
+  await user.click(screen.getByRole("menuitem", { name: "Load more spaces" }));
+  await screen.findByText("blue");
+  expect(desktopApi.scopes).toHaveBeenLastCalledWith(1, "ease Ass", "filtered");
+  expect(screen.getAllByRole("menuitemradio")).toHaveLength(2);
+  await user.click(
+    screen.getByRole("menuitemradio", { name: /Release Assistant blue/ }),
+  );
+  expect(desktopApi.selectScope).toHaveBeenCalledWith(1, "blue");
+  await user.click(
+    await screen.findByRole("button", {
+      name: "Current memory space: Release Assistant",
+    }),
+  );
+  expect(
+    screen
+      .getByRole("menuitemradio", { name: /Release Assistant blue/ })
+      .getAttribute("aria-checked"),
+  ).toBe("true");
+});
+
+test("discards stale results, retries the same title and clears the cursor with the field", async () => {
+  globalThis.localStorage.setItem("desktop-language", "en");
+  const connected = connectedMemoryState();
+  const active = connected.active!;
+  active.report.supportedOperations.push("list_scopes");
+  let resolveOld!: (page: ScopePage) => void;
+  const older = new Promise<ScopePage>((resolve) => {
+    resolveOld = resolve;
+  });
+  let fail = true;
+  vi.mocked(desktopApi.state).mockResolvedValue(connected);
+  vi.mocked(desktopApi.scopes).mockImplementation(async (_, query) => {
+    if (query === "old") return older;
+    if (query === "new") {
+      if (fail) {
+        fail = false;
+        throw { code: "network" };
+      }
+      return { items: [] };
+    }
+    return { items: [active.scope!], next_cursor: "initial" };
+  });
+  const user = userEvent.setup();
+  render(<App />);
+  await user.click(
+    await screen.findByRole("button", { name: /Current memory space/ }),
+  );
+  const input = screen.getByRole("searchbox");
+  fireEvent.change(input, { target: { value: "old" } });
+  await waitFor(() =>
+    expect(desktopApi.scopes).toHaveBeenCalledWith(1, "old", null),
+  );
+  fireEvent.change(input, { target: { value: "new" } });
+  await screen.findByText("Unable to reach the Server.");
+  await user.click(screen.getByRole("menuitem", { name: "Retry read" }));
+  await screen.findByText("No matching spaces");
+  expect(desktopApi.scopes).toHaveBeenLastCalledWith(1, "new", null);
+  await act(async () =>
+    resolveOld({
+      items: [{ ...active.scope!, title: "Stale" }],
+      next_cursor: "old-page",
+    }),
+  );
+  expect(screen.queryByText("Stale")).toBeNull();
+  expect(screen.queryByText("Load more spaces")).toBeNull();
+  await user.clear(input);
+  await screen.findByText("Load more spaces");
+  expect(desktopApi.scopes).toHaveBeenLastCalledWith(1, "", null);
+  expect(desktopApi.selectScope).not.toHaveBeenCalled();
+});
+
+test("a late page from the previous connection cannot replace the current menu", async () => {
+  const first = connectedMemoryState();
+  const active = first.active!;
+  active.report.supportedOperations.push("list_scopes");
+  const second = {
+    ...first,
+    generation: 2,
+    active: { ...active, generation: 2 },
+  };
+  let finish!: (page: ScopePage) => void;
+  const late = new Promise<ScopePage>((resolve) => {
+    finish = resolve;
+  });
+  vi.mocked(desktopApi.scopes)
+    .mockReturnValueOnce(late)
+    .mockResolvedValue({
+      items: [
+        { ...active.scope!, title: "Current service", scope_id: "valid" },
+      ],
+    });
+  const bar = (state: DesktopState) => (
+    <TopBar state={state} language="en" onManageConnections={() => {}} />
+  );
+  const user = userEvent.setup();
+  const { rerender } = render(bar(first));
+  await user.click(
+    screen.getByRole("button", { name: /Current memory space/ }),
+  );
+  expect(desktopApi.scopes).toHaveBeenCalledWith(1, "", null);
+  rerender(bar(second));
+  await screen.findByText("Current service");
+  await act(async () =>
+    finish({
+      items: [{ ...active.scope!, title: "Previous service", scope_id: "old" }],
+    }),
+  );
+  expect(screen.getByText("Current service")).toBeTruthy();
+  expect(screen.queryByText("Previous service")).toBeNull();
+  expect(desktopApi.scopes).toHaveBeenLastCalledWith(2, "", null);
+});
