@@ -301,7 +301,8 @@ def _active_proxy_var_names(env: Mapping[str, str], endpoint: NormalizedEndpoint
     """Return names (never values) of proxy environment variables that may affect the target."""
     if endpoint is None:
         return tuple(sorted(name for name in _ALL_PROXY_VARS if env.get(name, "").strip()))
-    no_proxy = env.get("NO_PROXY") or env.get("no_proxy") or ""
+    # HTTPX follows urllib: even an empty lowercase value clears the uppercase exclusion.
+    no_proxy = env.get("no_proxy", env.get("NO_PROXY", ""))
     if no_proxy and any(
         _matches_no_proxy_entry(endpoint.hostname, endpoint.port, item) for item in no_proxy.split(",")
     ):

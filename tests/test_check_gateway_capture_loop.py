@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -30,6 +31,13 @@ _FAKE_URL_VALUE = "fake-url-sentinel-0003"
 _FAKE_QUERY_VALUE = "fake-query-sentinel-0004"
 _FAKE_PROXY_VALUE = "fake-proxy-sentinel-0005"
 _FAKE_SECRETS = (_FAKE_API_KEY, _FAKE_HEADER_VALUE, _FAKE_URL_VALUE, _FAKE_QUERY_VALUE, _FAKE_PROXY_VALUE)
+
+
+@pytest.fixture(autouse=True)
+def _clear_ambient_proxies(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in list(os.environ):
+        if name.lower() in {"http_proxy", "https_proxy", "all_proxy", "no_proxy"}:
+            monkeypatch.delenv(name)
 
 
 def _write_env_file(path: Path, lines: list[str]) -> Path:
@@ -356,6 +364,42 @@ def test_proxy_env_and_proxy_flag_report_insufficient_information(
     )
     assert flag_report.finding == "insufficient_information"
     assert flag_report.checks.route_status == "proxy_unresolved"
+
+
+@pytest.mark.parametrize(
+    ("upper", "lower", "finding", "exit_code"),
+    [
+        ("127.0.0.1", "unrelated.example", "insufficient_information", 3),
+        ("unrelated.example", "127.0.0.1", "potential_feedback_loop", 1),
+        ("127.0.0.1", "", "insufficient_information", 3),
+    ],
+)
+def test_lowercase_no_proxy_takes_precedence(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    upper: str,
+    lower: str,
+    finding: str,
+    exit_code: int,
+) -> None:
+    endpoint = "http://127.0.0.1:8787/v1"
+    env_file = _write_env_file(
+        tmp_path / "proxy.env",
+        [
+            "POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL=openai-chat:gpt-4o-mini",
+            f"POWERCONTEXT_SERVER_INFERENCE_GENERATION_BASE_URL={endpoint}",
+            "HTTP_PROXY=http://127.0.0.1:8080",
+        ],
+    )
+    monkeypatch.setenv("NO_PROXY", upper)
+    monkeypatch.setenv("no_proxy", lower)
+    _assert_text_and_json_agree(
+        capsys,
+        ["--env-file", str(env_file), "--gateway-url", endpoint, "--gateway-capture", "enabled"],
+        expected_finding=finding,
+        expected_exit=exit_code,
+    )
 
 
 def test_no_proxy_bypasses_matching_host() -> None:
