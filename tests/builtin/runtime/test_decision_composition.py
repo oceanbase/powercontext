@@ -338,12 +338,6 @@ def test_generation_pipelines_builds_the_decision_backend_when_enabled(monkeypat
     asyncio.run(scenario())
 
 
-def test_decision_role_is_not_registered_as_an_mcp_tool() -> None:
-    from powercontext.server import mcp
-
-    assert all("decision" not in operation_id for operation_id in mcp._MCP_OPERATION_IDS)
-
-
 @pytest.mark.parametrize(
     ("endpoint", "expected"),
     [

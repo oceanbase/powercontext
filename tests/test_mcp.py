@@ -110,6 +110,8 @@ def test_mcp_exposes_only_data_plane_and_integration_control_operations() -> Non
 
     # Plugin tools are named <plugin>__<handler>; no built-in name may take that form.
     assert not [name for name in tool_names if "__" in name]
+    # Decision assistance is an internal runtime role and must never be exposed as an MCP tool.
+    assert all("decision" not in name for name in tool_names)
     assert set(tool_names) == {
         "pc_source_add",
         "pc_source_runners",
