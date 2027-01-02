@@ -43,6 +43,10 @@ const GATEWAY_SCOPE_ID = /^[\x21-\x2b\x2d-\x7e]{1,256}$/
  */
 const GATEWAY_REQUEST_MARKER = 'x-powercontext-pi-gateway-request'
 
+// Pi 切换会话时重新加载扩展。进程内只共享暂停的会话 ID，不保留提示词和客户端。
+const pauseKey = Symbol.for('powercontext.pi.paused-sessions.v1')
+const host = globalThis as typeof globalThis & { [pauseKey]?: Set<string> }
+
 function createRuntime(): PluginRuntime {
   const config = resolveConfig()
   const client = new PowerContextClient({
@@ -67,7 +71,7 @@ function createRuntime(): PluginRuntime {
   return {
     client,
     config,
-    pausedSessions: new Set(),
+    pausedSessions: (host[pauseKey] ??= new Set<string>()),
     resolveScope(cwd) {
       return resolveScopeId(client, cwd, config.scopeId)
     },
@@ -109,15 +113,27 @@ export default function powercontextPi(pi: ExtensionAPI): void {
   // the next prompt and every request of one prompt's tool loop uses the same Scope.
   let gatewayScope: { cwd: string; scopeId: Promise<string | undefined> } | undefined
 
+  // input 早于模板扩展和自动压缩。流式追加不会触发 before_agent_start。
+  let pending: { sessionId: string; paused: boolean } | undefined
+  pi.on('input', (event, ctx) => {
+    if (!runtime || event.streamingBehavior) return
+    const sessionId = ctx.sessionManager.getSessionId()
+    pending = { sessionId, paused: runtime.pausedSessions.has(sessionId) }
+  })
+
   pi.on('before_agent_start', async (event, ctx) => {
     summarizing = false
     if (!runtime) return undefined
     const systemPrompt = `${event.systemPrompt}\n\n${GUIDANCE}`
+    const sessionId = ctx.sessionManager.getSessionId()
+    const pausedAtInput = pending?.sessionId === sessionId ? pending.paused : undefined
+    pending = undefined
     const recalled = await recallBeforeAgentStart({
       prompt: event.prompt,
       systemPrompt,
       cwd: ctx.cwd,
-      sessionId: ctx.sessionManager.getSessionId(),
+      sessionId,
+      pausedAtInput,
       branch: ctx.sessionManager.getBranch(),
       signal: ctx.signal,
       runtime,

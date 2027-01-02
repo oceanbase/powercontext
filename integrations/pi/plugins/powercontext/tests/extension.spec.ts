@@ -172,6 +172,73 @@ describe('PowerContext Pi extension', () => {
     }
   })
 
+  it('preserves a pause across extension reloads and a same-process session round trip', async () => {
+    vi.stubEnv('POWERCONTEXT_PI_PROMPT_RECALL', 'false')
+    vi.stubEnv('POWERCONTEXT_PI_FLUSH_ON_CAPTURE', 'false')
+    const fetch = scopeAwareFetch(async () => Response.json({ position: 1 }))
+    vi.stubGlobal('fetch', fetch)
+    const open = (id: string) => {
+      const register = vi.fn()
+      const hooks = installExtension(new Map(), register)
+      const ctx = {
+        cwd: tmpdir(), hasUI: true, ui: { notify: vi.fn() },
+        sessionManager: { getSessionId: () => id, getBranch: () => [] },
+      }
+      return {
+        command: (action: string) => register.mock.calls[0][1].handler('capture ' + action, ctx),
+        submit: () => hooks.get('before_agent_start')!({ prompt: 'Release date?', systemPrompt: 'Base' }, ctx),
+        last: () => ctx.ui.notify.mock.lastCall?.[0],
+      }
+    }
+    await open('round-trip').command('pause')
+    const other = open('fresh-session')
+    await other.command('status')
+    expect(other.last()).toContain('not paused')
+    await other.submit()
+    const initialCalls = fetch.mock.calls.length
+    expect(initialCalls).toBeGreaterThan(0)
+    const returned = open('round-trip')
+    await returned.command('status')
+    expect(returned.last()).toContain('session: paused')
+    await returned.submit()
+    expect(fetch).toHaveBeenCalledTimes(initialCalls)
+    await returned.command('resume')
+    await open('round-trip').submit()
+    expect(fetch.mock.calls.length).toBeGreaterThan(initialCalls)
+  })
+
+  it('takes the capture decision at input before automatic compaction, without storing prompts', async () => {
+    vi.stubEnv('POWERCONTEXT_PI_PROMPT_RECALL', 'false')
+    vi.stubEnv('POWERCONTEXT_PI_FLUSH_ON_CAPTURE', 'false')
+    const writes: string[] = []
+    const fetch = scopeAwareFetch(async (url, init) => {
+      if (url.endsWith('/v1/sources/content')) writes.push(JSON.parse(String(init?.body)).content)
+      return Response.json({ position: writes.length })
+    })
+    vi.stubGlobal('fetch', fetch)
+    const register = vi.fn()
+    const hooks = installExtension(new Map(), register)
+    const ctx = {
+      cwd: tmpdir(), hasUI: true, ui: { notify: vi.fn() },
+      sessionManager: { getSessionId: () => 'during-compaction', getBranch: () => [] },
+    }
+    const input = (text: string) => hooks.get('input')?.({ type: 'input', source: 'rpc', text }, ctx)
+    const submit = (prompt: string) => hooks.get('before_agent_start')!({ prompt, systemPrompt: 'Base' }, ctx)
+    const pc = register.mock.calls[0][1].handler
+    await input('A')
+    await pc('capture pause', ctx)
+    await submit('A')
+    await input('B')
+    await hooks.get('session_before_compact')!({}, ctx)
+    await pc('capture resume', ctx)
+    await hooks.get('input')?.({ type: 'input', text: 'queued', streamingBehavior: 'steer' }, ctx)
+    await hooks.get('session_compact')!({}, ctx)
+    await submit('expanded B')
+    await input('C')
+    await submit('C')
+    expect(writes).toEqual(['A', 'C'])
+  })
+
   it('isolates sessions and respects the configured off switch after resume', async () => {
     vi.stubEnv('POWERCONTEXT_PI_PROMPT_RECALL', 'false')
     const fetch = scopeAwareFetch(async () => Response.json({ position: 1 }))

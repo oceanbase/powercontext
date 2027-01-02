@@ -88,9 +88,10 @@ Prompt capture is enabled by default. To pause it during a discussion, use these
 | `/pc capture status` | Check the local pause state and whether configuration allows capture, even offline. |
 | `/pc capture resume` | Resume automatic capture for future prompts if configuration allows it. |
 
-Each turn uses the setting in effect when it starts. Earlier prompts may finish processing. Prompts submitted while
-paused are never queued or backfilled. Repeating pause or resume is safe. A new session or plugin restart starts with
-the configured defaults.
+Pi checks the pause when it receives the input, before automatic compaction or recall. Earlier prompts may finish
+processing. Prompts submitted while paused are never queued for capture or backfilled. Repeating pause or resume
+is safe. Switching back to a paused session in the same Pi process preserves its pause. New sessions and a new Pi
+process start with the configured defaults.
 
 Configured recall and `/pc search` remain available. Explicit `/pc remember` saves still require confirmation. The
 pause applies only to the plugin's automatic capture. Host history, model requests and independent Gateway capture

@@ -39,6 +39,7 @@ export interface BeforeAgentStartInput {
   systemPrompt: string
   cwd: string
   sessionId: string
+  pausedAtInput?: boolean
   branch: unknown
   signal?: AbortSignal
   runtime: PluginRuntime
@@ -66,7 +67,8 @@ export async function recallBeforeAgentStart(input: BeforeAgentStartInput): Prom
   const prompt = input.prompt.trim()
   const { promptRecall, capturePrompts } = input.runtime.config
   // 在第一次异步操作前确定本轮是否采集，避免等待召回期间的暂停或恢复改变本轮行为。
-  const capture = capturePrompts && !input.runtime.pausedSessions.has(input.sessionId)
+  const paused = input.pausedAtInput ?? input.runtime.pausedSessions.has(input.sessionId)
+  const capture = capturePrompts && !paused
   if (!prompt || /^\/pc\s+capture(?:\s|$)/.test(prompt) || (!promptRecall && !capture)) return undefined
 
   let scopeId: string
