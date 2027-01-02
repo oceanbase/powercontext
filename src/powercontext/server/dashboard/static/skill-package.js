@@ -584,13 +584,26 @@ limitations under the License.
     renderStatus(root, state.labels.loading);
   }
 
+  function expireSessionInstances() {
+    for (const [root, state] of instances) {
+      if (!root.isConnected) continue;
+      state.suspended = true;
+      state.historyFailed = false;
+      state.navigationXhr = null;
+      abortRequests(state);
+      root.removeAttribute('aria-busy');
+      showHttpFailure(root, state, 401);
+    }
+  }
+
   function failSuspendedInstances(status, xhr = null, targetUrl = null) {
     for (const [root, state] of instances) {
       if (!root.isConnected || !state.suspended) continue;
-      if (xhr && state.navigationXhr && state.navigationXhr !== xhr) continue;
+      if (!state.navigationXhr || state.navigationXhr !== xhr) continue;
       state.historyFailed = true;
       state.navigationXhr = null;
       abortRequests(state);
+      root.removeAttribute('aria-busy');
       showHttpFailure(root, state, status, { navigation: true, targetUrl: targetUrl || currentPageUrl() });
     }
   }
@@ -743,6 +756,12 @@ limitations under the License.
       abortRequests(state);
       instances.delete(root);
     }
+  });
+
+  document.addEventListener('dashboard:session-expired', event => {
+    const xhr = event.detail?.xhr || null;
+    if (xhr && supersededXhrs.has(xhr)) return;
+    expireSessionInstances();
   });
 
   document.addEventListener('htmx:historyRestore', mount);

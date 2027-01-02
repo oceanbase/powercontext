@@ -587,3 +587,269 @@ def test_out_of_order_history_back_then_forward_cannot_overwrite_revision_or_dow
             finally:
                 release_r2_history.set()
                 browser.close()
+
+
+def _download_gate_wrapper(
+    hold_download: threading.Event,
+    download_arrived: threading.Event,
+    release_download: threading.Event,
+) -> Callable[[Any], Any]:
+    def wrap_with_download_gate(inner: Any) -> Any:
+        async def gated_asgi(scope: dict[str, Any], receive: Any, send: Any) -> None:
+            if (
+                scope["type"] == "http"
+                and scope.get("path") == "/dashboard/skill-package/download"
+                and hold_download.is_set()
+            ):
+                download_arrived.set()
+                await asyncio.to_thread(release_download.wait)
+            await inner(scope, receive, send)
+
+        return gated_asgi
+
+    return wrap_with_download_gate
+
+
+def test_scope_picker_401_clears_card_and_cancels_pending_download_while_503_keeps_card_intact(
+    tmp_path: Path,
+) -> None:
+    """Scope discovery 503 preserves the package card; real session 401 clears it and aborts in-flight downloads."""
+
+    playwright = pytest.importorskip("playwright.sync_api")
+    token = token_urlsafe(24)
+    hold_download = threading.Event()
+    download_arrived = threading.Event()
+    release_download = threading.Event()
+
+    with _live_enforced_dashboard(
+        tmp_path,
+        token,
+        wrap_app=_download_gate_wrapper(hold_download, download_arrived, release_download),
+    ) as (base_url, api_client):
+        scope = api_client.post(
+            "/v1/scopes",
+            json={"title": "Session Expiry Scope", "summary": "Scope picker 401", "idempotency_key": "exp-scope"},
+        ).json()["scope_id"]
+        skill_ref = publish_skill_package(
+            api_client,
+            scope,
+            build_skill_zip(
+                name="deploy-guard",
+                instructions="Inspect scripts before deploying.",
+                extra_files={
+                    "references/runbook.md": (b"Runbook steps\n", 0o100644),
+                    "scripts/deploy-verify.sh": (b"#!/bin/sh\necho verify\n", 0o100755),
+                },
+            ),
+            reason="Packaged skill with executable script",
+        )
+        skill_url = f"{base_url}/dashboard/skill?scope={scope}&artifact={skill_ref['artifact_id']}&revision=1&lang=en"
+
+        with playwright.sync_playwright() as runtime:
+            browser = _launch_playwright_browser(playwright, runtime)
+            try:
+                context = browser.new_context(viewport={"width": 1280, "height": 900}, accept_downloads=True)
+                page = context.new_page()
+                errors: list[Any] = []
+                downloads_triggered: list[Any] = []
+                page.on("pageerror", lambda error: errors.append(error))
+                page.on("download", lambda item: downloads_triggered.append(item))
+
+                # Sign in via the real Dashboard login form and open the packaged Skill.
+                page.goto(skill_url)
+                page.locator('input[name="token"]').fill(token)
+                page.locator('button[type="submit"]').click()
+                page.wait_for_url("**/dashboard/skill?**revision=1**")
+                playwright.expect(page.locator('tr[data-file-path="scripts/deploy-verify.sh"]')).to_be_visible()
+                playwright.expect(page.locator("[data-skill-package-digest]")).to_be_visible()
+                playwright.expect(page.locator("[data-skill-package-download]")).to_be_visible()
+
+                # 1. Transient 503 on /dashboard/scope-options must NOT clear the package card.
+                fail_scope_503 = {"active": True}
+
+                def scope_503_once(route: Any) -> None:
+                    if fail_scope_503["active"] and "Transient" in route.request.url:
+                        route.fulfill(
+                            status=503,
+                            headers={"content-type": "application/json", "cache-control": "no-store"},
+                            body=json.dumps({"error": {"code": "service_unavailable"}}).encode(),
+                        )
+                        return
+                    route.continue_()
+
+                page.route(f"{base_url}/dashboard/scope-options**", scope_503_once)
+                page.locator(".scope-picker .ts-control").click()
+                search = page.locator(".scope-picker .dropdown-input")
+                with page.expect_response(lambda resp: "/dashboard/scope-options" in resp.url and resp.status == 503):
+                    search.fill("Transient")
+                playwright.expect(page.locator("[data-scope-error]")).to_be_visible()
+                playwright.expect(page.locator('tr[data-file-path="scripts/deploy-verify.sh"]')).to_be_visible()
+                playwright.expect(page.locator("[data-skill-package-digest]")).to_be_visible()
+                playwright.expect(page.locator("[data-skill-package-download]")).to_be_visible()
+                playwright.expect(page.locator('[data-skill-package-error="unauthorized"]')).to_have_count(0)
+                fail_scope_503["active"] = False
+                page.unroute(f"{base_url}/dashboard/scope-options**", scope_503_once)
+
+                # 2. Start a ZIP download (held in flight), clear session cookie, then search Scope picker -> real 401.
+                hold_download.set()
+                page.locator("[data-skill-package-download]").click()
+                assert download_arrived.wait(timeout=5.0), "In-flight package download did not reach server"
+
+                context.clear_cookies()
+                page.locator(".scope-picker .ts-control").click()
+                with page.expect_response(lambda resp: "/dashboard/scope-options" in resp.url and resp.status == 401):
+                    search.fill("ExpiredSession")
+
+                # BEFORE any further download or navigation, script paths, digest, and Download action MUST be cleared.
+                playwright.expect(page.locator('tr[data-file-path="scripts/deploy-verify.sh"]')).to_have_count(0)
+                playwright.expect(page.locator("[data-skill-package-files] tr")).to_have_count(0)
+                playwright.expect(page.locator("[data-skill-package-digest]")).to_have_count(0)
+                playwright.expect(page.locator("[data-skill-package-download]")).to_have_count(0)
+                unauth_alert = page.locator('[data-skill-package-error="unauthorized"]')
+                playwright.expect(unauth_alert).to_be_visible()
+                playwright.expect(unauth_alert.locator("a", has_text=CATALOGS["en"]["login"])).to_be_visible()
+
+                # Release the held download response; the cancelled transfer must NEVER save a ZIP or restore the card.
+                release_download.set()
+                page.wait_for_timeout(300)
+                assert downloads_triggered == []
+                playwright.expect(page.locator("[data-skill-package-files] tr")).to_have_count(0)
+                playwright.expect(page.locator("[data-skill-package-download]")).to_have_count(0)
+                playwright.expect(unauth_alert).to_be_visible()
+
+                assert errors == []
+            finally:
+                release_download.set()
+                browser.close()
+
+
+def test_linked_source_401_dialog_clears_package_card_before_dismissal_and_after(tmp_path: Path) -> None:
+    """Opening a linked source after session expiry (401 modal) clears the card and aborts pending downloads."""
+
+    playwright = pytest.importorskip("playwright.sync_api")
+    token = token_urlsafe(24)
+    hold_download = threading.Event()
+    download_arrived = threading.Event()
+    release_download = threading.Event()
+
+    with _live_enforced_dashboard(
+        tmp_path,
+        token,
+        wrap_app=_download_gate_wrapper(hold_download, download_arrived, release_download),
+    ) as (base_url, api_client):
+        scope = api_client.post(
+            "/v1/scopes",
+            json={"title": "Linked Source Expiry", "summary": "Evidence 401 modal", "idempotency_key": "exp-src"},
+        ).json()["scope_id"]
+        captured = api_client.post(
+            "/v1/sources/content",
+            json={
+                "scope_id": scope,
+                "source_id": "release-checklist-source",
+                "content": "Verify deployment script and package digest before rollout.",
+            },
+        )
+        assert captured.status_code == 202, captured.text
+        proposed = api_client.post(
+            "/v1/skill/propose",
+            json={
+                "scope_id": scope,
+                "proposal": {
+                    "name": "release-source-check",
+                    "description": "Verify release source and package metadata.",
+                    "instructions": "Confirm the linked source evidence before running deployment.",
+                    "validation": ["Linked source verified"],
+                },
+                "source_refs": [{"name": "content", "source_id": "release-checklist-source"}],
+                "artifact_refs": [],
+            },
+        )
+        assert proposed.status_code == 201, proposed.text
+        candidate = proposed.json()
+        approved = api_client.post(
+            "/v1/candidates/approve",
+            json={
+                "scope_id": scope,
+                "candidate_id": candidate["candidate_id"],
+                "expected_version": candidate["version"],
+            },
+        )
+        assert approved.status_code == 200, approved.text
+        skill_ref = approved.json()["result_artifact"]
+        skill_url = f"{base_url}/dashboard/skill?scope={scope}&artifact={skill_ref['artifact_id']}&revision=1&lang=en"
+
+        with playwright.sync_playwright() as runtime:
+            browser = _launch_playwright_browser(playwright, runtime)
+            try:
+                context = browser.new_context(viewport={"width": 1280, "height": 900}, accept_downloads=True)
+                page = context.new_page()
+                errors: list[Any] = []
+                downloads_triggered: list[Any] = []
+                page.on("pageerror", lambda error: errors.append(error))
+                page.on("download", lambda item: downloads_triggered.append(item))
+
+                # Sign in and open the packaged Skill with a linked source.
+                page.goto(skill_url)
+                page.locator('input[name="token"]').fill(token)
+                page.locator('button[type="submit"]').click()
+                page.wait_for_url("**/dashboard/skill?**revision=1**")
+                playwright.expect(page.locator('tr[data-file-path="SKILL.md"]')).to_be_visible()
+                playwright.expect(page.locator("[data-skill-package-digest]")).to_be_visible()
+                playwright.expect(page.locator("[data-skill-package-download]")).to_be_visible()
+
+                # Expand source references so the linked source button is visible.
+                page.locator("details.supporting-details summary", has_text=CATALOGS["en"]["source_references"]).click()
+                evidence_link = page.locator("a.evidence-link").first
+                playwright.expect(evidence_link).to_be_visible()
+
+                # Hold a download in flight, clear the session cookie, and open the linked source -> real 401 modal.
+                hold_download.set()
+                page.locator("[data-skill-package-download]").click()
+                assert download_arrived.wait(timeout=5.0), "In-flight package download did not reach server"
+
+                context.clear_cookies()
+                with page.expect_response(lambda resp: "/dashboard/evidence/" in resp.url and resp.status == 401):
+                    evidence_link.click()
+
+                # The 401 sign-in dialog renders inside the evidence modal.
+                modal = page.locator("#evidence")
+                playwright.expect(modal).to_be_visible()
+                modal_token_input = modal.locator('form[action="/dashboard/session"] input[name="token"]')
+                playwright.expect(modal_token_input).to_be_visible()
+
+                # Focus inside the shown modal (after fade transition settles) and dismiss via Escape.
+                modal_token_input.click()
+                page.keyboard.press("Escape")
+                playwright.expect(modal).to_be_hidden()
+
+                # BEFORE any further download or navigation, the package card MUST already be cleared.
+                playwright.expect(page.locator('tr[data-file-path="SKILL.md"]')).to_have_count(0)
+                playwright.expect(page.locator("[data-skill-package-files] tr")).to_have_count(0)
+                playwright.expect(page.locator("[data-skill-package-digest]")).to_have_count(0)
+                playwright.expect(page.locator("[data-skill-package-download]")).to_have_count(0)
+                unauth_alert = page.locator('[data-skill-package-error="unauthorized"]')
+                playwright.expect(unauth_alert).to_be_visible()
+                sign_in_link = unauth_alert.locator("a", has_text=CATALOGS["en"]["login"])
+                playwright.expect(sign_in_link).to_be_visible()
+
+                # Release the held download response; the cancelled transfer must NEVER save a ZIP.
+                release_download.set()
+                hold_download.clear()
+                page.wait_for_timeout(300)
+                assert downloads_triggered == []
+                playwright.expect(page.locator("[data-skill-package-files] tr")).to_have_count(0)
+                playwright.expect(page.locator("[data-skill-package-download]")).to_have_count(0)
+                playwright.expect(unauth_alert).to_be_visible()
+
+                # Signing back in via the card action restores the package card cleanly.
+                sign_in_link.click()
+                page.locator('input[name="token"]').fill(token)
+                page.locator('button[type="submit"]').click()
+                page.wait_for_url("**/dashboard/skill?**revision=1**")
+                playwright.expect(page.locator('tr[data-file-path="SKILL.md"]')).to_be_visible()
+                playwright.expect(page.locator("[data-skill-package-download]")).to_be_visible()
+
+                assert errors == []
+            finally:
+                release_download.set()
+                browser.close()
