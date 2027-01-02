@@ -1108,3 +1108,273 @@ async fn atomic_memory_state_and_forget_enforce_state_version_conflict_permissio
             && record.outcome == ObservationOutcome::Success
     }));
 }
+
+#[tokio::test]
+async fn search_and_exact_revision_detail_retry_preserve_exact_revision_and_propagate_not_found() {
+    use powercontext_desktop::transport::wire::ArtifactReference;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let search_status = Arc::new(AtomicU16::new(503));
+    let rev3_status = Arc::new(AtomicU16::new(503));
+    let rev3_override_revision = Arc::new(std::sync::atomic::AtomicI64::new(3));
+    let requested_paths = Arc::new(Mutex::new(Vec::<String>::new()));
+
+    let (s_status, r_status, r_rev, paths) = (
+        search_status.clone(),
+        rev3_status.clone(),
+        rev3_override_revision.clone(),
+        requested_paths.clone(),
+    );
+    let task = tokio::spawn(async move {
+        loop {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let (s_status, r_status, r_rev, paths) = (
+                s_status.clone(),
+                r_status.clone(),
+                r_rev.clone(),
+                paths.clone(),
+            );
+            tokio::spawn(async move {
+                let mut bytes = vec![];
+                let end = loop {
+                    let mut chunk = [0; 4096];
+                    let n = socket.read(&mut chunk).await.unwrap();
+                    if n == 0 {
+                        return;
+                    }
+                    bytes.extend_from_slice(&chunk[..n]);
+                    if let Some(end) = bytes.windows(4).position(|p| p == b"\r\n\r\n") {
+                        let headers = String::from_utf8_lossy(&bytes[..end]);
+                        let length: usize = headers
+                            .lines()
+                            .find_map(|l| {
+                                l.to_lowercase()
+                                    .strip_prefix("content-length: ")
+                                    .map(str::to_owned)
+                            })
+                            .map(|v| v.parse().unwrap())
+                            .unwrap_or(0);
+                        if bytes.len() >= end + 4 + length {
+                            break end;
+                        }
+                    }
+                };
+                let head = String::from_utf8_lossy(&bytes[..end]).into_owned();
+                let mut parts = head.split_whitespace();
+                let method = parts.next().unwrap_or("");
+                let path = parts.next().unwrap_or("").to_owned();
+                paths.lock().unwrap().push(format!("{method} {path}"));
+                let (status, value) = match (method, path.as_str()) {
+                    ("GET", "/v1/server-info") => (200, common::discovery_document("fixture")),
+                    ("GET", "/v1/connection/identity") => (
+                        200,
+                        serde_json::json!({"server_id":"fixture","authentication":"disabled","access_mode":"disabled","principal":null}),
+                    ),
+                    ("GET", "/v1/access/me") => (
+                        503,
+                        serde_json::json!({"error":{"code":"runtime_not_ready"}}),
+                    ),
+                    ("GET", "/v1/capabilities") => (403, serde_json::json!({})),
+                    ("POST", "/v1/memory/search") => {
+                        let code = s_status.load(Ordering::Relaxed);
+                        if code != 200 {
+                            (code, serde_json::json!({"error":{"code":"server"}}))
+                        } else {
+                            (
+                                200,
+                                serde_json::json!({
+                                    "mode": "text",
+                                    "hits": [{
+                                        "memory": {
+                                            "artifact": {"family":"atomic-memory","artifact_id":"mem-1","revision":3},
+                                            "text": "Revision 3 hit",
+                                            "kind": "note",
+                                            "state": "active",
+                                            "state_version": 1,
+                                            "merged_into_id": null
+                                        },
+                                        "score": 1.0,
+                                        "matched_by": ["text"]
+                                    }]
+                                }),
+                            )
+                        }
+                    }
+                    ("GET", "/v1/scopes/scope-a/artifacts/atomic-memory/mem-1/revisions/3") => {
+                        let code = r_status.load(Ordering::Relaxed);
+                        if code != 200 {
+                            (code, serde_json::json!({"detail":"unavailable"}))
+                        } else {
+                            let returned_rev = r_rev.load(Ordering::Relaxed);
+                            (
+                                200,
+                                serde_json::json!({
+                                    "scope_id": "scope-a",
+                                    "family": "atomic-memory",
+                                    "artifact_id": "mem-1",
+                                    "revision": returned_rev,
+                                    "content": {
+                                        "schema": "powercontext.atomic-memory.v1",
+                                        "kind": "note",
+                                        "text": format!("Exact body for revision {returned_rev}")
+                                    },
+                                    "sources": [],
+                                    "artifacts": [],
+                                    "content_digest": format!("sha256:{}", "a".repeat(64))
+                                }),
+                            )
+                        }
+                    }
+                    ("GET", "/v1/scopes/scope-a/artifacts/atomic-memory/mem-1/revisions/4") => (
+                        200,
+                        serde_json::json!({
+                            "scope_id": "scope-a",
+                            "family": "atomic-memory",
+                            "artifact_id": "mem-1",
+                            "revision": 4,
+                            "content": {
+                                "schema": "powercontext.atomic-memory.v1",
+                                "kind": "note",
+                                "text": "Newer revision 4 body"
+                            },
+                            "sources": [],
+                            "artifacts": [],
+                            "content_digest": format!("sha256:{}", "c".repeat(64))
+                        }),
+                    ),
+                    ("GET", p) if p.starts_with("/v1/scopes/") => (
+                        200,
+                        serde_json::json!({"scope_id":"scope-a","title":"Synthetic scope","summary":"","context_references":[],"external_references":[],"version":1}),
+                    ),
+                    _ => (404, serde_json::json!({"detail":"not found"})),
+                };
+                let body = value.to_string();
+                let response = format!(
+                    "HTTP/1.1 {status} Result\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = socket.write_all(response.as_bytes()).await;
+            });
+        }
+    });
+
+    let dir = tempfile::tempdir().unwrap();
+    let manager = Arc::new(common::connection_manager(
+        ProfileRepository::open(dir.path().join("profiles.json"), Arc::new(NativeVault)).unwrap(),
+    ));
+    let saved = manager
+        .save_profile(
+            serde_json::from_value(serde_json::json!({
+                "id": null,
+                "revision": null,
+                "name": "Local",
+                "endpoint": endpoint,
+                "authentication": "unauthenticated_loopback",
+                "caPem": null,
+                "keepCredential": false,
+                "credential": null
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    let id = saved.profiles[0].id.clone();
+    let generation = manager.check(&id, true).await.unwrap().generation;
+    let generation = manager
+        .select_scope(generation, "scope-a")
+        .await
+        .unwrap()
+        .generation;
+
+    // Transient search error -> retry succeeds.
+    assert_eq!(
+        manager
+            .search_memory(generation, "policy")
+            .await
+            .err()
+            .unwrap()
+            .code,
+        SafeError::Server
+    );
+    search_status.store(200, Ordering::Relaxed);
+    let search_ok = manager.search_memory(generation, "policy").await.unwrap();
+    assert_eq!(search_ok.hits.len(), 1);
+    assert_eq!(search_ok.hits[0].artifact.revision, 3);
+
+    // Transient exact-revision read failure -> retry reads exact revision 3 even while revision 4 exists.
+    let rev3 = ArtifactReference {
+        family: "atomic-memory".into(),
+        artifact_id: "mem-1".into(),
+        revision: 3,
+    };
+    assert_eq!(
+        manager
+            .atomic_memory_entry(generation, &rev3)
+            .await
+            .err()
+            .unwrap()
+            .code,
+        SafeError::Server
+    );
+    rev3_status.store(200, Ordering::Relaxed);
+    let detail = manager
+        .atomic_memory_entry(generation, &rev3)
+        .await
+        .unwrap();
+    assert_eq!(detail.artifact.revision, 3);
+    assert_eq!(detail.text, "Exact body for revision 3");
+
+    // Server returning revision 4 for a revision 3 request is rejected, never substituted.
+    rev3_override_revision.store(4, Ordering::Relaxed);
+    assert_eq!(
+        manager
+            .atomic_memory_entry(generation, &rev3)
+            .await
+            .err()
+            .unwrap()
+            .code,
+        SafeError::InvalidResponse
+    );
+    rev3_override_revision.store(3, Ordering::Relaxed);
+
+    // Gone exact revision (404) propagates SafeError::NotFound without querying revision 4.
+    rev3_status.store(404, Ordering::Relaxed);
+    assert_eq!(
+        manager
+            .atomic_memory_entry(generation, &rev3)
+            .await
+            .err()
+            .unwrap()
+            .code,
+        SafeError::NotFound
+    );
+
+    // Access revocation (401/403) propagates Unauthorized/Forbidden cleanly.
+    rev3_status.store(403, Ordering::Relaxed);
+    assert_eq!(
+        manager
+            .atomic_memory_entry(generation, &rev3)
+            .await
+            .err()
+            .unwrap()
+            .code,
+        SafeError::Forbidden
+    );
+    search_status.store(401, Ordering::Relaxed);
+    assert_eq!(
+        manager
+            .search_memory(generation, "policy")
+            .await
+            .err()
+            .unwrap()
+            .code,
+        SafeError::Unauthorized
+    );
+
+    let paths = requested_paths.lock().unwrap();
+    assert!(
+        paths.iter().all(|p| !p.contains("/revisions/4")),
+        "exact revision retry must never request revision 4: {paths:?}"
+    );
+    task.abort();
+}
