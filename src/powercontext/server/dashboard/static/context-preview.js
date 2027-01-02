@@ -74,6 +74,13 @@ limitations under the License.
     box.hidden = false;
   }
 
+  function clearDenied() {
+    for (const [root, state] of instances) {
+      cancelPending(root, state);
+      renderError(root, state, root.dataset.errDenied);
+    }
+  }
+
   function appendCell(row, text) {
     const cell = document.createElement('td');
     cell.textContent = text;
@@ -176,11 +183,12 @@ limitations under the License.
       });
       if (!root.isConnected || state.seq !== seq) return;
       if (response.status === 401 || response.status === 403) {
-        renderError(root, state, root.dataset.errDenied);
+        clearDenied();
         return;
       }
       if (response.status === 422) {
         const validation = await response.json().catch(() => null);
+        if (!root.isConnected || state.seq !== seq) return;
         if (validation?.code === 'context_assembly_entry_limit') {
           renderError(root, state, root.dataset.errAssemblyLimit || root.dataset.errFailed);
           return;
@@ -241,17 +249,22 @@ limitations under the License.
       }
       root.querySelector('[data-preview-copy]').addEventListener('click', async () => {
         if (typeof state.exactContent !== 'string') return;
+        const seq = state.seq;
         const status = root.querySelector('[data-preview-copy-status]');
         try {
           await navigator.clipboard.writeText(state.exactContent);
-          status.textContent = root.dataset.copied;
+          if (state.seq === seq) status.textContent = root.dataset.copied;
         } catch {
-          status.textContent = root.dataset.copyFailed;
+          if (state.seq === seq) status.textContent = root.dataset.copyFailed;
         }
       });
     });
   }
 
+  document.addEventListener('powercontext:access-denied', clearDenied);
+  document.addEventListener('htmx:responseError', event => {
+    if ([401, 403].includes(event.detail.xhr?.status)) clearDenied();
+  });
   document.addEventListener('htmx:beforeRequest', event => {
     const path = event.detail.pathInfo?.finalRequestPath || event.detail.pathInfo?.requestPath;
     if (!path) return;

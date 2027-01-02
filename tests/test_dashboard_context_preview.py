@@ -23,11 +23,15 @@ from pathlib import Path
 
 import httpx
 import pytest
+from fastapi.testclient import TestClient
 
 from powercontext.server.dashboard.api import DashboardAPI
 from powercontext.server.dashboard.context_preview import _build_preview_result
 from powercontext.server.dashboard.routes import router as dashboard_router
 from tests.e2e.test_access_control_regressions import _scope, _server
+from tests.test_dashboard import create_scope
+from tests.test_dashboard import dashboard as dashboard
+from tests.test_dashboard_profile_prompts import _launch_playwright_browser, _route_dashboard_browser
 
 _ORIGIN = "http://test"
 _SCRIPT_PATH = Path(__file__).resolve().parents[1] / "src/powercontext/server/dashboard/static/context-preview.js"
@@ -398,6 +402,7 @@ root._selectors = {
 };
 root._descendants = [form, query, budget];
 
+const picker = makeNode({value: 'S1'});
 const docListeners = new Map();
 const fetchQueue = [];
 let fetchCalls = 0;
@@ -411,6 +416,7 @@ const document = {
   dispatch(type, detail = {}) {
     for (const fn of docListeners.get(type) || []) fn({type, detail});
   },
+  querySelector(sel) { return sel === '#scope' ? picker : null; },
   querySelectorAll(sel) { return sel === '[data-context-preview]' ? [root] : []; },
   createElement(tag) { return makeNode({tag}); },
 };
@@ -444,6 +450,14 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
   assert.equal(fetchCalls, 0);
   assert.equal(validation.hidden, false);
   assert.equal(validation.textContent, 'BLANK');
+
+  // The visible picker may already have changed while its navigation is pending.
+  picker.value = 'S2';
+  query.value = 'Other scope question';
+  form.dispatchEvent({type: 'submit', preventDefault() {}});
+  assert.equal(fetchCalls, 0);
+  assert.equal(validation.hidden, false);
+  picker.value = 'S1';
 
   // Exact copy preserves whitespace and Unicode even without receipt
   const exact = '  发布步骤: 先验证再发布。\n';
@@ -497,6 +511,24 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
   assert.equal(staleBox.hidden, false);
   assert.equal(contentNode.textContent, exact);
 
+  // A session error in the picker invalidates both the prior copy and the response being decoded.
+  let finishJson;
+  fetchQueue.push({ok: true, status: 200, json: () => new Promise(resolve => { finishJson = resolve; })});
+  form.dispatchEvent({type: 'submit', preventDefault() {}});
+  await flush();
+  document.dispatch('powercontext:access-denied');
+  finishJson({outcome: 'ready', content: 'LATE', receipt_available: true, selected: [{kind: 'fact'}]});
+  await flush();
+  assert.equal(submitBtn.disabled, false);
+  assert.equal(contentNode.textContent, '');
+  assert.equal(copyBtn.hidden, true);
+  assert.equal(selectedBody.children.length, 0);
+  assert.equal(errorBox.textContent, 'DENIED');
+  copiedText = null;
+  copyBtn.click();
+  await flush();
+  assert.equal(copiedText, null);
+
   // Late response ignored after Scope change clears inputs and results
   let resolveLate;
   fetchQueue.push(() => new Promise(res => { resolveLate = res; }));
@@ -541,3 +573,32 @@ def test_context_preview_preserves_actionable_assembly_limit_and_scope_guard() -
     assert "data-err-assembly-limit" in Path(
         "src/powercontext/server/dashboard/templates/context-preview.html"
     ).read_text(encoding="utf-8")
+
+
+def test_preview_clears_content_and_copy_on_picker_session_expiry(dashboard: TestClient) -> None:
+    playwright = pytest.importorskip("playwright.sync_api")
+    scope = create_scope(dashboard, "Session expiry")["scope_id"]
+    response = dashboard.post(
+        "/v1/memory/remember",
+        json={"scope_id": scope, "kind": "constraint", "text": "This project requires Python 3.11."},
+    )
+    assert response.status_code == 200
+    with playwright.sync_playwright() as runtime:
+        browser = _launch_playwright_browser(playwright, runtime)
+        try:
+            page = browser.new_page(viewport={"width": 1440, "height": 1000})
+            _route_dashboard_browser(page, dashboard)
+            page.goto(f"http://testserver/dashboard/context-preview?scope={scope}&lang=en")
+            page.locator("[data-preview-query]").fill("Python 3.11")
+            page.locator("[data-preview-submit]").click()
+            copy = page.locator("[data-preview-copy]")
+            playwright.expect(copy).to_be_visible()
+            page.route("**/dashboard/scope-options?*query=expired*", lambda route: route.fulfill(status=401))
+            page.locator(".scope-picker .ts-control").click()
+            page.locator(".scope-picker .dropdown-input").fill("expired")
+            playwright.expect(copy).to_be_hidden()
+            playwright.expect(page.locator("[data-preview-content]")).to_be_empty()
+            playwright.expect(page.locator("[data-preview-selected-body] tr")).to_have_count(0)
+            playwright.expect(page.locator("[data-preview-error-box]")).to_be_visible()
+        finally:
+            browser.close()
