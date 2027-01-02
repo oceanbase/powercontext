@@ -600,6 +600,123 @@ def test_same_artifact_id_across_different_source_scopes_never_merged(tmp_path: 
     assert by_scope["S1"].memory_alias != by_scope["S2"].memory_alias
 
 
+def test_source_scope_count_tracks_only_observed_atomic_sources(tmp_path: Path) -> None:
+    req_scope = "project:consumer"
+    ref_scope = "org:shared"
+
+    # Empty receipt (and ignored non-atomic item from another scope): 0 observed source scopes.
+    empty_path = _write_jsonl(
+        tmp_path / "empty-sources.jsonl",
+        [
+            {"scope_id": req_scope, "receipt": {"receipt_id": "rcpt-empty", "selected": []}},
+            {
+                "scope_id": req_scope,
+                "receipt": {
+                    "receipt_id": "rcpt-non-atomic",
+                    "selected": [
+                        {
+                            "kind": "topic-memory",
+                            "artifact_address": {
+                                "scope_id": ref_scope,
+                                "artifact": {"family": "topic-memory", "artifact_id": "topic-1", "revision": 1},
+                            },
+                            "rendered_bytes": 120,
+                            "truncated": False,
+                        }
+                    ],
+                },
+            },
+        ],
+    )
+    empty_report = analyze_windows(load_window(empty_path, label="window1"))
+    assert empty_report.request_scope == "S1"
+    assert empty_report.source_scope_count == 0
+    assert report_payload(empty_report)["source_scope_count"] == 0
+    assert "- Observed source scopes: 0" in render_markdown(empty_report)
+
+    # Selections coming solely from another scope: request_scope stays S1, contributing scope is S2, count is 1.
+    other_only_path = _write_jsonl(
+        tmp_path / "other-only.jsonl",
+        [
+            {
+                "scope_id": req_scope,
+                "receipt": {
+                    "receipt_id": "rcpt-other",
+                    "selected": [_atomic_item(ref_scope, "shared-mem", 1, 250)],
+                },
+            }
+        ],
+    )
+    other_report = analyze_windows(load_window(other_only_path, label="window1"))
+    assert other_report.request_scope == "S1"
+    assert other_report.source_scope_count == 1
+    assert other_report.window1.memories[0].source_scope == "S2"
+    assert report_payload(other_report)["source_scope_count"] == 1
+    assert "- Observed source scopes: 1" in render_markdown(other_report)
+
+
+def test_invalid_utf8_reports_exact_line_number_without_leaking_content(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    scope = "project:utf8-check"
+    valid_rows = [
+        json.dumps(
+            {
+                "scope_id": scope,
+                "receipt": {"receipt_id": f"rcpt-{idx}", "selected": [_atomic_item(scope, "mem-1", 1, 40)]},
+            },
+            separators=(",", ":"),
+        ).encode("utf-8")
+        for idx in range(1, 5)
+    ]
+    bad_line_5 = b'{"scope_id":"SECRET_SCOPE_UTF8","query_text":"SECRET_CANARY_\xff"}\n'
+    path = tmp_path / "bad-utf8.jsonl"
+    path.write_bytes(b"\n".join(valid_rows) + b"\n" + bad_line_5)
+
+    with pytest.raises(ReceiptReportError) as exc_info:
+        load_window(path, label="window1")
+    message = str(exc_info.value)
+    assert "window1 line 5" in message
+    assert "UTF-8" in message
+    assert "SECRET_SCOPE_UTF8" not in message
+    assert "SECRET_CANARY_" not in message
+
+    assert main(["--window1", str(path)]) == 1
+    err = capsys.readouterr().err
+    assert "window1 line 5" in err
+    assert "SECRET_SCOPE_UTF8" not in err
+    assert "SECRET_CANARY_" not in err
+
+
+def test_literal_unicode_line_separators_inside_json_strings_do_not_split_records(tmp_path: Path) -> None:
+    scope = "project:unicode-sep"
+    row_u2028 = (
+        '{"scope_id":"project:unicode-sep","query_text":"SECRET_LINE1\u2028SECRET_LINE2",'
+        '"receipt":{"receipt_id":"rcpt-1","selected":['
+        + json.dumps(_atomic_item(scope, "mem-1", 1, 100), separators=(",", ":"))
+        + "]}}"
+    )
+    row_u2029 = (
+        '{"scope_id":"project:unicode-sep","query_text":"SECRET_PARA1\u2029SECRET_PARA2",'
+        '"receipt":{"receipt_id":"rcpt-2","selected":['
+        + json.dumps(_atomic_item(scope, "mem-1", 1, 150), separators=(",", ":"))
+        + "]}}"
+    )
+    path = tmp_path / "unicode-separators.jsonl"
+    path.write_bytes((row_u2028 + "\n" + row_u2029 + "\r\n").encode("utf-8"))
+
+    loaded = load_window(path, label="window1")
+    report = analyze_windows(loaded)
+    assert loaded.total_rows == 2
+    assert report.window1.measured_requests == 2
+    assert report.window1.total_rendered_bytes == 250
+    assert report.source_scope_count == 1
+    combined = render_json(report) + render_markdown(report)
+    assert "SECRET_LINE1" not in combined
+    assert "SECRET_PARA1" not in combined
+
+
 def test_rejects_mismatched_request_scopes(tmp_path: Path) -> None:
     mixed = _write_jsonl(
         tmp_path / "mixed.jsonl",

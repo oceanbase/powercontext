@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import json
 from collections import defaultdict
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, TypeGuard
@@ -191,14 +191,15 @@ class SelectionReport:
 
 def load_window(path: Path, *, label: str = "window1") -> LoadedWindow:
     """Read and validate one observation window JSONL file without echoing sensitive payloads."""
-    lines = _read_jsonl_lines(path, label=label)
     window_scope_id: str | None = None
+    total_rows = 0
     missing_receipt_rows = 0
     duplicate_receipt_rows = 0
     seen_receipts: dict[str, tuple[int, tuple[Any, ...]]] = {}
     receipts: list[NormalizedReceipt] = []
 
-    for line_number, raw_line in enumerate(lines, start=1):
+    for line_number, raw_line in _iter_jsonl_lines(path, label=label):
+        total_rows = line_number
         scope_id, parsed_receipt, canonical_selected = _parse_row(raw_line, label=label, line_number=line_number)
         window_scope_id = _check_window_scope(window_scope_id, scope_id, label=label, line_number=line_number)
 
@@ -218,11 +219,14 @@ def load_window(path: Path, *, label: str = "window1") -> LoadedWindow:
             continue
         receipts.append(parsed_receipt)
 
+    if total_rows == 0:
+        raise ReceiptReportError.for_window(label, "input file contains no JSONL records")
+
     assert window_scope_id is not None  # noqa: S101 - non-empty lines always set scope_id
     return LoadedWindow(
         label=label,
         request_scope_id=window_scope_id,
-        total_rows=len(lines),
+        total_rows=total_rows,
         missing_receipt_rows=missing_receipt_rows,
         duplicate_receipt_rows=duplicate_receipt_rows,
         receipts=tuple(receipts),
@@ -243,7 +247,9 @@ def analyze_windows(
     if window2 is not None and window1.request_scope_id != window2.request_scope_id:
         raise ReceiptReportError.for_window("window2", "request scope does not match window1")
 
-    scope_aliases, memory_aliases, memory_order = _assign_aliases(window1.request_scope_id, windows)
+    scope_aliases, observed_source_scopes, memory_aliases, memory_order = _assign_aliases(
+        window1.request_scope_id, windows
+    )
     report1 = _summarize_window(
         window1,
         scope_aliases=scope_aliases,
@@ -266,7 +272,7 @@ def analyze_windows(
 
     return SelectionReport(
         request_scope=scope_aliases[window1.request_scope_id],
-        source_scope_count=len(scope_aliases),
+        source_scope_count=len(observed_source_scopes),
         distinct_memory_count=len(memory_aliases),
         top_n=top_n,
         window1=report1,
@@ -275,18 +281,27 @@ def analyze_windows(
     )
 
 
-def _read_jsonl_lines(path: Path, *, label: str) -> list[str]:
+def _iter_jsonl_lines(path: Path, *, label: str) -> Iterator[tuple[int, str]]:
     try:
-        raw_text = path.read_text(encoding="utf-8")
-    except UnicodeDecodeError as exc:
-        raise ReceiptReportError.for_window(label, "input file is not valid UTF-8") from exc
+        handle = path.open("rb")
     except OSError as exc:
         raise ReceiptReportError.for_window(label, "input file could not be read") from exc
 
-    lines = raw_text.splitlines()
-    if not lines:
-        raise ReceiptReportError.for_window(label, "input file contains no JSONL records")
-    return lines
+    with handle:
+        line_number = 0
+        while True:
+            try:
+                raw_bytes = handle.readline()
+            except OSError as exc:
+                raise ReceiptReportError.for_window(label, "input file could not be read") from exc
+            if not raw_bytes:
+                break
+            line_number += 1
+            try:
+                line = raw_bytes.removesuffix(b"\n").removesuffix(b"\r").decode("utf-8")
+            except UnicodeDecodeError as exc:
+                raise ReceiptReportError.for_line(label, line_number, "line is not valid UTF-8") from exc
+            yield line_number, line
 
 
 def _check_window_scope(current: str | None, scope_id: str, *, label: str, line_number: int) -> str:
@@ -501,7 +516,7 @@ def _parse_atomic_address(
 def _assign_aliases(
     request_scope_id: str,
     windows: tuple[LoadedWindow, ...],
-) -> tuple[dict[str, str], dict[tuple[str, str], str], dict[str, int]]:
+) -> tuple[dict[str, str], frozenset[str], dict[tuple[str, str], str], dict[str, int]]:
     scope_bytes: dict[str, int] = defaultdict(int)
     scope_selections: dict[str, int] = defaultdict(int)
     memory_bytes: dict[tuple[str, str], int] = defaultdict(int)
@@ -516,6 +531,7 @@ def _assign_aliases(
                 memory_bytes[key] += selection.rendered_bytes
                 memory_selections[key] += 1
 
+    observed_source_scopes = frozenset(scope_selections)
     scope_aliases: dict[str, str] = {request_scope_id: "S1"}
     scope_order: dict[str, int] = {request_scope_id: 1}
     other_scopes = sorted(
@@ -537,7 +553,7 @@ def _assign_aliases(
         memory_aliases[key] = alias
         memory_order[alias] = idx
 
-    return scope_aliases, memory_aliases, memory_order
+    return scope_aliases, observed_source_scopes, memory_aliases, memory_order
 
 
 def _summarize_window(
