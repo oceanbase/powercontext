@@ -242,7 +242,22 @@ OCR 的 `parser_profile` 包含 Pillow 版本。变更版本前，暂停提交�
 
 - **查看与更新设置**：`GET P/scopes/{s}/settings`（要求 Scope `read`）返回归属、配置和版本号；`PATCH P/scopes/{s}/settings` 提交 `{version, chunking: {max_chars, overlap, table_row_mode, max_chunks_per_doc}}`（局部更新会保留未传入的分块字段，`table_row_mode` 支持 `packed` 或 `per_row`，`max_chunks_per_doc` 范围 100–20,000），已有文档在重解析后生效。
 - **分块过小报错**：若引用链接无法容纳在 `max_chars` 内，解析会失败且已发布文档不受影响；调大 `max_chars` 后重试失败请求即可。
-- **固定向量模型与格式扩展**：插件独立使用固定版本的 `BAAI/bge-small-zh-v1.5`（512 维），不继承核心模型，暂不支持在线切换模型（指纹不一致会拒绝处理）。如需支持新文件格式，可实现内部解析协议并在 `pc_knowledge_base/content.py` 注册扩展名。
+- 如需支持新文件格式，可实现内部解析协议并在 `pc_knowledge_base/content.py` 注册扩展名。
+
+### 选择本地向量模型
+
+首次启动**全新部署**前，在 Server 和所有 Worker 上统一设置 `POWERCONTEXT_KB_MODEL`。插件使用独立的本地 FastEmbed 模型。未设置时沿用原有默认模型及其指纹。
+
+| 配置值 | 维度 | 固定的 Hugging Face 快照 |
+| --- | ---: | --- |
+| `BAAI/bge-small-zh-v1.5`（默认） | 512 | `Qdrant/bge-small-zh-v1.5@46fbe35fd4374a00fee7de77dfddaeb6dd6a2c59` |
+| `BAAI/bge-small-en-v1.5` | 384 | `Qdrant/bge-small-en-v1.5-onnx-Q@aa8f8b060edb00e03bfdd08813a2949946c8ba55` |
+
+例如，新建英文手册库时，在上面的独立部署步骤中增加 `export POWERCONTEXT_KB_MODEL=BAAI/bge-small-en-v1.5`，重启时保留相同配置和 FastEmbed 版本。新建知识库、空间或模型缓存目录仍会共用原数据库的向量存储。要使用另一个模型，请准备独立的插件存储和新的数据目录。模型指纹不一致时，即使维度相同，插件也会拒绝启动。请恢复原配置并重启所有进程。插件不会修改向量列、迁移索引或自动回退。
+
+两个模型都直接编码文档和查询，仅允许缩短额外的路径、标题或小节前缀。正文或查询自身超过 512 个 token（含特殊标记）时，请调小分块或缩短查询。指纹匹配时，全文检索（`fts`）无需调用模型。
+
+在 `$POWERCONTEXT_KB_DATA_DIR/models` 缓存两个快照后，运行 `POWERCONTEXT_TEST_KB_MODELS="$POWERCONTEXT_KB_DATA_DIR" uv run --extra knowledge-base --extra server --extra cli pytest tests/e2e/test_knowledge_base_models.py`。测试会在独立临时 SQLite 库中分别上传两篇文档，重启本地 Server，检查三种检索模式下的首条文档和来源，并逐字节比较向量。
 
 ## 读取、编辑与遗忘
 

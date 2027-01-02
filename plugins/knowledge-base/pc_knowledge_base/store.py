@@ -64,6 +64,13 @@ _LEXICAL_UPGRADE_BATCH = 128
 
 metadata = MetaData()
 body_type = Text().with_variant(LONGTEXT(), "mysql").with_variant(LONGTEXT(), "oceanbase")
+deployment = Table(
+    "pc_knowledge_base_deployment",
+    metadata,
+    Column("id", Integer, primary_key=True, autoincrement=False),
+    Column("embedding_profile", String(128), nullable=False),
+    Column("dimension", Integer, nullable=False),
+)
 spaces = Table(
     "pc_knowledge_base_spaces",
     metadata,
@@ -304,9 +311,43 @@ class Store:
             )
         )
 
-    async def initialize(self):
+    async def _bind_profile(self, profile):
+        # The entire deployment shares kb_search, even across different spaces.
+        # Check legacy storage before racing other Server/Worker processes to pin it.
+        expected = {"id": 1, "embedding_profile": profile, "dimension": self.dimension}
+        mismatch = "Embedding profile changed. Restore the original model or use fresh plugin storage."
+        current = await self.one(deployment, id=1)
+        if current is None:
+            async with self.engine.connect() as c:
+                settings = select(resources.c.value).filter_by(resource_kind="scope", resource_key="settings")
+                if any(row.get("embedding_profile") != profile for row in await c.scalars(settings)):
+                    raise RuntimeError(mismatch)
+                incompatible = select(doc_index.c.result_id).where(doc_index.c.embedding_profile != profile).limit(1)
+                if await c.scalar(incompatible) is not None:
+                    raise RuntimeError(mismatch)
+                # Legacy chunk blobs contain packed float32 values, independent of the SQL backend.
+                size = await c.scalar(select(func.length(chunks.c.embedding)).limit(1))
+                if size is not None and size != self.dimension * 4:
+                    raise RuntimeError(mismatch)
+                if self.backend != "sqlite":
+                    column = await c.scalar(
+                        text(
+                            "SELECT COLUMN_TYPE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() "
+                            "AND TABLE_NAME = 'kb_search' AND COLUMN_NAME = 'embedding'"
+                        )
+                    )
+                    if column is not None and column.lower().replace(" ", "") != f"vector({self.dimension})":
+                        raise RuntimeError(mismatch)
+            current = await self.add(deployment, expected, {"id": 1})
+        if current != expected:
+            raise RuntimeError(mismatch)
+
+    async def initialize(self, *, embedding_profile=None):
         async with self.engine.begin() as c:
             await self._ensure_tables(c)
+        if embedding_profile is not None:
+            await self._bind_profile(embedding_profile)
+        async with self.engine.begin() as c:
             if self.backend == "sqlite":
                 await self._ensure_sqlite_schema(c)
             else:

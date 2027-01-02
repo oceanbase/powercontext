@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 import { useEffect, useState } from "react";
-import { Alert, Button, Card, Flex, Form, InputNumber, Typography } from "@oceanbase/design";
+import { Alert, Button, Card, Flex, Form, InputNumber } from "@oceanbase/design";
 import type { KB } from "../types";
 import { useSettings } from "../hooks";
 import { Failure } from "../components/Feedback";
@@ -81,9 +81,6 @@ export function Settings({ kb }: { kb: KB }) {
             保存配置
           </Button>
         </Form>
-        <Typography.Text type="secondary">
-          向量模型：BAAI/bge-small-zh-v1.5。本期使用插件独立配置，不支持在运行中切换模型。
-        </Typography.Text>
       </Flex>
     </Card>
   );
