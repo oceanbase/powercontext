@@ -1602,7 +1602,7 @@ describe('PowerContext Pi session capture pause and resume', () => {
       const prompt = (text: string) => session!.prompt(text, { source: 'rpc' })
       const pause = () => prompt('/pc capture pause')
       const resume = () => prompt('/pc capture resume')
-      model.setResponses(Array.from({ length: 7 }, () => fauxAssistantMessage('ok')))
+      model.setResponses(Array.from({ length: 9 }, () => fauxAssistantMessage('ok')))
 
       await expect(prompt('Plan: Thursday')).rejects.toThrow(/API key/)
       await session.setModel(model.getModel())
@@ -1647,16 +1647,81 @@ describe('PowerContext Pi session capture pause and resume', () => {
       await pause()
       const finishPaused = await holdTurn('Same text')
       await finishActive()
-      expect(captured).toEqual(['Same text'])
+      expect(captured).toEqual([])
       await resume()
       await finishPaused()
-      expect(captured).toEqual(['Same text'])
+      expect(captured).toEqual([])
+
+      const finishFirst = await holdTurn('First while enabled')
+      const finishSecond = await holdTurn('Second while enabled')
+      await finishFirst()
+      await finishSecond()
+      expect(captured).toEqual(['First while enabled', 'Second while enabled'])
 
       await pause()
       await Promise.all([prompt('/plan Sunday'), resume()])
       await prompt('/plan Friday')
-      expect(captured).toEqual(['Same text', 'Plan: Friday'])
-      expect(model.state.callCount).toBe(7)
+      expect(captured).toEqual(['First while enabled', 'Second while enabled', 'Plan: Friday'])
+      expect(model.state.callCount).toBe(9)
+    } finally {
+      session?.dispose()
+      rmSync(home, { recursive: true, force: true })
+    }
+  })
+
+  it('captures only the submission that starts a turn when another extension reuses its attachments', async () => {
+    vi.stubEnv('POWERCONTEXT_PI_SCOPE_ID', 'project:demo')
+    vi.stubEnv('POWERCONTEXT_PI_PROMPT_RECALL', 'false')
+    const captured: string[] = []
+    vi.stubGlobal('fetch', captureFetch(captured))
+    vi.spyOn(console, 'log').mockImplementation(() => {})
+    const home = mkdtempSync(join(tmpdir(), 'pc-pi-attach-'))
+    const settingsManager = SettingsManager.inMemory()
+    const model = fauxProvider({ tokensPerSecond: Infinity })
+    const resourceLoader = new DefaultResourceLoader({
+      cwd: home, agentDir: home, settingsManager,
+      noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
+      extensionFactories: [
+        powercontextPi,
+        (pi) => {
+          let deferred: unknown[] | undefined
+          pi.on('input', (event) => {
+            if (event.text === '!defer') {
+              deferred = event.images
+              return { action: 'handled' }
+            }
+            if (event.text.startsWith('!send ')) {
+              return { action: 'transform', text: event.text.slice('!send '.length), images: deferred as never }
+            }
+            return { action: 'transform', text: event.text.trim(), images: event.images }
+          })
+        },
+      ],
+    })
+    let session: Awaited<ReturnType<typeof createAgentSession>>['session'] | undefined
+    try {
+      await resourceLoader.reload()
+      const modelRuntime = await ModelRuntime.create({ authPath: join(home, 'auth.json'), modelsPath: null })
+      modelRuntime.registerNativeProvider(model.provider)
+      ;({ session } = await createAgentSession({
+        cwd: home, agentDir: home, model: model.getModel(), noTools: 'builtin',
+        sessionManager: SessionManager.inMemory(home), settingsManager, resourceLoader, modelRuntime,
+      }))
+      const image = { type: 'image' as const, data: 'aGVsbG8=', mimeType: 'image/png' }
+      const prompt = (text: string, images?: typeof image[]) => session!.prompt(text, { source: 'rpc', images })
+      model.setResponses(Array.from({ length: 2 }, () => fauxAssistantMessage('ok')))
+
+      await prompt(' We normally release on Wednesday ', [image])
+      expect(captured).toEqual(['We normally release on Wednesday'])
+
+      await prompt('!defer', [image])
+      await prompt('/pc capture pause')
+      await prompt('!send What if we moved to Thursday?')
+      expect(session.messages.filter((message) => message.role === 'user').at(-1)?.content).toEqual([
+        { type: 'text', text: 'What if we moved to Thursday?' }, image,
+      ])
+      expect(captured).toEqual(['We normally release on Wednesday'])
+      expect(model.state.callCount).toBe(2)
     } finally {
       session?.dispose()
       rmSync(home, { recursive: true, force: true })

@@ -99,15 +99,20 @@ export default function powercontextPi(pi: ExtensionAPI): void {
   }
 
   // Pi keeps the input's image array through expansion and preflight, then spreads only its contents into the
-  // user message. A fresh array identifies one submission without retaining prompt text or rejected inputs.
-  const eligible = new WeakSet<unknown[]>()
+  // user message. A fresh array identifies one submission without retaining prompt text or rejected inputs. An input
+  // that capture does not allow ends the eligibility of every earlier submission, so a paused turn cannot reuse the
+  // attachment array of an earlier allowed submission.
+  let eligible = new WeakSet<unknown[]>()
   if (runtime) {
     const active = runtime
     registerTools(pi, active)
     registerCommands(pi, active)
     pi.on('input', (event, ctx) => {
       const interactive = ctx.mode === 'tui' && event.source === 'interactive'
-      if (!active.capture.allowsInput(ctx.sessionManager.getSessionId(), interactive)) return
+      if (!active.capture.allowsInput(ctx.sessionManager.getSessionId(), interactive)) {
+        eligible = new WeakSet()
+        return
+      }
       const images = [...(event.images ?? [])]
       eligible.add(images)
       return { action: 'transform', text: event.text, images }

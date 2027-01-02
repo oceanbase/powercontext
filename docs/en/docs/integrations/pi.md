@@ -89,10 +89,11 @@ pi
 
 Use `/pc capture pause` and `/pc capture resume` to control automatic capture of user input in the current Pi
 session. `/pc capture status` reports the session and global settings locally, even when the Server is unreachable.
-Resuming cannot override `POWERCONTEXT_PI_CAPTURE_PROMPTS=false`. New sessions, reloads and restarts use the configured
-defaults.
+Resuming cannot override `POWERCONTEXT_PI_CAPTURE_PROMPTS=false`. New sessions and restarts use the configured defaults;
+an in-process reload (`/reload` or `ctx.reload()`) keeps the current session's pause.
 
-Prompts submitted before a pause can finish processing. The plugin never queues `/pc` commands or prompts submitted
+Prompts submitted before a pause can finish processing. If you submit a prompt while paused before an earlier prompt's
+turn starts, the earlier prompt is not captured either. The plugin never queues `/pc` commands or prompts submitted
 while paused for capture or flushing. Resuming never backfills them. If you resume during compaction, the plugin skips
 the prompt Pi replays from the terminal queue because Pi does not report when it was submitted.
 

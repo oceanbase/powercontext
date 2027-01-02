@@ -67,9 +67,9 @@ export POWERCONTEXT_PI_CAPTURE_PROMPTS=false
 pi
 ```
 
-使用 `/pc capture pause` 和 `/pc capture resume` 暂停或恢复当前 Pi 会话中对用户输入的自动采集。`/pc capture status` 在本地显示会话和全局设置，即使 Server 不可达也能查看。恢复采集无法覆盖全局设置 `POWERCONTEXT_PI_CAPTURE_PROMPTS=false`。新建会话、重新加载或重启插件后均使用配置的默认值。
+使用 `/pc capture pause` 和 `/pc capture resume` 暂停或恢复当前 Pi 会话中对用户输入的自动采集。`/pc capture status` 在本地显示会话和全局设置，即使 Server 不可达也能查看。恢复采集无法覆盖全局设置 `POWERCONTEXT_PI_CAPTURE_PROMPTS=false`。新建会话或重启后使用配置的默认值；在进程内重新加载（`/reload` 或 `ctx.reload()`）时，当前会话仍保持暂停。
 
-暂停前提交的提示词可以继续处理。插件跳过暂停期间提交的提示词和 `/pc` 命令，不会将其加入延迟写入或 flush 队列，恢复后也不会回填。如果在上下文压缩期间恢复采集，插件会跳过 Pi 从终端队列重新提交的提示词，因为 Pi 不提供原始提交时间。
+暂停前提交的提示词可以继续处理；但如果在暂停期间又提交了提示词，而更早的提示词尚未开始处理，那条更早的提示词也不会被采集。插件跳过暂停期间提交的提示词和 `/pc` 命令，不会将其加入延迟写入或 flush 队列，恢复后也不会回填。如果在上下文压缩期间恢复采集，插件会跳过 Pi 从终端队列重新提交的提示词，因为 Pi 不提供原始提交时间。
 
 暂停期间仍可使用已启用的自动召回、`/pc search` 以及需确认的显式保存操作 `/pc remember` 和 `pc_remember`。Pi 历史记录、模型请求和独立的 Gateway 采集遵循各自的设置。
 

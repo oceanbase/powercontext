@@ -26,8 +26,9 @@ the turn, rather than doing so in its default Scope.
 
 Use `/pc capture pause`, `/pc capture resume` and `/pc capture status` to control automatic prompt capture in this
 Pi session. Status works offline. Resume skips paused prompts and respects `POWERCONTEXT_PI_CAPTURE_PROMPTS=false`.
-New sessions, reloads and restarts use the configured defaults. Recall, `/pc search` and confirmed saves still work
-while paused. Pi history, model requests and independent Gateway capture follow their own settings.
+New sessions and restarts use the configured defaults; an in-process reload (`/reload` or `ctx.reload()`) keeps
+the current session's pause. Recall, `/pc search` and confirmed saves still work while paused. Pi history, model
+requests and independent Gateway capture follow their own settings.
 
 Pi's public `session_before_compact` event performs a best-effort checkpoint for accepted prompt Sources. A Source
 position remains pending until a complete flush response reports `current_cursor` at or beyond it. The package
