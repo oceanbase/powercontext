@@ -362,6 +362,7 @@ class CompactionHarness:
         """Send one pending user item. Retry once only after an explicit pre-send window refusal."""
         key, pending = self._pending_turn(body)
         bound = httpx.Headers(headers)
+        bound["X-PowerContext-Scope-ID"] = self._session["scope_id"]
         bound["X-PowerContext-Conversation-ID"] = self._session["conversation_id"].removeprefix("powercontext:")
 
         def submit() -> httpx.Response:
@@ -373,12 +374,13 @@ class CompactionHarness:
             reply = gateway.post(path, headers=bound, json=request)
             if reply.status_code == 400 and reply.headers.get("x-pc-window-refusal") == "no-send":
                 self._sending = False
-                self._deferred = deepcopy(pending)
+                # With no history to compact, the caller can replace the unsent first input.
+                self._deferred = deepcopy(pending) if self._current else []
                 self._save()
             return reply
 
         response = submit()
-        if response.status_code == 400 and response.headers.get("x-pc-window-refusal") == "no-send":
+        if self._current and response.status_code == 400 and response.headers.get("x-pc-window-refusal") == "no-send":
             result = response.json()
             if (
                 result.get("decision") == "withhold"

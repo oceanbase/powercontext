@@ -41,11 +41,13 @@ _WINDOW = {
 
 
 @pytest.mark.parametrize("confirmed", [False, True])
-def test_harness_requires_confirmed_no_send_and_never_retries_twice(confirmed):
+@pytest.mark.parametrize("headers", [{}, {"x-powercontext-scope-id": "other"}])
+def test_harness_requires_confirmed_no_send_and_never_retries_twice(confirmed, headers):
     calls = []
     history = [{"role": "user", "content": "x" * 2048}]
 
     def gateway(request):
+        assert request.headers.get_list("X-PowerContext-Scope-ID") == ["scope"]
         calls.append(request.url.path)
         return httpx.Response(400, json=_WINDOW, headers={"X-PC-Window-Refusal": "no-send"} if confirmed else {})
 
@@ -70,12 +72,51 @@ def test_harness_requires_confirmed_no_send_and_never_retries_twice(confirmed):
             handle="first",
             history=history,
         )
-        response = harness.send(model, "/chat", {"messages": [{"role": "user", "content": "next"}]}, headers={})
+        response = harness.send(model, "/chat", {"messages": [{"role": "user", "content": "next"}]}, headers=headers)
         assert response.status_code == 400
         assert calls == (["/chat", "snapshot", "adopt", "/chat"] if confirmed else ["/chat"])
         if not confirmed:
             assert harness.history == history
             assert harness.handle == "first"
+
+
+def test_first_turn_window_refusal_allows_shorter_input_after_recovery(tmp_path):
+    options: _Options = {
+        "state_token": secrets.token_hex(),
+        "scope": "project",
+        "conversation": "session",
+        "checkpoint": HarnessCheckpoint(tmp_path / "host", secrets.token_bytes(32)),
+    }
+    long_input = [{"role": "user", "content": "long " * 2048}]
+    shorter = [{"role": "user", "content": "short"}]
+    answer = {"role": "assistant", "content": "ok"}
+    sent = []
+
+    def control(request):
+        if request.method == "GET":
+            return httpx.Response(200, json={"generation": "active"})
+        assert request.url.path.endswith("/resolve")
+        return httpx.Response(200, json={"handle": "first", "execution_state": "failed"})
+
+    def gateway(request):
+        sent.append(json.loads(request.content)["messages"])
+        if len(sent) == 1:
+            return httpx.Response(400, json=_WINDOW, headers={"X-PC-Window-Refusal": "no-send"})
+        return httpx.Response(200, json={"choices": [{"message": answer}]})
+
+    with (
+        httpx.Client(transport=httpx.MockTransport(control), base_url="http://core") as core,
+        httpx.Client(transport=httpx.MockTransport(gateway), base_url="http://gateway") as model,
+    ):
+        host = CompactionHarness(core, **options, handle="first", history=[])
+        refusal = host.send(model, "/chat", {"messages": long_input}, headers={})
+        assert refusal.status_code == 400 and refusal.json() == _WINDOW
+        assert sent == [long_input]
+        assert host.history == [] and host.deferred_user == []
+        restored = CompactionHarness.recover(core, **options)
+        assert restored.send(model, "/chat", {"messages": shorter}, headers={}).is_success
+        assert sent == [long_input, shorter]
+        assert restored.history == [*shorter, answer]
 
 
 def test_codex_handoff_recovers_only_the_accepted_thread_and_transfers_once(tmp_path):
