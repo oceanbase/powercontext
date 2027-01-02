@@ -10,14 +10,16 @@
 
 ```sh
 jq -c --arg scope "$SCOPE_ID" '
-{scope_id: $scope, receipt: (.receipt | if . == null then null else
+. as $row
+| ($row.receipt // $row.context.receipt) as $receipt
+| {scope_id: $scope, receipt: ($receipt | if . == null then null else
   {receipt_id, selected: [.selected[] | select(.kind == "atomic-memory") |
     {kind, artifact_address, rendered_bytes, truncated}]}
 end)}
 ' >> window-1.jsonl
 ```
 
-若使用授权诊断导出（每行一条记录），将 `$scope` 替换为 `.scope_id`，将 `.receipt` 替换为 `.receipt_payload`。切勿提交原始诊断导出或完整 prepare 响应，并保持缺失回执（`receipt: null`）与合法空选择（`selected: []`）严格区分。
+若使用授权诊断导出（每行一条记录），将 `$scope` 替换为 `.scope_id`，并将 `$receipt` 改为 `.receipt_payload`。切勿提交原始诊断导出或完整 prepare 响应，并保持缺失回执（`receipt: null`）与合法空选择（`selected: []`）严格区分。
 
 ## 离线运行报告
 
