@@ -19,6 +19,7 @@ from __future__ import annotations
 import copy
 import json
 import math
+import os
 import re
 import subprocess
 import sys
@@ -257,15 +258,23 @@ def test_top_ten_ranking_uses_stable_name_tie_break_and_includes_all_fields() ->
         ),
         (
             '{"result": {"tools": [{"name": "lookup", "inputSchema": {"type": "object", "required": "SECRET_BODY"}}]}}',
-            "Tool definition at index 0: field 'inputSchema.required' must be a JSON array of strings.",
+            "Tool definition at index 0: field 'inputSchema.required' must be a JSON array of unique strings.",
         ),
         (
             '{"result": {"tools": [{"name": "lookup", "inputSchema": {"type": "object", "required": [1]}}]}}',
-            "Tool definition at index 0: field 'inputSchema.required' must be a JSON array of strings.",
+            "Tool definition at index 0: field 'inputSchema.required' must be a JSON array of unique strings.",
         ),
         (
             '{"result": {"tools": [{"name": "lookup", "inputSchema": {"type": "object", "required": [true]}}]}}',
-            "Tool definition at index 0: field 'inputSchema.required' must be a JSON array of strings.",
+            "Tool definition at index 0: field 'inputSchema.required' must be a JSON array of unique strings.",
+        ),
+        (
+            '{"result": {"tools": [{"name": "lookup", "inputSchema": {"type": "object", "required": ["x", "x"]}}]}}',
+            "Tool definition at index 0: field 'inputSchema.required' must be a JSON array of unique strings.",
+        ),
+        (
+            '{"result": {"tools": [{"name": "lookup", "inputSchema": {"type": "object", "required": ["SECRET_BODY", "SECRET_BODY"]}}]}}',
+            "Tool definition at index 0: field 'inputSchema.required' must be a JSON array of unique strings.",
         ),
         (
             '{"result": {"tools": [{"name": "lookup", "inputSchema": {"type": "object", "additionalProperties": "SECRET_BODY"}}]}}',
@@ -305,7 +314,11 @@ def test_top_ten_ranking_uses_stable_name_tie_break_and_includes_all_fields() ->
         ),
         (
             '{"result": {"tools": [{"name": "bad", "outputSchema": {"type": "object", "required": [1]}, "inputSchema": {"type": "object"}}]}}',
-            "Tool definition at index 0: field 'outputSchema.required' must be a JSON array of strings.",
+            "Tool definition at index 0: field 'outputSchema.required' must be a JSON array of unique strings.",
+        ),
+        (
+            '{"result": {"tools": [{"name": "bad", "outputSchema": {"type": "object", "required": ["SECRET_BODY", "SECRET_BODY"]}, "inputSchema": {"type": "object"}}]}}',
+            "Tool definition at index 0: field 'outputSchema.required' must be a JSON array of unique strings.",
         ),
         (
             '{"result": {"tools": [{"name": "bad", "_meta": "SECRET_BODY", "inputSchema": {"type": "object"}}]}}',
@@ -617,6 +630,141 @@ def test_cli_report_under_isolated_no_site_python_rejects_malformed_tool_fields(
     assert "inputSchema.properties" in bad_props_run.stderr
     assert "lookup" not in bad_props_run.stderr
 
+    dup_required = tmp_path / "dup-required.json"
+    dup_required.write_text(
+        '{"result":{"tools":[{"name":"lookup","inputSchema":{"type":"object","required":["dup_secret","dup_secret"]}}]}}',
+        encoding="utf-8",
+    )
+    dup_required_run = subprocess.run(
+        [sys.executable, "-I", "-S", str(SCRIPT_PATH), "report", str(dup_required), "--json"],
+        check=False,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+    )
+    assert dup_required_run.returncode == 2
+    assert dup_required_run.stdout == ""
+    assert "index 0" in dup_required_run.stderr
+    assert "inputSchema.required" in dup_required_run.stderr
+    assert "unique strings" in dup_required_run.stderr
+    assert "dup_secret" not in dup_required_run.stderr
+    assert "lookup" not in dup_required_run.stderr
+
+
+def test_cli_report_writes_utf8_under_cp1252_stdout_redirection(tmp_path: Path) -> None:
+    catalog_file = tmp_path / "unicode-catalog.json"
+    raw_payload = '{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"查找","inputSchema":{"type":"object"}}]}}'
+    catalog_file.write_text(raw_payload, encoding="utf-8")
+
+    # Strip PYTHON* vars (including PYTHONUTF8) and force cp1252 stdio encoding without -I/-E.
+    env = {key: value for key, value in os.environ.items() if not key.startswith("PYTHON")}
+    env["PYTHONIOENCODING"] = "cp1252"
+
+    # Confirm the child interpreter actually starts with cp1252 stdout when redirected.
+    probe = subprocess.run(
+        [sys.executable, "-S", "-c", "import sys; print(sys.stdout.encoding)"],
+        check=True,
+        capture_output=True,
+        env=env,
+    )
+    assert probe.stdout.decode("ascii").strip().lower() == "cp1252"
+
+    # Default text output redirected to a file under PYTHONIOENCODING=cp1252.
+    text_out = tmp_path / "report.txt"
+    with text_out.open("wb") as handle:
+        text_run = subprocess.run(
+            [sys.executable, "-S", str(SCRIPT_PATH), "report", str(catalog_file)],
+            check=False,
+            stdout=handle,
+            stderr=subprocess.PIPE,
+            env=env,
+        )
+    assert text_run.returncode == 0, text_run.stderr
+    assert text_run.stderr == b""
+    text_bytes = text_out.read_bytes()
+    assert "查找".encode() in text_bytes
+    text_content = text_bytes.decode("utf-8")
+    assert "Tool count: 1" in text_content
+    assert "   1  查找  " in text_content
+
+    # --json output redirected to a file under PYTHONIOENCODING=cp1252.
+    json_out = tmp_path / "report.json"
+    with json_out.open("wb") as handle:
+        json_run = subprocess.run(
+            [sys.executable, "-S", str(SCRIPT_PATH), "report", str(catalog_file), "--json"],
+            check=False,
+            stdout=handle,
+            stderr=subprocess.PIPE,
+            env=env,
+        )
+    assert json_run.returncode == 0, json_run.stderr
+    assert json_run.stderr == b""
+    json_bytes = json_out.read_bytes()
+    assert "查找".encode() in json_bytes
+    parsed = json.loads(json_bytes.decode("utf-8"))
+    assert parsed["catalog"]["tool_count"] == 1
+    assert [entry["name"] for entry in parsed["top_tools"]] == ["查找"]
+
+    # Piped stdin + stdout under PYTHONIOENCODING=cp1252 works for both modes.
+    pipe_run = subprocess.run(
+        [sys.executable, "-S", str(SCRIPT_PATH), "report", "-", "--json"],
+        input=raw_payload.encode("utf-8"),
+        check=False,
+        capture_output=True,
+        env=env,
+    )
+    assert pipe_run.returncode == 0, pipe_run.stderr
+    assert pipe_run.stderr == b""
+    assert json.loads(pipe_run.stdout.decode("utf-8"))["top_tools"][0]["name"] == "查找"
+
+    # Stderr diagnostics with Unicode file paths or duplicate Unicode tool names do not raise UnicodeEncodeError.
+    missing_unicode = tmp_path / "查找-missing.json"
+    missing_run = subprocess.run(
+        [sys.executable, "-S", str(SCRIPT_PATH), "report", str(missing_unicode)],
+        check=False,
+        capture_output=True,
+        env=env,
+    )
+    assert missing_run.returncode == 2
+    assert missing_run.stdout == b""
+    assert "查找-missing.json" in missing_run.stderr.decode("utf-8")
+
+    dup_unicode = tmp_path / "dup-unicode.json"
+    dup_unicode.write_text(
+        '{"result":{"tools":[{"name":"查找","inputSchema":{"type":"object"}},{"name":"查找","inputSchema":{"type":"object"}}]}}',
+        encoding="utf-8",
+    )
+    dup_run = subprocess.run(
+        [sys.executable, "-S", str(SCRIPT_PATH), "report", str(dup_unicode)],
+        check=False,
+        capture_output=True,
+        env=env,
+    )
+    assert dup_run.returncode == 2
+    assert dup_run.stdout == b""
+    assert "Duplicate tool name(s) in result.tools: 查找" in dup_run.stderr.decode("utf-8")
+
+    # Also verify isolated -I -S stdlib-only invocation on the Unicode catalog in both modes.
+    for extra_args in ([], ["--json"]):
+        iso_run = subprocess.run(
+            [sys.executable, "-I", "-S", str(SCRIPT_PATH), "report", str(catalog_file), *extra_args],
+            check=False,
+            capture_output=True,
+        )
+        assert iso_run.returncode == 0, iso_run.stderr
+        assert "查找".encode() in iso_run.stdout
+
+
+def test_format_report_text_aligns_cjk_tool_columns_by_display_width() -> None:
+    tools = parse_tools_list_json(json.dumps(_two_tool_unicode_payload(), ensure_ascii=False))
+    rendered = format_report_text(analyze_catalog(tools))
+    table_lines = [line for line in rendered.splitlines() if line.startswith(("Rank", "   1", "   2"))]
+    assert len(table_lines) == 3
+    # "search_知识" has display width 11 (7 ASCII + 2 wide chars) while "ping_tool" has display width 9,
+    # so "ping_tool" receives two extra padding spaces to align the byte count column.
+    assert "   1  search_知识  " in table_lines[1]
+    assert "   2  ping_tool    " in table_lines[2]
+
 
 def test_cli_report_rejects_non_utf8_stdin_under_isolated_python() -> None:
     bad_stdin = subprocess.run(
@@ -633,8 +781,7 @@ def test_cli_report_rejects_non_utf8_stdin_under_isolated_python() -> None:
 def test_export_and_report_roundtrip_on_real_powercontext_catalog(tmp_path: Path) -> None:
     full_export = tmp_path / "full-catalog.json"
     assert main(["export", "--output", str(full_export)]) == 0
-    full_payload = json.loads(full_export.read_text(encoding="utf-8"))
-    full_tools = full_payload["result"]["tools"]
+    full_tools = parse_tools_list_json(full_export.read_text(encoding="utf-8"))
     assert len(full_tools) == len(server_mcp_tools())
     assert any(tool["name"] == "get_handoff_report" for tool in full_tools)
 

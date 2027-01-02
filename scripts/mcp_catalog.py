@@ -27,11 +27,12 @@ import asyncio
 import json
 import math
 import sys
+import unicodedata
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 from functools import lru_cache
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, TextIO, cast
 
 if TYPE_CHECKING:
     from mcp.types import Tool
@@ -200,6 +201,10 @@ def _is_string_list(value: Any) -> bool:
     return isinstance(value, list) and all(isinstance(item, str) for item in value)
 
 
+def _is_unique_string_list(value: Any) -> bool:
+    return _is_string_list(value) and len(set(value)) == len(value)
+
+
 def _validate_schema_mapping(index: int, field: str, value: Any) -> None:
     if not isinstance(value, dict):
         raise _tool_field_error(index, field, "must be a JSON object")
@@ -211,8 +216,8 @@ def _validate_object_schema_keywords(index: int, field: str, schema: dict[str, A
     for mapping_key in ("properties", "$defs", "definitions"):
         if mapping_key in schema:
             _validate_schema_mapping(index, f"{field}.{mapping_key}", schema[mapping_key])
-    if "required" in schema and not _is_string_list(schema["required"]):
-        raise _tool_field_error(index, f"{field}.required", "must be a JSON array of strings")
+    if "required" in schema and not _is_unique_string_list(schema["required"]):
+        raise _tool_field_error(index, f"{field}.required", "must be a JSON array of unique strings")
     if "additionalProperties" in schema and not isinstance(schema["additionalProperties"], (bool, dict)):
         raise _tool_field_error(index, f"{field}.additionalProperties", "must be a boolean or JSON object")
 
@@ -424,6 +429,19 @@ def _format_name_list(names: Sequence[str]) -> str:
     return ", ".join(names) if names else "(none)"
 
 
+def _display_width(text: str) -> int:
+    width = 0
+    for ch in text:
+        if unicodedata.combining(ch) or unicodedata.category(ch) in ("Mn", "Me", "Cf"):
+            continue
+        width += 2 if unicodedata.east_asian_width(ch) in ("F", "W") else 1
+    return width
+
+
+def _pad_right(text: str, width: int) -> str:
+    return text + " " * max(0, width - _display_width(text))
+
+
 def format_report_text(report: CatalogReport) -> str:
     """Render a catalog report as human-readable text matching the JSON report fields."""
     catalog = report.catalog
@@ -444,11 +462,13 @@ def format_report_text(report: CatalogReport) -> str:
     if not report.top_tools:
         lines.append("(none)")
     else:
-        name_width = max(len("Tool"), *(len(entry.name) for entry in report.top_tools))
-        lines.append(f"{'Rank':>4}  {'Tool':<{name_width}}  {'UTF-8 Bytes':>11}  {'Share':>7}  {'Est. Tokens':>11}")
+        name_width = max(_display_width("Tool"), *(_display_width(entry.name) for entry in report.top_tools))
+        lines.append(
+            f"{'Rank':>4}  {_pad_right('Tool', name_width)}  {'UTF-8 Bytes':>11}  {'Share':>7}  {'Est. Tokens':>11}"
+        )
         for entry in report.top_tools:
             lines.append(
-                f"{entry.rank:>4}  {entry.name:<{name_width}}  "
+                f"{entry.rank:>4}  {_pad_right(entry.name, name_width)}  "
                 f"{entry.bytes:>11,}  {entry.share_percent:>6.2f}%  {entry.estimated_tokens:>11,}"
             )
 
@@ -556,18 +576,32 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _write_utf8(stream: TextIO, text: str, *, errors: str = "strict") -> None:
+    buffer = getattr(stream, "buffer", None)
+    if buffer is not None:
+        stream.flush()
+        buffer.write(text.encode("utf-8", errors=errors))
+        buffer.flush()
+        return
+    stream.write(text)
+
+
 def _run_export(args: argparse.Namespace) -> int:
     payload = build_export_payload(handoff_report_enabled=args.handoff_report)
     rendered = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
     if args.output == "-":
-        sys.stdout.write(rendered)
+        _write_utf8(sys.stdout, rendered)
         return 0
     output_path = Path(args.output)
     output_path.parent.mkdir(parents=True, exist_ok=True)
     output_path.write_text(rendered, encoding="utf-8", newline="\n")
     tool_count = len(payload["result"]["tools"])
     state = "enabled" if args.handoff_report else "disabled"
-    sys.stderr.write(f"Exported {tool_count} tools to {output_path} (handoff_report={state}).\n")
+    _write_utf8(
+        sys.stderr,
+        f"Exported {tool_count} tools to {output_path} (handoff_report={state}).\n",
+        errors="backslashreplace",
+    )
     return 0
 
 
@@ -595,7 +629,7 @@ def _run_report(args: argparse.Namespace) -> int:
     tools = parse_tools_list_json(raw_text)
     report = analyze_catalog(tools, exclude_names=exclude_names)
     output = format_report_json(report) if args.json else format_report_text(report)
-    sys.stdout.write(output)
+    _write_utf8(sys.stdout, output)
     return 0
 
 
@@ -607,7 +641,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _run_export(args)
         return _run_report(args)
     except CatalogValidationError as exc:
-        sys.stderr.write(f"Error: {exc}\n")
+        _write_utf8(sys.stderr, f"Error: {exc}\n", errors="backslashreplace")
         return 2
 
 
