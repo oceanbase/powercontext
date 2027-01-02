@@ -109,15 +109,40 @@ export default function powercontextPi(pi: ExtensionAPI): void {
   // the next prompt and every request of one prompt's tool loop uses the same Scope.
   let gatewayScope: { cwd: string; scopeId: Promise<string | undefined> } | undefined
 
+  // Pi 0.82 passes the same attachment array from input through template
+  // expansion and compaction to before_agent_start. A fresh shallow copy
+  // gives even identical text-only inputs distinct identities. Never put
+  // markers in the prompt, attachments, session history, or model request.
+  let admitted: WeakMap<readonly unknown[], string> | undefined
+  if (runtime?.config.capturePrompts) {
+    const paused = runtime.pausedCaptureSessions
+    pi.on('input', (event, ctx) => {
+      const sessionId = ctx.sessionManager.getSessionId()
+      const images = event.images?.slice() ?? []
+      admitted ??= new WeakMap()
+      if (!paused.has(sessionId)) admitted.set(images, sessionId)
+      return { action: 'transform', text: event.text, images }
+    })
+  }
+
   pi.on('before_agent_start', async (event, ctx) => {
     summarizing = false
     if (!runtime) return undefined
     const systemPrompt = `${event.systemPrompt}\n\n${GUIDANCE}`
+    const sessionId = ctx.sessionManager.getSessionId()
+    // Hosts without input events use the turn-start state. Once input events
+    // are observed, a later extension replacing the array loses permission.
+    let captureAtInput: boolean | undefined
+    if (admitted) {
+      captureAtInput = !!event.images && admitted.get(event.images) === sessionId
+      if (event.images) admitted.delete(event.images)
+    }
     const recalled = await recallBeforeAgentStart({
       prompt: event.prompt,
       systemPrompt,
       cwd: ctx.cwd,
-      sessionId: ctx.sessionManager.getSessionId(),
+      sessionId,
+      captureAtInput,
       branch: ctx.sessionManager.getBranch(),
       signal: ctx.signal,
       runtime,

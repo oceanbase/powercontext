@@ -162,6 +162,46 @@ describe('PowerContext Pi extension', () => {
     expect(flushes).toEqual([1, 2])
   })
 
+  it('does not transfer capture permission across cancelled inputs, replacements, or sessions', async () => {
+    vi.stubEnv('POWERCONTEXT_PI_SCOPE_ID', 'project:demo')
+    vi.stubEnv('POWERCONTEXT_PI_PROMPT_RECALL', 'false')
+    const writes: string[] = []
+    vi.stubGlobal('fetch', scopeAwareFetch(async (url, init) => {
+      if (!url.endsWith('/v1/sources/content')) throw new Error('unexpected route')
+      return Response.json({ position: writes.push(JSON.parse(String(init?.body)).content) })
+    }))
+    const register = vi.fn()
+    const hooks = installExtension(new Map(), register)
+    const context = (id: string) => ({
+      cwd: '/repo', hasUI: true, ui: { notify: vi.fn() },
+      sessionManager: { getSessionId: () => id, getBranch: () => [] },
+    })
+    const pc = register.mock.calls.find(([name]) => name === 'pc')![1]
+    const command = (args: string) => pc.handler(args, context('one'))
+    const images = [{ type: 'image', data: 'YQ==', mimeType: 'image/png' }]
+    const submit = async () => {
+      const result = await hooks.get('input')!({ text: 'same', images }, context('one')) as { images: unknown[] }
+      expect(result).toMatchObject({ text: 'same', images })
+      return result.images
+    }
+    const deliver = (prompt: string, attachments: unknown[], id = 'one') =>
+      hooks.get('before_agent_start')!({ prompt, images: attachments, systemPrompt: 'Base' }, context(id))
+
+    await submit() // Handled by a later extension. It never starts a turn.
+    const earlier = await submit()
+    await command('capture pause')
+    const paused = await submit()
+    await deliver('expanded before pause', earlier)
+    await command('capture resume')
+    await deliver('expanded while paused', paused)
+    await deliver('copied attachments', [...paused])
+    await deliver('different session', await submit(), 'two')
+    const resumed = await submit()
+    await deliver('expanded after resume', resumed)
+    await deliver('duplicate callback', resumed)
+    expect(writes).toEqual(['expanded before pause', 'expanded after resume'])
+  })
+
   it('keeps capture controls local, rejects invalid input and isolates sessions and extension reloads', async () => {
     vi.stubEnv('POWERCONTEXT_PI_PROMPT_RECALL', 'false')
     const writes: string[] = []
@@ -179,6 +219,8 @@ describe('PowerContext Pi extension', () => {
     }
     await command('capture status')
     expect(notify).toHaveBeenLastCalledWith(expect.stringContaining(': paused'), 'info')
+    await command('help')
+    expect(notify).toHaveBeenLastCalledWith(expect.stringContaining('/pc capture pause | resume | status'), 'info')
     await turn('skip')
     await turn('/pc capture pause', 'another')
     expect(fetch).not.toHaveBeenCalled()

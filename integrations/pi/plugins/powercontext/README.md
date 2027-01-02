@@ -16,7 +16,9 @@ Start `powercontext server run`, then open a new Pi session in the project. The 
 diagnostics. Candidate inspection is read-only; candidate approve, reject, and revise require explicit user confirmation and never install, publish, activate, or execute artifacts. External Skill discovery is read-only; importing or forking an exact resolved Skill requires explicit confirmation and does not execute or publish it.
 
 Use `/pc capture pause`, `/pc capture status`, and `/pc capture resume` for automatic input capture in this Pi session.
-Status works offline. Previously accepted writes can finish. Paused turns are never backfilled. Resume respects
+Status and `/pc help` work offline. The setting is checked at Pi input time, before expansion and compaction.
+If another extension replaces the attachment list between input and turn start, automatic capture skips that turn.
+Previously accepted writes can finish. Paused turns are never backfilled. Resume respects
 `POWERCONTEXT_PI_CAPTURE_PROMPTS=false`. Recall, explicit saves, Pi history, model requests and Gateway capture are independent.
 
 The package resolves an explicit Scope, a durable workspace binding, or the Server default. Use

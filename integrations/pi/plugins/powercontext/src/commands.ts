@@ -69,6 +69,14 @@ export async function handlePcCommand(
 ): Promise<void> {
   const tokens = rawInput.trim().split(/\s+/).filter(Boolean)
   const command = tokens[0]
+  if (command === 'help') {
+    report(context, [
+      '/pc capture pause | resume | status    Automatic input capture in this session',
+      '/pc search <query> | remember <text> | doctor | flush | stats',
+      captureStatus(runtime, context.sessionManager.getSessionId()),
+    ].join('\n'))
+    return
+  }
   if (command === 'capture') {
     const action = tokens[1]
     if (tokens.length !== 2 || !['pause', 'resume', 'status'].includes(action)) {
@@ -140,7 +148,7 @@ export async function handlePcCommand(
 
 export function registerCommands(pi: ExtensionAPI, runtime: PluginRuntime): void {
   pi.registerCommand('pc', {
-    description: 'PowerContext status, capture pause/resume/status, search, and diagnostics',
+    description: 'PowerContext help, status, capture pause/resume/status, search, and diagnostics',
     handler: async (args, context) => {
       await handlePcCommand(args, runtime, context)
     },

@@ -81,15 +81,20 @@ target and observed positions, lifecycle event, host, and stable failure class.
 ## Control prompt capture
 
 To pause automatic capture of user input in this Pi session, run `/pc capture pause`.
-Use `/pc capture status` to check the local state even when the Server is offline.
+Use `/pc capture status` to check the local state or `/pc help` to list commands. Both work offline.
 Run `/pc capture resume` to capture future eligible prompts. Repeating either command is safe.
 Resuming cannot override `POWERCONTEXT_PI_CAPTURE_PROMPTS=false`. A new session or extension
 reload starts from configuration.
 
-Each turn uses the setting at its start. Earlier writes and flushes may finish. Prompts sent
+The plugin checks the setting when it receives each Pi input, before prompt expansion or compaction.
+Earlier writes and flushes may finish. Prompts sent
 while paused are never queued for later capture. For example, submit “We normally release on
 Wednesday”, pause, submit “What if we moved to Thursday?”, resume and submit “Friday is confirmed
 for the release”. With capture enabled only the Wednesday and Friday prompts become Sources.
+
+Pi 0.82 passes the same attachment list between input and turn start, even for text-only prompts
+after the plugin supplies an empty list. If a later extension replaces that list, the plugin
+cannot associate the turn with its original input and skips automatic capture for that turn.
 
 **Privacy boundary.** Configured recall still sends a query to the Server. You can still use
 `/pc search` and explicitly confirm `/pc remember`. Pi history, model requests and independent

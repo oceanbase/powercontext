@@ -40,6 +40,7 @@ export interface BeforeAgentStartInput {
   cwd: string
   sessionId: string
   branch: unknown
+  captureAtInput?: boolean
   signal?: AbortSignal
   runtime: PluginRuntime
 }
@@ -67,8 +68,8 @@ export async function recallBeforeAgentStart(input: BeforeAgentStartInput): Prom
   // Snapshot before resolving the Scope or waiting for recall. A later resume cannot admit this prompt.
   const { promptRecall } = input.runtime.config
   const capturePrompts = input.runtime.config.capturePrompts
-    && !input.runtime.pausedCaptureSessions.has(input.sessionId)
-    && !/^\/pc\s+capture\s+(?:pause|resume|status)$/.test(prompt)
+    && (input.captureAtInput ?? !input.runtime.pausedCaptureSessions.has(input.sessionId))
+    && !/^\/pc\s+capture(?:\s|$)/.test(prompt)
   if (!prompt || (!promptRecall && !capturePrompts)) return undefined
 
   let scopeId: string
