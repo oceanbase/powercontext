@@ -530,3 +530,14 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
     result = subprocess.run([node, "-e", harness, str(_SCRIPT_PATH)], capture_output=True, text=True, check=False)
     assert result.returncode == 0, result.stderr + result.stdout
     assert "ALL_CONTEXT_PREVIEW_JS_ASSERTIONS_PASSED" in result.stdout
+
+
+def test_context_preview_preserves_actionable_assembly_limit_and_scope_guard() -> None:
+    source = Path("src/powercontext/server/dashboard/context_preview.py").read_text(encoding="utf-8")
+    assert "_is_context_assembly_entry_limit" in source
+    assert "context_assembly_entry_limit" in source
+    script = Path("src/powercontext/server/dashboard/static/context-preview.js").read_text(encoding="utf-8")
+    assert "scopePicker.value !== root.dataset.scope" in script
+    assert "data-err-assembly-limit" in Path(
+        "src/powercontext/server/dashboard/templates/context-preview.html"
+    ).read_text(encoding="utf-8")
