@@ -637,6 +637,17 @@ async def _history_restore_failure(directory, failure):
         await expect(page.locator("[data-preview-submit]")).to_be_enabled()
         await expect(page.locator('[name="query"]')).to_be_enabled()
         await expect(page.locator("[data-context-preview]")).to_have_attribute("data-scope", second)
+        await expect(page.locator(".scope-form #scope")).to_have_value(second)
+        assert parse_qs(urlsplit(page.url).query)["scope"] == [second]
+        await page.locator('[name="query"]').fill(QUESTION)
+        async with page.expect_response(
+            lambda response: urlsplit(response.url).path.endswith("/context-preview/run")
+        ) as pending:
+            await page.locator("[data-preview-submit]").click()
+        response = await pending.value
+        assert response.status == 200, await response.text()
+        assert response.request.post_data is not None
+        assert parse_qs(response.request.post_data)["scope"] == [second]
 
 
 def test_preview_simulated_late_response_after_scope_change_and_return(tmp_path):

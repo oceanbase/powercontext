@@ -64,9 +64,9 @@ success and error responses, even if you subsequently restore the original input
 results and errors immediately. Late responses cannot repopulate the view. Back and Forward history restores cancel
 earlier workspace requests, and superseded restores cannot replace the latest Scope or clear its draft. If Scope
 navigation fails or is cancelled and the original page remains, its selector returns to the original Scope and
-submission becomes available after any pending preparation finishes; recovery never prepares automatically. Leaving
-and returning clears old results and form inputs and invalidates earlier requests, including when the browser restores
-the same page instance from bfcache.
+the address bar returns to the original page before submission becomes available after any pending preparation
+finishes; recovery never prepares automatically. Leaving and returning clears old results and form inputs and
+invalidates earlier requests, including when the browser restores the same page instance from bfcache.
 
 The Dashboard applies a 20-second deadline to its internal API call; the browser-side `fetch` has no separate timeout,
 so this is not an absolute limit on the complete browser wait. A timeout or lost response cannot establish whether

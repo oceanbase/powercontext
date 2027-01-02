@@ -16,7 +16,12 @@ limitations under the License.
 (() => {
   let activeWorkspace = null;
   let activeRestore = null;
+  let lastCommitted = location.pathname + location.search;
   const active = xhr => xhr && xhr.readyState !== XMLHttpRequest.DONE;
+
+  function remember(path) {
+    if (path) lastCommitted = path;
+  }
 
   function abortRestore() {
     const pending = activeRestore;
@@ -29,6 +34,15 @@ limitations under the License.
     activeWorkspace = null;
     if (active(pending)) pending.abort();
   }
+
+  function failRestore(xhr) {
+    if (!activeRestore || activeRestore.xhr !== xhr) return;
+    activeRestore = null;
+    if (lastCommitted) history.replaceState(history.state, document.title, lastCommitted);
+  }
+
+  document.addEventListener('htmx:pushedIntoHistory', event => remember(event.detail.path));
+  document.addEventListener('htmx:replacedInHistory', event => remember(event.detail.path));
 
   document.addEventListener('htmx:beforeRequest', event => {
     if (event.detail.target?.id !== 'workspace') return;
@@ -48,16 +62,22 @@ limitations under the License.
     restore.xhr.addEventListener('loadend', () => {
       if (activeRestore === restore) activeRestore = null;
     }, {once: true});
+    restore.xhr.addEventListener('error', () => failRestore(restore.xhr), {once: true});
   });
 
   document.addEventListener('htmx:historyCacheMissLoadError', event => {
-    if (activeRestore?.xhr === event.detail.xhr) activeRestore = null;
+    failRestore(event.detail.xhr);
   });
 
   document.addEventListener('htmx:historyRestore', event => {
+    remember(event.detail.path);
     const restore = activeRestore;
     if (!restore) return;
     activeRestore = null;
     if (restore.path !== event.detail.path && active(restore.xhr)) restore.xhr.abort();
+  });
+
+  document.addEventListener('htmx:load', () => {
+    remember(location.pathname + location.search);
   });
 })();
