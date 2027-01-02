@@ -18,9 +18,42 @@ limitations under the License.
          data-url="/dashboard/artifact-processing-status?{{ {'scope':scope,'family':processing_family,'lang':language}|urlencode }}"
          data-error="{{ t.ps_error }}" data-denied="{{ t.ps_denied }}" data-stale="{{ t.ps_stale }}" data-previous="{{ t.ps_previous }}">
   <div class="d-flex justify-content-between align-items-center gap-3 flex-wrap mb-2"><h2 class="h3 m-0">{{ t.ps_title }}</h2>
-    <button type="button" class="btn btn-sm" data-processing-refresh>{{ t.ps_refresh }}</button></div>
+    <div class="btn-list">
+      {% if processing_family == 'atomic-memory' %}
+      <button type="button" class="btn btn-sm btn-outline-primary" data-batch-start disabled>{{ t.ps_batch_start }}</button>
+      <button type="button" class="btn btn-sm btn-outline-primary" data-batch-reset hidden>{{ t.ps_batch_reset }}</button>
+      <button type="button" class="btn btn-sm" data-batch-cancel hidden>{{ t.ps_batch_cancel }}</button>
+      {% endif %}
+      <button type="button" class="btn btn-sm" data-processing-refresh>{{ t.ps_refresh }}</button>
+    </div>
+  </div>
   <p class="small text-secondary mb-2">{{ scope }} · {{ processing_family|artifact_family_label(t) }}<br>{{ t.ps_scope }}</p>
   <p class="text-secondary mb-0" data-processing-feedback role="status">{{ t.ps_loading }}</p>
+  {% if processing_family == 'atomic-memory' %}
+  <div data-batch-progress hidden class="rounded border bg-body-tertiary p-3 mb-3" role="status" aria-atomic="true">
+    <div class="d-flex flex-wrap align-items-center gap-2 mb-2">
+      <strong class="small">{{ t.ps_batch_title }}</strong>
+      <span class="badge bg-blue-lt" data-batch-pending>{{ t.ps_batch_pending }}</span>
+      <span class="badge bg-green-lt" data-batch-complete>{{ t.ps_batch_complete }}</span>
+      <span class="badge bg-yellow-lt" data-batch-newer>{{ t.ps_batch_newer }}</span>
+      <span class="badge bg-red-lt" data-batch-last>{{ t.ps_batch_last }}</span>
+    </div>
+    <div class="row g-2">
+      <div class="col-4">
+        <div class="text-secondary small">{{ t.ps_batch_cursor }}</div>
+        <div class="h3 mb-0" style="font-variant-numeric:tabular-nums"><strong data-batch-cursor></strong></div>
+      </div>
+      <div class="col-4">
+        <div class="text-secondary small">{{ t.ps_batch_target }}</div>
+        <div class="h3 mb-0" style="font-variant-numeric:tabular-nums"><strong data-batch-target></strong></div>
+      </div>
+      <div class="col-4">
+        <div class="text-secondary small">{{ t.ps_batch_head }}</div>
+        <div class="h3 mb-0" style="font-variant-numeric:tabular-nums"><strong data-batch-head></strong></div>
+      </div>
+    </div>
+  </div>
+  {% endif %}
   <div data-processing-result></div>
   <noscript>{{ t.ps_no_script }}</noscript>
 </section>

@@ -58,6 +58,7 @@ async function main() {
     ]) {
       await open(route, query);
       assert.equal(await snapshot.getAttribute('data-family'), family);
+      assert.equal(await root.locator('[data-batch-start]').count(), Number(family === 'atomic-memory'));
     }
     for (const width of [1440, 390]) {
       for (const lang of ['en', 'zh']) {
@@ -84,6 +85,81 @@ async function main() {
 
     await page.setViewportSize({width: 1440, height: 1000});
     await open();
+    // Replace only Source positions on the real fragment. Keep the same page and manual fetch.
+    const batch = name => root.locator(`[data-batch-${name}]`);
+    const withPositions = async (route, positions) => {
+      const response = await route.fetch();
+      const body = (await response.text())
+        .replace(/ data-source-(?:head|cursor)="[^"]*"/g, '')
+        .replace('data-processing-snapshot', `data-processing-snapshot ${positions}`);
+      await route.fulfill({response, body});
+    };
+    const read = async (cursor, head) => {
+      const positions = cursor === null ? '' : `data-source-cursor="${cursor}" data-source-head="${head}"`;
+      await page.route(fragment, route => withPositions(route, positions), {times: 1});
+      await refresh();
+    };
+    const check = async (cursor, target, head, stale = false) => {
+      assert(await batch('progress').isVisible());
+      for (const [name, value] of Object.entries({cursor, target, head})) {
+        assert.equal(await batch(name).innerText(), String(value));
+      }
+      assert.equal(await batch('complete').isVisible(), !stale && BigInt(cursor) >= BigInt(target));
+      assert.equal(await batch('newer').isVisible(), !stale && BigInt(head) > BigInt(target));
+      assert.equal(await batch('last').isVisible(), stale);
+      assert.equal(await batch('reset').isDisabled(), stale);
+    };
+    await read(40, 60);
+    await batch('start').press('Enter');
+    await check(40, 60, 60);
+    const second = await context.newPage();
+    await second.goto(page.url());
+    await second.locator('[data-processing-snapshot]').waitFor();
+    assert(await second.locator('[data-batch-progress]').isHidden());
+    await second.close();
+    await read(50, 70);
+    await check(50, 60, 70);
+    for (const [cursor, head] of [[null, null], ['?', 70], [-1, 70], [80, 70], [60, 65], [49, 90]]) {
+      await read(cursor, head);
+      await check(50, 60, 70, true);
+    }
+    await read(60, 70);
+    await check(60, 60, 70);
+    await batch('reset').click();
+    await check(60, 70, 70);
+    await page.route(fragment, route => route.fulfill({status: 503}), {times: 1});
+    await refresh();
+    await check(60, 70, 70, true);
+    await read(71, 75);
+    await check(71, 70, 75);
+
+    const delay = Promise.withResolvers();
+    const pending = Promise.withResolvers();
+    await page.route(fragment, async route => {
+      pending.resolve();
+      await delay.promise;
+      await withPositions(route, 'data-source-cursor="75" data-source-head="75"');
+    }, {times: 1});
+    await root.locator('[data-processing-refresh]').click();
+    await pending.promise;
+    await batch('cancel').click();
+    delay.resolve();
+    await settled();
+    assert(await batch('progress').isHidden());
+    assert.equal(await batch('target').textContent(), '');
+    await batch('start').click();
+    await check(75, 75, 75);
+    await read('9007199254740992', '9007199254740993');
+    await batch('reset').click();
+    await check('9007199254740992', '9007199254740993', '9007199254740993');
+    await page.route(fragment, route => route.fulfill({status: 403}), {times: 1});
+    await refresh();
+    assert.equal(await batch('cursor').textContent(), '');
+    assert.equal(await batch('target').textContent(), '');
+    assert(await batch('start').isDisabled());
+    await open();
+    assert(await batch('progress').isHidden());
+
     const previous = await snapshot.innerText();
     const location = page.url();
     await page.route(fragment, route => route.fulfill({status: 503, body: ''}));
@@ -237,6 +313,8 @@ async function main() {
     await page.unroute(options);
 
     // Changing the Scope while a refresh is delayed must discard that response.
+    await batch('start').click();
+    assert(await batch('progress').isVisible());
     await page.route(fragment, async route => {
       const response = await route.fetch();
       if (new URL(route.request().url()).searchParams.get('scope') === scope) {
@@ -251,6 +329,8 @@ async function main() {
     await settled();
     await page.waitForTimeout(1000);
     assert.equal(await snapshot.getAttribute('data-scope'), other);
+    assert(await batch('progress').isHidden());
+    assert.equal(await batch('target').textContent(), '');
     assert.equal(await page.locator('.offcanvas-backdrop').count(), 0);
     assert.equal(await page.locator('body').evaluate(node => node.style.overflow), '');
     await page.unroute(fragment);
@@ -280,14 +360,22 @@ async function main() {
     await open();
     const note = page.locator('.note-selector').first();
     if (await note.count()) {
+      await read(40, 60);
+      await batch('start').click();
+      await check(40, 60, 60);
+      await read(50, 70);
+      await check(50, 60, 70);
       const destination = await note.getAttribute('href');
+      await page.route(fragment, route => withPositions(route, 'data-source-cursor="60" data-source-head="70"'), {times: 1});
       await note.click();
       await page.waitForURL(new URL(destination, base).href);
       await settled();
+      await check(60, 60, 70);
       const selected = page.url();
       await refresh();
       assert.equal(page.url(), selected, 'Status refresh changed the selected memory');
       assert.equal(await root.count(), 1, 'Replacing notes-browser duplicated the status component');
+      await batch('cancel').click();
     }
     await root.locator('[data-processing-details]').click();
     await page.locator('[data-processing-drawer].show').waitFor();

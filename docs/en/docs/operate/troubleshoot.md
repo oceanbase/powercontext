@@ -349,6 +349,12 @@ powercontext capabilities
 
 `Memory extraction: disabled` means the Server has no generation model.
 
+### Follow an imported batch
+
+On **Atomic Memory**, choose **Track up to here** in the processing panel. If the cursor is 40 and the input head is 60, the target is 60. Choose **Refresh status** to check progress manually. At 50/70 the target is still 60. At 60/70 this batch is complete even though newer inputs are pending. These are input positions. A single conversation can yield zero or more memories.
+
+**Reset** adopts the latest valid input head (70 in this example). **Cancel** stops tracking. A failed or inconsistent refresh marks retained positions as last known. Refresh again to confirm. Retry waits and processing errors appear in the usual status and details. Each tab has its own target. Leaving the page, switching Scopes or losing access clears it.
+
 ## Host-visible integration diagnostics
 
 The Codex, Claude Code, DSH, OpenClaw, Pi, and Hermes integrations are fail-open: a PowerContext outage does not
