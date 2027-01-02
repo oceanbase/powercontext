@@ -257,3 +257,215 @@ fn sse_offset(text: &str, protocol: OutputProtocol) -> Option<usize> {
     }
     None
 }
+
+/// Incremental O(N) locator for the first model-output byte in a live SSE stream.
+/// Matches `first_model_content_offset(body, protocol, true)` without retaining
+/// previously scanned events or re-parsing from byte 0 on every frame.
+pub struct SseContentLocator {
+    protocol: OutputProtocol,
+    pending: Vec<u8>,
+    pending_scanned: usize,
+    consumed: usize,
+    bom_checked: bool,
+    invalid_utf8: bool,
+    data: String,
+    segments: Vec<(usize, usize, usize)>,
+    event: Option<String>,
+}
+
+impl SseContentLocator {
+    pub fn new(protocol: OutputProtocol) -> Self {
+        Self {
+            protocol,
+            pending: Vec::new(),
+            pending_scanned: 0,
+            consumed: 0,
+            bom_checked: false,
+            invalid_utf8: false,
+            data: String::new(),
+            segments: Vec::new(),
+            event: None,
+        }
+    }
+
+    /// Feed the next wire chunk and return the original byte offset once a complete
+    /// SSE event contains recognized non-empty model content.
+    pub fn push(&mut self, chunk: &[u8]) -> Option<usize> {
+        if self.invalid_utf8 || chunk.is_empty() {
+            return None;
+        }
+        self.pending.extend_from_slice(chunk);
+        if !self.bom_checked {
+            if self.pending.starts_with(b"\xef\xbb\xbf") {
+                self.pending.drain(..3);
+                self.consumed = self.consumed.saturating_add(3);
+                self.bom_checked = true;
+            } else if self.pending.len() >= 3 || !b"\xef\xbb\xbf".starts_with(&self.pending) {
+                self.bom_checked = true;
+            } else {
+                return None;
+            }
+        }
+        let mut read_pos = 0;
+        let mut search_pos = self.pending_scanned;
+        let mut found = None;
+        while let Some(rel_nl) = self.pending[search_pos..].iter().position(|&b| b == b'\n') {
+            let nl_pos = search_pos + rel_nl;
+            let line_start = self.consumed.saturating_add(read_pos);
+            let line_bytes = &self.pending[read_pos..=nl_pos];
+            read_pos = nl_pos + 1;
+            search_pos = read_pos;
+            let Ok(line_str) = std::str::from_utf8(line_bytes) else {
+                self.invalid_utf8 = true;
+                self.pending.clear();
+                self.pending_scanned = 0;
+                self.data.clear();
+                self.segments.clear();
+                self.event = None;
+                return None;
+            };
+            let line = line_str.strip_suffix('\n').unwrap_or(line_str);
+            let line = line.strip_suffix('\r').unwrap_or(line);
+            if line.is_empty() {
+                let offset = match self.protocol {
+                    OutputProtocol::OpenAiChat => json_offset(&self.data, self.protocol, true),
+                    OutputProtocol::OpenAiResponses => {
+                        response_event_offset(&self.data, self.event.as_deref())
+                    }
+                };
+                if let Some(offset) = offset {
+                    if let Some(wire_offset) =
+                        self.segments.iter().find_map(|&(joined, start, len)| {
+                            (offset >= joined && offset < joined + len)
+                                .then(|| start + offset - joined)
+                        })
+                    {
+                        if let Err(err) = std::str::from_utf8(&self.pending[read_pos..]) {
+                            if err.error_len().is_some() {
+                                self.invalid_utf8 = true;
+                                self.pending.clear();
+                                self.pending_scanned = 0;
+                                return None;
+                            }
+                        }
+                        found = Some(wire_offset);
+                        break;
+                    }
+                }
+                self.data.clear();
+                self.segments.clear();
+                self.event = None;
+            } else if let Some(value) = line.strip_prefix("data:") {
+                let value = value.strip_prefix(' ').unwrap_or(value);
+                if !self.segments.is_empty() {
+                    self.data.push('\n');
+                }
+                let start = line_start + line.len() - value.len();
+                self.segments.push((self.data.len(), start, value.len()));
+                self.data.push_str(value);
+            } else if let Some(value) = line.strip_prefix("event:") {
+                let value = value.strip_prefix(' ').unwrap_or(value);
+                let slot = self.event.get_or_insert_with(String::new);
+                slot.clear();
+                slot.push_str(value);
+            }
+        }
+        if read_pos > 0 {
+            self.pending.drain(..read_pos);
+            self.consumed = self.consumed.saturating_add(read_pos);
+        }
+        self.pending_scanned = if found.is_some() {
+            0
+        } else {
+            self.pending.len()
+        };
+        found
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sse_content_locator_matches_full_scan_at_every_chunk_size() {
+        let cases = [
+            (
+                "\u{feff}data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"think\"}}]}\r\n\r\ndata: {\"choices\":[{\"delta\":{\"content\":\"秘密\"}}]}\r\n\r\n",
+                OutputProtocol::OpenAiChat,
+            ),
+            (
+                "data: {\"choices\":[{\"delta\":\n data: {\"content\":\"split\"}}]}\n\n",
+                OutputProtocol::OpenAiChat,
+            ),
+            (
+                "event: response.created\ndata: {\"type\":\"response.created\"}\n\nevent: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"你好\"}\n\n",
+                OutputProtocol::OpenAiResponses,
+            ),
+            (
+                "event: response.output_text.delta\ndata: {\"type\":\"response.created\",\"delta\":\"ignored\"}\n\nevent: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"real\"}\n\n",
+                OutputProtocol::OpenAiResponses,
+            ),
+            (
+                "event: response.created\ndata: {\"type\":\"response.created\"}\n\n",
+                OutputProtocol::OpenAiResponses,
+            ),
+        ];
+
+        for (wire, protocol) in cases {
+            let expected = first_model_content_offset(wire.as_bytes(), protocol, true);
+            for chunk_size in [1, 2, 3, 7, 19, wire.len().max(1)] {
+                let mut locator = SseContentLocator::new(protocol);
+                let mut found = None;
+                for chunk in wire.as_bytes().chunks(chunk_size) {
+                    if let Some(offset) = locator.push(chunk) {
+                        found = Some(offset);
+                        break;
+                    }
+                }
+                assert_eq!(found, expected, "chunk_size={chunk_size} wire={wire:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn sse_content_locator_rejects_invalid_utf8_without_panicking() {
+        let mut wire = Vec::from(
+            &b"data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"\xff\"}}]}\n\n"[..],
+        );
+        wire.extend_from_slice(b"data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\n");
+        let mut locator = SseContentLocator::new(OutputProtocol::OpenAiChat);
+        for chunk in wire.chunks(5) {
+            assert_eq!(locator.push(chunk), None);
+        }
+    }
+
+    #[test]
+    fn sse_content_locator_tracks_scan_cursor_across_fragmented_long_line() {
+        let reasoning_line = format!(
+            "data: {{\"choices\":[{{\"delta\":{{\"reasoning_content\":\"{}\"}}}}]}}",
+            "r".repeat(64 * 1024)
+        );
+        let wire = format!(
+            "{reasoning_line}\n\ndata: {{\"choices\":[{{\"delta\":{{\"content\":\"hello\"}}}}]}}\n\n"
+        );
+        let expected =
+            first_model_content_offset(wire.as_bytes(), OutputProtocol::OpenAiChat, true);
+        assert!(expected.is_some());
+
+        for chunk_size in [64, 256, 1024, 16 * 1024] {
+            let mut locator = SseContentLocator::new(OutputProtocol::OpenAiChat);
+            let mut found = None;
+            for chunk in wire.as_bytes().chunks(chunk_size) {
+                if let Some(offset) = locator.push(chunk) {
+                    found = Some(offset);
+                    break;
+                }
+                // Before the line completes, the scan cursor advances to the end of pending
+                // so subsequent fragments never re-scan already inspected bytes.
+                assert_eq!(locator.pending_scanned, locator.pending.len());
+            }
+            assert_eq!(found, expected, "chunk_size={chunk_size}");
+        }
+    }
+}

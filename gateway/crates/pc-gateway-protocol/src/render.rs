@@ -76,16 +76,12 @@ fn wire_message(message: &CanonicalMessage) -> Value {
 #[derive(Debug, Default, Clone, Copy)]
 pub struct OpenAiChatRenderer;
 
-impl WireRenderer for OpenAiChatRenderer {
-    fn name(&self) -> &'static str {
-        "openai-chat-completions"
-    }
-
-    fn render(
+impl OpenAiChatRenderer {
+    pub(crate) fn render_value(
         &self,
         request: &CanonicalRequest,
         cache_render_plan: Option<&serde_json::Value>,
-    ) -> Result<RenderedPayload, RenderError> {
+    ) -> Result<Value, RenderError> {
         let mut messages = Vec::with_capacity(request.messages.len());
         for m in &request.messages {
             let mut message = wire_message(m);
@@ -147,7 +143,21 @@ impl WireRenderer for OpenAiChatRenderer {
                 renderer: self.name(),
             })?;
         }
+        Ok(body)
+    }
+}
 
+impl WireRenderer for OpenAiChatRenderer {
+    fn name(&self) -> &'static str {
+        "openai-chat-completions"
+    }
+
+    fn render(
+        &self,
+        request: &CanonicalRequest,
+        cache_render_plan: Option<&serde_json::Value>,
+    ) -> Result<RenderedPayload, RenderError> {
+        let body = self.render_value(request, cache_render_plan)?;
         let bytes = serde_json::to_vec(&body)
             .map_err(|_| RenderError::InvalidRenderPlan {
                 renderer: self.name(),
@@ -170,6 +180,19 @@ pub enum GatewayRenderer {
 impl Default for GatewayRenderer {
     fn default() -> Self {
         GatewayRenderer::Chat(OpenAiChatRenderer)
+    }
+}
+
+impl GatewayRenderer {
+    pub(crate) fn render_value(
+        &self,
+        request: &CanonicalRequest,
+        cache_render_plan: Option<&serde_json::Value>,
+    ) -> Result<Value, RenderError> {
+        match self {
+            GatewayRenderer::Chat(r) => r.render_value(request, cache_render_plan),
+            GatewayRenderer::Responses(r) => r.render_value(request, cache_render_plan),
+        }
     }
 }
 
@@ -249,20 +272,12 @@ fn is_responses_item(v: &serde_json::Value) -> bool {
         .unwrap_or(false)
 }
 
-impl WireRenderer for OpenAiResponsesRenderer {
-    fn name(&self) -> &'static str {
-        "openai-responses"
-    }
-
-    fn message_list_key(&self) -> &'static str {
-        RESPONSES_LIST_KEY
-    }
-
-    fn render(
+impl OpenAiResponsesRenderer {
+    pub(crate) fn render_value(
         &self,
         request: &CanonicalRequest,
         cache_render_plan: Option<&serde_json::Value>,
-    ) -> Result<RenderedPayload, RenderError> {
+    ) -> Result<Value, RenderError> {
         let mut input = Vec::with_capacity(request.messages.len());
         for msg in &request.messages {
             // 单元素 content 且是 Responses 专有 item → 原样作为顶层 item。
@@ -324,7 +339,25 @@ impl WireRenderer for OpenAiResponsesRenderer {
                 renderer: self.name(),
             })?;
         }
+        Ok(body)
+    }
+}
 
+impl WireRenderer for OpenAiResponsesRenderer {
+    fn name(&self) -> &'static str {
+        "openai-responses"
+    }
+
+    fn message_list_key(&self) -> &'static str {
+        RESPONSES_LIST_KEY
+    }
+
+    fn render(
+        &self,
+        request: &CanonicalRequest,
+        cache_render_plan: Option<&serde_json::Value>,
+    ) -> Result<RenderedPayload, RenderError> {
+        let body = self.render_value(request, cache_render_plan)?;
         let bytes = serde_json::to_vec(&body)
             .map_err(|_| RenderError::InvalidRenderPlan {
                 renderer: self.name(),

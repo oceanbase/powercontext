@@ -17,7 +17,7 @@ use axum::body::{Body, Bytes};
 use http_body::{Body as HttpBody, Frame, SizeHint};
 use pc_gateway_core::ExecutionObservation;
 use pc_gateway_evidence::{DeliveryBoundary, DeliveryEvidence, EvidenceSink};
-use pc_gateway_protocol::{first_model_content_offset, OutputProtocol};
+use pc_gateway_protocol::{OutputProtocol, SseContentLocator};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
@@ -39,26 +39,28 @@ const LOCATE_LIMIT: usize = 256 * 1024;
 /// How many frame arrival times are kept while the first model content is not located yet.
 const ARRIVALS: usize = 1024;
 
-/// Frames seen so far of a body whose first model content is not located yet.
+/// Incremental locator and arrival timestamps for a body whose first model content is not located yet.
 struct Arriving {
-    protocol: OutputProtocol,
-    seen: Vec<u8>,
-    /// End offset in `seen` and arrival time of the frames, oldest first; frames of one millisecond share an entry.
+    locator: SseContentLocator,
+    bytes_seen: usize,
+    /// End offset in the outgoing wire body and arrival time of the frames, oldest first;
+    /// frames of one millisecond share an entry.
     arrivals: std::collections::VecDeque<(usize, u64)>,
 }
 
 impl Arriving {
-    fn frame(&mut self, data: &[u8], elapsed_ms: u64) {
-        self.seen.extend_from_slice(data);
+    fn frame(&mut self, data: &[u8], elapsed_ms: u64) -> Option<usize> {
+        self.bytes_seen = self.bytes_seen.saturating_add(data.len());
         match self.arrivals.back_mut() {
-            Some((end, at)) if *at == elapsed_ms => *end = self.seen.len(),
+            Some((end, at)) if *at == elapsed_ms => *end = self.bytes_seen,
             _ => {
                 if self.arrivals.len() == ARRIVALS {
                     self.arrivals.pop_front();
                 }
-                self.arrivals.push_back((self.seen.len(), elapsed_ms));
+                self.arrivals.push_back((self.bytes_seen, elapsed_ms));
             }
         }
+        self.locator.push(data)
     }
 
     /// When the frame holding the byte at `offset` arrived.
@@ -93,8 +95,8 @@ impl EvidenceBody {
             FirstContent::Arriving(protocol) => (
                 None,
                 Some(Arriving {
-                    protocol,
-                    seen: Vec::new(),
+                    locator: SseContentLocator::new(protocol),
+                    bytes_seen: 0,
                     arrivals: Default::default(),
                 }),
             ),
@@ -149,12 +151,10 @@ impl HttpBody for EvidenceBody {
                 self.body_bytes = self.body_bytes.saturating_add(data.len());
                 let elapsed_ms = self.observation.elapsed_ms();
                 if let Some(arriving) = self.arriving.as_mut() {
-                    arriving.frame(data, elapsed_ms);
                     // Only complete events count, so the content may lie in a frame that arrived earlier.
-                    let offset =
-                        first_model_content_offset(&arriving.seen, arriving.protocol, true);
+                    let offset = arriving.frame(data, elapsed_ms);
                     let arrived = offset.and_then(|offset| arriving.arrived(offset));
-                    if offset.is_some() || arriving.seen.len() > LOCATE_LIMIT {
+                    if offset.is_some() || arriving.bytes_seen > LOCATE_LIMIT {
                         self.arriving = None;
                     }
                     if let Some(arrived) = arrived {
@@ -208,6 +208,7 @@ mod tests {
     use http_body_util::BodyExt;
     use pc_gateway_core::RequestControl;
     use pc_gateway_evidence::{BufferedEvidenceSink, EvidenceEvent};
+    use pc_gateway_protocol::first_model_content_offset;
     use std::collections::VecDeque;
     use std::convert::Infallible;
 
@@ -352,6 +353,74 @@ mod tests {
         assert_eq!(body.collect().await.unwrap().to_bytes(), wire.as_slice());
         assert_eq!(
             boundaries(&sink),
+            ["framework_handoff", "first_body_frame", "body_completed"]
+        );
+    }
+
+    #[tokio::test]
+    async fn arriving_locator_handles_split_utf8_and_stops_after_locate_limit() {
+        // Multi-byte UTF-8 character split across two frames still records the earlier frame's timestamp.
+        let wire = "data: {\"choices\":[{\"delta\":{\"content\":\"秘密\"}}]}\n\n";
+        let split = wire.find("秘").unwrap() + 1;
+        let control = RequestControl::new(
+            tokio::time::Instant::now() + std::time::Duration::from_secs(30),
+            None,
+        );
+        let sink = Arc::new(BufferedEvidenceSink::new());
+        let mut body = EvidenceBody::wrap(
+            Body::new(Frames(
+                vec![
+                    Bytes::copy_from_slice(&wire.as_bytes()[..split]),
+                    Bytes::copy_from_slice(&wire.as_bytes()[split..]),
+                ]
+                .into(),
+            )),
+            control.observation(),
+            sink.clone(),
+            FirstContent::Arriving(OutputProtocol::OpenAiChat),
+        );
+        body.frame().await.unwrap().unwrap();
+        let first_frame_ms = control.observation().elapsed_ms();
+        assert!(!boundaries(&sink).iter().any(|b| b == "first_model_content"));
+        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        body.frame().await.unwrap().unwrap();
+        let reported = sink
+            .events()
+            .into_iter()
+            .find_map(|event| match event {
+                EvidenceEvent::Delivery(e)
+                    if matches!(e.boundary, DeliveryBoundary::FirstModelContent) =>
+                {
+                    Some(e.elapsed_ms)
+                }
+                _ => None,
+            })
+            .unwrap();
+        assert!(reported <= first_frame_ms);
+
+        // Reasoning frames exceeding LOCATE_LIMIT drop arriving state cleanly without recording false content.
+        let filler = Bytes::from(format!(
+            "data: {{\"choices\":[{{\"delta\":{{\"reasoning_content\":\"{}\"}}}}]}}\n\n",
+            "r".repeat(1024)
+        ));
+        let mut frames = vec![filler; (LOCATE_LIMIT / 1024) + 2];
+        frames.push(Bytes::from_static(
+            b"data: {\"choices\":[{\"delta\":{\"content\":\"after limit\"}}]}\n\n",
+        ));
+        let control2 = RequestControl::new(
+            tokio::time::Instant::now() + std::time::Duration::from_secs(30),
+            None,
+        );
+        let sink2 = Arc::new(BufferedEvidenceSink::new());
+        let body2 = EvidenceBody::wrap(
+            Body::new(Frames(frames.into())),
+            control2.observation(),
+            sink2.clone(),
+            FirstContent::Arriving(OutputProtocol::OpenAiChat),
+        );
+        let _ = body2.collect().await.unwrap().to_bytes();
+        assert_eq!(
+            boundaries(&sink2),
             ["framework_handoff", "first_body_frame", "body_completed"]
         );
     }

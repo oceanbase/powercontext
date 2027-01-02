@@ -45,11 +45,10 @@ impl WireRenderer for SubscriptionRenderer {
         request: &CanonicalRequest,
         plan: Option<&Value>,
     ) -> Result<RenderedPayload, RenderError> {
-        let payload = self.inner.render(request, plan)?;
         let Some(ref subscription) = self.subscription else {
-            return Ok(payload);
+            return self.inner.render(request, plan);
         };
-        let mut body: Value = serde_json::from_slice(&payload.bytes).map_err(|_| invalid())?;
+        let mut body = self.inner.render_value(request, plan)?;
         match subscription {
             SubscriptionProtocol::Codex => {
                 crate::codex::adapt(&mut body, self.message_list_key())?;
@@ -77,7 +76,7 @@ impl WireRenderer for SubscriptionRenderer {
         }
         Ok(RenderedPayload {
             bytes: serde_json::to_vec(&body).map_err(|_| invalid())?.into(),
-            content_type: payload.content_type,
+            content_type: "application/json",
         })
     }
 
@@ -99,5 +98,72 @@ impl WireRenderer for SubscriptionRenderer {
 fn invalid() -> RenderError {
     RenderError::InvalidRenderPlan {
         renderer: "subscription",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        CanonicalMessage, OpenAiChatRenderer, OpenAiResponsesRenderer, OutputLimits, Role,
+    };
+
+    fn sample_request(stream: bool) -> CanonicalRequest {
+        CanonicalRequest {
+            model: "gpt-5".into(),
+            messages: vec![CanonicalMessage {
+                role: Role::User,
+                content: vec![Value::String("hello".into())],
+                content_null: false,
+                tool_calls: None,
+                tool_call_id: None,
+                extra_fields: Default::default(),
+            }],
+            tools: Vec::new(),
+            instructions: None,
+            native_cache_fields: None,
+            output_limits: OutputLimits {
+                max_output_tokens: None,
+            },
+            stream,
+            response_format: None,
+            tool_choice: None,
+            store: None,
+            previous_response_id: None,
+            passthrough_fields: None,
+            token_limit_field: None,
+            conversation: None,
+        }
+    }
+
+    #[test]
+    fn subscription_render_preserves_provider_adaptations_and_validation() {
+        let req = sample_request(false);
+        let codex = SubscriptionRenderer {
+            inner: GatewayRenderer::Responses(OpenAiResponsesRenderer),
+            subscription: Some(SubscriptionProtocol::Codex),
+        };
+        let rendered: Value =
+            serde_json::from_slice(&codex.render(&req, None).unwrap().bytes).unwrap();
+        assert_eq!(rendered["stream"], true);
+        assert_eq!(rendered["store"], false);
+
+        let kimi = SubscriptionRenderer {
+            inner: GatewayRenderer::Responses(OpenAiResponsesRenderer),
+            subscription: Some(SubscriptionProtocol::Kimi),
+        };
+        let rendered: Value =
+            serde_json::from_slice(&kimi.render(&req, None).unwrap().bytes).unwrap();
+        assert_eq!(rendered["stream"], true);
+        assert_eq!(rendered["store"], false);
+
+        let claude = SubscriptionRenderer {
+            inner: GatewayRenderer::Chat(OpenAiChatRenderer),
+            subscription: Some(SubscriptionProtocol::Claude),
+        };
+        let rendered: Value =
+            serde_json::from_slice(&claude.render(&req, None).unwrap().bytes).unwrap();
+        assert_eq!(rendered["model"], "gpt-5");
+        assert!(claude.render(&sample_request(true), None).is_err());
     }
 }

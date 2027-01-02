@@ -39,6 +39,20 @@ pub(crate) struct ResponsesProjection {
 }
 
 impl ResponsesProjection {
+    pub(crate) fn push_text_delta(
+        &mut self,
+        output_index: usize,
+        content_index: usize,
+        delta: &str,
+    ) {
+        self.text
+            .entry(output_index)
+            .or_default()
+            .entry(content_index)
+            .or_default()
+            .push_str(delta);
+    }
+
     pub fn accept(&mut self, mut value: Value) -> Option<()> {
         let Self {
             terminal,
