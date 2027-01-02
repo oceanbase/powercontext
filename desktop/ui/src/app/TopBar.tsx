@@ -517,6 +517,7 @@ function ScopeMenu({
   currentContextRef.current = { generation, query: searchQuery };
   const searchInputRef = useRef<HTMLInputElement>(null);
   const menuWrapRef = useRef<HTMLDivElement>(null);
+  const isComposingRef = useRef(false);
 
   const showSearch = canList || preview;
 
@@ -708,7 +709,20 @@ function ScopeMenu({
     );
   }
 
+  function isImeComposing(event: React.KeyboardEvent): boolean {
+    return (
+      isComposingRef.current ||
+      event.nativeEvent.isComposing ||
+      event.keyCode === 229 ||
+      event.key === "Process"
+    );
+  }
+
   function handleMenuKeyDown(event: React.KeyboardEvent<HTMLDivElement>) {
+    if (isImeComposing(event)) {
+      event.stopPropagation();
+      return;
+    }
     if (event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();
@@ -734,6 +748,10 @@ function ScopeMenu({
   }
 
   function handleSearchKeyDown(event: React.KeyboardEvent<HTMLInputElement>) {
+    if (isImeComposing(event)) {
+      event.stopPropagation();
+      return;
+    }
     if (
       event.key === "ArrowDown" ||
       event.key === "ArrowUp" ||
@@ -779,6 +797,12 @@ function ScopeMenu({
             autoComplete="off"
             spellCheck={false}
             onChange={(event) => setRawQuery(event.target.value)}
+            onCompositionStart={() => {
+              isComposingRef.current = true;
+            }}
+            onCompositionEnd={() => {
+              isComposingRef.current = false;
+            }}
             onKeyDown={handleSearchKeyDown}
           />
           {rawQuery.length > 0 && (

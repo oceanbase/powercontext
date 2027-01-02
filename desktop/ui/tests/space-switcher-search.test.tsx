@@ -17,6 +17,7 @@
 import {
   act,
   cleanup,
+  fireEvent,
   render,
   screen,
   waitFor,
@@ -879,4 +880,69 @@ test("re-issues search when returning to a query whose prior response was discar
   expect(
     screen.queryByRole("menuitem", { name: "Loading spaces..." }),
   ).toBeNull();
+});
+
+test("ignores Enter and navigation/cancel keys during IME composition with a single match, then selects on normal Enter", async () => {
+  const activeScope = makeScope("scope-origin", "Original space");
+  const singleMatch = makeScope("scope-release-single", "Release Assistant");
+
+  vi.mocked(desktopApi.scopes).mockImplementation(async (_gen, query) => {
+    if (query === "Release") {
+      return { items: [singleMatch], next_cursor: null };
+    }
+    return { items: [activeScope], next_cursor: null };
+  });
+
+  const user = userEvent.setup({ delay: null });
+  const state = makeConnectedState({ generation: 1, scope: activeScope });
+  const onSelectScope = vi.fn().mockResolvedValue(undefined);
+
+  render(
+    <TopBar
+      state={state}
+      language="en"
+      onManageConnections={vi.fn()}
+      onSelectScope={onSelectScope}
+    />,
+  );
+
+  await user.click(
+    screen.getByRole("button", {
+      name: "Current memory space: Original space",
+    }),
+  );
+  const searchInput = screen.getByRole("searchbox", {
+    name: "Search memory spaces by title",
+  });
+
+  await user.type(searchInput, "Release");
+  expect(
+    await screen.findByRole("menuitemradio", { name: /Release Assistant/ }),
+  ).toBeTruthy();
+
+  // Pressing Enter, ArrowDown, ArrowUp, or Escape during IME composition must not select, move focus, or close.
+  fireEvent.keyDown(searchInput, { key: "Enter", isComposing: true });
+  fireEvent.keyDown(searchInput, { key: "ArrowDown", isComposing: true });
+  fireEvent.keyDown(searchInput, { key: "ArrowUp", isComposing: true });
+  fireEvent.keyDown(searchInput, { key: "Escape", isComposing: true });
+  expect(onSelectScope).not.toHaveBeenCalled();
+  expect(document.activeElement).toBe(searchInput);
+  expect(
+    screen.getByRole("searchbox", { name: "Search memory spaces by title" }),
+  ).toBeTruthy();
+
+  // Same when composition state is tracked via compositionstart / compositionend.
+  fireEvent.compositionStart(searchInput);
+  fireEvent.keyDown(searchInput, { key: "Enter" });
+  expect(onSelectScope).not.toHaveBeenCalled();
+  expect(
+    screen.getByRole("searchbox", { name: "Search memory spaces by title" }),
+  ).toBeTruthy();
+  fireEvent.compositionEnd(searchInput);
+
+  // Normal non-composing Enter selects the single match and closes the switcher.
+  await user.keyboard("{Enter}");
+  expect(onSelectScope).toHaveBeenCalledTimes(1);
+  expect(onSelectScope).toHaveBeenCalledWith(1, "scope-release-single");
+  expect(screen.queryByRole("menu")).toBeNull();
 });
