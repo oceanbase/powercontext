@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from pathlib import Path
 from typing import Any
@@ -24,9 +25,11 @@ from fastapi.testclient import TestClient
 
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
 from powercontext.builtin.runtime import InferenceConfig, RuntimeConfig
+from powercontext.builtin.sources import CONTENT_SOURCE_DEFINITION, ContentCapture
 from powercontext.limits import MAX_SOURCE_CONTENT_CHARS, MAX_SOURCE_CONTENT_CHARS_CEILING
 from powercontext.server.factory import create_server_app
 from powercontext.server.settings import McpConfig, ServerSettings
+from powercontext.sources import SourceDefinitionRegistry, project_source_for_transport
 
 
 def _app(tmp_path: Path, *, max_chars: int | None = None):
@@ -78,6 +81,39 @@ def test_configured_limit_replaces_the_default(tmp_path: Path) -> None:
     assert accepted.status_code == 202, accepted.text
     assert rejected.status_code == 422, rejected.text
     assert "1000-character" in rejected.text
+
+
+def test_content_observations_enforce_the_effective_limit_before_persistence(tmp_path: Path) -> None:
+    registry = SourceDefinitionRegistry((CONTENT_SOURCE_DEFINITION,))
+
+    async def observation(source_id: str, content: str) -> dict[str, Any]:
+        source = await registry.resolve(ContentCapture(source_id=source_id, content=content))
+        return project_source_for_transport(registry, source).model_dump(mode="json")
+
+    with TestClient(_app(tmp_path, max_chars=10)) as client:
+        scope_id = _create_scope(client)
+        accepted = client.post(
+            "/v1/source-observations",
+            json={
+                "scope_id": scope_id,
+                "observation": asyncio.run(observation("at-limit", "字" * 10)),
+            },
+        )
+        rejected = client.post(
+            "/v1/source-observations",
+            json={
+                "scope_id": scope_id,
+                "observation": asyncio.run(observation("over-limit", "字" * 11)),
+            },
+        )
+        listing = client.get(f"/v1/scopes/{scope_id}/sources")
+
+    assert accepted.status_code == 202, accepted.text
+    assert rejected.status_code == 422, rejected.text
+    errors = rejected.json()["error"]["details"]["errors"]
+    assert ["body", "observation", "payload", "content"] in [item["loc"] for item in errors]
+    assert listing.status_code == 200, listing.text
+    assert [item["source_id"] for item in listing.json()["items"]] == ["at-limit"]
 
 
 def test_configured_limit_above_the_default_accepts_larger_content(tmp_path: Path) -> None:

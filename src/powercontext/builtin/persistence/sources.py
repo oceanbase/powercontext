@@ -68,6 +68,7 @@ from powercontext.sources import (
     SourceObservation,
     SourceRef,
     SourceSequenceLocator,
+    project_source_for_transport,
 )
 from powercontext.sources.evidence import log_evidence_neutralized
 
@@ -247,7 +248,17 @@ class SourceRepository:
                         source, item.material, representation="native", name=ref.source_type, saved_at=stored.saved_at
                     )
                 elif stored.value != source:
-                    raise StoredPayloadConflictError("source", (scope_id, ref))
+                    # Earlier Servers retained remote Content as an observation. An exact
+                    # replay keeps that representation and its original evidence binding.
+                    if not (
+                        isinstance(source, ContentSource)
+                        and not source.working_note
+                        and not source.handoff_receipt
+                        and source.internal is None
+                        and isinstance(stored.value, SourceObservation)
+                        and stored.value == project_source_for_transport(self._registry, source)
+                    ):
+                        raise StoredPayloadConflictError("source", (scope_id, ref))
                 else:
                     await self._retain_native_header(connection, scope_id, ref, source)
                 results.append((stored, False))

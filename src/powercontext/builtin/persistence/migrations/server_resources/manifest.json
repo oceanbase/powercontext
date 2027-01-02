@@ -72,6 +72,10 @@
     "v1_6_5": [
       "schemas/sqlite-v1_6_5.json",
       "schemas/mysql-v1_6_5.json"
+    ],
+    "000": [
+      "schemas/sqlite-000.json",
+      "schemas/mysql-000.json"
     ]
   },
   "sqlite_vector_upgrades": [
@@ -135,6 +139,9 @@
     ],
     "v1_6_5": [
       "a28b28efe84918a60d2e3f00508a83343cda2e12d926dae01622b115e79aa075"
+    ],
+    "000": [
+      "f0c0577398a69b8d74243c53eab22c69a802cef272541c474a44faf69d29791a"
     ]
   },
   "affected_objects": [
@@ -486,6 +493,11 @@
       "vector_backfill",
       "portable_storage",
       "atomic_memory_evidence_projection"
+    ],
+    "000": [
+      "vector_backfill",
+      "portable_storage",
+      "atomic_memory_evidence_projection"
     ]
   },
   "retained_fingerprints": {
@@ -513,7 +525,8 @@
     "schemas/mysql-v1_5_0_006.json",
     "schemas/mysql-v1_6_3.json",
     "schemas/mysql-v1_6_4.json",
-    "schemas/mysql-v1_6_5.json"
+    "schemas/mysql-v1_6_5.json",
+    "schemas/mysql-000.json"
   ],
   "mysql_history": "mysql",
   "mysql_schema_extensions": {

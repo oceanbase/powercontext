@@ -1,5 +1,5 @@
-name: Upload CI diagnostics
-description: Preserve diagnostic archives through transient upload failures without replacing existing artifacts
+name: Upload immutable CI archive
+description: Preserve immutable CI archives through transient upload failures without replacing existing artifacts
 inputs:
   name:
     description: Artifact name, unique to this upload owner in the workflow run

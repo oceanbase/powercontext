@@ -176,14 +176,17 @@ def test_languages_round_trip_relations_and_source(repository, path, name, calle
 def test_fts_path_boundaries_and_scope_isolation(repository):
     root, service = repository
     assert any(item["path"] == "budget.py" for item in query(service, "explore", query="billing allowance").items)
-    for path in ("A%_/value.py", "a%_/value.py", "A%_ /value.py"):
+    paths = ("A%_/value.py", "A%_ /value.py")
+    for path in paths:
         destination = root / path
         destination.parent.mkdir(exist_ok=True)
         destination.write_text("def ExactCase(): return 1\n")
     git(root, "add", ".")
     service.sync("scope")
-    for path in ("A%_/value.py", "a%_/value.py", "A%_ /value.py"):
+    for path in paths:
         assert {item["path"] for item in query(service, "map", path_prefix=path).items} == {path}
+    # Test case-sensitive lookup even on a case-insensitive filesystem.
+    assert not query(service, "map", path_prefix="a%_/value.py").items
     fingerprint, definition = symbol(service, "fit", "budget.py")
     scoped = query(
         service, "impact", expected=fingerprint, symbol_id=definition["id"], path_prefix="budget.py", depth=3

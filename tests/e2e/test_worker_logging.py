@@ -619,7 +619,15 @@ def _assert_spawned_failure_case(
         for record in parent_records
         if record.get("event") == "artifact_processing.failed" and record.get("scope") == scope_id
     )
-    child = next(record for record in scoped_child if record.get("event") == "artifact_processing.worker.failed")
+    child = next(
+        (record for record in scoped_child if record.get("event") == "artifact_processing.worker.failed"), None
+    )
+    assert child is not None, (
+        f"Missing worker failure event for {failure['worker_id']}: "
+        f"{failure.get('error_code')} / {failure.get('exception_type')}; "
+        f"worker events: {[record.get('event') for record in scoped_child]}"
+    )
+
     if scope_id in _MIGRATION_FAILURES:
         assert failure["error_code"] == child["error_code"] == _MIGRATION_FAILURES[scope_id]
     assert failure["worker_id"] == child["worker_id"]

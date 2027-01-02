@@ -27,13 +27,14 @@ import rfc8785
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_serializer
 from pydantic.alias_generators import to_camel
 from referencing.exceptions import Unresolvable
-from sqlalchemy import update
+from sqlalchemy import select, update
 
-from powercontext import InvalidSourceObservationError
+from powercontext import InvalidSourceObservationError, SourceConflictError
+from powercontext.builtin.persistence.atomic_memory_evidence_schema import SOURCE_EVIDENCE_BINDINGS_TABLE
 from powercontext.builtin.persistence.source_definitions import SourceDefinitionManifestRepository
 from powercontext.builtin.persistence.sqlite import SQLiteConfig, SQLiteProfile
-from powercontext.builtin.persistence.tables import SHARED_TABLES, SOURCE_DEFINITION_MANIFESTS_TABLE
-from powercontext.builtin.runtime import SubmitSourceObservation
+from powercontext.builtin.persistence.tables import SHARED_TABLES, SOURCE_DEFINITION_MANIFESTS_TABLE, SOURCES_TABLE
+from powercontext.builtin.runtime import CommitConnectorCheckpoint, SubmitSourceObservation
 from powercontext.builtin.runtime.relational import RelationalContexts
 from powercontext.builtin.sources import CONTENT_SOURCE_DEFINITION, ContentCapture
 from powercontext.builtin.sources.content import ContentSource, ContentSourceAdapter
@@ -41,6 +42,7 @@ from powercontext.builtin.sources.observation_validation import json_schema_vali
 from powercontext.sources import (
     TEXT_EVIDENCE_PROJECTION_KEY,
     AdapterSourceDefinition,
+    ConnectorBinding,
     Source,
     SourceCatalog,
     SourceDefinitionManifest,
@@ -168,6 +170,50 @@ def test_source_observation_remains_usable_without_worker_definition_code() -> N
         assert catalog.projection_keys(projected) == (TEXT_EVIDENCE_PROJECTION_KEY,)
         assert registry.project(projected, TEXT_EVIDENCE_PROJECTION_KEY) == projection
         assert TextEvidence.model_validate(projection).content == "Keep the remote contract declarative."
+
+    asyncio.run(scenario())
+
+
+def test_content_observation_replay_after_native_upgrade_preserves_evidence(tmp_path) -> None:
+    async def scenario() -> None:
+        registry = SourceDefinitionRegistry((CONTENT_SOURCE_DEFINITION,))
+        capture = ContentCapture(source_id="retained-content", content="原始证据", metadata={"host": "codex"})
+        observation = project_source_for_transport(registry, await registry.resolve(capture))
+        config = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'content-upgrade.db'}")
+        async with SQLiteProfile.open(config, tables=SHARED_TABLES) as profile:
+            old = RelationalContexts(database=profile.database, source_registry=SourceDefinitionRegistry(()))
+            await old.register_source_definition(manifest_for_definition(CONTENT_SOURCE_DEFINITION))
+            initial = await old.submit_source_observation(
+                SubmitSourceObservation(scope_id="scope", observation=observation)
+            )
+            async with profile.database.transaction() as connection:
+                payload = await connection.scalar(select(SOURCES_TABLE.c.payload))
+                evidence = (await connection.execute(select(SOURCE_EVIDENCE_BINDINGS_TABLE))).mappings().one()
+
+        async with SQLiteProfile.open(config, tables=SHARED_TABLES) as profile:
+            current = RelationalContexts(database=profile.database, source_registry=registry)
+            replay = await current.submit_source_observation(
+                SubmitSourceObservation(scope_id="scope", observation=observation)
+            )
+            assert replay == initial
+            stored = await (await current.get("scope")).sources.get(observation)
+            assert isinstance(stored, SourceObservation)
+            assert stored == observation
+            binding = ConnectorBinding(
+                scope_id="scope", binding_id="collector", connector_name="history", connector_version="1"
+            )
+            checkpoint = await current.commit_connector_checkpoint(
+                CommitConnectorCheckpoint(binding=binding, expected=None, checkpoint={"sequence": replay.sequence})
+            )
+            assert (await current.connector_checkpoint(binding)) == checkpoint
+            changed = project_source_for_transport(
+                registry, await registry.resolve(capture.model_copy(update={"content": "different evidence"}))
+            )
+            with pytest.raises(SourceConflictError):
+                await current.submit_source_observation(SubmitSourceObservation(scope_id="scope", observation=changed))
+            async with profile.database.transaction() as connection:
+                assert (await connection.execute(select(SOURCES_TABLE.c.payload))).scalars().one() == payload
+                assert (await connection.execute(select(SOURCE_EVIDENCE_BINDINGS_TABLE))).mappings().one() == evidence
 
     asyncio.run(scenario())
 

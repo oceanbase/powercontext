@@ -68,4 +68,15 @@ VS Code 支持通过 `chat.pluginLocations` 加载本地 Agent Plugin 目录：
 
 该插件包仅提供 MCP 连接定义与工作流 Skill，Memory 的检索、写入、修订、Handoff 与持久化仍由已运行的 PowerContext Server 及其 MCP 工具负责。
 
-鉴权凭据由加载插件的宿主或客户端统一管理。由于 Agent Plugins 1.0.0 规范未定义远程 MCP 服务的标准凭据引用字段，仓库中的 `mcp.json` 不包含静态凭据或 token 占位符，请勿将 Bearer token 直接写入 `mcp.json`。
+认证由加载该 package 的 Agent 或 client 管理。Agent Plugins 1.0.0 不定义远程
+MCP server 的可移植 credential-reference 字段，因此仓库中的 `mcp.json` 不包含静态
+credentials 或 token placeholders。不要把 bearer token 写入 `mcp.json`。
+
+当某个 Agent 支持 Agent Plugin skills 和 MCP configuration，并且你只需要显式的
+Memory 与 Handoff 操作而不是专属 integration 时，可以使用这个 package。
+
+## 与 Source 插件配合
+
+Agent Plugin 负责客户端接入；历史数据读取由 [Source 插件](../workflows/source-plugins.md#agent-客户端的插件分工)负责。
+宿主通过公共 MCP 发现采集能力、显式选择资料和 Scope、添加目标并查询或启停。加载可信代码和部署 Runtime 由管理员完成。
+新增 agent 客户端沿用此分工，优先复用本包的 Skill 与 MCP 配置；原生 Hook、认证和清单差异留在宿主适配层。

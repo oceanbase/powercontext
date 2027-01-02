@@ -76,7 +76,7 @@ export async function prepareGenerator(info) {
     for (const [index, downloadUrl] of urls.entries()) {
       try {
         // curl honors proxy settings and Retry-After, and retries only download failures.
-        await run(
+        const { stdout: status } = await run(
           "curl",
           [
             "--fail",
@@ -94,10 +94,16 @@ export async function prepareGenerator(info) {
             "45",
             "--output",
             temporary,
+            "--write-out",
+            "%{http_code}",
             downloadUrl,
           ],
           { timeout: 180_000, windowsHide: true },
         );
+        // Some curl builds return success for a failed HTTP response with retries enabled.
+        if (!/^2\d\d$/.test(status)) {
+          throw new Error(`OpenAPI Generator download returned HTTP ${status}`);
+        }
         break;
       } catch (error) {
         await rm(temporary, { force: true });

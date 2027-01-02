@@ -37,11 +37,12 @@ Sources 在信息被筛选为长期知识之前保留原始证据：Content Sour
 
 ## 选择采集入口
 
-- **Agent Prompt Hook**：在[接入指南](../integrations/index.md)中开启对应宿主的采集开关。
-- **历史 Codex Prompt**：Server 运行期间可执行 `powercontext import-sessions --host codex` 从 `CODEX_HOME` 或 `~/.codex` 导入历史用户 Prompt（支持写入远程 Server）。命令写入普通 Content Source，在 Codex home 下维护与目标 Server 绑定的持久 checkpoint，跳过无法解析 Scope 的 workspace，可先用 `--dry-run` 预览。
-- **文件与对象存储**：使用 [OpenDAL Connector](ingest-text-files-with-opendal.md)。
-- **Scope Profile 主体证据**：按 [Scope Profile](use-profiles.md) 写入。
-- **应用或评测事件**：使用对应适配器；[Bub 采集](../integrations/evaluation.md)须显式启用。
+- Agent Prompt Hook：在[接入指南](../integrations/index.md)中选择宿主对应的采集开关。
+- 安装前的 Codex Prompt：使用 [Codex Source 插件](source-plugins.md#codex-历史会话)，显式选择 session 文件和目标 Scope。
+- 已有 Codex Memory：使用 [Codex Memory Source 插件](import-codex-memory.md)导入 `.codex/memories` 的派生文本资料。
+- 文件与对象存储：使用 [OpenDAL Connector](ingest-text-files-with-opendal.md)。
+- Scope Profile 的主体证据：按 [Scope Profile](use-profiles.md)写入。
+- 应用或评测事件：使用应用对应适配器；[Bub 采集](../integrations/evaluation.md)需要显式启用。
 
 ## 声明 Source 权威性
 

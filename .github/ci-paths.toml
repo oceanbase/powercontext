@@ -192,6 +192,7 @@ native = [
   "tests/native/**", "tests/test_service*.py", "tests/test_cursor_secret.py", "tests/test_server.py",
 ]
 harness = [
+  "docker/Dockerfile", ".dockerignore",
   "src/powercontext/server/**",
   "src/powercontext/client/**", "src/powercontext/http/**", "src/powercontext/transport.py",
   "scripts/oceanbase_ci.py",
@@ -248,6 +249,8 @@ observability = [
   "tests/e2e/*observability*", "tests/builtin/runtime/*worker*", "tests/builtin/runtime/*model_usage*",
 ]
 isolated_installations = [
+  ".dockerignore",
+  "integrations/codex/source_plugin/**", "integrations/codex/memory_source_plugin/**",
   "integrations/langchain/**", "tests/langchain_middleware/test_packaging.py",
   "scripts/ci_role_smoke.py", "scripts/ci_installation_roles.py", "tests/test_ci_installation_roles.py",
   "scripts/prepare_bundle_dependencies.py", "scripts/release_version.py", "scripts/ci_verify_*_release.py",
