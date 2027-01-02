@@ -346,6 +346,10 @@ A Core 400/422 request rejection is instead a non-retryable HTTP 400 body with `
 Core's `code` when available, and `reason_codes`; a missing or unusable Core code falls back to
 `core_http_<status>`. A rejected body that stalls past 2 seconds or exceeds 8 KiB is status-only and, having no Core
 envelope, also falls back to retryable `gate_paused`. 401/403, 408, 409, 413 and 429 stay on that path.
+Gateway-generated HTTP 502 responses with `{"decision":"send_indeterminate"}` include `x-should-retry: false` while
+keeping HTTP 502 and the JSON decision unchanged. Definitively unsent (`not_sent`) responses, upstream error
+pass-throughs and other Gateway outcomes do not set this header; clients that do not honor it still need an explicit
+retry policy.
 Custom embedding sinks must keep synchronous callbacks bounded, nonblocking and free of I/O; route blocking writers
 through `JsonEvidenceSink` and keep one sink per host. Custom writers must return I/O errors without panicking.
 Rust integrations consume the nested per-field `CallEvidence.usage` instead of the demo record's former flat token/completeness fields. There is no production record-store migration. They must replace `RawResponse.ttft_ms` with the explicit first-byte/completion fields and handle

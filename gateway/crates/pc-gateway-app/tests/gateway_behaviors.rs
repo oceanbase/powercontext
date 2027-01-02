@@ -2690,6 +2690,14 @@ async fn epoch_requires_a_terminal_chat_stream_event_before_release() {
         let case = format!("enforcing={enforcing}, target_support={target_support}");
         assert_eq!(response.status(), 502, "{case}");
         assert_eq!(
+            response
+                .headers()
+                .get("x-should-retry")
+                .and_then(|value| value.to_str().ok()),
+            Some("false"),
+            "{case}"
+        );
+        assert_eq!(
             response.json::<Value>().await.unwrap()["decision"],
             "send_indeterminate"
         );
@@ -4942,4 +4950,193 @@ async fn required_core_transport_is_rejected_before_discovery() {
             .is_err(),
         "invalid Core transport must not receive discovery requests"
     );
+}
+
+#[tokio::test]
+async fn send_indeterminate_sets_non_retry_header_without_affecting_not_sent_or_upstream_errors() {
+    use tokio::io::AsyncReadExt;
+
+    let disconnect_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let disconnect_addr = disconnect_listener.local_addr().unwrap();
+    let disconnect_posts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let disconnect_posts_task = disconnect_posts.clone();
+    let disconnect_server = tokio::spawn(async move {
+        while let Ok((mut stream, _)) = disconnect_listener.accept().await {
+            let posts = disconnect_posts_task.clone();
+            tokio::spawn(async move {
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 4096];
+                let header_end = loop {
+                    let read = stream.read(&mut tmp).await.unwrap_or(0);
+                    if read == 0 {
+                        return;
+                    }
+                    buf.extend_from_slice(&tmp[..read]);
+                    if let Some(pos) = buf.windows(4).position(|window| window == b"\r\n\r\n") {
+                        break pos + 4;
+                    }
+                };
+                let headers = String::from_utf8_lossy(&buf[..header_end]);
+                let content_length = headers
+                    .lines()
+                    .find_map(|line| {
+                        let (name, value) = line.split_once(':')?;
+                        name.eq_ignore_ascii_case("content-length")
+                            .then(|| value.trim().parse::<usize>().ok())
+                            .flatten()
+                    })
+                    .unwrap_or(0);
+                while buf.len() - header_end < content_length {
+                    let read = stream.read(&mut tmp).await.unwrap_or(0);
+                    if read == 0 {
+                        return;
+                    }
+                    buf.extend_from_slice(&tmp[..read]);
+                }
+                posts.fetch_add(1, Ordering::SeqCst);
+                drop(stream);
+            });
+        }
+    });
+
+    let disconnect_chat = format!("http://{disconnect_addr}/v1/chat/completions");
+    let disconnect_responses = format!("http://{disconnect_addr}/v1/responses");
+    let disconnect_gateway = Gateway::start_with_binding(
+        vec![],
+        None,
+        &[
+            ("PC_GATEWAY_STEERING", "off"),
+            ("PC_GATEWAY_UPSTREAM_URL_CHAT", disconnect_chat.as_str()),
+            (
+                "PC_GATEWAY_UPSTREAM_URL_RESPONSES",
+                disconnect_responses.as_str(),
+            ),
+        ],
+        true,
+        false,
+        false,
+    )
+    .await;
+
+    for (format, route) in [("chat", "chat/completions"), ("responses", "responses")] {
+        for streaming in [false, true] {
+            let before = disconnect_posts.load(Ordering::SeqCst);
+            let response = disconnect_gateway
+                .post(route, &request(format, "simple", streaming))
+                .await;
+            assert_eq!(response.status(), 502, "{format} streaming={streaming}");
+            assert_eq!(
+                response
+                    .headers()
+                    .get("x-should-retry")
+                    .and_then(|value| value.to_str().ok()),
+                Some("false"),
+                "{format} streaming={streaming}"
+            );
+            assert_eq!(
+                response.json::<Value>().await.unwrap(),
+                json!({ "decision": "send_indeterminate" }),
+                "{format} streaming={streaming}"
+            );
+            assert_eq!(
+                disconnect_posts.load(Ordering::SeqCst),
+                before + 1,
+                "{format} streaming={streaming}"
+            );
+        }
+    }
+    disconnect_server.abort();
+
+    // Upstream HTTP 502 error pass-through and healthy 200 responses must not carry x-should-retry.
+    let upstream_502 =
+        br#"{"error":{"type":"server_error","message":"upstream bad gateway"}}"#.to_vec();
+    let healthy_chat = Reply::fixture("fantasy_chat_simple", 0);
+    let healthy_responses = Reply::fixture("fantasy_responses_simple", 0);
+    let passthrough_gateway = Gateway::start(
+        vec![
+            Reply {
+                body: upstream_502.clone(),
+                content_type: "application/json",
+                status: 502,
+            },
+            Reply {
+                body: upstream_502.clone(),
+                content_type: "application/json",
+                status: 502,
+            },
+            Reply {
+                body: upstream_502.clone(),
+                content_type: "application/json",
+                status: 502,
+            },
+            Reply {
+                body: upstream_502.clone(),
+                content_type: "application/json",
+                status: 502,
+            },
+            healthy_chat,
+            healthy_responses,
+        ],
+        None,
+    )
+    .await;
+    for (format, route) in [("chat", "chat/completions"), ("responses", "responses")] {
+        for streaming in [false, true] {
+            let response = passthrough_gateway
+                .post(route, &request(format, "simple", streaming))
+                .await;
+            assert_eq!(response.status(), 502, "{format} streaming={streaming}");
+            assert!(
+                !response.headers().contains_key("x-should-retry"),
+                "upstream 502 must not set x-should-retry ({format} streaming={streaming})"
+            );
+            assert_eq!(response.bytes().await.unwrap().as_ref(), upstream_502);
+        }
+    }
+    for (format, route) in [("chat", "chat/completions"), ("responses", "responses")] {
+        let response = passthrough_gateway
+            .post(route, &request(format, "simple", false))
+            .await;
+        assert_eq!(response.status(), 200, "{format}");
+        assert!(!response.headers().contains_key("x-should-retry"));
+    }
+
+    // Definitively unsent requests (connection refused) must remain distinguishable and omit x-should-retry.
+    let closed_port = {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.local_addr().unwrap().port()
+    };
+    let closed_chat = format!("http://127.0.0.1:{closed_port}/v1/chat/completions");
+    let closed_responses = format!("http://127.0.0.1:{closed_port}/v1/responses");
+    let not_sent_gateway = Gateway::start_with_binding(
+        vec![],
+        None,
+        &[
+            ("PC_GATEWAY_STEERING", "off"),
+            ("PC_GATEWAY_MAX_ATTEMPTS", "1"),
+            ("PC_GATEWAY_UPSTREAM_URL_CHAT", closed_chat.as_str()),
+            (
+                "PC_GATEWAY_UPSTREAM_URL_RESPONSES",
+                closed_responses.as_str(),
+            ),
+        ],
+        true,
+        false,
+        false,
+    )
+    .await;
+    for (format, route) in [("chat", "chat/completions"), ("responses", "responses")] {
+        for streaming in [false, true] {
+            let response = not_sent_gateway
+                .post(route, &request(format, "simple", streaming))
+                .await;
+            assert_eq!(response.status(), 502, "{format} streaming={streaming}");
+            assert!(
+                !response.headers().contains_key("x-should-retry"),
+                "not_sent must not set x-should-retry ({format} streaming={streaming})"
+            );
+            let body: Value = response.json().await.unwrap();
+            assert_eq!(body["decision"], "not_sent");
+        }
+    }
 }

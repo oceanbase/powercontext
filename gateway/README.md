@@ -18,7 +18,7 @@ The Gateway collects the final output for optional prefix extraction separately 
 
 If startup discovery fails, model requests return 503 while discovery retries. Inspect `/healthz` for `model_ready` and `last_recall_succeeded`. A running independent route stays usable during a Core outage. Drain and restart the Gateway when changing Core policy, identity or upstream configuration. Policy changes do not invalidate existing snapshots immediately.
 
-Requests with uncertain delivery are not automatically resent. On managed routes when Core is unreachable, the default is to pause model traffic. `PC_GATEWAY_DEGRADE=passthrough` allows marked passthrough only in deployments where Core protection permits it.
+Requests with uncertain delivery are not automatically resent. Gateway-generated HTTP 502 responses carrying `{"decision":"send_indeterminate"}` include `x-should-retry: false` so compatible clients do not retry automatically; definitively unsent (`not_sent`) responses and upstream error pass-throughs do not set this header, and clients that do not honor it still need an explicit retry policy. On managed routes when Core is unreachable, the default is to pause model traffic. `PC_GATEWAY_DEGRADE=passthrough` allows marked passthrough only in deployments where Core protection permits it.
 
 The default upstream uses the same API format as the client. [Subscription adapters](SUBSCRIPTIONS.md) provide channel-specific conversions. The Gateway does not serve the Anthropic Messages API.
 

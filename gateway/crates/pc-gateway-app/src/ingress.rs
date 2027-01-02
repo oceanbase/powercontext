@@ -2482,6 +2482,10 @@ fn respond(outcome: ManagedOutcome, protocol: OutputProtocol) -> Response {
         }
         ManagedOutcome::SendIndeterminate => (
             StatusCode::BAD_GATEWAY,
+            [(
+                header::HeaderName::from_static("x-should-retry"),
+                header::HeaderValue::from_static("false"),
+            )],
             Json(serde_json::json!({ "decision": "send_indeterminate" })),
         )
             .into_response(),
@@ -2690,6 +2694,93 @@ pub(crate) mod tests {
             OutputProtocol::OpenAiResponses,
         );
         assert_eq!(response.status(), StatusCode::CONFLICT);
+    }
+
+    #[tokio::test]
+    async fn send_indeterminate_sets_non_retry_header_and_preserves_status_and_body() {
+        let responses = [
+            respond(
+                ManagedOutcome::SendIndeterminate,
+                OutputProtocol::OpenAiChat,
+            ),
+            respond(
+                ManagedOutcome::SendIndeterminate,
+                OutputProtocol::OpenAiResponses,
+            ),
+            respond_chat_sse(ManagedOutcome::SendIndeterminate),
+            respond_responses_sse(ManagedOutcome::SendIndeterminate),
+        ];
+        for response in responses {
+            assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+            assert_eq!(
+                response
+                    .headers()
+                    .get("x-should-retry")
+                    .and_then(|value| value.to_str().ok()),
+                Some("false")
+            );
+            let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            assert_eq!(
+                serde_json::from_slice::<Value>(&body).unwrap(),
+                serde_json::json!({ "decision": "send_indeterminate" })
+            );
+        }
+    }
+
+    #[test]
+    fn non_indeterminate_outcomes_and_upstream_errors_omit_should_retry_header() {
+        let outcomes = [
+            ManagedOutcome::NotSent { attempts: 1 },
+            ManagedOutcome::Released {
+                binding: None,
+                status: 502,
+                content_type: "application/json".into(),
+                body: Bytes::from_static(br#"{"error":"upstream_bad_gateway"}"#),
+            },
+            ManagedOutcome::Released {
+                binding: None,
+                status: 200,
+                content_type: "application/json".into(),
+                body: Bytes::from_static(br#"{"ok":true}"#),
+            },
+            ManagedOutcome::Degraded {
+                status: 502,
+                content_type: "application/json".into(),
+                body: Bytes::from_static(br#"{"error":"upstream_bad_gateway"}"#),
+            },
+            ManagedOutcome::Blocked {
+                reason_codes: vec!["forbidden".into()],
+            },
+            ManagedOutcome::Withheld {
+                reason_codes: vec!["reason".into()],
+                retryable: false,
+            },
+            ManagedOutcome::Withheld {
+                reason_codes: vec!["context-refresh-required".into()],
+                retryable: true,
+            },
+            ManagedOutcome::AdmissionExpired,
+            ManagedOutcome::Stopped {
+                reason: LifecycleStopReason::DeadlineExceeded,
+                model_send: pc_gateway_types::ModelSendState::PossiblySent,
+            },
+            ManagedOutcome::GatePaused("gate_unavailable".into()),
+            ManagedOutcome::GateRejected {
+                status: 400,
+                code: Some("invalid_request".into()),
+                reason_codes: vec!["context-binding-required".into()],
+            },
+        ];
+        for outcome in outcomes {
+            let response = respond(outcome, OutputProtocol::OpenAiChat);
+            assert!(
+                !response.headers().contains_key("x-should-retry"),
+                "unexpected x-should-retry header on status {}",
+                response.status()
+            );
+        }
     }
 
     pub(crate) async fn lifecycle_router(
