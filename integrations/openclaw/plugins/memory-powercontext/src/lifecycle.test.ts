@@ -1697,4 +1697,43 @@ describe("OpenClaw operational message filtering on automatic capture", () => {
       expect(harness.warnings).toEqual([]);
     },
   );
+
+  it.each(["agent_end", "before_compaction"] as const)(
+    "preserves envelope-prefixed fenced examples, substantive tool JSON, and non-host Current time prose on %s",
+    async (hookName) => {
+      const harness = createLifecycleHarness();
+      const hook = harness.hooks.get(hookName)!;
+      const run = async (id: string, content: string) => {
+        const messages = [{ role: "user", content }];
+        if (hookName === "agent_end") {
+          await hook({ success: true, runId: id, messages }, sessionContext);
+        } else {
+          await hook({ messageCount: 1, messages }, sessionContext);
+        }
+      };
+
+      const envelopedFence = [
+        "[Telegram Alice +5m] ```text",
+        "HEARTBEAT_OK",
+        "NO_REPLY",
+        "```",
+      ].join("\n");
+      const userToolJson = [
+        'Tool output: {"preferred_language":"French"}',
+        "Please remember this preference.",
+      ].join("\n");
+      const userTimeProse = "Current time: 14:30 (UTC), remind me to call Alice at 15:00 (UTC)";
+
+      await run("run-enveloped-fence", envelopedFence);
+      await run("run-user-tool-json", userToolJson);
+      await run("run-user-time-prose", userTimeProse);
+
+      expect(harness.capturedContents).toEqual([
+        "User: ```text\nHEARTBEAT_OK\nNO_REPLY\n```",
+        `User: ${userToolJson}`,
+        `User: ${userTimeProse}`,
+      ]);
+      expect(harness.warnings).toEqual([]);
+    },
+  );
 });

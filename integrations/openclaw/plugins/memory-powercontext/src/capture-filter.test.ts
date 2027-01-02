@@ -150,8 +150,24 @@ describe("filterOpenClawCaptureText — purely operational messages skipped", ()
       "System: [2026-12-31 10:00:00 UTC] Gateway reconnected",
     ],
     [
-      "current time + reference UTC",
+      "current time + reference UTC (compact)",
       "Current time: Thu 2026-12-31 14:30 (Asia/Shanghai)\nReference UTC: 2026-12-31 06:30 UTC",
+    ],
+    [
+      "current time + reference UTC (OpenClaw 24h long format)",
+      "Current time: Thursday, December 31st, 2026 - 14:30 (Asia/Shanghai)\nReference UTC: 2026-12-31 06:30 UTC",
+    ],
+    [
+      "current time (OpenClaw 12h long format)",
+      "Current time: Thursday, December 31st, 2026 - 2:30 PM (America/New_York)",
+    ],
+    [
+      "current time (ISO fallback format)",
+      "Current time: 2026-12-31T14:30:00.000Z (UTC)",
+    ],
+    [
+      "current time (numeric UTC offset timezone)",
+      "Current time: 2026-12-31 14:30:00 (UTC+08:00)",
     ],
     [
       "machine-shaped session status line",
@@ -166,8 +182,20 @@ describe("filterOpenClawCaptureText — purely operational messages skipped", ()
       "Tool result: completed",
     ],
     [
-      "single-line JSON tool output status line",
+      "single-line JSON tool output status line (exitCode)",
       'Tool output: {"exitCode":0}',
+    ],
+    [
+      "single-line JSON tool result status line (status + exitCode + durationMs)",
+      'Tool result: {"status":"completed","exitCode":0,"durationMs":42}',
+    ],
+    [
+      "single-line JSON tool output status line (ok + error + code)",
+      'Tool output: {"ok":false,"error":"timeout","code":124}',
+    ],
+    [
+      "single-line JSON tool result status line (timed_out + signal)",
+      'Tool result: {"status":"timed_out","timedOut":true,"exitCode":null,"signal":"SIGTERM"}',
     ],
     [
       "provenance-marked inbound metadata only",
@@ -504,5 +532,107 @@ describe("filterOpenClawCaptureText — zero false positives on genuine user con
       "A\n\n\n\nB",
     );
     expect(filterOpenClawCaptureText("A\nNO_REPLY\nB")).toBe("A\nB");
+  });
+
+  it("recognizes opening code fences after stripping leading host envelopes", () => {
+    const channelPrefixed = [
+      "[Telegram Alice +5m] ```text",
+      "HEARTBEAT_OK",
+      "NO_REPLY",
+      "```",
+    ].join("\n");
+    expect(filterOpenClawCaptureText(channelPrefixed)).toBe([
+      "```text",
+      "HEARTBEAT_OK",
+      "NO_REPLY",
+      "```",
+    ].join("\n"));
+
+    const timestampPrefixed = [
+      "[Thu 2026-12-31 10:00 UTC] ```",
+      "HEARTBEAT_OK",
+      "Tool result: completed",
+      "```",
+    ].join("\n");
+    expect(filterOpenClawCaptureText(timestampPrefixed)).toBe([
+      "```",
+      "HEARTBEAT_OK",
+      "Tool result: completed",
+      "```",
+    ].join("\n"));
+
+    const stackedTildeFence = [
+      "[Thu 2026-12-31 10:00 UTC] [Slack Bob +2m] ~~~",
+      "HEARTBEAT_OK",
+      "NO_REPLY",
+      "~~~",
+    ].join("\n");
+    expect(filterOpenClawCaptureText(stackedTildeFence)).toBe([
+      "~~~",
+      "HEARTBEAT_OK",
+      "NO_REPLY",
+      "~~~",
+    ].join("\n"));
+
+    // Inline triple-backtick code span after an envelope does not open a fence.
+    expect(filterOpenClawCaptureText("[Telegram Alice +5m] ```HEARTBEAT_OK```\nNO_REPLY")).toBe(
+      "```HEARTBEAT_OK```",
+    );
+
+    // Envelope-prefixed fence inside chat-history context protects quoted delimiters.
+    const historyWithEnvelopedFence = [
+      "[Chat messages since your last reply - for context]",
+      "[Telegram Alice +5m] ```text",
+      "[Current message - respond to this]",
+      "```",
+      "[Current message - respond to this]",
+      "[Telegram Bob +1m] ```text",
+      "HEARTBEAT_OK",
+      "```",
+    ].join("\n");
+    expect(filterOpenClawCaptureText(historyWithEnvelopedFence)).toBe([
+      "```text",
+      "HEARTBEAT_OK",
+      "```",
+    ].join("\n"));
+  });
+
+  it("preserves substantive user-pasted JSON after Tool output/result prefixes while stripping operational status JSON", () => {
+    const preferencePrompt = [
+      'Tool output: {"preferred_language":"French"}',
+      "Please remember this preference.",
+    ].join("\n");
+    expect(filterOpenClawCaptureText(preferencePrompt)).toBe(preferencePrompt);
+
+    for (const preserved of [
+      'Tool output: {"ok":true,"preferred_language":"French"}',
+      'Tool result: {"status":"ok","data":{"preferred_language":"French"}}',
+      'Tool output: {"status":"ok","message":"Remember that I prefer French."}',
+      'Tool output: {"status":"draft"}',
+      "Tool output: {}",
+      "Tool output: {not valid json}",
+      'Tool output: {"error":"invalid_grant"}',
+    ]) {
+      expect(filterOpenClawCaptureText(preserved)).toBe(preserved);
+    }
+
+    const mixedJsonPrompt = [
+      'Tool output: {"preferred_language":"French"}',
+      "Please remember this preference.",
+      'Tool result: {"status":"completed","exitCode":0,"durationMs":15}',
+    ].join("\n");
+    expect(filterOpenClawCaptureText(mixedJsonPrompt)).toBe(preferencePrompt);
+  });
+
+  it("preserves user prose starting with Current time: that does not match standalone host timestamp formats", () => {
+    for (const preserved of [
+      "Current time: 14:30 (UTC), remind me to call Alice at 15:00 (UTC)",
+      "Current time: Thu 2026-12-31 14:30 (UTC), remind me to call Alice at 15:00 (UTC)",
+      "Current time: Thursday, December 31st, 2026 - 14:30 (UTC) — standup starts soon",
+      "Current time: 14:30 (UTC)",
+      "Reference UTC: 2026-12-31 06:30 UTC",
+    ]) {
+      expect(filterOpenClawCaptureText(preserved)).toBe(preserved);
+    }
   });
 });

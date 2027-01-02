@@ -57,18 +57,31 @@ const REMOVABLE_MEMORY_XML_TAGS = new Set([
   "relevant-memories",
 ]);
 
+const WEEKDAY_SHORT = "Mon|Tue|Wed|Thu|Fri|Sat|Sun";
+const WEEKDAY_FULL = "Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday";
+const MONTH_NAME =
+  "January|February|March|April|May|June|July|August|September|October|November|December"
+  + "|Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec";
+
 const FENCE_OPEN_RE = /^[ \t]{0,3}(`{3,}|~{3,})([^\r\n]*)$/;
-const LEADING_TIMESTAMP_PREFIX_RE =
-  /^\[(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)[ \t]+\d{4}-\d{2}-\d{2}[ \t]+\d{2}:\d{2}(?::\d{2})?(?:[ \t]+[^\]\r\n]{1,32})?\][ \t]*/;
+const LEADING_TIMESTAMP_PREFIX_RE = new RegExp(
+  `^\\[(?:${WEEKDAY_SHORT})[ \\t]+\\d{4}-\\d{2}-\\d{2}[ \\t]+\\d{2}:\\d{2}(?::\\d{2})?(?:[ \\t]+[^\\]\\r\\n]{1,32})?\\][ \\t]*`,
+);
 const LEADING_ENVELOPE_PREFIX_RE = /^\[([^\]\r\n]{1,200})\][ \t]*/;
-const ENVELOPE_MARKER_RE =
-  /\+\d+[smhd]\b|\bjust now\b|\b(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)[ \t]+\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}/;
+const ENVELOPE_MARKER_RE = new RegExp(
+  `\\+\\d+[smhd]\\b|\\bjust now\\b|\\b(?:${WEEKDAY_SHORT})[ \\t]+\\d{4}-\\d{2}-\\d{2}[T ]\\d{2}:\\d{2}`,
+);
 
 const STANDALONE_ACK_TOKEN_RE = /^(?:HEARTBEAT_OK|NO_REPLY)[.!]?$/;
 const MESSAGE_ID_HINT_RE = /^\[message_id:\s*[^\]\r\n]+\]$/i;
 const MEDIA_ATTACHED_NOTE_RE = /^\[media attached(?: \d+\/\d+)?: [^\r\n]+\]$/;
-const CURRENT_TIME_LINE_RE =
-  /^Current time:[ \t]+[^\r\n]*\b\d{1,2}:\d{2}(?::\d{2})?\b[^\r\n]*\([^()\r\n]{1,64}\)$/;
+const CURRENT_TIME_LINE_RE = new RegExp(
+  `^Current time:[ \\t]+(?:`
+    + `(?:${WEEKDAY_FULL}|${WEEKDAY_SHORT}),[ \\t]+(?:${MONTH_NAME})[ \\t]+\\d{1,2}(?:st|nd|rd|th)?,[ \\t]+\\d{4}[ \\t]+[-—–][ \\t]+\\d{1,2}:\\d{2}(?::\\d{2})?(?:[ \\t]+[AP]M)?`
+    + `|`
+    + `(?:(?:${WEEKDAY_SHORT})[ \\t]+)?\\d{4}-\\d{2}-\\d{2}[T ]\\d{2}:\\d{2}(?::\\d{2}(?:\\.\\d{1,3})?)?(?:Z|[+-]\\d{2}:?\\d{2})?`
+    + `)[ \\t]+\\([A-Za-z0-9_./:+-]{1,64}\\)$`,
+);
 const REFERENCE_UTC_LINE_RE = /^Reference UTC:[ \t]+\d{4}-\d{2}-\d{2}[ \t]+\d{2}:\d{2}(?::\d{2})?[ \t]+UTC$/;
 const SESSION_STATUS_LINE_RE =
   /^(?:Session status:[ \t]+(?:active|idle|running|completed|stopped|closed|ok)(?:[ \t]+\([^)\r\n]*=[^)\r\n]*\))?|\[Session status:[ \t]*[^\]\r\n]+\])$/i;
@@ -76,8 +89,26 @@ const CRON_DIRECT_LINE_RE = /^\[cron:[^\]\r\n]+\](?:[ \t]+[^\r\n]*)?$/;
 const SYSTEM_EVENT_LINE_RE = /^System:[ \t]*\[(?:unknown-time|\d{4}-\d{2}-\d{2}[^\]\r\n]*)\](?:[ \t]+[^\r\n]*)?$/;
 const EXEC_COMPLETION_LINE_RE = /^Exec[ \t]+(?:finished|failed)[ \t]*\([^)\r\n]+\)(?::[^\r\n]*)?$/;
 const OPENCLAW_RUNTIME_MARKER_RE = /^\[openclaw: captured [^\]\r\n]+\]$/;
-const TOOL_RESULT_STATUS_LINE_RE =
-  /^Tool[ \t]+(?:result|output):[ \t]+(?:(?:completed|ok|success|succeeded|failed|error|done|timeout|timed out|cancelled|canceled|aborted|skipped|pending|running|no output)(?:[ \t]*\([^)\r\n]{1,80}\))?|\{[^\r\n]*\})$/i;
+
+const TOOL_STATUS_LINE_PREFIX_RE = /^Tool[ \t]+(?:result|output):[ \t]+(.+)$/i;
+const TOOL_STATUS_PLAIN_RE = /^([a-z_]+(?:[ \t]+[a-z]+)?)(?:[ \t]*\([^)\r\n]{1,80}\))?$/i;
+const TOOL_STATUS_WORDS = new Set([
+  "completed", "ok", "success", "succeeded", "failed", "error", "done",
+  "timeout", "timed_out", "timed out", "cancelled", "canceled", "aborted",
+  "skipped", "pending", "running", "exited", "no_output", "no output",
+]);
+const TOOL_STATUS_ENUM_KEYS = new Set(["status", "outcome"]);
+const TOOL_STATUS_BOOLEAN_KEYS = new Set([
+  "ok", "success", "timedOut", "timed_out", "aborted", "truncated", "unavailable", "disabled",
+]);
+const TOOL_STATUS_EXIT_KEYS = new Set(["exitCode", "exit_code"]);
+const TOOL_STATUS_AUXILIARY_KEYS = new Set([
+  "code", "signal", "exitSignal", "exit_signal",
+  "durationMs", "duration_ms", "runtimeMs", "runtime_ms", "elapsedMs", "elapsed_ms",
+  "pid", "startedAt", "endedAt",
+  "tool", "toolName", "tool_name", "callId", "call_id", "runId", "run_id", "sessionId", "session_id",
+  "error", "reason",
+]);
 
 const UNTRUSTED_METADATA_HEADER_RE =
   /^(?:Conversation info|Sender|Thread starter|Replied message|Reply target(?: of current user message)?|Reply chain(?: of current user message)?|Forwarded message(?: context)?|Chat history since last reply|Channel context|Location|Untrusted context|Untrusted metadata)[^\r\n]*\(untrusted[^()\r\n]*\):$/i;
@@ -212,6 +243,53 @@ function isStructuredDiagnosticJsonLine(trimmed: string): boolean {
   }
 }
 
+function isOperationalToolStatusJson(payload: string): boolean {
+  if (!payload.startsWith("{") || !payload.endsWith("}")) return false;
+  if (isStructuredDiagnosticJsonLine(payload)) return true;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(payload);
+  } catch {
+    return false;
+  }
+  const record = asOptionalRecord(parsed);
+  if (!record) return false;
+  const entries = Object.entries(record);
+  if (entries.length === 0) return false;
+
+  let hasPrimaryStatus = false;
+  for (const [key, value] of entries) {
+    if (value !== null && typeof value === "object") return false;
+    if (TOOL_STATUS_ENUM_KEYS.has(key)) {
+      if (typeof value !== "string" || !TOOL_STATUS_WORDS.has(value.trim().toLowerCase())) return false;
+      hasPrimaryStatus = true;
+    } else if (TOOL_STATUS_BOOLEAN_KEYS.has(key)) {
+      if (typeof value !== "boolean") return false;
+      hasPrimaryStatus = true;
+    } else if (TOOL_STATUS_EXIT_KEYS.has(key)) {
+      if (value === null || (typeof value === "number" && Number.isInteger(value))) {
+        hasPrimaryStatus = true;
+      } else {
+        return false;
+      }
+    } else if (!TOOL_STATUS_AUXILIARY_KEYS.has(key)) {
+      return false;
+    }
+  }
+  return hasPrimaryStatus;
+}
+
+function isOperationalToolStatusLine(trimmed: string): boolean {
+  const match = trimmed.match(TOOL_STATUS_LINE_PREFIX_RE);
+  if (!match) return false;
+  const payload = match[1]!.trim();
+  const plain = payload.match(TOOL_STATUS_PLAIN_RE);
+  if (plain) {
+    return TOOL_STATUS_WORDS.has(plain[1]!.replace(/[ \t]+/g, " ").toLowerCase());
+  }
+  return isOperationalToolStatusJson(payload);
+}
+
 function findClosingFence(lines: string[], start: number): number {
   const fence = matchFenceOpen(lines[start] ?? "");
   return fence ? findLine(lines, start + 1, (trimmed) => isFenceClose(trimmed, fence)) : -1;
@@ -244,7 +322,7 @@ function unwrapChatHistoryWrapper(lines: string[]): { lines: string[]; modified:
       if (isFenceClose(line, fence)) fence = undefined;
       continue;
     }
-    const opened = matchFenceOpen(line);
+    const opened = matchFenceOpen(line) ?? matchFenceOpen(stripLeadingHostEnvelope(line).line);
     if (opened) {
       fence = opened;
       continue;
@@ -397,13 +475,12 @@ function isOperationalStandaloneLine(trimmed: string): boolean {
     || MESSAGE_TOOL_DELIVERY_HINTS.has(trimmed)
     || MESSAGE_ID_HINT_RE.test(trimmed)
     || MEDIA_ATTACHED_NOTE_RE.test(trimmed)
-    || CURRENT_TIME_LINE_RE.test(trimmed)
     || SESSION_STATUS_LINE_RE.test(trimmed)
     || CRON_DIRECT_LINE_RE.test(trimmed)
     || SYSTEM_EVENT_LINE_RE.test(trimmed)
     || EXEC_COMPLETION_LINE_RE.test(trimmed)
     || OPENCLAW_RUNTIME_MARKER_RE.test(trimmed)
-    || TOOL_RESULT_STATUS_LINE_RE.test(trimmed)
+    || isOperationalToolStatusLine(trimmed)
     || isStructuredDiagnosticJsonLine(trimmed)
   );
 }
@@ -424,9 +501,13 @@ export function filterOpenClawCaptureText(rawText: string): string | undefined {
   let quote: QuoteState | undefined;
   let emittedContent = false;
   let removedSinceLastKept = false;
-  let lastLineWasCurrentTime = false;
   const pendingBlanks: string[] = [];
   const kept: string[] = [];
+
+  const markRemoved = () => {
+    modified = true;
+    if (emittedContent) removedSinceLastKept = true;
+  };
 
   const flushPendingBlanks = () => {
     if (pendingBlanks.length > 0) {
@@ -438,6 +519,8 @@ export function filterOpenClawCaptureText(rawText: string): string | undefined {
 
   for (let i = 0; i < lines.length; i++) {
     const rawLine = lines[i]!;
+
+    // 1. Verbatim protected regions: user fenced code blocks and multi-line quotations.
     if (fence) {
       kept.push(rawLine);
       if (isFenceClose(rawLine, fence)) fence = undefined;
@@ -448,6 +531,8 @@ export function filterOpenClawCaptureText(rawText: string): string | undefined {
       quote = advanceQuoteState(rawLine, quote, lines, i);
       continue;
     }
+
+    // 2. Blank lines: keep exact spacing between retained user lines; collapse blanks across stripped noise.
     if (!rawLine.trim()) {
       if (emittedContent) {
         if (!removedSinceLastKept) {
@@ -456,29 +541,18 @@ export function filterOpenClawCaptureText(rawText: string): string | undefined {
           pendingBlanks.push("");
         }
       }
-      lastLineWasCurrentTime = false;
       continue;
     }
 
+    // 3. Multi-line OpenClaw / PowerContext host blocks.
     const blockEnd = matchRemovableHostBlockEnd(lines, i);
     if (blockEnd !== -1) {
       i = blockEnd;
-      modified = true;
-      if (emittedContent) removedSinceLastKept = true;
-      lastLineWasCurrentTime = false;
+      markRemoved();
       continue;
     }
 
-    const openedFence = matchFenceOpen(rawLine);
-    if (openedFence) {
-      flushPendingBlanks();
-      fence = openedFence;
-      kept.push(rawLine);
-      emittedContent = true;
-      lastLineWasCurrentTime = false;
-      continue;
-    }
-
+    // 4. Strip leading host timestamp/channel envelope(s) before opening-fence or line classification.
     let candidateLine = rawLine;
     if (!emittedContent) {
       const stripped = stripLeadingHostEnvelope(candidateLine);
@@ -489,29 +563,42 @@ export function filterOpenClawCaptureText(rawText: string): string | undefined {
     }
     const candidateTrimmed = candidateLine.trim();
     if (!candidateTrimmed) {
-      if (emittedContent) removedSinceLastKept = true;
-      lastLineWasCurrentTime = false;
+      markRemoved();
       continue;
     }
 
-    if (lastLineWasCurrentTime && REFERENCE_UTC_LINE_RE.test(candidateTrimmed)) {
-      modified = true;
-      if (emittedContent) removedSinceLastKept = true;
-      lastLineWasCurrentTime = false;
+    // 5. Opening Markdown code fence (detected on the envelope-stripped user line).
+    const openedFence = matchFenceOpen(candidateLine);
+    if (openedFence) {
+      flushPendingBlanks();
+      fence = openedFence;
+      kept.push(candidateLine);
+      emittedContent = true;
       continue;
     }
+
+    // 6. Standalone host `Current time:` line (+ optional immediate `Reference UTC:` line).
+    if (CURRENT_TIME_LINE_RE.test(candidateTrimmed)) {
+      if (i + 1 < lines.length && REFERENCE_UTC_LINE_RE.test(lines[i + 1]!.trim())) {
+        i += 1;
+      }
+      markRemoved();
+      continue;
+    }
+
+    // 7. Standalone operational notices (ack tokens, delivery hints, tool status lines, diagnostics).
     if (isOperationalStandaloneLine(candidateTrimmed)) {
-      lastLineWasCurrentTime = CURRENT_TIME_LINE_RE.test(candidateTrimmed);
-      modified = true;
-      if (emittedContent) removedSinceLastKept = true;
+      markRemoved();
       continue;
     }
+
+    // 8. Whole-message operational prompts revealed after stripping leading wrappers/envelopes.
     if (!emittedContent && isWholeMessageOperationalPrompt([candidateLine, ...lines.slice(i + 1)].join("\n"))) {
       return undefined;
     }
 
+    // 9. Retain user content and track multi-line quotation state.
     flushPendingBlanks();
-    lastLineWasCurrentTime = false;
     emittedContent = true;
     kept.push(candidateLine);
     quote = advanceQuoteState(candidateLine, undefined, lines, i);
