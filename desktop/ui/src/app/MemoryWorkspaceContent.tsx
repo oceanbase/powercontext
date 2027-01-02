@@ -177,7 +177,6 @@ const NON_RETRYABLE_READ_CODES = new Set([
   "unauthorized",
   "credential_missing",
   "invalid_credential",
-  "authentication_unavailable",
   "credential_unavailable",
   "stale_context",
   "not_connected",
