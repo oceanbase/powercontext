@@ -15,6 +15,7 @@
  */
 
 import { createExtensionRuntime, ExtensionRunner } from '@earendil-works/pi-coding-agent'
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -38,11 +39,14 @@ function bestEffortCase(id: string): { input: Record<string, any>; expected: Rec
 type ProviderHeaders = Map<string, Record<string, string>>
 
 /** Installs the extension; `providers` receives the headers it registers per Pi provider. */
-function installExtension(providers: ProviderHeaders = new Map()): Map<string, Handler> {
+function installExtension(
+  providers: ProviderHeaders = new Map(),
+  registerCommand = vi.fn(),
+): Map<string, Handler> {
   const handlers = new Map<string, Handler>()
   powercontextPi({
     on: (event: string, handler: Handler) => handlers.set(event, handler),
-    registerCommand: vi.fn(),
+    registerCommand,
     registerTool: vi.fn(),
     // Like Pi, a registration's headers replace those of an earlier registration of the same provider.
     registerProvider: (name: string, config: { headers?: Record<string, string> }) => {
@@ -87,12 +91,221 @@ function flushProgress(currentCursor: number, remainingWork = false): Record<str
   }
 }
 
+beforeEach(() => {
+  // Each case models a fresh Pi process. Reloads within a case share state.
+  vi.stubGlobal(Symbol.for('powercontext.pi.capture.v1'), undefined)
+})
+
 afterEach(() => {
   vi.unstubAllEnvs()
   vi.unstubAllGlobals()
 })
 
 describe('PowerContext Pi extension', () => {
+  function captureSession() {
+    const register = vi.fn()
+    const handlers = installExtension(new Map(), register)
+    const pc = register.mock.calls.find(([name]) => name === 'pc')![1]
+    const notify = vi.fn()
+    const confirm = vi.fn(async () => false)
+    const context = (id: string) => ({
+      cwd: '/repo',
+      sessionManager: { getSessionId: () => id, getBranch: () => [] },
+      hasUI: true,
+      ui: { notify, confirm },
+    })
+    return {
+      notify,
+      confirm,
+      command: (args: string, id = 'release') => pc.handler(args, context(id)),
+      turn: (prompt: string, id = 'release') =>
+        handlers.get('before_agent_start')!({ prompt, systemPrompt: 'Base' }, context(id)),
+      compact: () => handlers.get('session_before_compact')!({ signal: new AbortController().signal }, context('release')),
+    }
+  }
+
+  it('uses capture state at turn start, including while recall is in flight, and never queues paused input', async () => {
+    vi.stubEnv('POWERCONTEXT_PI_SCOPE_ID', 'project:demo')
+    const sources: string[] = []
+    const queries: string[] = []
+    const flushes: number[] = []
+    const fetch = scopeAwareFetch(async (url, init) => {
+      const body = JSON.parse(String(init?.body))
+      if (url.endsWith('/v1/context/prepare')) {
+        queries.push(body.query)
+        return Response.json({ schema: 'powercontext.prepared-context.v1', status: 'ready', content: 'Prior', content_bytes: 5 })
+      }
+      if (url.endsWith('/v1/sources/content')) return Response.json({ position: sources.push(body.content) })
+      if (url.endsWith('/v1/memory/flush')) {
+        flushes.push(sources.length)
+        return Response.json(flushProgress(sources.length))
+      }
+      throw new Error('unexpected route')
+    })
+    vi.stubGlobal('fetch', fetch)
+    const { command, turn, compact, notify } = captureSession()
+    const a = 'We normally release on Wednesday'
+    const b = 'What if we moved to Thursday?'
+    const c = 'Friday is confirmed for the release'
+    // Switch while the hook is awaiting its first asynchronous operation.
+    const first = turn(a)
+    await command('capture pause')
+    await command('capture pause')
+    await first
+    await compact()
+    await command('capture status')
+    expect(notify).toHaveBeenLastCalledWith(expect.stringContaining(': paused'), 'info')
+    const paused = turn(b)
+    await command('capture resume')
+    await command('capture resume')
+    expect(await paused).toMatchObject({ systemPrompt: expect.stringContaining('Prior') })
+    await compact()
+    expect(flushes).toEqual([1])
+    await turn(c)
+    await compact()
+    expect(queries).toEqual([a, b, c])
+    expect(sources).toEqual([a, c])
+    expect(flushes).toEqual([1, 2])
+  })
+
+  it('does not transfer capture permission across cancelled inputs, replacements, or sessions', async () => {
+    vi.stubEnv('POWERCONTEXT_PI_SCOPE_ID', 'project:demo')
+    vi.stubEnv('POWERCONTEXT_PI_PROMPT_RECALL', 'false')
+    const writes: string[] = []
+    vi.stubGlobal('fetch', scopeAwareFetch(async (url, init) => {
+      if (!url.endsWith('/v1/sources/content')) throw new Error('unexpected route')
+      return Response.json({ position: writes.push(JSON.parse(String(init?.body)).content) })
+    }))
+    const register = vi.fn()
+    const hooks = installExtension(new Map(), register)
+    const context = (id: string) => ({
+      cwd: '/repo', hasUI: true, ui: { notify: vi.fn() },
+      sessionManager: { getSessionId: () => id, getBranch: () => [] },
+    })
+    const pc = register.mock.calls.find(([name]) => name === 'pc')![1]
+    const first = context('one')
+    const command = (args: string) => pc.handler(args, first)
+    const images = [{ type: 'image', data: 'YQ==', mimeType: 'image/png' }]
+    // Pi gives concurrent prompt() calls separate async continuations.
+    const submit = async () => {
+      const result = await hooks.get('input')!({ text: 'same', images }, first)
+      expect(result).toEqual({ action: 'continue' })
+      const resume = AsyncLocalStorage.snapshot()
+      return (prompt: string, attachments = images, ctx = first) =>
+        resume(() => hooks.get('before_agent_start')!({ prompt, images: attachments, systemPrompt: 'Base' }, ctx))
+    }
+
+    await submit() // Handled by a later extension. It never starts a turn.
+    const earlier = await submit()
+    await command('capture pause')
+    const paused = await submit()
+    const delayed = await submit()
+    await paused('reused deferred attachments', images)
+    await earlier('expanded before pause')
+    await command('capture resume')
+    await delayed('expanded while paused', [...images])
+    await delayed('duplicate paused callback')
+    await (await submit())('different session', images, context('two'))
+    const resumed = await submit()
+    await resumed('expanded after resume', [...images])
+    await resumed('duplicate callback')
+    expect(writes).toEqual(['expanded before pause', 'expanded after resume'])
+  })
+
+  it('consumes input decisions once even when Pi reloads between input and turn start', async () => {
+    vi.stubEnv('POWERCONTEXT_PI_SCOPE_ID', 'project:demo')
+    vi.stubEnv('POWERCONTEXT_PI_PROMPT_RECALL', 'false')
+    const writes: string[] = []
+    vi.stubGlobal('fetch', scopeAwareFetch(async (url, init) => {
+      if (!url.endsWith('/v1/sources/content')) throw new Error('unexpected route')
+      return Response.json({ position: writes.push(JSON.parse(String(init?.body)).content) })
+    }))
+    const ctx = {
+      cwd: '/repo', hasUI: true, ui: { notify: vi.fn() },
+      sessionManager: { getSessionId: () => 'release', getBranch: () => [] },
+    }
+    const original = installExtension()
+    const submit = async () => {
+      const result = await original.get('input')!({ text: 'same' }, ctx) as { images?: unknown[] }
+      const resume = AsyncLocalStorage.snapshot()
+      return (hooks: typeof original, prompt: string) =>
+        resume(() => hooks.get('before_agent_start')!({ prompt, images: result.images, systemPrompt: 'Base' }, ctx))
+    }
+    const active = await submit()
+    await captureSession().command('capture pause')
+    const paused = await submit()
+    const replacement = installExtension()
+    await captureSession().command('capture resume')
+    await paused(replacement, 'resumed before delivery')
+    await active(replacement, 'accepted before reload')
+    await active(original, 'already consumed')
+    expect(writes).toEqual(['accepted before reload'])
+  })
+
+  it('keeps a pause across reloads, rejects invalid input and isolates other sessions', async () => {
+    vi.stubEnv('POWERCONTEXT_PI_PROMPT_RECALL', 'false')
+    const writes: string[] = []
+    const fetch = scopeAwareFetch(async (url, init) => {
+      if (!url.endsWith('/v1/sources/content')) throw new Error('unexpected route')
+      writes.push(JSON.parse(String(init?.body)).content)
+      return Response.json({ position: writes.length })
+    })
+    vi.stubGlobal('fetch', fetch)
+    const { command, turn, notify } = captureSession()
+    await command('capture pause')
+    for (const invalid of ['capture', 'capture start', 'capture resume extra']) {
+      await command(invalid)
+      expect(notify).toHaveBeenLastCalledWith(expect.stringContaining('Usage:'), 'error')
+    }
+    await command('capture status')
+    expect(notify).toHaveBeenLastCalledWith(expect.stringContaining(': paused'), 'info')
+    await command('help')
+    expect(notify).toHaveBeenLastCalledWith(expect.stringContaining('/pc capture pause | resume | status'), 'info')
+    await turn('skip')
+    await turn('/pc capture pause', 'another')
+    expect(fetch).not.toHaveBeenCalled()
+    await turn('other', 'another')
+    await turn('still paused')
+    const reloaded = captureSession()
+    await reloaded.command('capture status')
+    expect(reloaded.notify).toHaveBeenLastCalledWith(expect.stringContaining(': paused'), 'info')
+    await reloaded.turn('still paused after reload')
+    await reloaded.command('capture resume')
+    await turn('after resume')
+    expect(writes).toEqual(['other', 'after resume'])
+  })
+
+  it('cannot resume past the capture setting and explains it without reaching the Server', async () => {
+    vi.stubEnv('POWERCONTEXT_PI_CAPTURE_PROMPTS', 'false')
+    vi.stubEnv('POWERCONTEXT_PI_PROMPT_RECALL', 'false')
+    const fetch = vi.fn().mockRejectedValue(new Error('offline'))
+    vi.stubGlobal('fetch', fetch)
+    const { command, turn, notify } = captureSession()
+    await command('capture pause')
+    await command('capture resume')
+    await command('capture status')
+    expect(notify).toHaveBeenLastCalledWith(expect.stringContaining('Disabled by POWERCONTEXT_PI_CAPTURE_PROMPTS=false'), 'info')
+    await turn('never capture')
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it('keeps explicit search and confirmation available while paused', async () => {
+    vi.stubEnv('POWERCONTEXT_PI_SCOPE_ID', 'project:demo')
+    const fetch = scopeAwareFetch(async () => Response.json({ items: [] }))
+    vi.stubGlobal('fetch', fetch)
+    const { command, confirm } = captureSession()
+    await command('capture pause')
+    const memoryRoutes = () => fetch.mock.calls.map(([url]) => new URL(url).pathname)
+      .filter(path => path.startsWith('/v1/memory/'))
+    await command('search release')
+    await command('remember first')
+    expect(confirm).toHaveBeenCalledOnce()
+    expect(memoryRoutes()).toEqual(['/v1/memory/search'])
+    confirm.mockResolvedValueOnce(true)
+    await command('remember second')
+    expect(memoryRoutes()).toEqual(['/v1/memory/search', '/v1/memory/remember'])
+  })
+
   it('injects prepared context and captures the submitted prompt in the current Scope', async () => {
     vi.stubEnv('POWERCONTEXT_PI_SCOPE_ID', 'project:demo')
     const fetch = scopeAwareFetch(async (url: string, _init?: RequestInit) => {

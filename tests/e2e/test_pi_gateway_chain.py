@@ -323,6 +323,26 @@ def test_gateway_rejects_unbound_prepared_context_with_a_reason(pi_gateway: PiGa
     assert rejected_call["core_reason"] == "context-binding-required"
 
 
+def test_capture_pause_controls_the_plugin_independently_of_gateway_turns(pi_gateway: PiGatewayStack) -> None:
+    """Pausing local prompt Sources must leave the gateway's own recording policy intact."""
+    pi_gateway.environment["POWERCONTEXT_PI_CAPTURE_PROMPTS"] = "true"
+    paused = "Check the plover release while plugin capture is paused."
+    resumed = "Check the plover release after resuming."
+    host = pi_gateway.open()
+    try:
+        host.request("prompt", message="/pc capture pause")
+        host.prompt(paused)
+        host.request("prompt", message="/pc capture resume")
+        host.prompt(resumed)
+    finally:
+        host.close()
+
+    sources = pi_gateway.sources()
+    turns = [json.loads(item["content"]) for item in sources if item["source_id"].startswith("gw-turn-")]
+    assert [turn["user"] for turn in turns] == [paused, resumed]
+    assert [item["content"] for item in sources if item["source_id"].startswith("pi-user-prompt:")] == [resumed]
+
+
 def test_pi_turns_take_context_and_capture_only_from_the_gateway(pi_gateway: PiGatewayStack) -> None:
     first = "What is the verification color in the synthetic plover project?"
     second = "Repeat the plover verification color once more."

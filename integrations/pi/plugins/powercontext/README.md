@@ -15,6 +15,17 @@ Start `powercontext server run`, then open a new Pi session in the project. The 
 `powercontext-project-context` skill, `pc_*` Memory, Handoff, structured work-continuity, Experience, Skill, Topic Memory, and candidate-inspection tools, and `/pc`
 diagnostics. Candidate inspection is read-only; candidate approve, reject, and revise require explicit user confirmation and never install, publish, activate, or execute artifacts. External Skill discovery is read-only; importing or forking an exact resolved Skill requires explicit confirmation and does not execute or publish it.
 
+Use `/pc capture pause`, `/pc capture status`, and `/pc capture resume` for automatic input capture in this Pi session.
+A pause survives extension reload and switching away and back in this process. New sessions and a restarted Pi
+start from configuration, including when the restarted process opens a saved session.
+Status and `/pc help` work offline. The setting is checked at Pi input time, before expansion and compaction.
+Load PowerContext first among Pi 0.82 input handlers so it can track prompts even when images are reused.
+If an earlier handler breaks that association, the plugin skips unidentified turns with an image list while a
+paused input may be waiting. This clears when every input starts a turn, which a consuming extension can prevent.
+For text-only RPC prompts, omit the optional `images` field instead of sending an empty list.
+Previously accepted writes can finish. Paused turns are never backfilled. Resume respects
+`POWERCONTEXT_PI_CAPTURE_PROMPTS=false`. Recall, explicit saves, Pi history, model requests and Gateway capture are independent.
+
 The package resolves an explicit Scope, a durable workspace binding, or the Server default. Use
 `POWERCONTEXT_PI_BASE_URL`, `POWERCONTEXT_PI_SCOPE_ID`, and `POWERCONTEXT_PI_CAPTURE_PROMPTS` to adjust the connection,
 explicit override, and automatic prompt capture. Set `POWERCONTEXT_PI_PROMPT_RECALL=false` when Pi's model requests go

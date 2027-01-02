@@ -80,6 +80,33 @@ target and observed positions, lifecycle event, host, and stable failure class.
 
 ## Control prompt capture
 
+To pause automatic capture of user input in this Pi session, run `/pc capture pause`.
+Use `/pc capture status` to check the local state or `/pc help` to list commands. Both work offline.
+Run `/pc capture resume` to capture future eligible prompts. Repeating either command is safe.
+Resuming cannot override `POWERCONTEXT_PI_CAPTURE_PROMPTS=false`. In the same Pi process, a
+paused session stays paused across an extension reload or a switch away and back. A new session
+starts from configuration. Restarting Pi resets the pause, even if you reopen a saved session.
+
+The plugin checks the setting when it receives each Pi input, before prompt expansion or compaction.
+Earlier writes and flushes may finish. Prompts sent
+while paused are never queued for later capture. For example, submit “We normally release on
+Wednesday”, pause, submit “What if we moved to Thursday?”, resume and submit “Friday is confirmed
+for the release”. With capture enabled only the Wednesday and Friday prompts become Sources.
+
+When combining Pi 0.82 extensions, load PowerContext before other input handlers. It can then
+follow each prompt through async work even if another extension handles a prompt and reuses
+its images on a later turn. Reusing images never grants permission to capture a prompt.
+
+An earlier input handler may break that association. While a paused input could still be
+waiting, the plugin skips automatic capture of unidentified turns with an image list, even
+an empty one. Normal image capture resumes once all inputs have started turns. If an
+extension consumes an input without starting a turn, the ambiguity can last for the rest
+of the session. For text-only RPC prompts, omit the optional `images` field. Recall still works.
+
+**Privacy boundary.** Configured recall still sends a query to the Server. You can still use
+`/pc search` and explicitly confirm `/pc remember`. Pi history, model requests and independent
+Gateway capture follow their own settings.
+
 Prompt capture is enabled by default. Disable it before starting Pi when current work must not be recorded:
 
 ```bash

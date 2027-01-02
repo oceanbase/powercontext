@@ -26,6 +26,7 @@ import { boundedRecallQuery } from './recall-query.ts'
 export interface PluginRuntime {
   client: PowerContextClient
   config: ResolvedConfig
+  pausedCaptureSessions: Set<string>
   resolveScope: (cwd: string) => Promise<string>
   recordCapture?: (scopeId: string, position: number) => void
   flushPending?: (lifecycleEvent: string, signal?: AbortSignal) => Promise<PendingFlushResult>
@@ -39,6 +40,7 @@ export interface BeforeAgentStartInput {
   cwd: string
   sessionId: string
   branch: unknown
+  captureAtInput?: boolean
   signal?: AbortSignal
   runtime: PluginRuntime
 }
@@ -63,7 +65,11 @@ export function formatUntrustedContext(content: string): string {
 
 export async function recallBeforeAgentStart(input: BeforeAgentStartInput): Promise<{ systemPrompt: string } | undefined> {
   const prompt = input.prompt.trim()
-  const { promptRecall, capturePrompts } = input.runtime.config
+  // Snapshot before resolving the Scope or waiting for recall. A later resume cannot admit this prompt.
+  const { promptRecall } = input.runtime.config
+  const capturePrompts = input.runtime.config.capturePrompts
+    && (input.captureAtInput ?? !input.runtime.pausedCaptureSessions.has(input.sessionId))
+    && !/^\/pc\s+capture(?:\s|$)/.test(prompt)
   if (!prompt || (!promptRecall && !capturePrompts)) return undefined
 
   let scopeId: string
@@ -115,20 +121,22 @@ export async function recallBeforeAgentStart(input: BeforeAgentStartInput): Prom
       }
     }
 
-    const position = await captureUserPrompt({
-      client: input.runtime.client,
-      config: input.runtime.config,
-      scopeId,
-      prompt,
-      cwd: input.cwd,
-      sessionId: sessionId(input.sessionId),
-      turnId: nextTurnId(input.branch),
-      signal,
-      onFlushFailure: (position) => input.runtime.recordCapture?.(scopeId, position),
-      onFailure: (event, error) => input.runtime.diagnostic?.(event, error),
-    })
-    if (position !== undefined && !input.runtime.config.flushOnCapture) {
-      input.runtime.recordCapture?.(scopeId, position)
+    if (capturePrompts) {
+      const position = await captureUserPrompt({
+        client: input.runtime.client,
+        config: input.runtime.config,
+        scopeId,
+        prompt,
+        cwd: input.cwd,
+        sessionId: sessionId(input.sessionId),
+        turnId: nextTurnId(input.branch),
+        signal,
+        onFlushFailure: (position) => input.runtime.recordCapture?.(scopeId, position),
+        onFailure: (event, error) => input.runtime.diagnostic?.(event, error),
+      })
+      if (position !== undefined && !input.runtime.config.flushOnCapture) {
+        input.runtime.recordCapture?.(scopeId, position)
+      }
     }
 
     return content ? { systemPrompt: `${input.systemPrompt}\n\n${formatUntrustedContext(content)}` } : undefined
