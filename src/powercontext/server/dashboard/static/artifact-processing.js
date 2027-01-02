@@ -277,22 +277,23 @@ limitations under the License.
       void load(root, state);
     }
   });
-  // A note selection replaces the entire browser. Carry only its fixed target
-  // through this one swap, never the reading, completion flag or a history entry.
+  // Selection swaps the notes browser, while search and filters swap the workspace.
+  // Carry only the fixed target through this request, never progress or completion.
   document.addEventListener('htmx:beforeSwap', event => {
     const {target, xhr, shouldSwap} = event.detail;
-    if (!shouldSwap || !xhr || target?.id !== 'notes-browser') return;
+    if (!shouldSwap || !xhr || !['notes-browser', 'workspace'].includes(target?.id)) return;
+    if ([401, 403, 404].includes(xhr.status)) return;
     for (const [root, state] of instances) {
       if (state.suspended || state.tracking.target === null || !target.contains(root)) continue;
       const {scope, family} = root.dataset;
-      swapTargets.set(xhr, {scope, family, target: state.tracking.target});
+      swapTargets.set(xhr, {scope, family, container: target.id, target: state.tracking.target});
       break;
     }
   });
   document.addEventListener('htmx:afterSwap', event => {
     const {xhr, elt} = event.detail;
     const saved = swapTargets.get(xhr);
-    if (!saved || elt?.id !== 'notes-browser') return;
+    if (!saved || elt?.id !== saved.container) return;
     swapTargets.delete(xhr);
     mount();
     for (const [root, state] of instances) {

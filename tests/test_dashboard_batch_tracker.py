@@ -421,23 +421,25 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
   assert.equal(first.trackBtn.disabled, false);
   first.trackBtn.click();
 
-  // Match the note selector's outerHTML swap, including HTMX history cleanup.
-  function select(scope) {
+  // Both record selection and list filters use outerHTML swaps with HTMX history cleanup.
+  function swap(scope, id = 'notes-browser', query = '', status = 200) {
     const previous = panels[0];
-    const target = {id: 'notes-browser', contains: el => el === previous.root};
-    const xhr = {};
+    const target = {id, contains: el => el === previous.root};
+    const xhr = {status};
+    const pathInfo = {finalRequestPath: '/dashboard/notes?scope=' + scope + query};
+    if (query) page.dispatch('htmx:beforeRequest', {xhr, target, pathInfo});
     page.dispatch('htmx:beforeSwap', {xhr, target, shouldSwap: true});
     page.dispatch('htmx:beforeHistorySave');
     page.dispatch('htmx:beforeCleanupElement', {elt: target});
     previous.root.isConnected = false;
     const next = panels[0] = makePanel(scope);
-    const elt = {id: 'notes-browser', contains: el => el === next.root};
+    const elt = {id, contains: el => el === next.root};
     page.dispatch('htmx:afterSwap', {xhr, elt});
     page.dispatch('htmx:load');
     return next;
   }
   reads.push(ok(50, 70));
-  const same = select('S1');
+  const same = swap('S1');
   assert.equal(same.targetNode.textContent, '60', 'target must survive same-Scope selection');
   assert.equal(same.resetBtn.disabled, true);
   await flush();
@@ -445,8 +447,27 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
   assert.equal(same.headNode.textContent, '70');
   assert.equal(same.targetNode.textContent, '60');
   assert.equal(same.stateNode.textContent, 'TRACKING');
+  reads.push(ok(60, 75));
+  const search = swap('S1', 'workspace', '&q=python');
+  assert.equal(search.targetNode.textContent, '60', 'search must keep the fixed target');
+  assert.equal(search.cursorNode.textContent, '—');
+  assert.equal(search.headNode.textContent, '—');
+  assert.equal(search.resetBtn.disabled, true);
+  await flush();
+  assert.equal(search.cursorNode.textContent, '60');
+  assert.equal(search.headNode.textContent, '75');
+  assert.equal(search.targetNode.textContent, '60');
+  assert.equal(search.stateNode.textContent, 'COMPLETE_NEWER');
+
+  reads.push(ok(65, 80));
+  const forgotten = swap('S1', 'workspace', '&note_state=forgotten');
+  assert.equal(forgotten.stateNode.textContent, 'TRACKING', 'do not carry over completion');
+  await flush();
+  assert.equal(forgotten.targetNode.textContent, '60');
+  assert.equal(forgotten.cursorNode.textContent, '65');
+  assert.equal(forgotten.headNode.textContent, '80');
   reads.push(ok(80, 80, 'S2'));
-  const other = select('S2');
+  const other = swap('S2');
   await flush();
   assert.equal(other.statusBox.hidden, true);
   other.trackBtn.click();
@@ -454,9 +475,15 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
   other.refreshBtn.click();
   await flush();
   reads.push(ok(85, 90, 'S2'));
-  const restored = select('S2');
+  const restored = swap('S2');
   await flush();
   assert.equal(restored.statusBox.hidden, true);
+  restored.trackBtn.click();
+  assert.equal(restored.statusBox.hidden, false);
+  reads.push(ok(90, 95, 'S2'));
+  const denied = swap('S2', 'workspace', '&q=private', 403);
+  await flush();
+  assert.equal(denied.statusBox.hidden, true, 'a denied workspace swap must clear tracking');
   console.log('ALL_BATCH_TRACKER_JS_ASSERTIONS_PASSED');
 })().catch(err => { console.error(err); process.exit(1); });
 """
