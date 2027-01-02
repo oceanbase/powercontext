@@ -355,3 +355,33 @@ unavailable.
 the Runtime recalls active Memory and approved Experience heads, owns their shared selection and total output budget,
 and intentionally does not project the operation as an MCP tool. The public schema remains
 `powercontext.prepared-context.v1`; Experience items carry an exact Artifact reference inside the prepared content.
+
+### Measure an exported MCP catalog
+
+From the repository root, save a complete local catalog to a private temporary file. The repository helper lists built-in tools with the optional Handoff report enabled. A deployed Server can expose a different set of tools.
+
+```sh
+umask 077
+catalog=$(mktemp)
+uv run --frozen python - > "$catalog" <<'PY'
+from scripts.mcp_catalog import server_mcp_tools
+import json
+tools = [tool.model_dump(mode="json", by_alias=True, exclude_none=True) for tool in server_mcp_tools()]
+print(json.dumps({"jsonrpc": "2.0", "id": 1, "result": {"tools": tools}}, ensure_ascii=False))
+PY
+```
+
+Use Python 3.11+ to analyze this file offline. Replace the filename with `-` to read a complete `tools/list` response from standard input. If your client paginates, collect all pages into one `result.tools` array and remove the continuation cursor only after reaching the last page.
+
+```sh
+python3 -S scripts/mcp_tool_sizes.py "$catalog"
+python3 -S scripts/mcp_tool_sizes.py "$catalog" --exclude revise_candidate --exclude get_handoff_report --json
+```
+
+For the input and optional output object schemas, it checks nested `properties` and `additionalProperties` and rejects duplicate or non-string `required` entries. Diagnostics identify the tool position and schema keywords without printing property names. This check does not resolve references or validate the entire JSON Schema vocabulary.
+
+The analyzer checks every tool before filtering. Within an `annotations` object, a non-null `title` must be a string and non-null `readOnlyHint`, `destructiveHint`, `idempotentHint` and `openWorldHint` values must be JSON booleans. Extension fields count toward the size without appearing in the report.
+
+Both formats report compact JSON sizes for the full array and a filtered copy, plus the ten largest original definitions. Every field counts. The tool uses UTF-8 with no ASCII escaping or extra whitespace and counts brackets and commas. The empty array takes two bytes. Each repeated `--exclude` name counts once. Unknown names appear separately.
+
+The rough token estimate rounds bytes divided by four up to a whole number. Host loading policies, formatting and tokenization affect actual context usage. These estimates cannot establish model usage or billing savings. Reports include tool names but omit descriptions and schemas. Neither the export nor live registration changes.

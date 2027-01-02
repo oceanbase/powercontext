@@ -282,3 +282,33 @@ Proposal 包含名称、发现描述、instructions、validation 及精确 Sourc
 
 - **Readiness 状态码**：所有检查通过时 `/health/ready` 返回 HTTP `200 ready`；必选检查通过但已配置的推理检查失败或本地 Artifact Processing Supervisor 降级时返回 HTTP `200 degraded`；Runtime、数据库或已启用的认证/访问控制提供方不可用时返回 HTTP `503 not_ready`。数据库和推理检查使用 `ready`、`unavailable`、`timeout` 或 `misconfigured`；刻意不绑定 Runtime 时，`runtime` 检查返回 `not_ready`。
 - **临时上下文准备**：`POST /v1/context/prepare` 及对应 Python Client 方法返回有界的临时 `PreparedContext`（schema 为 `powercontext.prepared-context.v1`）。Runtime 召回 active Memory 与 approved Experience head 并统一控制总输出预算，Experience 条目内携带精确 Artifact 引用。该操作不提供 MCP 工具。
+
+### 测量已导出的 MCP 工具目录
+
+在仓库根目录执行以下命令，将本地完整目录保存为私有临时文件。仓库辅助函数会启用可选的 Handoff 报告工具。实际部署的 Server 可能提供不同的工具。
+
+```sh
+umask 077
+catalog=$(mktemp)
+uv run --frozen python - > "$catalog" <<'PY'
+from scripts.mcp_catalog import server_mcp_tools
+import json
+tools = [tool.model_dump(mode="json", by_alias=True, exclude_none=True) for tool in server_mcp_tools()]
+print(json.dumps({"jsonrpc": "2.0", "id": 1, "result": {"tools": tools}}, ensure_ascii=False))
+PY
+```
+
+用 Python 3.11 及以上版本离线分析文件。将文件名换成 `-` 可从标准输入读取完整的 `tools/list` 响应。如果客户端分页，请先合并各页的 `result.tools`，到达最后一页后再去掉续页游标。
+
+```sh
+python3 -S scripts/mcp_tool_sizes.py "$catalog"
+python3 -S scripts/mcp_tool_sizes.py "$catalog" --exclude revise_candidate --exclude get_handoff_report --json
+```
+
+工具的输入和可选输出都应使用对象模式。分析器沿 `properties` 和 `additionalProperties` 检查嵌套结构，拒绝 `required` 中的重复项和非字符串。诊断只指出工具序号和模式关键字，隐藏属性名。此检查不解析引用，也不覆盖 JSON Schema 的全部规则。
+
+分析器先校验所有工具，再执行排除操作。`annotations` 对象中，非空值（非 `null`）的 `title` 必须是字符串。`readOnlyHint`、`destructiveHint`、`idempotentHint` 和 `openWorldHint` 只能是 JSON 布尔值或 `null`。扩展字段按原样计入字节数，报告不展示其内容。
+
+文本和 JSON 两种格式均显示原数组、排除指定工具后的副本大小及原目录中最大的十个定义。所有字段都计入字节数。序列化使用紧凑的 UTF-8 JSON，不添加空白，不转义非 ASCII 字符。方括号和逗号计入大小，空数组占两字节。重复指定的 `--exclude` 名称只计一次，未知名称单列。
+
+Token 估算将字节数除以四并向上取整。宿主的加载方式、格式及分词规则都会影响真实上下文用量，无法据此确认模型用量或费用变化。报告只列工具名、测量结果与诊断信息，不输出描述或 Schema，不修改原文件和运行中的工具注册。
