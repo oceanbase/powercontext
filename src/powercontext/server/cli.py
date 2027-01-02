@@ -1082,3 +1082,64 @@ async def _run_background_async(settings: ServerSettings, tracing: Any) -> None:
     finally:
         for signum in installed:
             loop.remove_signal_handler(signum)
+
+
+@app.command("check-gateway-capture")
+def check_gateway_capture(
+    env_file: Annotated[
+        Path | None, typer.Option(help="Load Core deployment settings from this environment file (read-only).")
+    ] = None,
+    process_environment_overrides: Annotated[
+        bool,
+        typer.Option(
+            "--process-environment-overrides",
+            help="Match `server run` precedence where process environment overrides --env-file.",
+        ),
+    ] = False,
+    gateway_endpoint: Annotated[
+        str | None,
+        typer.Option(help="Operator-supplied Gateway model endpoint URL."),
+    ] = None,
+    gateway_capture: Annotated[
+        str | None,
+        typer.Option(help="Operator-supplied Gateway capture setting: on, off, or unknown."),
+    ] = None,
+    direct_route_verified: Annotated[
+        bool,
+        typer.Option(
+            "--direct-route-verified",
+            help="Confirm that the operator verified the background generation route bypasses the Gateway.",
+        ),
+    ] = False,
+    proxy_routing: Annotated[
+        bool,
+        typer.Option(
+            "--proxy-routing",
+            help="Indicate that proxy routing is present on the background generation path.",
+        ),
+    ] = False,
+    json_output: Annotated[
+        bool,
+        typer.Option("--json", help="Write the check result as JSON."),
+    ] = False,
+    debug: Annotated[
+        bool,
+        typer.Option("--debug", help="Include redacted diagnostic metadata without secrets or raw configuration."),
+    ] = False,
+) -> None:
+    """Run an offline, read-only check for potential Gateway capture feedback loops."""
+
+    from powercontext.server.gateway_capture_check import check_gateway_capture_loop
+
+    result = check_gateway_capture_loop(
+        env_file=env_file,
+        process_environment_overrides=process_environment_overrides,
+        gateway_endpoint=gateway_endpoint,
+        gateway_capture=gateway_capture,
+        direct_route_verified=direct_route_verified,
+        proxy_routing=proxy_routing,
+        debug=debug,
+    )
+    typer.echo(result.format_json() if json_output else result.format_text())
+    if result.exit_code != 0:
+        raise typer.Exit(code=result.exit_code)
