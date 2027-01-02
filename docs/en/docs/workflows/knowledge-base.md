@@ -33,6 +33,14 @@ or WebP images. PDF, Office, and EPUB files are not parsed in this release.
    the raw `chunk_id`. Full-text queries do not call an embedding model; document processing and hybrid or vector queries
    do. The result is a matching passage, not a generated answer.
 
+### Compare retrieval modes
+
+On **Retrieval test**, click **Compare** to run full-text (`fts`), vector (`vector`), and hybrid (`hybrid`) search side by
+side for the same question and knowledge bases (top 5 per mode, at most 20 knowledge bases). Each column keeps its own
+1-based ranking. Overlap is matched by knowledge base, document ID, revision, and chunk ID; raw scores are never compared.
+"Only in X" labels appear only after all three searches succeed, and a failed mode can be retried on its own. Clicking a
+hit opens that exact revision and chunk, or shows an error instead of falling back to the latest revision.
+
 ## Enable on an existing Server
 
 The plugin is copy-installed: installing the Python extra alone does not enable it. Server and Workers must use

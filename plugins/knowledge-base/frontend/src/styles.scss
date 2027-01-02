@@ -184,3 +184,11 @@ body {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.compare-hit-card .ant-card-head-title {
+  white-space: normal;
+}
+.compare-hit-card .markdown-body {
+  min-height: 0;
+  max-height: 150px;
+  overflow: auto;
+}

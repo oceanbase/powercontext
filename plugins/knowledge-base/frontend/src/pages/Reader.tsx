@@ -19,6 +19,7 @@ import { PageContainer } from "@oceanbase/ui";
 import {
   useChunk,
   useChunks,
+  useCopy,
   useDocuments,
   useGovernance,
   useHead,
@@ -27,7 +28,7 @@ import {
   trackProcessing,
 } from "../hooks";
 import { useQueryClient } from "@tanstack/react-query";
-import { isForbidden } from "../services";
+import { isAccessDenied, isNotFound } from "../services";
 import type { Location } from "../types";
 import { Failure } from "../components/Feedback";
 import { Markdown } from "../components/Markdown";
@@ -42,12 +43,13 @@ export function Reader({
   onBack(): void;
 }) {
   const { scope, id } = location;
+  const copy = useCopy();
   const client = useQueryClient();
   const documents = useDocuments(scope);
   const lastRequest = documents.data?.pages[0]?.requests.find((item) => item.document_id === id);
   const pending = useProcessingRequests().data.some((item) => item.scope === scope && item.document === id);
   useEffect(() => {
-    if (isForbidden(documents.error)) return;
+    if (isAccessDenied(documents.error)) return;
     for (const request of documents.data?.pages[0]?.requests || []) {
       if (request.document_id === id && ["pending", "processing"].includes(request.state))
         trackProcessing(client, scope, request);
@@ -70,13 +72,17 @@ export function Reader({
         ? location.chunk
         : chunks[0]?.chunk_id || "";
   const body = useChunk(scope, id, revision, selectedId);
-  if ([documents, head, governance, history, directory, body].some((query) => isForbidden(query.error))) {
+  if ([documents, head, governance, history, directory, body].some((query) => isAccessDenied(query.error))) {
     return (
       <PageContainer className="kb-page reader-page" title="文档详情" onBack={onBack}>
-        <Alert type="warning" showIcon message="无权查看此文档" />
+        <Alert type="warning" showIcon message={copy.reader.accessDenied} />
       </PageContainer>
     );
   }
+  const requestedExactRevision = location.revision !== undefined && revision === location.revision;
+  const revisionUnavailable = requestedExactRevision && (isNotFound(directory.error) || isNotFound(head.error));
+  const chunkUnavailable =
+    requestedExactRevision && !revisionUnavailable && !!directory.data && selectedId === location.chunk && isNotFound(body.error);
   const active = governance.data?.lifecycle_state === "active";
   const editable = !!head.data && active && revision === head.data.revision && !pending;
   const checked = selection.revision === revision ? selection.ids : [];
@@ -147,7 +153,11 @@ export function Reader({
             )}
           </Space>
         </Flex>
-        <Failure error={head.error || governance.error || directory.error || history.error} />
+        {revisionUnavailable ? (
+          <Alert type="error" showIcon message={copy.reader.revisionUnavailableTitle(revision)} description={copy.reader.notLatest} />
+        ) : (
+          <Failure error={head.error || governance.error || directory.error || history.error} />
+        )}
         {pending && (
           <Alert
             type="info"
@@ -159,7 +169,7 @@ export function Reader({
         {!pending && lastRequest?.state === "failed" && (
           <Alert type="error" showIcon message="最近一次解析失败，当前可用版本保留" description={lastRequest.error} />
         )}
-        {head.data && governance.data && (!active || revision !== head.data.revision) && (
+        {!revisionUnavailable && head.data && governance.data && (!active || revision !== head.data.revision) && (
           <Alert
             type="info"
             showIcon
@@ -200,6 +210,8 @@ export function Reader({
                   />
                 </Space>
                 {location.chunk &&
+                  !revisionUnavailable &&
+                  !!directory.data &&
                   !chunks.some((c) => c.chunk_id === location.chunk) &&
                   location.revision === revision && (
                     <Button
@@ -243,7 +255,7 @@ export function Reader({
                     </Button>
                   </Flex>
                 ))}
-                {!directory.isPending && !chunks.length && (
+                {!directory.isPending && !directory.error && !chunks.length && (
                   <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="此版本没有分块" />
                 )}
                 {directory.hasNextPage && (
@@ -291,7 +303,11 @@ export function Reader({
               )
             }
           >
-            <Failure error={body.error} />
+            {chunkUnavailable ? (
+              <Alert type="error" showIcon message={copy.reader.chunkUnavailableTitle(revision)} description={copy.reader.notLatest} />
+            ) : (
+              !revisionUnavailable && !(requestedExactRevision && directory.isPending) && <Failure error={body.error} />
+            )}
             {body.isFetching && <Spin />}
             {body.data && (
               <Flex vertical gap="middle">

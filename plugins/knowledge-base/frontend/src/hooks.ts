@@ -15,6 +15,7 @@ limitations under the License.
 */
 import { useInfiniteQuery, useMutation, useQueries, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { ApiError, isForbidden, service } from "./services";
+import { getRetrievalCopy, resolveLocale } from "./i18n";
 import type { KB, Target, Edit, ImportResult } from "./types";
 export const keys = {
   processing: ["processing-requests"],
@@ -42,6 +43,8 @@ export const useSpaces = () => useQuery({ queryKey: keys.spaces, queryFn: servic
 export const useDefault = () => useQuery({ queryKey: keys.defaults, queryFn: service.defaultSpace });
 export const useHostContext = () =>
   useQuery({ queryKey: ["host-context"], queryFn: service.context, staleTime: Infinity });
+export const useLocale = () => resolveLocale(useHostContext().data?.language);
+export const useCopy = () => getRetrievalCopy(useLocale());
 export const useLibrary = (scope: string | null | undefined) =>
   useQuery({
     queryKey: ["host-library", scope],

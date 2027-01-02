@@ -4,7 +4,8 @@
   "version": "0.1.0",
   "scripts": {
     "build": "tsc --noEmit && node build.mjs",
-    "check": "tsc --noEmit"
+    "check": "tsc --noEmit",
+    "test": "node test.mjs"
   },
   "dependencies": {
     "@oceanbase/design": "1.0.0-alpha.19",
