@@ -22,10 +22,11 @@ import sqlite3
 import subprocess
 import time
 from pathlib import Path
+from typing import Any
 
 import pytest
 
-from powercontext.builtin.code.capture import _suffix_lower, capture_repository, worktree_digests
+from powercontext.builtin.code.capture import StatReference, _suffix_lower, capture_repository, worktree_digests
 from powercontext.builtin.code.errors import CodeError
 from powercontext.builtin.code.extract import PythonExtractor
 from powercontext.builtin.code.models import (
@@ -339,3 +340,200 @@ def test_publish_fails_before_switching_current_when_manifest_still_exceeds_limi
     assert not list(fresh_cache.glob("*/current.json"))
     assert not list(fresh_cache.glob("*/staging-*"))
     assert fresh_service.status("scope-1").status == "missing"
+
+
+class _CoarseStatProxy:
+    """Delegate os.stat_result fields while overriding mtime_ns and ctime_ns."""
+
+    def __init__(self, real: os.stat_result, mtime_ns: int, ctime_ns: int) -> None:
+        self._real = real
+        self.st_mtime_ns = mtime_ns
+        self.st_ctime_ns = ctime_ns
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._real, name)
+
+
+def test_stat_fast_path_rejects_coarse_timestamp_same_second_overwrite(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import powercontext.builtin.code.capture as code_capture
+
+    repo = tmp_path / "repo"
+    original = "def alpha():\n    return 111\n"
+    updated = "def omega():\n    return 111\n"
+    assert len(original) == len(updated)
+    _init_repo(repo, {"pkg/a.py": original})
+
+    target = repo / "pkg/a.py"
+    real_stat = os.stat
+    real_fstat = os.fstat
+    target_stat = real_stat(target)
+    target_id = (target_stat.st_dev, target_stat.st_ino)
+
+    base_sec = 1_700_000_000
+    coarse_ns = base_sec * 1_000_000_000
+    clock_ns = [coarse_ns + 250_000_000]  # 250ms into the same whole second (strictly > coarse_ns).
+
+    def fake_stat(*args: Any, **kwargs: Any) -> Any:
+        result = real_stat(*args, **kwargs)
+        if (result.st_dev, result.st_ino) == target_id:
+            return _CoarseStatProxy(result, coarse_ns, coarse_ns)
+        return result
+
+    def fake_fstat(fd: int) -> Any:
+        result = real_fstat(fd)
+        if (result.st_dev, result.st_ino) == target_id:
+            return _CoarseStatProxy(result, coarse_ns, coarse_ns)
+        return result
+
+    monkeypatch.setattr(os, "stat", fake_stat)
+    monkeypatch.setattr(os, "fstat", fake_fstat)
+    monkeypatch.setattr(code_capture.time, "time_ns", lambda: clock_ns[0])
+
+    config = CodeConfig(
+        enabled=True,
+        cache_dir=tmp_path / "cache",
+        repositories={"scope-1": CodeRepositoryConfig(root=repo)},
+    )
+    service = CodeService(config)
+    built = service.index("scope-1")
+    assert built["status"] == "ready"
+
+    # Overwrite in place with equal-length content within the same second so all six
+    # HFS+-precision stat fields stay unchanged.
+    with target.open("wb") as handle:
+        handle.write(updated.encode("utf-8"))
+    after_write = real_stat(target)
+    assert (after_write.st_dev, after_write.st_ino) == target_id
+    assert after_write.st_size == target_stat.st_size
+
+    # Both immediately (same second) and hours later, status/query/sync must detect the change.
+    for now_ns in (coarse_ns + 500_000_000, (base_sec + 3600) * 1_000_000_000):
+        clock_ns[0] = now_ns
+        status = service.status("scope-1")
+        assert status.status == "stale"
+        assert status.freshness == "stale"
+        assert status.reason == "code_changed"
+        with pytest.raises(CodeError) as exc_info:
+            service.query("scope-1", CodeQueryRequest(operation=SearchOperation(kind="symbols", query="alpha")))
+        assert exc_info.value.code == "code_changed"
+
+    synced = service.sync("scope-1")
+    assert synced["status"] == "ready"
+    assert synced["fingerprint"] != built["fingerprint"]
+    assert synced["extracted_files"] == 1
+    result = service.query("scope-1", CodeQueryRequest(operation=SearchOperation(kind="symbols", query="omega")))
+    assert isinstance(result, CodeQueryResult)
+    assert any(item["name"] == "omega" for item in result.items)
+
+
+def test_stat_reuse_boundary_respects_coarse_granularity_and_hits_old_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = tmp_path / "repo"
+    original = "def alpha():\n    return 111\n"
+    updated = "def omega():\n    return 111\n"
+    assert len(original) == len(updated)
+    _init_repo(repo, {"pkg/a.py": original})
+
+    target = repo / "pkg/a.py"
+    real_stat = os.stat
+    real_fstat = os.fstat
+    real_open = os.open
+    target_stat = real_stat(target)
+    target_id = (target_stat.st_dev, target_stat.st_ino)
+
+    base_sec = 1_700_000_000
+    file_ts_ns = [base_sec * 1_000_000_000]
+
+    def fake_stat(*args: Any, **kwargs: Any) -> Any:
+        result = real_stat(*args, **kwargs)
+        if (result.st_dev, result.st_ino) == target_id:
+            return _CoarseStatProxy(result, file_ts_ns[0], file_ts_ns[0])
+        return result
+
+    def fake_fstat(fd: int) -> Any:
+        result = real_fstat(fd)
+        if (result.st_dev, result.st_ino) == target_id:
+            return _CoarseStatProxy(result, file_ts_ns[0], file_ts_ns[0])
+        return result
+
+    opened_targets: list[Any] = []
+
+    def tracking_open(path: Any, *args: Any, **kwargs: Any) -> int:
+        if path == "a.py":
+            opened_targets.append(path)
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", fake_stat)
+    monkeypatch.setattr(os, "fstat", fake_fstat)
+    monkeypatch.setattr(os, "open", tracking_open)
+
+    config = CodeConfig(
+        enabled=True,
+        cache_dir=tmp_path / "cache",
+        repositories={"scope-1": CodeRepositoryConfig(root=repo)},
+    )
+    repo_cfg = config.repositories["scope-1"]
+    initial = capture_repository(repo_cfg, config.limits, time.monotonic() + 10)
+    initial_file = next(item for item in initial.files if item.path == "pkg/a.py")
+    assert initial_file.sha256 is not None and initial_file.git_blob is not None
+
+    ref_entry = (
+        target_stat.st_dev,
+        target_stat.st_ino,
+        target_stat.st_size,
+        file_ts_ns[0],
+        file_ts_ns[0],
+        initial_file.mode,
+        initial_file.sha256,
+        initial_file.git_blob,
+        initial_file.language,
+    )
+
+    # Overwrite with equal-length bytes while keeping all six stat fields identical.
+    with target.open("wb") as handle:
+        handle.write(updated.encode("utf-8"))
+
+    # Even if a persisted StatReference contains the file entry (e.g. from an older manifest),
+    # 1s (HFS+), 2s (FAT), and cross-second coarse-clock offsets must all force byte hashing.
+    for captured_at_ns in (
+        base_sec * 1_000_000_000 + 250_000_000,
+        (base_sec + 1) * 1_000_000_000 + 900_000_000,
+        (base_sec + 2) * 1_000_000_000 + 2_000_000,
+    ):
+        stale_ref = StatReference(
+            captured_at_ns=captured_at_ns,
+            object_format=initial.object_format,
+            files={"pkg/a.py": ref_entry},
+        )
+        rechecked = capture_repository(repo_cfg, config.limits, time.monotonic() + 10, stat_reference=stale_ref)
+        rechecked_file = next(item for item in rechecked.files if item.path == "pkg/a.py")
+        assert rechecked_file.sha256 != initial_file.sha256
+
+    # Conversely, when both mtime and ctime sit strictly before the coarse safety boundary,
+    # verification reuses the stat cache without opening the file.
+    with target.open("wb") as handle:
+        handle.write(original.encode("utf-8"))
+    file_ts_ns[0] = (base_sec - 1) * 1_000_000_000
+    old_ref_entry = (
+        target_stat.st_dev,
+        target_stat.st_ino,
+        target_stat.st_size,
+        file_ts_ns[0],
+        file_ts_ns[0],
+        initial_file.mode,
+        initial_file.sha256,
+        initial_file.git_blob,
+        initial_file.language,
+    )
+    safe_ref = StatReference(
+        captured_at_ns=(base_sec + 2) * 1_000_000_000 + 250_000_000,
+        object_format=initial.object_format,
+        files={"pkg/a.py": old_ref_entry},
+    )
+    opened_targets.clear()
+    fast_hit = capture_repository(repo_cfg, config.limits, time.monotonic() + 10, stat_reference=safe_ref)
+    assert opened_targets == []
+    assert fast_hit.content_identity == initial.content_identity

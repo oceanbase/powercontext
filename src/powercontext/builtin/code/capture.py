@@ -142,6 +142,20 @@ class CapturedFile:
 FileStatEntry = tuple[int, int, int, int, int, str, str, str, str]
 
 
+_NS_PER_SECOND = 1_000_000_000
+# Cover coarse local filesystem timestamps (HFS+/ext3 1s, FAT 2s) and Linux
+# CLOCK_REALTIME_COARSE lagging time.time_ns() across a second boundary.
+_STAT_TIMESTAMP_SAFETY_SECONDS = 2
+
+
+def _stat_reuse_boundary_ns(captured_at_ns: int) -> int:
+    """Exclusive upper bound on file mtime/ctime for safe stat-based hash reuse."""
+    threshold = _STAT_TIMESTAMP_SAFETY_SECONDS * _NS_PER_SECOND
+    if captured_at_ns <= threshold:
+        return 0
+    return ((captured_at_ns // _NS_PER_SECOND) - _STAT_TIMESTAMP_SAFETY_SECONDS) * _NS_PER_SECOND
+
+
 @dataclass(frozen=True)
 class StatReference:
     """Non-identity stat cache for POSIX racy-git fast verification."""
@@ -149,6 +163,10 @@ class StatReference:
     captured_at_ns: int
     object_format: str
     files: dict[str, FileStatEntry]
+
+    @property
+    def safe_before_ns(self) -> int:
+        return _stat_reuse_boundary_ns(self.captured_at_ns)
 
 
 @dataclass
@@ -377,7 +395,7 @@ class _DirectoryStack:
         deadline: float,
         *,
         ref_entry: FileStatEntry | None = None,
-        ref_captured_at_ns: int | None = None,
+        ref_safe_before_ns: int | None = None,
     ) -> tuple[bytes | None, str | None, int, str, FileStatEntry | None, os.stat_result | None]:
         parts = path.split("/")
         current, dir_error = self._open_dir(parts[:-1])
@@ -385,7 +403,7 @@ class _DirectoryStack:
             err = dir_error if dir_error is not None else (None, "missing_worktree_file", 0, "missing")
             return err[0], err[1], err[2], err[3], None, None
         filename = parts[-1]
-        if ref_entry is not None and ref_captured_at_ns is not None:
+        if ref_entry is not None and ref_safe_before_ns is not None and ref_safe_before_ns > 0:
             try:
                 before = os.stat(filename, dir_fd=current, follow_symlinks=False)
             except OSError as error:
@@ -397,8 +415,8 @@ class _DirectoryStack:
             if (
                 stat.S_ISREG(before.st_mode)
                 and before.st_size <= limit
-                and before.st_mtime_ns < ref_captured_at_ns
-                and before.st_ctime_ns < ref_captured_at_ns
+                and before.st_mtime_ns < ref_safe_before_ns
+                and before.st_ctime_ns < ref_safe_before_ns
                 and (
                     before.st_dev,
                     before.st_ino,
@@ -540,6 +558,8 @@ def capture_repository(
             if content_dir is None and stat_reference is not None and stat_reference.object_format == object_format
             else None
         )
+        ref_safe_before_ns = active_stat_ref.safe_before_ns if active_stat_ref is not None else None
+        capture_safe_before_ns = _stat_reuse_boundary_ns(captured_at_ns)
         included_count = total_bytes = 0
         eligible_paths: set[str] = set()
         for path, (mode, _object_id) in sorted(entries.items()):
@@ -559,6 +579,8 @@ def capture_repository(
                 previous_sha256,
                 capture.changed_bytes,
                 active_stat_ref,
+                ref_safe_before_ns,
+                capture_safe_before_ns,
                 capture.file_stats,
             )
             capture.files.append(included)
@@ -656,6 +678,8 @@ def _capture_file(
     previous_sha256: dict[str, str] | None,
     changed_bytes: dict[str, bytes],
     stat_reference: StatReference | None,
+    ref_safe_before_ns: int | None,
+    capture_safe_before_ns: int,
     file_stats: dict[str, FileStatEntry],
 ) -> CapturedFile:
     reason = excluded_reason
@@ -664,13 +688,17 @@ def _capture_file(
     if reason:
         return CapturedFile(path, mode, reason=reason)
     ref_entry = stat_reference.files.get(path) if stat_reference is not None else None
-    ref_captured_at = stat_reference.captured_at_ns if stat_reference is not None else None
     content, reason, size, actual_mode, hit, file_stat = directory_stack.read_file(
-        path, limits.max_file_bytes, deadline, ref_entry=ref_entry, ref_captured_at_ns=ref_captured_at
+        path, limits.max_file_bytes, deadline, ref_entry=ref_entry, ref_safe_before_ns=ref_safe_before_ns
     )
     if hit is not None:
         _, _, _, _, _, _, sha256, blob, language = hit
-        file_stats[path] = hit
+        if (
+            file_stat is not None
+            and file_stat.st_mtime_ns < capture_safe_before_ns
+            and file_stat.st_ctime_ns < capture_safe_before_ns
+        ):
+            file_stats[path] = hit
         return CapturedFile(path, actual_mode, size, sha256, language, None, blob)
     language = language_for_path(path)
     reason = reason or _content_reason(content)
@@ -687,7 +715,13 @@ def _capture_file(
         if content is not None and reason is None
         else None
     )
-    if file_stat is not None and sha256 is not None and blob is not None:
+    if (
+        file_stat is not None
+        and sha256 is not None
+        and blob is not None
+        and file_stat.st_mtime_ns < capture_safe_before_ns
+        and file_stat.st_ctime_ns < capture_safe_before_ns
+    ):
         file_stats[path] = (
             file_stat.st_dev,
             file_stat.st_ino,

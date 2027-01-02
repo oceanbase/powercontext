@@ -300,7 +300,12 @@ class CodeService:
         captured_at_ns = raw.get("captured_at_ns")
         object_format = manifest.get("git_object_format")
         raw_files = raw.get("files")
-        if not isinstance(captured_at_ns, int) or not isinstance(object_format, str) or not isinstance(raw_files, dict):
+        if (
+            isinstance(captured_at_ns, bool)
+            or not isinstance(captured_at_ns, int)
+            or not isinstance(object_format, str)
+            or not isinstance(raw_files, dict)
+        ):
             return None
         entries: dict[str, FileStatEntry] = {}
         for path, meta in raw_files.items():
