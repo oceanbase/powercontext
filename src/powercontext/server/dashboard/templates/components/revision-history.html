@@ -58,6 +58,9 @@ limitations under the License.
             {% else %}
               <a class="btn btn-sm" href="{{ link(none, artifact=history.artifact_id, revision=item.revision) }}">{{ t.revision }} {{ item.revision }}</a>
             {% endif %}
+            {% if history.family == "skill" %}
+              <a class="btn btn-sm" aria-label="{{ t.skill_pkg_files }} · {{ item.revision }}" href="{{ link('skill', artifact=history.artifact_id, revision=item.revision, compare=none, fragment='skill-package') }}">{{ t.skill_pkg_files }}</a>
+            {% endif %}
             {% if item.revision != history.selected %}
               <a class="btn btn-sm" hx-swap="outerHTML show:none" href="{{ link(none, compare=item.revision) }}">{{ t.revision_compare }}</a>
             {% endif %}
