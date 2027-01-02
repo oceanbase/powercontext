@@ -225,6 +225,7 @@ function loadContext(panels, fetchImpl) {
       if (!docListeners.has(type)) docListeners.set(type, []);
       docListeners.get(type).push(fn);
     },
+    dispatchEvent(event) { this.dispatch(event.type, event.detail); },
     dispatch(type, detail = {}) {
       for (const fn of docListeners.get(type) || []) fn({type, detail});
     },
@@ -259,6 +260,7 @@ function loadContext(panels, fetchImpl) {
     location: {href: 'http://test/dashboard/notes', pathname: '/dashboard/notes'},
     URL,
     AbortController,
+    Event,
     Map,
     WeakMap,
     Set,
@@ -480,6 +482,27 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
   assert.equal(restored.statusBox.hidden, true);
   restored.trackBtn.click();
   assert.equal(restored.statusBox.hidden, false);
+  // Session expiry elsewhere must invalidate even a response whose headers have arrived.
+  let finishBody;
+  reads.push({ok: true, status: 200, text: () => new Promise(resolve => { finishBody = resolve; })});
+  restored.refreshBtn.click();
+  await flush();
+  page.dispatchEvent(new Event('powercontext:access-denied'));
+  finishBody(makeSnapshotHtml('S2', 'available', 90, 95));
+  await flush();
+  assert.equal(restored.statusBox.hidden, true);
+  assert.equal(restored.feedback.textContent, 'DENIED');
+  assert.equal(restored.result.childElementCount, 0);
+  assert.equal(restored.targetNode.textContent, '');
+  assert.equal(restored.trackBtn.disabled, true);
+  assert.equal(restored.refreshBtn.disabled, false);
+  reads.push(ok(85, 90, 'S2'));
+  restored.refreshBtn.click();
+  await flush();
+  assert.equal(restored.statusBox.hidden, true);
+  restored.trackBtn.click();
+  assert.equal(restored.targetNode.textContent, '90');
+
   reads.push(ok(90, 95, 'S2'));
   const denied = swap('S2', 'workspace', '&q=private', 403);
   await flush();

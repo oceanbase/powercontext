@@ -124,3 +124,39 @@ def test_prompt_groups_search_and_source_filter(dashboard: TestClient, language:
         assert page.locator("[data-prompt-empty]").is_hidden()
         assert not errors
         browser.close()
+
+
+def test_expired_scope_search_clears_the_batch_tracker(dashboard: TestClient) -> None:
+    scope = create_scope(dashboard, "Tracked scope")["scope_id"]
+    with playwright.sync_playwright() as runtime:
+        try:
+            browser = runtime.chromium.launch(channel=os.environ.get("POWERCONTEXT_TEST_BROWSER_CHANNEL"))
+        except playwright.Error as error:
+            if "Executable doesn't exist" in str(error):
+                pytest.skip("Install Playwright Chromium or set POWERCONTEXT_TEST_BROWSER_CHANNEL")
+            raise
+        page = browser.new_page()
+
+        def serve(route):
+            request = dashboard.build_request("GET", route.request.url)
+            if request.url.path == "/dashboard/scope-options" and request.url.params.get("query") == "expired":
+                del request.headers["Authorization"]
+            response = dashboard.send(request)
+            headers = {k: v for k, v in response.headers.items() if k not in {"content-length", "content-encoding"}}
+            route.fulfill(status=response.status_code, headers=headers, body=response.content)
+
+        page.route("http://testserver/**", serve)
+        page.goto(f"http://testserver/dashboard/notes?scope={scope}")
+        track = page.locator("[data-batch-track]")
+        track.click()
+        status = page.locator("[data-batch-status]")
+        playwright.expect(status).to_be_visible()
+        page.locator(".scope-picker .ts-control").click()
+        with page.expect_response("**/dashboard/scope-options?query=expired*") as response:
+            page.locator(".scope-picker .dropdown-input").fill("expired")
+        assert response.value.status == 401
+        playwright.expect(status).to_be_hidden()
+        playwright.expect(track).to_be_disabled()
+        playwright.expect(page.locator("[data-batch-target]")).to_be_empty()
+        playwright.expect(page.locator("[data-processing-snapshot]")).to_have_count(0)
+        browser.close()

@@ -53,7 +53,12 @@ limitations under the License.
     resetButton.disabled = !active || stale || lastValid === null;
     cancelButton.hidden = !active;
     statusBox.hidden = !active;
-    if (!active) return;
+    if (!active) {
+      for (const field of ['cursor', 'target', 'head', 'state', 'last-known']) {
+        tracker.querySelector(`[data-batch-${field}]`).textContent = '';
+      }
+      return;
+    }
 
     tracker.querySelector('[data-batch-cursor]').textContent = lastValid ? String(lastValid.cursor) : '—';
     tracker.querySelector('[data-batch-target]').textContent = String(target);
@@ -241,6 +246,27 @@ limitations under the License.
       void load(root, state);
     });
   }
+
+  // Scope discovery can report an expired session without replacing the workspace.
+  document.addEventListener('powercontext:access-denied', () => {
+    for (const [root, state] of instances) {
+      if (!root.isConnected || state.suspended) continue;
+      state.controller?.abort();
+      state.controller = null;
+      clearTimeout(state.timer);
+      resetTracking(state);
+      renderTracker(root, state);
+      root.querySelector('[data-processing-feedback]').textContent = root.dataset.denied;
+      const refresh = root.querySelector('[data-processing-refresh]');
+      refresh.disabled = true;
+      void closeDrawer(root).then(() => {
+        if (!root.isConnected || state.suspended || state.controller) return;
+        root.querySelector('[data-processing-result]').replaceChildren();
+        refresh.disabled = false;
+        root.removeAttribute('aria-busy');
+      });
+    }
+  });
 
   document.addEventListener('htmx:beforeRequest', event => {
     const path = event.detail.pathInfo?.finalRequestPath || event.detail.pathInfo?.requestPath;
