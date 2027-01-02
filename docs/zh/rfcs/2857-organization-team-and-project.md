@@ -336,7 +336,7 @@ Server 后台处理使用配置的服务身份，执行前检查该身份在目�
 `scope.contributor`。服务身份发起 HTTP 请求时，适用与普通请求相同的组织资格规则。
 
 历史便携归档为每个受管 Scope 记录组织 ID、所有者类型和所有者 ID。恢复要求目标数据库中已存在同一 Scope、
-同一组织和同一归属。当前版本已移除这些命令。中断的恢复须使用 PowerContext 1.6.4 完成，见
+同一组织和同一归属。当前版本已移除这些命令。中断的恢复须使用启动恢复时的兼容 PowerContext 版本完成，见
 [数据库迁移](../docs/operate/database-migrations.md)。恢复组织目录本身使用原生数据库恢复流程。
 
 # Drawbacks

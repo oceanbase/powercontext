@@ -292,5 +292,5 @@ def test_worker_rejects_incomplete_restore(tmp_path):
             "projections_ready, updated_at) "
             "VALUES ('partial', 1, 'sha256:digest', 'authoritative_restored', 0, 0, 0, false, CURRENT_TIMESTAMP)"
         )
-    with pytest.raises(IncompleteRestoreError, match=r"PowerContext 1.6.4"):
+    with pytest.raises(IncompleteRestoreError, match=r"compatible PowerContext version that started the restore"):
         asyncio.run(_open_worker(config))

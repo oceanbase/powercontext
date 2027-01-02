@@ -191,7 +191,7 @@ def test_reused_data_validation_still_checks_live_admission(tmp_path, change):
         "schema": "incompatible_schema",
         "maintenance": "recovery_required",
         "lock": "migration_locked",
-        "restore": r"PowerContext 1\.6\.4.*archive restore",
+        "restore": r"compatible PowerContext version that started the restore.*archive restore",
     }
     with pytest.raises(IncompleteRestoreError if change == "restore" else MigrationError, match=expected[change]):
         asyncio.run(reopen())

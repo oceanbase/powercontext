@@ -124,7 +124,8 @@ class IncompleteRestoreError(RuntimeError):
 
     def __init__(self) -> None:
         super().__init__(
-            "Portable restore projections are incomplete. Use PowerContext 1.6.4 to retry "
+            "Portable restore projections are incomplete. Use the compatible PowerContext version that started "
+            "the restore to retry "
             "powercontext archive restore <bundle> --yes with the same .pcb file and database configuration."
         )
 

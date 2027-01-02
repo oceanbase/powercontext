@@ -85,8 +85,8 @@ SQLite、嵌入式 seekDB（自 `0.1.0` 起引入）与 OceanBase 共用同一�
 
 - **普通启动与初始化**：普通 Server 启动只做只读就绪检查，不修补已有库。空的本地持久 SQLite/seekDB 可按同一版本链初始化；OceanBase 须先执行显式迁移命令初始化。内存 SQLite 仅作临时运行时存储。
 - **Server Identity**：受管库上的 identity 初始化只检查已登记表，不执行 DDL；首次创建与已停止副本的显式轮换沿用原有事务语义。
-- **已有 .pcb 文件**：PowerContext 已移除可移植归档命令。请妥善保管现有 `.pcb` 文件。如需检查文件，请在独立环境中使用最后一个提供这些命令的版本 PowerContext 1.6.4。
-- **归档恢复中断**：如果恢复在投影准备就绪前中断，普通启动和 worker 会继续拒绝启动。请停止所有写入操作，使用 PowerContext 1.6.4、同一份校验通过的 `.pcb` 文件和原数据库配置重新执行 `powercontext archive restore <bundle> --yes`。如曾使用 `--env-file`，请继续使用同一配置文件。完成恢复后再升级，保留 `pc_portable_restore_receipts` 中的回执。
+- **已有 .pcb 文件**：PowerContext 已移除可移植归档命令。请妥善保管现有 `.pcb` 文件。如需检查文件，请在独立环境中使用提供这些命令的版本，例如 PowerContext 1.6.5。
+- **归档恢复中断**：如果恢复在投影准备就绪前中断，普通启动和 worker 会继续拒绝启动。请停止所有写入操作，使用启动恢复时的兼容 PowerContext 版本、同一份校验通过的 `.pcb` 文件和原数据库配置重新执行 `powercontext archive restore <bundle> --yes`。如曾使用 `--env-file`，请继续使用同一配置文件。完成恢复后再升级，保留 `pc_portable_restore_receipts` 中的回执。
 - **向量配置维护**：要求声明与历史数据完全一致的 embedding profile（ID、模型、维度、距离、归一化方式），并由 `pc_server_storage_profile` 持久化。已有 Atomic 数据升级保留历史向量与 Topic 配置，不调用 embedding provider；SQLite 会补建并回填 vec0 辅助索引与触发器。已有受管库首次启用向量时，先用目标配置离线执行 `db-migrate` 准备存储，再启动单个 Server 进行[在线向量补算](vector-backfill.md)。此流程不支持更换或停用已有 embedding profile。缺少 Code 表的受管库不可隐式扩展。
 - **seekDB 依赖版本**：嵌入式 seekDB 必须固定使用 `pylibseekdb==1.4.0.post2`（含恢复事务锁修复）。
 - **局部原型 Bundle**：`--bundle artifacts`（自 `p0001` 起）与 `--bundle topic-memory-recovery` 仅处理各自登记布局，输出 `server_ready=false`，不得将其版本号标记为完整 Server 版本。

@@ -257,7 +257,7 @@ block startup. This keeps readiness at the database level without a per-Scope ca
 
 Earlier versions did not generate Experience vectors even when embeddings were enabled. If the database holds
 any such active Experiences, startup stays blocked until the vectors exist. Current releases have retired the
-portable archive commands. Finish an interrupted `.pcb` restore with PowerContext 1.6.4, as described in
+portable archive commands. Finish an interrupted `.pcb` restore with the compatible PowerContext version that started it, as described in
 [database migrations](../docs/operate/database-migrations.md). Enabling vectors on a managed database uses
 offline `db-migrate` and online vector backfill, not a current-CLI archive restore.
 

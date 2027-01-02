@@ -121,10 +121,10 @@ tables; the Server chain registers that shape as `v1_5_0_002`. Operator messages
 managed Server deployment can each apply the revision they own.
 
 PowerContext has retired the Portable Archive commands. Keep existing `.pcb` files protected. To inspect one,
-use the last release with these commands, PowerContext 1.6.4, in a separate environment.
+use a release with these commands, such as PowerContext 1.6.5, in a separate environment.
 
 If a restore stopped before its projections were ready, normal startup and workers remain blocked. Stop all
-writers and use PowerContext 1.6.4 to retry `powercontext archive restore <bundle> --yes` with the same validated
+writers and use the compatible PowerContext version that started the restore to retry `powercontext archive restore <bundle> --yes` with the same validated
 `.pcb` file and original database configuration, including the same `--env-file` if used. Complete the restore
 before upgrading. Keep the receipts in `pc_portable_restore_receipts` intact.
 

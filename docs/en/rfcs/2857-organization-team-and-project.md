@@ -384,7 +384,7 @@ a service identity follow the same organization eligibility rules as other HTTP 
 
 Historical portable archives recorded the organization ID, owner kind, and owner ID for each managed Scope. Restore
 required the target database to already have the same Scope, organization, and ownership. Current releases have retired
-those commands. Finish an interrupted restore with PowerContext 1.6.4; see
+those commands. Finish an interrupted restore with the compatible PowerContext version that started it; see
 [database migrations](../docs/operate/database-migrations.md). Restoring the organization catalog itself uses native
 database recovery.
 

@@ -215,7 +215,7 @@ Atomic Memory。每条有效经验都必须有两路向量，且与当前版本�
 向量不匹配或仍有失效版本的向量，都会阻止启动。就绪状态由全库校验决定，无需按 Scope 缓存或逐次查询时扫描。
 
 即使旧库已启用向量模型，旧版也没有为 Experience 生成向量。只要库中有这类有效经验，启动就会一直被拒绝，直到向量存在。
-当前版本已移除可移植归档命令。中断的 `.pcb` 恢复须使用 PowerContext 1.6.4 完成，见[数据库迁移](../docs/operate/database-migrations.md)。
+当前版本已移除可移植归档命令。中断的 `.pcb` 恢复须使用启动恢复时的兼容 PowerContext 版本完成，见[数据库迁移](../docs/operate/database-migrations.md)。
 已受管库首次启用向量使用离线 `db-migrate` 和在线向量补算，不能再用当前 CLI 的归档恢复。
 
 # Drawbacks
