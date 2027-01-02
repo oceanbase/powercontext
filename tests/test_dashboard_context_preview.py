@@ -237,7 +237,7 @@ def test_context_preview_end_to_end_budgets_permissions_and_receipt_fallback(tmp
                 assert data_no_rcpt["omitted"] == []
                 assert isinstance(data_no_rcpt["content"], str) and data_no_rcpt["content"]
 
-                # 6. Service failure returns error distinct from empty.
+                # 7. Service failure returns error distinct from empty.
                 async def fail_prepare(self, method, path, payload=None, headers=None):
                     if method == "POST" and path == "/v1/context/prepare":
                         return httpx.Response(503, json={"error": {"code": "service_unavailable"}})
