@@ -24,6 +24,7 @@ from pydantic import SecretStr
 
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
 from powercontext.builtin.runtime import RuntimeConfig
+from powercontext.server.dashboard.memory_comparison import text_changes
 from powercontext.server.factory import create_server_app
 from powercontext.server.settings import (
     AccessControlConfig,
@@ -192,3 +193,24 @@ def test_search_budget_order_shortening_and_retry(dashboard):
     assert "&lt;img src=x&gt;" in results and "<img" not in results
     assert "entry-5" not in client.get(ENDPOINT, params=params).text
     assert searches == [{"mode": "text", "query": text[:8192], "scope_id": params["scope"], "limit": 6}] * 4
+
+
+@pytest.mark.parametrize("separator", ["\n", "\r\n"])
+def test_distant_edits_preserve_unchanged_multilingual_lines(separator):
+    common = ("这里是无需修改的部署说明\uff0c含标点、路径 /opt/demo 与中文。" + separator) * 48
+    left = "Python 3.11" + separator + common + "杭州\uff0c端口 8080"
+    right = "Python 3.12" + separator + common + "上海\uff0c端口 8081"
+    pieces = text_changes(left, right)
+    assert "".join(a for a, _, _ in pieces) == left
+    assert "".join(b for _, b, _ in pieces) == right
+    assert common in "".join(a for a, _, changed in pieces if not changed)
+    assert "部署说明" not in "".join(a for a, _, changed in pieces if changed)
+    assert all(a == b for a, b, changed in pieces if not changed)
+
+
+def test_many_repeated_lines_keep_the_bounded_fallback():
+    shared = "数据\n" * 5000
+    left, right = shared + "A", shared + "B"
+    parts = text_changes(left, right)
+    assert len(parts) <= 3
+    assert parts[0] == (shared, shared, False)

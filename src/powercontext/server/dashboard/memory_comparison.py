@@ -54,7 +54,7 @@ async def suggestions(api: DashboardAPI, scope: str, source: Memory) -> dict[str
 def text_changes(left: str, right: str) -> list[tuple[str, str, bool]]:
     if left == right:
         return [(left, right, False)]
-    # 逐段保留空格、换行和标点。超长或高度重复的文本只比较公共前后缀, 避免二次复杂度。
+    # 短文本按词对齐。长文本先保留未变化的整行, 避免相隔很远的改动吞掉中间内容。
     if len(left) + len(right) <= QUERY_LIMIT:
         pattern = r"[a-zA-Z]+|[0-9]+|[ \t]+|."
         a = re.findall(pattern, left, re.DOTALL)
@@ -64,6 +64,22 @@ def text_changes(left: str, right: str) -> list[tuple[str, str, bool]]:
                 ("".join(a[i:j]), "".join(b[k:m]), tag != "equal")
                 for tag, i, j, k, m in SequenceMatcher(None, a, b, autojunk=False).get_opcodes()
             ]
+    if len(left) + len(right) <= 4 * QUERY_LIMIT:
+        lines_a, lines_b = left.splitlines(keepends=True), right.splitlines(keepends=True)
+        if 2 < len(lines_a) + len(lines_b) <= 512:
+            parts = []
+            for tag, i, j, k, m in SequenceMatcher(None, lines_a, lines_b, autojunk=False).get_opcodes():
+                old, new = "".join(lines_a[i:j]), "".join(lines_b[k:m])
+                if tag == "equal":
+                    parts.append((old, new, False))
+                else:
+                    parts.extend(_changed_span(old, new))
+            return parts
+    return _changed_span(left, right)
+
+
+def _changed_span(left: str, right: str) -> list[tuple[str, str, bool]]:
+    # 对超出对齐预算的片段只扫描一次公共前后缀。
     start = 0
     limit = min(len(left), len(right))
     while start < limit and left[start] == right[start]:
