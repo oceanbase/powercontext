@@ -92,12 +92,15 @@ Memories is a list. Search, status, source, sort, and record-memory stay fixed a
 - Source distinguishes manual entry and automatic extraction.
 - Sort supports recently created, recently used, and recall count.
 - When nothing matches, keep the same page structure and show an empty result for the current filters.
+- When a keyword search fails with a transient error (such as a timeout or temporary server error), Desktop preserves the entered query and offers **Retry** to repeat that exact search in the same verified space. Authorization failures clear protected results and follow the access recovery flow without offering a transient retry.
 
 ![Memory list with search, status, source, sort, and summary rows](../../assets/desktop-interface/memories-list.png)
 
 ### 5.2 Side detail
 
 Selecting a row opens a detail panel on the right and keeps the list on the left, so the user can move through items. The panel shows the memory content, source excerpts, and basic status. `Esc` or the close button returns to the list and restores focus to the original row.
+
+If loading a memory detail fails with a transient error, Desktop preserves the current results and selection and offers **Retry** to reload that exact artifact ID and revision without substituting a newer revision. If that exact revision is no longer available (`404`), Desktop reports it clearly instead of loading another revision. Pending read retries are ignored if you change the query, selection, space, connection, or identity, and write actions are never retried automatically.
 
 If the active connection no longer verifies its identity, clear the old memory list and details. When a save has an uncertain outcome, keep the submitted text and original service and space in a read-only recovery view for the current window. The user confirms a check of that target before sending the same text again. Display the space ID in both the picker and the save confirmation so spaces with the same name are distinguishable.
 
