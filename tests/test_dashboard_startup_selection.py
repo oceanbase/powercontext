@@ -436,3 +436,14 @@ def test_startup_controls_cleared_after_session_expiry(dashboard: TestClient, so
             playwright.expect(page.locator("[data-startup-selection] code")).to_have_count(0)
         finally:
             browser.close()
+
+
+def test_startup_selection_handles_dashboard_html_session_swap() -> None:
+    script = (
+        Path(__file__).resolve().parents[1]
+        / "src/powercontext/server/dashboard/static/startup-selection.js"
+    ).read_text(encoding="utf-8")
+    assert "htmx:beforeSwap" in script
+    assert "X-Dashboard-HTML" in script
+    assert "detail.shouldSwap = false" in script
+    assert "clearSelection()" in script
