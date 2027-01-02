@@ -16,11 +16,21 @@ limitations under the License.
 (() => {
   let activeWorkspace = null;
   let activeRestore = null;
-  let lastCommitted = location.pathname + location.search;
+  const currentPath = () => location.pathname + location.search + location.hash;
+  let lastCommitted = currentPath();
   const active = xhr => xhr && xhr.readyState !== XMLHttpRequest.DONE;
 
   function remember(path) {
     if (path) lastCommitted = path;
+  }
+
+  function restoreCommittedUrl() {
+    if (!lastCommitted) return;
+    const committed = new URL(lastCommitted, location.href);
+    const target = committed.pathname + committed.search + committed.hash;
+    if (currentPath() !== target) {
+      history.replaceState(history.state, document.title, target);
+    }
   }
 
   function abortRestore() {
@@ -38,7 +48,7 @@ limitations under the License.
   function failRestore(xhr) {
     if (!activeRestore || activeRestore.xhr !== xhr) return;
     activeRestore = null;
-    if (lastCommitted) history.replaceState(history.state, document.title, lastCommitted);
+    restoreCommittedUrl();
   }
 
   document.addEventListener('htmx:pushedIntoHistory', event => remember(event.detail.path));
@@ -46,7 +56,10 @@ limitations under the License.
 
   document.addEventListener('htmx:beforeRequest', event => {
     if (event.detail.target?.id !== 'workspace') return;
-    abortRestore();
+    if (activeRestore) {
+      abortRestore();
+      restoreCommittedUrl();
+    }
     activeWorkspace = event.detail.xhr;
   });
 
@@ -71,13 +84,14 @@ limitations under the License.
 
   document.addEventListener('htmx:historyRestore', event => {
     remember(event.detail.path);
+    abortWorkspace();
     const restore = activeRestore;
     if (!restore) return;
     activeRestore = null;
     if (restore.path !== event.detail.path && active(restore.xhr)) restore.xhr.abort();
   });
 
-  document.addEventListener('htmx:load', () => {
-    remember(location.pathname + location.search);
+  document.addEventListener('htmx:load', event => {
+    if (event.target?.id === 'workspace') remember(currentPath());
   });
 })();

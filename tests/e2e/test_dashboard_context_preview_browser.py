@@ -650,6 +650,84 @@ async def _history_restore_failure(directory, failure):
         assert parse_qs(response.request.post_data)["scope"] == [second]
 
 
+def test_preview_simulated_failed_workspace_request_restores_url_after_back(tmp_path):
+    asyncio.run(_failed_workspace_request_after_back(tmp_path))
+
+
+async def _failed_workspace_request_after_back(directory):
+    async with signed_in_preview(directory) as (client, page, expect, scope, second):
+        third = await create_scope(client, "Failed replacement")
+        await page.reload()
+        await expect(page.locator("[data-context-preview]")).to_have_attribute("data-scope", scope)
+        await expect(page.locator("[data-preview-submit]")).to_be_enabled()
+        await choose_scope(page, second)
+        await expect(page.locator("[data-context-preview]")).to_have_attribute("data-scope", second)
+        await expect(page.locator("[data-preview-submit]")).to_be_enabled()
+        started, release, finished = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+        async def handle_navigation(route):
+            request = route.request
+            url = urlsplit(request.url)
+            if (
+                url.path == "/dashboard/context-preview"
+                and request.headers.get("hx-history-restore-request") == "true"
+                and parse_qs(url.query).get("scope") == [scope]
+            ):
+                response = await route.fetch()
+                started.set()
+                await release.wait()
+                try:
+                    await route.fulfill(response=response)
+                finally:
+                    finished.set()
+            elif (
+                url.path == "/dashboard/context-preview"
+                and request.headers.get("hx-history-restore-request") != "true"
+                and parse_qs(url.query).get("scope") == [third]
+            ):
+                await route.fulfill(status=503, json={"error": {"code": "service_unavailable"}})
+            else:
+                await route.continue_()
+
+        await page.route("**/dashboard/context-preview?**", handle_navigation)
+        try:
+            await page.evaluate("history.back()")
+            await asyncio.wait_for(started.wait(), 10)
+            await expect(page.locator('[name="query"]')).to_be_disabled()
+            async with page.expect_event(
+                "requestfailed",
+                predicate=lambda request: (
+                    urlsplit(request.url).path == "/dashboard/context-preview"
+                    and request.headers.get("hx-history-restore-request") == "true"
+                    and parse_qs(urlsplit(request.url).query).get("scope") == [scope]
+                ),
+            ):
+                await choose_scope(page, third)
+            await expect(page.locator("[data-context-preview]")).to_have_attribute("data-scope", second)
+            await expect(page.locator(".scope-form #scope")).to_have_value(second)
+            await expect(page.locator("[data-preview-status]")).to_contain_text("Navigation did not complete")
+            await expect(page.locator("[data-preview-submit]")).to_be_enabled()
+            assert parse_qs(urlsplit(page.url).query)["scope"] == [second]
+            release.set()
+            await asyncio.wait_for(finished.wait(), 10)
+            await expect(page.locator("[data-context-preview]")).to_have_attribute("data-scope", second)
+            await expect(page.locator(".scope-form #scope")).to_have_value(second)
+            assert parse_qs(urlsplit(page.url).query)["scope"] == [second]
+            await page.locator('[name="query"]').fill(QUESTION)
+            async with page.expect_response(
+                lambda response: urlsplit(response.url).path.endswith("/context-preview/run")
+            ) as pending:
+                await page.locator("[data-preview-submit]").click()
+            response = await pending.value
+            assert response.status == 200, await response.text()
+            assert response.request.post_data is not None
+            assert parse_qs(response.request.post_data)["scope"] == [second]
+        finally:
+            release.set()
+            if started.is_set():
+                await asyncio.wait_for(finished.wait(), 10)
+
+
 def test_preview_simulated_late_response_after_scope_change_and_return(tmp_path):
     asyncio.run(_late_navigation(tmp_path))
 
