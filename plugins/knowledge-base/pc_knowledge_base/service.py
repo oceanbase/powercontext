@@ -50,7 +50,7 @@ from pc_knowledge_base.content import (
     recover_table_continuations,
     relative_path,
 )
-from pc_knowledge_base.embedding import Embedding
+from pc_knowledge_base.embedding import DEFAULT_MODEL, Embedding
 from pc_knowledge_base.models import ChunkEdit, Chunking, Retrieve, canonical, identity
 from pc_knowledge_base.parser_contract import can_reuse_parse, context_locator, parse_locator
 from pc_knowledge_base.sources import FileEvidence, ProcessEvidence
@@ -274,6 +274,8 @@ class KnowledgeBase:
         await self.ctx.require("server.admin")
         body = request.body
         await self.visible_space(body.space_scope_id)
+        if await self.store.has_other_embedding_profile(self.embedding.profile):
+            fail("Embedding profile changed; restore the configured model. Online model switching is not supported")
         key = identity("kb-create-v1", self.ctx.caller.principal_id, body.space_scope_id, body.idempotency_key)
         scope = await self.ctx.scopes.create(title=body.title, summary=body.summary, idempotency_key=key)
         value = {
@@ -436,6 +438,7 @@ class KnowledgeBase:
         }
 
     async def imports(self, request):
+        await self.settings(request.scope_id)
         body = request.body
         items = []
         for path in body.paths:
@@ -475,6 +478,7 @@ class KnowledgeBase:
 
     async def reprocess(self, request):
         await self.ctx.require("scope.read", request.scope_id)
+        await self.settings(request.scope_id)
         command = {
             "operation": "reprocess",
             "document_id": request.path_params["document_id"],
@@ -511,6 +515,7 @@ class KnowledgeBase:
         )
 
     async def retry_import(self, request):
+        await self.settings(request.scope_id)
         row = await self.store.resource(request.scope_id, "request", request.path_params["request_id"])
         if row is None:
             fail("Request not found", 404)
@@ -1866,7 +1871,7 @@ async def setup(ctx):
     root = os.environ.get("POWERCONTEXT_KB_DATA_DIR")
     if not root:
         raise RuntimeError("Set POWERCONTEXT_KB_DATA_DIR to a shared local directory for Server and Workers")  # noqa: TRY003
-    embedding = Embedding(os.environ.get("POWERCONTEXT_KB_MODEL", "BAAI/bge-small-zh-v1.5"), str(Path(root) / "models"))
+    embedding = Embedding(os.environ.get("POWERCONTEXT_KB_MODEL", DEFAULT_MODEL), str(Path(root) / "models"))
     store = Store(ctx.storage, embedding.dimension)
     await store.initialize()
     roots = os.environ.get("POWERCONTEXT_KB_IMPORT_ROOTS", "").split(os.pathsep)

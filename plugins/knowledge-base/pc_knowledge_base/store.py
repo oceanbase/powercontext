@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import asyncio
+import math
 import struct
 import time
 from typing import Any
@@ -188,8 +189,16 @@ def _with_document_identifiers(lexical: str, identifiers) -> str:
     return " ".join([lexical, *missing]).strip() if missing else lexical
 
 
+def _validate_vector(vector, dimension, label):
+    if len(vector) != dimension:
+        raise ValueError(f"{label} dimension mismatch: expected {dimension}, got {len(vector)}")  # noqa: TRY003
+    if not all(math.isfinite(v) for v in vector):
+        raise ValueError(f"{label} contains non-finite values")  # noqa: TRY003
+
+
 def _build_prepare_rows(
     backend,
+    dimension,
     scope,
     document,
     result,
@@ -202,6 +211,7 @@ def _build_prepare_rows(
     chunk_rows = []
     search_rows = []
     for ordinal, (block, vector) in enumerate(zip(blocks, vectors, strict=True)):
+        _validate_vector(vector, dimension, "Embedding vector")
         row_id = identity(scope, document, result, block["chunk_id"])
         lexical = tokens(
             block["text"],
@@ -536,6 +546,29 @@ class Store:
                 return
         raise RuntimeError("processing observation changed too often")  # noqa: TRY003
 
+    async def has_other_embedding_profile(self, embedding_profile: str) -> bool:
+        """Return True if plugin storage already records a different embedding profile."""
+        async with self.engine.connect() as c:
+            doc_mismatch = (
+                select(doc_index.c.embedding_profile).where(doc_index.c.embedding_profile != embedding_profile).limit(1)
+            )
+            if await c.scalar(doc_mismatch) is not None:
+                return True
+            scope_rows = (
+                await c.execute(
+                    select(resources.c.value).where(
+                        resources.c.resource_kind == "scope",
+                        resources.c.resource_key == "settings",
+                    )
+                )
+            ).scalars()
+            return any(
+                isinstance(val, dict)
+                and val.get("embedding_profile") is not None
+                and val.get("embedding_profile") != embedding_profile
+                for val in scope_rows
+            )
+
     async def cached_vectors(self, scope, document, result_id, *, embedding_profile):
         """Return {index_text_hash: list[float]} from a prior result_id for incremental vector reuse."""
         prior = await self.doc_index_row(scope, document, result_id) if result_id else None
@@ -578,6 +611,7 @@ class Store:
             chunk_rows, search_rows, link_rows = await asyncio.to_thread(
                 _build_prepare_rows,
                 self.backend,
+                self.dimension,
                 scope,
                 document,
                 result,
@@ -1113,6 +1147,7 @@ class Store:
                             ranks[row[0]] = ranks.get(row[0], 0.0) + 1 / (60 + rank)
 
             if mode != "fts":
+                _validate_vector(vector, self.dimension, "Query vector")
                 if self.backend == "sqlite":
                     params["vector"] = struct.pack(f"<{len(vector)}f", *vector)
                     sql = (

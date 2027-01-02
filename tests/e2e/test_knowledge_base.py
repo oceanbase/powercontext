@@ -438,3 +438,166 @@ def test_parser_profile_change_requires_an_explicit_reprocess(tmp_path):
         assert (status["state"], revision) == ("completed", 2)
 
     asyncio.run(scenario())
+
+
+def test_local_embedding_model_selection_restart_and_restore(tmp_path):
+    models_root = os.environ.get("POWERCONTEXT_TEST_KB_MODELS")
+    if not models_root:
+        pytest.skip("requires downloaded local embedding model")
+    pytest.importorskip("fastembed")
+
+    plugins = tmp_path / "plugins"
+    stage_kb_plugin(plugins / "knowledge-base")
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    cached_models = Path(models_root) / "models"
+    if cached_models.is_dir():
+        (data_dir / "models").symlink_to(cached_models, target_is_directory=True)
+    else:
+        data_dir = Path(models_root)
+
+    async def scenario():
+        env_en = {
+            "POWERCONTEXT_KB_DATA_DIR": str(data_dir),
+            "POWERCONTEXT_KB_MODEL": "BAAI/bge-small-en-v1.5",
+        }
+        env_zh = {
+            "POWERCONTEXT_KB_DATA_DIR": str(data_dir),
+            "POWERCONTEXT_KB_MODEL": "BAAI/bge-small-zh-v1.5",
+        }
+
+        async with running_server(tmp_path, plugins, extra_env=env_en) as client:
+            client.timeout = 180
+
+            async def call(method, path, **kwargs):
+                response = await client.request(method, P + path, **kwargs)
+                assert response.is_success, response.text
+                return response.json()
+
+            space = (await call("GET", "/me/default-space"))["space_scope_id"]
+            scope = (
+                await call(
+                    "POST",
+                    "/knowledge-bases",
+                    json={"title": "English Runbooks", "space_scope_id": space, "idempotency_key": "kb-en"},
+                )
+            )["scope_id"]
+            base = f"/scopes/{scope}"
+            backup_doc = await call(
+                "POST",
+                base + "/uploads",
+                params={"relative_path": "runbooks/backup-verification.md", "idempotency_key": "en-backup"},
+                content=(
+                    b"# Backup Verification\n\n"
+                    b"Verify the latest WAL archive and backup checksum before restarting the primary node.\n"
+                ),
+                headers={"Content-Type": "application/octet-stream"},
+            )
+            tls_doc = await call(
+                "POST",
+                base + "/uploads",
+                params={"relative_path": "security/tls-rotation.md", "idempotency_key": "en-tls"},
+                content=(
+                    b"# TLS Certificate Rotation\n\n"
+                    b"Rotate the mutual TLS client certificate and reload the ingress proxy before expiry.\n"
+                ),
+                headers={"Content-Type": "application/octet-stream"},
+            )
+            for receipt in (backup_doc, tls_doc):
+                status = await wait_for(
+                    lambda rid=receipt["request_id"]: call("GET", base + "/imports/" + rid),
+                    lambda r: r["state"] in {"completed", "failed"},
+                    seconds=180,
+                    log=tmp_path / "server.log",
+                )
+                assert status["state"] == "completed", status
+                assert status["published_revision"] == 1
+
+        # Restart with the same English model in an offline data directory (no model cache) to prove
+        # FTS succeeds with zero embedding model loads or calls when the profile matches.
+        env_en_offline_fts = {
+            "POWERCONTEXT_KB_DATA_DIR": str(tmp_path / "offline-fts-data"),
+            "POWERCONTEXT_KB_MODEL": "BAAI/bge-small-en-v1.5",
+            "HF_HUB_OFFLINE": "1",
+        }
+        async with running_server(tmp_path, plugins, extra_env=env_en_offline_fts) as client:
+            res_backup_fts = await client.post(
+                P + f"/scopes/{scope}/retrieve",
+                json={"query": "WAL archive backup checksum", "mode": "fts", "limit": 5},
+            )
+            assert res_backup_fts.status_code == 200, res_backup_fts.text
+            top_fts = res_backup_fts.json()["hits"][0]
+            assert top_fts["document"]["artifact_id"] == backup_doc["document_id"]
+            assert top_fts["relative_path"] == "runbooks/backup-verification.md"
+            assert top_fts["source"] == backup_doc["source"]
+
+            res_tls_fts = await client.post(
+                P + f"/scopes/{scope}/retrieve",
+                json={"query": "mutual TLS certificate ingress proxy", "mode": "fts", "limit": 5},
+            )
+            assert res_tls_fts.status_code == 200, res_tls_fts.text
+            top_tls_fts = res_tls_fts.json()["hits"][0]
+            assert top_tls_fts["document"]["artifact_id"] == tls_doc["document_id"]
+            assert top_tls_fts["relative_path"] == "security/tls-rotation.md"
+            assert top_tls_fts["source"] == tls_doc["source"]
+
+        # Restart with the same English model and verify vector, hybrid, and fts retrieval.
+        async with running_server(tmp_path, plugins, extra_env=env_en) as client:
+            client.timeout = 180
+            for mode in ("vector", "hybrid", "fts"):
+                res_backup = await client.post(
+                    P + f"/scopes/{scope}/retrieve",
+                    json={"query": "WAL archive backup checksum", "mode": mode, "limit": 5},
+                )
+                assert res_backup.status_code == 200, res_backup.text
+                top = res_backup.json()["hits"][0]
+                assert top["document"]["artifact_id"] == backup_doc["document_id"]
+                assert top["relative_path"] == "runbooks/backup-verification.md"
+                assert top["source"] == backup_doc["source"]
+
+                res_tls = await client.post(
+                    P + f"/scopes/{scope}/retrieve",
+                    json={"query": "mutual TLS certificate ingress proxy", "mode": mode, "limit": 5},
+                )
+                assert res_tls.status_code == 200, res_tls.text
+                top_tls = res_tls.json()["hits"][0]
+                assert top_tls["document"]["artifact_id"] == tls_doc["document_id"]
+                assert top_tls["relative_path"] == "security/tls-rotation.md"
+                assert top_tls["source"] == tls_doc["source"]
+
+        # Restart with a mismatched model: queries (all modes), uploads, and new KBs fail closed.
+        async with running_server(tmp_path, plugins, extra_env=env_zh) as client:
+            for mode in ("vector", "hybrid", "fts"):
+                mismatch = await client.post(
+                    P + f"/scopes/{scope}/retrieve",
+                    json={"query": "backup checksum", "mode": mode, "limit": 5},
+                )
+                assert mismatch.status_code == 409, mismatch.text
+            upload_mismatch = await client.post(
+                P + f"/scopes/{scope}/uploads",
+                params={"relative_path": "blocked.md", "idempotency_key": "blocked"},
+                content=b"# Blocked\n\nShould not accept under mismatched model.\n",
+                headers={"Content-Type": "application/octet-stream"},
+            )
+            assert upload_mismatch.status_code == 409, upload_mismatch.text
+            kb_mismatch = await client.post(
+                P + "/knowledge-bases",
+                json={"title": "Blocked KB", "space_scope_id": space, "idempotency_key": "kb-blocked"},
+            )
+            assert kb_mismatch.status_code == 409, kb_mismatch.text
+
+        # Restore original configuration: populated index is usable again without rebuilding.
+        async with running_server(tmp_path, plugins, extra_env=env_en) as client:
+            client.timeout = 180
+            for mode in ("vector", "hybrid", "fts"):
+                res = await client.post(
+                    P + f"/scopes/{scope}/retrieve",
+                    json={"query": "WAL archive backup checksum", "mode": mode, "limit": 5},
+                )
+                assert res.status_code == 200, res.text
+                top = res.json()["hits"][0]
+                assert top["document"]["artifact_id"] == backup_doc["document_id"]
+                assert top["document"]["revision"] == 1
+                assert top["source"] == backup_doc["source"]
+
+    asyncio.run(scenario())
