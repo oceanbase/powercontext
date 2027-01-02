@@ -91,6 +91,75 @@ def test_explicit_processing_families_cannot_lose_generation(tmp_path, monkeypat
         assert client.get("/v1/config?name=generation_model").json()["items"][0]["value"] == "openai:gpt-4.1-mini"
 
 
+@pytest.mark.parametrize(
+    "model_settings,status", [('{"temperature":0,"max_tokens":512}', 422), ('{"max_tokens":512}', 200)]
+)
+def test_claude_cli_switch_checks_deployed_settings_before_saving(tmp_path, monkeypatch, model_settings, status):
+    monkeypatch.setenv("OPENAI_API_KEY", "local-test")
+    env = {
+        **_env(tmp_path),
+        "POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_FAMILIES": '["memory"]',
+        "POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL": "openai-chat:gpt-4.1-mini",
+        "POWERCONTEXT_SERVER_INFERENCE_GENERATION_BASE_URL": "http://127.0.0.1:9/v1",
+        "POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL_SETTINGS": model_settings,
+    }
+    batch = [{"name": "generation_model", "value": "claude-cli:sonnet"}, {"name": "generation_base_url", "value": None}]
+    headers = {"Authorization": "Bearer local-test"}
+
+    def read(client):
+        items = client.get("/v1/config").json()["items"]
+        return {
+            item["name"]: (item["value"], item["revision"])
+            for item in items
+            if item["name"] in {"generation_model", "generation_base_url"}
+        }
+
+    with (
+        server_settings_context(environment=env, data_dir=tmp_path, managed=True) as settings,
+        TestClient(create_server_app(settings=settings), headers=headers) as client,
+    ):
+        before = read(client)
+        assert client.put("/v1/config", json={"items": batch}).status_code == status
+        if status == 422:
+            assert read(client) == before
+
+    with (
+        server_settings_context(environment=env, data_dir=tmp_path, managed=True) as settings,
+        TestClient(create_server_app(settings=settings), headers=headers) as client,
+    ):
+        if status == 422:
+            assert read(client) == before
+        else:
+            revision = before["generation_model"][1] + 1
+            assert read(client) == {
+                "generation_model": ("claude-cli:sonnet", revision),
+                "generation_base_url": (None, revision),
+            }
+
+
+def test_invalid_claude_cli_settings_do_not_initialize_configuration(tmp_path, monkeypatch):
+    env = {
+        **_env(tmp_path),
+        "POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_FAMILIES": '["memory"]',
+        "POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL": "claude-cli:sonnet",
+        "POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL_SETTINGS": '{"temperature":0}',
+    }
+    with (
+        server_settings_context(environment=env, data_dir=tmp_path, managed=True) as settings,
+        pytest.raises(BuiltinConfigurationError, match="Claude CLI accepts"),
+        TestClient(create_server_app(settings=settings)),
+    ):
+        pytest.fail("Incompatible Claude CLI settings were accepted")
+
+    monkeypatch.setenv("OPENAI_API_KEY", "local-test")
+    env["POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL"] = "openai-chat:gpt-4.1-mini"
+    with (
+        server_settings_context(environment=env, data_dir=tmp_path, managed=True) as settings,
+        TestClient(create_server_app(settings=settings), headers={"Authorization": "Bearer local-test"}) as client,
+    ):
+        assert client.get("/v1/config?name=generation_model").json()["items"][0]["value"] == "openai-chat:gpt-4.1-mini"
+
+
 def _topic_memory_env(root: Path, model: str):
     return {
         **_env(root),

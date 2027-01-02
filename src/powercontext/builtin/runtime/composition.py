@@ -2458,18 +2458,25 @@ async def _generation_decision(
     return generated_decision, decision_readiness
 
 
-def _composed_model_settings(
-    model: Model, settings: ModelSettings, *, deterministic: bool = False
-) -> ModelSettings | None:
+def _validate_claude_cli_settings(settings: Mapping[str, Any]) -> None:
     from pydantic_ai.exceptions import UserError
+    from pydantic_ai.settings import ModelSettings
 
     from powercontext.builtin.inference.claude_cli import ClaudeCliModel
 
+    try:
+        ClaudeCliModel.validate_settings(cast(ModelSettings, settings))
+    except UserError as error:
+        raise BuiltinConfigurationError("claude-cli-settings") from error
+
+
+def _composed_model_settings(
+    model: Model, settings: ModelSettings, *, deterministic: bool = False
+) -> ModelSettings | None:
+    from powercontext.builtin.inference.claude_cli import ClaudeCliModel
+
     if isinstance(model, ClaudeCliModel):
-        try:
-            model.validate_settings(settings)
-        except UserError as error:
-            raise BuiltinConfigurationError("claude-cli-settings") from error
+        _validate_claude_cli_settings(settings)
     elif deterministic:
         settings["temperature"] = 0.0
     return settings or None
@@ -2507,8 +2514,22 @@ async def preflight_builtin_runtime(
 
 
 def validate_configured_models(config: BuiltinConfig, *, require_generation: bool = False) -> None:
-    """Check model presence for built-in resources without constructing providers."""
-    if config.inference.generation_model is not None:
+    """Check model presence and local settings without constructing providers."""
+    inference = config.inference
+
+    def check_settings(model: str | None, settings: dict[str, JsonValue]) -> None:
+        if not (model or inference.generation_model or "").startswith("claude-cli:"):
+            return
+        if model is None:
+            settings = inference.generation_model_settings | settings
+        _validate_claude_cli_settings(settings)
+
+    check_settings(inference.generation_model, inference.generation_model_settings)
+    if config.runtime.memory_rerank_enabled:
+        check_settings(inference.rerank_model, inference.rerank_model_settings)
+    if config.runtime.decision_assistance_enabled or config.runtime.memory_write_gate_enabled:
+        check_settings(inference.decision_model, inference.decision_model_settings)
+    if inference.generation_model is not None:
         return
     if config.runtime.memory_rerank_enabled and config.inference.rerank_model is None:
         raise BuiltinConfigurationError("memory-reranker")
