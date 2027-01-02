@@ -52,8 +52,11 @@ export interface SessionCaptureControl {
 }
 
 // Pi rebuilds the extension on new_session and switch_session within one process, so a pause outlives the controller
-// instance that recorded it and applies again when the user switches back to that session.
-const paused = new Set<string>()
+// instance that recorded it and applies again when the user switches back to that session. Pi also evaluates this
+// module again when the working directory changes or on /reload, so the set lives on the process, not the module.
+const PAUSED_SESSIONS = Symbol.for('powercontext.pi.pausedSessions')
+const processState = globalThis as { [PAUSED_SESSIONS]?: Set<string> }
+const paused = (processState[PAUSED_SESSIONS] ??= new Set<string>())
 
 export function createSessionCaptureControl(configured: boolean): SessionCaptureControl {
   const dispatch = new AsyncLocalStorage<{ sessionId: string; paused: boolean }>()

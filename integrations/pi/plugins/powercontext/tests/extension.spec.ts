@@ -57,11 +57,11 @@ type RegisteredTool = {
 }
 
 /** Installs the extension; `providers` receives the headers it registers per Pi provider. */
-function mountExtension(providers: ProviderHeaders = new Map()) {
+function mountExtension(providers: ProviderHeaders = new Map(), factory = powercontextPi) {
   const handlers = new Map<string, Handler>()
   const commands = new Map<string, RegisteredCommand>()
   const tools = new Map<string, RegisteredTool>()
-  powercontextPi({
+  factory({
     on: (event: string, handler: Handler) => handlers.set(event, handler),
     registerCommand: (name: string, options: RegisteredCommand) => commands.set(name, options),
     registerTool: (tool: RegisteredTool) => tools.set(tool.name, tool),
@@ -1799,7 +1799,7 @@ describe('PowerContext Pi session capture pause and resume', () => {
     expect(notifications.at(-1)?.message).toContain('POWERCONTEXT_PI_CAPTURE_PROMPTS disables automatic prompt capture globally')
   })
 
-  it('keeps a paused session paused after Pi rebuilds the extension for new_session and switch_session', async () => {
+  it('keeps a paused session paused after Pi rebuilds or reloads the extension for new_session and switch_session', async () => {
     vi.stubEnv('POWERCONTEXT_PI_SCOPE_ID', 'project:demo')
     vi.stubEnv('POWERCONTEXT_PI_PROMPT_RECALL', 'false')
     const capturedPrompts: string[] = []
@@ -1819,7 +1819,11 @@ describe('PowerContext Pi session capture pause and resume', () => {
     await turn(created, b.context, 'New session B prompt')
     await created.handlers.get('session_shutdown')?.({}, b.context)
 
-    const switched = mountExtension()
+    // Switching to a session in another directory makes Pi evaluate the extension modules again.
+    vi.resetModules()
+    const reloaded = await import('../extensions/powercontext.ts')
+    expect(reloaded.default).not.toBe(powercontextPi)
+    const switched = mountExtension(new Map(), reloaded.default)
     const pc = switched.commands.get('pc')!.handler
     await pc('capture status', a.context)
     expect(a.notifications.at(-1)?.message).toContain('capture=paused (session=paused, global=enabled)')
