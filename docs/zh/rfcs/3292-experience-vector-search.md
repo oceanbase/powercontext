@@ -214,11 +214,9 @@ SQLite 的每个向量通道都按 L2 距离升序排列，距离相同时按经
 Atomic Memory。每条有效经验都必须有两路向量，且与当前版本和向量模型配置匹配。任一 Scope 缺少向量、
 向量不匹配或仍有失效版本的向量，都会阻止启动。就绪状态由全库校验决定，无需按 Scope 缓存或逐次查询时扫描。
 
-即使旧库已启用向量模型，旧版也没有为 Experience 生成向量。只要库中有这类有效经验，新版 CLI 就会在导出前因启动校验失败而退出。
-恢复这类数据库或为纯文本库启用向量检索，都可以用[可移植归档](../docs/operate/portable-archive.md)迁移。
-
-1. 使用升级前的 CLI 和原配置执行 `powercontext archive export`，导出所需的 Scope。
-2. 使用新版 CLI 执行 `powercontext archive restore`，将这些 Scope 恢复到已启用向量模型的新库。恢复时会自动生成 Experience 向量。
+即使旧库已启用向量模型，旧版也没有为 Experience 生成向量。只要库中有这类有效经验，启动就会一直被拒绝，直到向量存在。
+当前版本已移除可移植归档命令。中断的 `.pcb` 恢复须使用启动恢复时的兼容 PowerContext 版本完成，见[数据库迁移](../docs/operate/database-migrations.md)。
+已受管库首次启用向量使用离线 `db-migrate` 和在线向量补算，不能再用当前 CLI 的归档恢复。
 
 # Drawbacks
 

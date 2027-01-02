@@ -382,7 +382,6 @@ from powercontext.sources import ConnectorBinding, SourceDefinitionManifest, Sou
 
 if TYPE_CHECKING:
     from powercontext.builtin.handoff_report.application import HandoffReportApplication
-    from powercontext.builtin.portability import PortableBundleService
     from powercontext.builtin.runtime.artifact_processing import ArtifactProcessingSupervisors
     from powercontext.builtin.runtime.scope_reads import ScopeReadSnapshot
 
@@ -4916,7 +4915,6 @@ class BuiltinRuntime:
         remote_ingestion: RemoteIngestion | None = None,
         dream_service: DreamService | None = None,
         generation_concurrency: int = 4,
-        archive_service: PortableBundleService | None = None,
         context_binding_codec: BindingCodec | None = None,
         inference_protection: InferenceProtectionConfig | None = None,
     ) -> None:
@@ -5050,7 +5048,6 @@ class BuiltinRuntime:
         self.skill = SkillApplication(self)
         self.remote_skills = RemoteSkillApplication(self)
         self.statistics = StatisticsApplication(self)
-        self.archive = archive_service
         self.handoff_report: HandoffReportApplication | None = None
         self.artifact_processing_supervisor: ArtifactProcessingSupervisors | None = None
 

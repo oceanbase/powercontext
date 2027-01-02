@@ -81,6 +81,7 @@ from powercontext.builtin.persistence.bootstrap_receipts import BootstrapReceipt
 from powercontext.builtin.persistence.database import AsyncDatabase
 from powercontext.builtin.persistence.experience_index import ExperienceIndex, ensure_artifact_head_searchable_text
 from powercontext.builtin.persistence.lexical_projection import refresh_lexical_projections
+from powercontext.builtin.persistence.migrations.server_readiness import IncompleteRestoreError
 from powercontext.builtin.persistence.processing_migration import (
     assert_processing_schema_ready,
     bootstrap_processing_schema,
@@ -545,7 +546,6 @@ async def open_builtin_runtime(  # noqa: C901
     recall_effort_sink: RecallEffortSink | None = None,
     dispatch_processing: bool = True,
     _run_vector_backfill: bool = False,
-    _archive_recovery: bool = False,
 ) -> AsyncIterator[BuiltinRuntime]:
     """Open the selected database, inference adapters, and built-in runtime.
 
@@ -554,8 +554,7 @@ async def open_builtin_runtime(  # noqa: C901
     a second observation. A disabled gate invokes neither recorder nor sink.
 
     Set ``dispatch_processing=False`` for offline maintenance. This skips supervisor
-    startup without changing deployment configuration, manifest validation, or archive
-    recovery behavior.
+    startup without changing deployment configuration or manifest validation.
 
     ``worker_initializer`` is an optional bootstrap for automatically composed spawn
     workers. A ``WorkerInitializerPreparation`` can own per-launch resources through
@@ -709,7 +708,6 @@ async def open_builtin_runtime(  # noqa: C901
         contexts = await resources.enter_async_context(
             open_builtin_contexts(
                 config,
-                _archive_recovery=_archive_recovery,
                 model_usage_observer=model_usage_observer,
                 candidate_pipeline=configured_pipeline,
                 experience_pipeline=configured_incubation,
@@ -731,11 +729,7 @@ async def open_builtin_runtime(  # noqa: C901
             )
         )
         readiness = contexts.vector_readiness.snapshot
-        if (
-            configured_embedding is not None
-            and not _archive_recovery
-            and (readiness.atomic_memory.pending or readiness.topic_memory.pending)
-        ):
+        if configured_embedding is not None and (readiness.atomic_memory.pending or readiness.topic_memory.pending):
             from .vector_backfill import VectorBackfillManager
             from .vector_backfill_config import resolve_vector_backfill_config
             from .vector_backfill_projection import BackfillProjections
@@ -961,7 +955,6 @@ async def open_builtin_runtime(  # noqa: C901
                 ),
                 tracing=tracing,
                 remote_ingestion=contexts,
-                archive_service=contexts.portability,
             )
         )
         runtime.artifact_processing_supervisor = await resources.enter_async_context(
@@ -971,7 +964,6 @@ async def open_builtin_runtime(  # noqa: C901
                 processing_bindings,
                 tracing=tracing,
                 dispatch_processing=dispatch_processing,
-                recovery=_archive_recovery,
                 processing_observer=processing_observer,
             )
         )
@@ -1242,10 +1234,9 @@ async def _open_artifact_processing_supervisor(
     *,
     tracing: RuntimeTracing | None = None,
     dispatch_processing: bool = True,
-    recovery: bool = False,
     processing_observer: Callable[[str, str, float], None] | None = None,
 ) -> AsyncIterator[ArtifactProcessingSupervisors | None]:
-    if not dispatch_processing or recovery or config.runtime.artifact_processing_role == "api" or not bindings:
+    if not dispatch_processing or config.runtime.artifact_processing_role == "api" or not bindings:
         yield None
         return
     from powercontext.builtin.persistence.oceanbase.profile import OceanBaseConfig
@@ -1326,7 +1317,6 @@ async def open_builtin_contexts(
     model_usage_observer: Callable[[int, int, int, int], None] | None = None,
     _topic_memory_worker: bool = False,
     _storage_embedding_profile: EmbeddingProfile | None = None,
-    _archive_recovery: bool = False,
 ) -> AsyncIterator[RelationalContexts]:
     """Open the selected database and expose scope-bound PowerContext providers."""
 
@@ -1352,7 +1342,6 @@ async def open_builtin_contexts(
             database,
             tables=BUILTIN_TABLES + topic_index.tables + atomic_index.tables,
             load_vector_extension=embedding_profile is not None,
-            _archive_recovery=_archive_recovery,
             _spawned_worker=_topic_memory_worker,
         ) as profile:
             async with profile.database.transaction() as connection:
@@ -1373,7 +1362,6 @@ async def open_builtin_contexts(
                         atomic_index,
                         topic_index,
                         worker=_topic_memory_worker,
-                        recovery=_archive_recovery,
                     )
                 else:
                     await _bootstrap_unmanaged_runtime_storage(
@@ -1383,7 +1371,6 @@ async def open_builtin_contexts(
                         experience_index,
                         topic_index,
                         worker=_topic_memory_worker,
-                        recovery=_archive_recovery,
                     )
             contexts = RelationalContexts(
                 model_usage_observer=model_usage_observer,
@@ -1430,7 +1417,7 @@ async def open_builtin_contexts(
                 tracing=tracing,
             )
             await _load_vector_readiness(contexts, managed=managed)
-            async with _contexts_lifecycle(contexts, recovery=_archive_recovery):
+            async with _contexts_lifecycle(contexts):
                 yield contexts
         return
     from powercontext.builtin.persistence.oceanbase.atomic_memory_index import OceanBaseAtomicMemoryIndex
@@ -1444,15 +1431,11 @@ async def open_builtin_contexts(
     if isinstance(database, OceanBaseConfig):
         from powercontext.builtin.persistence.oceanbase.profile import OceanBaseProfile
 
-        profile_context = OceanBaseProfile.open(
-            database, tables=tables, _archive_recovery=_archive_recovery, _spawned_worker=_topic_memory_worker
-        )
+        profile_context = OceanBaseProfile.open(database, tables=tables, _spawned_worker=_topic_memory_worker)
     elif isinstance(database, SeekDBConfig):
         from powercontext.builtin.persistence.seekdb.profile import SeekDBProfile
 
-        profile_context = SeekDBProfile.open(
-            database, tables=tables, _archive_recovery=_archive_recovery, _spawned_worker=_topic_memory_worker
-        )
+        profile_context = SeekDBProfile.open(database, tables=tables, _spawned_worker=_topic_memory_worker)
     else:
         raise BuiltinConfigurationError("database")
     async with profile_context as profile:
@@ -1466,7 +1449,6 @@ async def open_builtin_contexts(
                     atomic_index,
                     topic_index,
                     worker=_topic_memory_worker,
-                    recovery=_archive_recovery,
                 )
             else:
                 await _bootstrap_unmanaged_runtime_storage(
@@ -1476,7 +1458,6 @@ async def open_builtin_contexts(
                     experience_index,
                     topic_index,
                     worker=_topic_memory_worker,
-                    recovery=_archive_recovery,
                 )
         contexts = RelationalContexts(
             model_usage_observer=model_usage_observer,
@@ -1521,7 +1502,7 @@ async def open_builtin_contexts(
             tracing=tracing,
         )
         await _load_vector_readiness(contexts, managed=managed)
-        async with _contexts_lifecycle(contexts, recovery=_archive_recovery):
+        async with _contexts_lifecycle(contexts):
             yield contexts
 
 
@@ -1554,12 +1535,11 @@ async def _load_vector_readiness(contexts, *, managed):
 
 
 @asynccontextmanager
-async def _contexts_lifecycle(contexts: RelationalContexts, /, *, recovery: bool) -> AsyncIterator[None]:
+async def _contexts_lifecycle(contexts: RelationalContexts, /) -> AsyncIterator[None]:
     """Expose initialized Contexts and settle their usage before the owning database closes."""
 
     try:
-        if not recovery:
-            await contexts.scopes.bootstrap_default()
+        await contexts.scopes.bootstrap_default()
         yield
     finally:
         await contexts.aclose_usage_recorder()
@@ -1573,7 +1553,6 @@ async def _bootstrap_unmanaged_runtime_storage(
     topic_index: TopicMemoryIndex,
     *,
     worker: bool,
-    recovery: bool,
 ) -> None:
     await bootstrap_processing_schema(connection, canonical_processing_manifest(config))
     await assert_processing_schema_ready(connection, canonical_processing_manifest(config))
@@ -1596,7 +1575,7 @@ async def _bootstrap_unmanaged_runtime_storage(
         await ensure_artifact_head_searchable_text(connection)
         await assert_atomic_memory_migration_ready(connection)
         await experience_index.initialize(connection)
-    await _initialize_archive_aware_topics(connection, topic_index, worker=worker, recovery=recovery)
+    await _initialize_topics(connection, topic_index, worker=worker)
 
 
 async def _validate_managed_runtime_storage(
@@ -1606,7 +1585,6 @@ async def _validate_managed_runtime_storage(
     topic_index: TopicMemoryIndex,
     *,
     worker: bool,
-    recovery: bool,
 ) -> None:
     from powercontext.builtin.persistence.migrations.server_readiness import startup_data_validated
     from powercontext.builtin.persistence.vector_backfill_admission import (
@@ -1618,7 +1596,7 @@ async def _validate_managed_runtime_storage(
     if worker:
         await TopicMemoryRepository(index=topic_index).check_retrieval_shape(connection)
         return
-    if not recovery and await connection.run_sync(
+    if await connection.run_sync(
         startup_data_validated,
         embedding_profile=atomic_index.capabilities.embedding_profile,
     ):
@@ -1628,43 +1606,27 @@ async def _validate_managed_runtime_storage(
     )
     with admit_pending_vectors(pending):
         await atomic_index.validate_current(connection)
-        await _initialize_archive_aware_topics(
+        await _initialize_topics(
             connection,
             topic_index,
             worker=worker,
-            recovery=recovery,
             validate_only=True,
         )
 
 
-async def _initialize_archive_aware_topics(
-    connection: AsyncConnection, index: TopicMemoryIndex, *, worker: bool, recovery: bool, validate_only: bool = False
+async def _initialize_topics(
+    connection: AsyncConnection, index: TopicMemoryIndex, *, worker: bool, validate_only: bool = False
 ) -> None:
     pending = await connection.scalar(
         select(PORTABLE_RESTORE_RECEIPTS_TABLE.c.bundle_id)
         .where(PORTABLE_RESTORE_RECEIPTS_TABLE.c.projections_ready.is_(False))
         .limit(1)
     )
-    if pending and (not recovery or worker):
-        from powercontext.builtin.portability import BundleRecoveryRequiredError
-
-        raise BundleRecoveryRequiredError()
     if pending:
-        if validate_only:
-            from powercontext.builtin.persistence.migrations.models import MigrationError
-            from powercontext.builtin.persistence.migrations.vector_profile import read_embedding_profile
-
-            stored = await connection.run_sync(read_embedding_profile)
-            if stored != index.capabilities.embedding_profile:
-                raise MigrationError(
-                    "embedding_profile_mismatch", "Archive recovery must use the managed vector profile."
-                )
-        else:
-            await index.initialize(connection)
-    else:
-        await TopicMemoryRepository(index=index).initialize(
-            connection, configure_retrieval_shape=not worker, validate_only=validate_only
-        )
+        raise IncompleteRestoreError()
+    await TopicMemoryRepository(index=index).initialize(
+        connection, configure_retrieval_shape=not worker, validate_only=validate_only
+    )
 
 
 _GENERATION_PROMPT_KEYS = (

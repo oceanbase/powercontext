@@ -604,7 +604,7 @@ jobs:
   code-seekdb:
     needs: [quality, tests]
     if: ${{ !cancelled() && needs.quality.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.tests.result) && (fromJSON(needs.quality.outputs.suites || '{}').database) }}
-    # Shard 0 also runs indexing, bootstrap (30m), and archive validation (5m)
+    # Shard 0 also runs indexing and bootstrap (30m)
     # before migrations (65m). Preserve each step's deadline and leave time
     # for environment setup and diagnostic uploads.
     timeout-minutes: 120
@@ -676,14 +676,6 @@ jobs:
           if not cases or any(case.find("skipped") is not None for case in cases):
               raise SystemExit("Real seekDB bootstrap contracts must execute; skipped tests are not acceptance.")
           PYCODE
-
-      - name: Test batched archive validation with embedded seekdb
-        if: matrix.migration-shard == 0
-        timeout-minutes: 5
-        run: |
-          uv run --locked --extra seekdb python -c "import pylibseekdb"
-          uv run --locked --extra seekdb pytest -vv \
-            'tests/e2e/test_portable_archive.py::test_archive_batches_validation_and_rechecks_after_dry_run[seekdb]'
 
       - name: Test unified migrations with embedded seekdb
         if: ${{ !cancelled() && steps.seekdb_setup.outcome == 'success' }}
@@ -957,14 +949,6 @@ jobs:
         shell: pwsh
         run: |
           Set-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' -Name LongPathsEnabled -Value 0
-
-      - name: Verify portable archive restoration and SQLite URI targets on Windows
-        run: >-
-          uv run --locked --no-sync pytest -q
-          tests/builtin/portability/test_bundle.py
-          tests/test_archive_cli.py
-          tests/e2e/test_portable_archive.py
-          --junitxml="${{ runner.temp }}/pytest-diagnostics/archive-portability.xml"
 
       # Keep pytest's default temporary root: a short --basetemp would hide
       # regressions in the nested checkout fixtures covered by issue #1501.

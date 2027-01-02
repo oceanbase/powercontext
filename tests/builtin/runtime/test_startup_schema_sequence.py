@@ -47,7 +47,7 @@ _PROJECTIONS = [
     "assert_atomic_memory_migration_ready",
     "experience.initialize",
 ]
-_TOPICS = "_initialize_archive_aware_topics"
+_TOPICS = "_initialize_topics"
 
 
 @pytest.fixture
@@ -63,15 +63,13 @@ def connection(monkeypatch):
     return connection
 
 
-async def _open(backend: str, *, worker: bool = False, recovery: bool = False):
+async def _open(backend: str, *, worker: bool = False):
     database = (
         SQLiteConfig()
         if backend == "sqlite"
         else OceanBaseConfig(url=SecretStr("mysql+aoceanbase://user@localhost:2881/test?charset=utf8mb4"))
     )
-    async with open_builtin_contexts(
-        BuiltinConfig(database=database), _topic_memory_worker=worker, _archive_recovery=recovery
-    ) as contexts:
+    async with open_builtin_contexts(BuiltinConfig(database=database), _topic_memory_worker=worker) as contexts:
         return contexts
 
 
@@ -101,14 +99,14 @@ def _record_steps(
 
 
 @pytest.mark.parametrize("backend", ["sqlite", "oceanbase"])
-@pytest.mark.parametrize(("worker", "recovery"), [(False, False), (False, True), (True, False), (True, True)])
-def test_unmanaged_startup_sequence(monkeypatch, connection, backend, worker, recovery) -> None:
+@pytest.mark.parametrize("worker", [False, True])
+def test_unmanaged_startup_sequence(monkeypatch, connection, backend, worker) -> None:
     steps, spies = _record_steps(monkeypatch)
-    contexts = asyncio.run(_open(backend, worker=worker, recovery=recovery))
+    contexts = asyncio.run(_open(backend, worker=worker))
 
     expected = _SCHEMA if worker else _SCHEMA + _PROJECTIONS
     assert steps == [*expected, _TOPICS]
-    spies[_TOPICS].assert_awaited_once_with(connection, contexts.topic_memory_index, worker=worker, recovery=recovery)
+    spies[_TOPICS].assert_awaited_once_with(connection, contexts.topic_memory_index, worker=worker)
     spies["ensure_portable_timestamp_precision"].assert_awaited_once_with(connection, composition.BUILTIN_TABLES)
     if not worker:
         spies["refresh_lexical_projections"].assert_awaited_once_with(connection, contexts.atomic_memory_index.table)

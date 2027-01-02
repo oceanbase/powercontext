@@ -27,7 +27,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal, cast
 from uuid import uuid4
 
-from sqlalchemy import func, select, update
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from powercontext.artifacts import ArtifactRef
@@ -180,7 +180,6 @@ from powercontext.builtin.persistence.tags import RelationalTagService
 from powercontext.builtin.persistence.topic_memory import TopicMemoryRepository
 from powercontext.builtin.persistence.topic_memory_index import NoTopicMemoryIndex, TopicMemoryIndex
 from powercontext.builtin.persistence.topic_memory_management import TopicMemoryManagementWriter
-from powercontext.builtin.portability import PortableBundleService
 from powercontext.builtin.processing_diagnostics import (
     ProcessingDiagnostics,
     ProcessingFailureReason,
@@ -671,16 +670,6 @@ class RelationalContexts:
             processing_binding_states=ArtifactProcessingBindingStateRepository(),
             topic_memories=topic_memory_repository,
             decision_observations=DecisionObservationRepository(),
-        )
-        self.portability = PortableBundleService(
-            database,
-            projection_rebuilder=self.rebuild_portable_projections,
-            supported_source_types=tuple(definition.name for definition in self.source_registry.definitions),
-            supported_artifact_families=artifact_repository.families,
-            artifact_content_decoder=artifact_repository.decode_content,
-            candidate_decoder=self.repositories.candidates.decode_candidate,
-            source_decoder=source_repository.decode_source,
-            tag_limit=self._tag_max_per_artifact,
         )
         self.list_skills = SkillArtifactSearcher(database, self.repositories.artifacts, self.experience_index)
         self._model_usage = _ModelUsageRecorder(
@@ -1590,102 +1579,6 @@ class RelationalContexts:
                 )
             ).scalars()
             return tuple(str(value) for value in values)
-
-    async def rebuild_portable_projections(self, scope_ids: tuple[str, ...], /) -> None:
-        """Rebuild target-local search projections after a logical restore."""
-
-        from powercontext.builtin.runtime.atomic_memory_rebuild import rebuild_atomic_memory_evidence
-
-        for scope_id in scope_ids:
-            async with self.database.transaction() as connection:
-                await self.atomic_memory_index.initialize(connection)
-                await connection.execute(
-                    self.atomic_memory_index.table.delete().where(self.atomic_memory_index.table.c.scope_id == scope_id)
-                )
-            after = ""
-            rebuilt = 0
-            while True:
-                async with self.database.transaction() as connection:
-                    heads = ARTIFACT_HEADS_TABLE
-                    statement = with_artifact_content(
-                        select(heads)
-                        .where(
-                            heads.c.scope_id == scope_id,
-                            heads.c.family == AtomicMemory.family,
-                            heads.c.lifecycle_state == "active",
-                            heads.c.merged_into_id.is_(None),
-                            heads.c.artifact_id > after,
-                        )
-                        .order_by(heads.c.artifact_id)
-                        .limit(100),
-                        heads,
-                    )
-                    rows = (await connection.execute(statement)).mappings().all()
-                    records = await self.atomic_memory.service.read_many(connection, scope_id, rows)
-                if not records:
-                    break
-                for record in records:
-                    prepared = await self.atomic_memory.publisher.prepare(record.artifact.content)
-                    async with self.database.transaction() as connection:
-                        await self.atomic_memory.publisher.publish(connection, scope_id, record, prepared)
-                    rebuilt += 1
-                after = records[-1].artifact.artifact_id
-            async with self.database.transaction() as connection:
-                projected = int(
-                    await connection.scalar(
-                        select(func.count())
-                        .select_from(self.atomic_memory_index.table)
-                        .where(self.atomic_memory_index.table.c.scope_id == scope_id)
-                    )
-                    or 0
-                )
-                if projected != rebuilt:
-                    raise RuntimeError("restored Atomic Memory projection is incomplete")  # noqa: TRY003
-                await rebuild_atomic_memory_evidence(
-                    connection, self.atomic_memory_index, sources=self.repositories.sources, scope_id=scope_id
-                )
-                topic_heads = tuple(
-                    (
-                        await connection.execute(
-                            select(ARTIFACT_HEADS_TABLE.c.artifact_id, ARTIFACT_HEADS_TABLE.c.revision)
-                            .where(
-                                ARTIFACT_HEADS_TABLE.c.scope_id == scope_id,
-                                ARTIFACT_HEADS_TABLE.c.family == TopicMemory.family,
-                            )
-                            .order_by(ARTIFACT_HEADS_TABLE.c.artifact_id)
-                        )
-                    ).all()
-                )
-            for artifact_id, revision in topic_heads:
-                ref = ArtifactRef(
-                    family=TopicMemory.family,
-                    artifact_id=str(artifact_id),
-                    revision=int(revision),
-                )
-                async with self.database.transaction() as connection:
-                    topic = await self.repositories.artifacts.get(connection, scope_id, ref)
-                if not isinstance(topic, TopicMemory):
-                    raise TypeError("restored Topic Memory decoded to the wrong Artifact type")  # noqa: TRY003
-                projection = await self._topic_memory_writer.prepare(topic.content, usage_scope_id=scope_id)
-                async with self.database.transaction() as connection:
-                    await self.repositories.topic_memories.rebuild_current(connection, scope_id, topic, projection)
-        async with self.database.transaction() as connection:
-            await self.topic_memory_index.validate_current(connection, scope_ids=scope_ids)
-        async with self.database.transaction() as connection:
-            await self.experience_index.rebuild(connection)
-            if self.experience_index.families:
-                missing = await connection.scalar(
-                    select(ARTIFACT_HEADS_TABLE.c.artifact_id)
-                    .where(
-                        ARTIFACT_HEADS_TABLE.c.scope_id.in_(scope_ids),
-                        ARTIFACT_HEADS_TABLE.c.family.in_(tuple(self.experience_index.families)),
-                        ARTIFACT_HEADS_TABLE.c.searchable_text.is_(None),
-                    )
-                    .limit(1)
-                )
-                if missing is not None:
-                    message = "restored approved Artifact projection is incomplete"
-                    raise RuntimeError(message)
 
     async def commit_handoff(self, scope_id: str, prepared, *, on_commit) -> Handoff:
         return await self._services_for(scope_id).handoff(on_commit=on_commit).commit(prepared)

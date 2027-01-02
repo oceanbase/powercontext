@@ -927,7 +927,7 @@ def test_deployment_assignment_preserves_legacy_plugin_record(tmp_path: Path) ->
     async def scenario(contexts, _memory) -> None:
         legacy = plugin_artifact_repository(family)
         async with contexts.database.transaction() as connection:
-            await _insert_archive_scope(connection)
+            await _insert_scope(connection)
             await legacy.create(
                 connection,
                 SCOPE,
@@ -943,29 +943,11 @@ def test_deployment_assignment_preserves_legacy_plugin_record(tmp_path: Path) ->
         async with contexts.database.connection() as connection:
             original = await legacy.latest(connection, SCOPE, family, "deployment")
         assert original.content == body
-        archive = tmp_path / "plugin.pcb"
-        await contexts.portability.export([SCOPE], archive, authorize=_allow_archive)
-        async with open_builtin_contexts(
-            BuiltinConfig(database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'restored.db'}")),
-            prompt_registry=registry,
-        ) as restored:
-            assert not (await restored.portability.validate(archive)).compatible
-            restored.portability.register_artifact_family(family, legacy.decode_content)
-            assert (await restored.portability.validate(archive)).compatible
-            await restored.portability.restore(archive)
-            assert (await restored.prompts.read_configuration(SCOPE, key)).system_prompt_id == "team"
-            async with restored.database.connection() as connection:
-                recovered = await legacy.latest(connection, SCOPE, family, "deployment")
-            assert recovered.content == original.content
 
     _run(tmp_path, _Conversation(), scenario, prompt_registry=registry)
 
 
-async def _allow_archive(_scopes: tuple[str, ...]) -> None:
-    pass
-
-
-async def _insert_archive_scope(connection) -> None:
+async def _insert_scope(connection) -> None:
     await connection.execute(
         insert(SCOPES_TABLE).values(
             scope_id=SCOPE,

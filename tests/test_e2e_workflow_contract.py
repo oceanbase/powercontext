@@ -219,7 +219,7 @@ elif name == "uv":
         timeout=30,
     )
     assert native.returncode == 0, native.stdout + native.stderr
-    assert "OceanBase Atomic Memory, HTTP and archive results:" in native.stdout
+    assert "OceanBase Atomic Memory and HTTP results:" in native.stdout
     invocation = json.loads((tmp_path / "invocation.json").read_text())
     report = Path(steps["native_results"]["with"]["path"].replace("${{ runner.temp }}", str(tmp_path)))
     assert f"--junitxml={report}" in invocation

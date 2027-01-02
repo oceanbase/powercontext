@@ -51,7 +51,6 @@ from powercontext.builtin.persistence.tables import ARTIFACT_PROCESSING_INTENTS_
 from powercontext.builtin.plugins.collector import collection_family, run_source_collect_worker
 from powercontext.builtin.plugins.executor import PluginWorkerSpec, run_plugin_worker
 from powercontext.builtin.plugins.families import (
-    plugin_artifact_repository,
     register_plugin_family,
     register_source_binding,
     revision_metadata,
@@ -62,7 +61,6 @@ from powercontext.builtin.plugins.host import run_plugin_upgrade
 from powercontext.builtin.plugins.host_protocol import PluginHostSpec
 from powercontext.builtin.plugins.manifest import PluginManifest, check_plugin_directory
 from powercontext.builtin.plugins.writer import plugin_merge_service
-from powercontext.builtin.portability import PortableBundleService
 from powercontext.builtin.records import BaseValueNotFoundError
 from powercontext.builtin.runtime.artifact_merge import ArtifactMergeAccess
 from powercontext.builtin.runtime.artifact_processing import (
@@ -260,7 +258,6 @@ class PluginManager:
         plugins_dir: Path | None,
         *,
         register_merge: Callable[[Any], None] | None = None,
-        archive: PortableBundleService | None = None,
         unregister_merge: Callable[[str], None] | None = None,
         dispatch: bool = True,
         inference_config: Any = None,
@@ -278,7 +275,6 @@ class PluginManager:
     ) -> None:
         self.database = database
         self.register_merge = register_merge
-        self.archive = archive
         self.unregister_merge = unregister_merge
         # API-only instances register families for reads but never dispatch plugin Workers.
         self.dispatch = dispatch
@@ -762,10 +758,6 @@ class PluginManager:
         if generate is None:
             return
         register_plugin_family(generate.family)
-        if self.archive is not None:
-            self.archive.register_artifact_family(
-                generate.family, plugin_artifact_repository(generate.family).decode_content
-            )
         if self.register_merge is not None:
             if self.unregister_merge is not None:
                 self.unregister_merge(generate.family)
@@ -789,8 +781,6 @@ class PluginManager:
         if family is None:
             return
         unregister_plugin_family(family)
-        if self.archive is not None:
-            self.archive.unregister_artifact_family(family)
         if self.unregister_merge is not None:
             self.unregister_merge(family)
         unregister_source_binding(manifest.binding_name)

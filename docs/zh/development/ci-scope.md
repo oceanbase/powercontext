@@ -207,12 +207,12 @@ Helm chart 改动选择部署合约检查。托管资源生产器通过 Main 选
 
 ## Harness 回放与 OceanBase 验收
 
-可复用 E2E 工作流分别选择回放范围 `harness`，以及原生快照、HTTP、指标和归档回归范围 `oceanbase_acceptance`。
+可复用 E2E 工作流分别选择回放范围 `harness`，以及原生快照、HTTP、指标回归范围 `oceanbase_acceptance`。
 
 | 变更输入 | PR / push 回放任务 | 原生 OceanBase 验收 |
 | --- | --- | --- |
 | Bub 适配器或回放场景 | SQLite | 夜间或手动 |
-| 原生 HTTP、指标或归档测试文件 | 无 | 夜间或手动 |
+| 原生 HTTP、指标测试文件 | 无 | 夜间或手动 |
 | 共用 Compose 定义或 harness 启动脚本 | SQLite | 夜间或手动 |
 | 公共运行时、API 或根依赖 | SQLite | 夜间或手动，同时保留其他相关范围 |
 

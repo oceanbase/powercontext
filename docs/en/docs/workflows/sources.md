@@ -153,8 +153,8 @@ stable model. Plugins that need positions explicitly use `LocatedTextEvidence` a
 version before registering the expanded schema. Built-in Content and OpenDAL version-1 definitions retain the
 original shape; their journal locators are attached during extraction.
 
-Locators survive candidate payloads, Artifact lineage, Handoff citations, HTTP/MCP reads and portable bundle
-export/restore. Distinct positions in the same Source remain distinct citations. A missing locator stays omitted
+Locators survive candidate payloads, Artifact lineage, Handoff citations, and HTTP/MCP reads.
+Distinct positions in the same Source remain distinct citations. A missing locator stays omitted
 in serialized references, preserving existing records and canonical encodings. Exact Artifact Revision and Source
 eligibility checks still apply.
 
@@ -163,5 +163,4 @@ Artifact Revision and Source-edge ordinal. Upgrade existing managed databases th
 [database migration workflow](../operate/database-migrations.md) before Server startup; existing lineage rows and
 historical payloads are not rewritten. Atomic Memory embeddings are bound to its content, not this lineage metadata,
 so this upgrade does not invalidate existing vectors or require re-embedding. A Handoff that includes a locator in
-its content has a corresponding content digest, as for any other content change. Older binaries reject portable
-bundles containing the new `artifact_source_locator` record kind; bundles without it remain supported.
+its content has a corresponding content digest, as for any other content change.

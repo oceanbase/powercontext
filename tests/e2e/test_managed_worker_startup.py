@@ -34,11 +34,10 @@ from powercontext.builtin.artifacts.topic_memory import (
 )
 from powercontext.builtin.persistence.migrations.deployment import deployment_runner
 from powercontext.builtin.persistence.migrations.models import MigrationError
-from powercontext.builtin.persistence.migrations.server_readiness import prepare_server_storage
+from powercontext.builtin.persistence.migrations.server_readiness import IncompleteRestoreError, prepare_server_storage
 from powercontext.builtin.persistence.processing_intents import ArtifactProcessingIntentRepository
 from powercontext.builtin.persistence.processing_migration import ProcessingSchemaNotReadyError
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
-from powercontext.builtin.portability import BundleRecoveryRequiredError
 from powercontext.builtin.runtime import BuiltinConfig, open_builtin_contexts
 from powercontext.builtin.runtime.artifact_processing import SpawnArtifactProcessingWorkerLauncher
 from powercontext.builtin.runtime.config import InferenceConfig, RuntimeConfig
@@ -265,10 +264,8 @@ def test_storage_only_worker_validates_shape_without_reading_backfill_progress(t
     assert "pc_vector_backfill_state" not in reads
 
 
-async def _open_worker(config, *, recovery=False, embedding=None):
-    async with open_builtin_contexts(
-        config, embedding_model=embedding, _topic_memory_worker=True, _archive_recovery=recovery
-    ) as contexts:
+async def _open_worker(config, *, embedding=None):
+    async with open_builtin_contexts(config, embedding_model=embedding, _topic_memory_worker=True) as contexts:
         return contexts.vector_readiness.snapshot
 
 
@@ -284,7 +281,7 @@ def test_worker_rejects_incomplete_maintenance_history(tmp_path):
         asyncio.run(_open_worker(config))
 
 
-def test_worker_rejects_incomplete_restore_even_in_recovery(tmp_path):
+def test_worker_rejects_incomplete_restore(tmp_path):
     path = tmp_path / "worker.db"
     config = BuiltinConfig(database=SQLiteConfig(url=f"sqlite+aiosqlite:///{path}"))
     prepare_server_database(ServerSettings(database=config.database))
@@ -295,6 +292,5 @@ def test_worker_rejects_incomplete_restore_even_in_recovery(tmp_path):
             "projections_ready, updated_at) "
             "VALUES ('partial', 1, 'sha256:digest', 'authoritative_restored', 0, 0, 0, false, CURRENT_TIMESTAMP)"
         )
-    for recovery in (False, True):
-        with pytest.raises(BundleRecoveryRequiredError):
-            asyncio.run(_open_worker(config, recovery=recovery))
+    with pytest.raises(IncompleteRestoreError, match=r"compatible PowerContext version that started the restore"):
+        asyncio.run(_open_worker(config))

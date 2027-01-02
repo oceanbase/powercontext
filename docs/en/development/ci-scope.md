@@ -203,12 +203,12 @@ On PRs and `master` pushes, `[macos]` gates the hosted macOS sub-jobs inside `de
 
 ## Harness replay and OceanBase acceptance
 
-The reusable E2E workflow selects replay (`harness`) separately from native snapshot, HTTP, metrics and archive regressions (`oceanbase_acceptance`).
+The reusable E2E workflow selects replay (`harness`) separately from native snapshot, HTTP, and metrics regressions (`oceanbase_acceptance`).
 
 | Changed input | PR / push replay workers | Native OceanBase acceptance |
 | --- | --- | --- |
 | Bub adapter or replay scenarios | SQLite | Nightly/manual |
-| Native HTTP, metrics or archive test files | None | Nightly/manual |
+| Native HTTP or metrics test files | None | Nightly/manual |
 | Shared Compose definitions or harness startup script | SQLite | Nightly/manual |
 | Shared runtime, API or root dependencies | SQLite | Nightly/manual, alongside the other affected suites |
 

@@ -382,9 +382,11 @@ Scope. For a managed Scope, it also verifies the Scope's organization and owners
 is configured, allocating a managed Scope grants it `scope.contributor` in the same transaction. HTTP requests sent by
 a service identity follow the same organization eligibility rules as other HTTP requests.
 
-Portable archives record the organization ID, owner kind, and owner ID for each managed Scope. Restore requires the
-target database to already have the same Scope, organization, and ownership. Restoring the organization catalog itself
-uses native database recovery. See [Portable archives](../docs/operate/portable-archive.md).
+Historical portable archives recorded the organization ID, owner kind, and owner ID for each managed Scope. Restore
+required the target database to already have the same Scope, organization, and ownership. Current releases have retired
+those commands. Finish an interrupted restore with the compatible PowerContext version that started it; see
+[database migrations](../docs/operate/database-migrations.md). Restoring the organization catalog itself uses native
+database recovery.
 
 # Drawbacks
 

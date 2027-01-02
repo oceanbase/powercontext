@@ -29,14 +29,18 @@ from powercontext.builtin.artifacts.topic_memory import TopicMemoryCapabilityErr
 from powercontext.builtin.persistence.migrations import server_readiness
 from powercontext.builtin.persistence.migrations.locking import local_migration_lock
 from powercontext.builtin.persistence.migrations.models import MigrationError
-from powercontext.builtin.persistence.migrations.server_readiness import prepare_server_storage, server_startup_storage
+from powercontext.builtin.persistence.migrations.server_readiness import (
+    IncompleteRestoreError,
+    prepare_server_storage,
+    server_startup_storage,
+)
 from powercontext.builtin.persistence.migrations.sqlite import SQLiteMigrationRunner
 from powercontext.builtin.persistence.oceanbase import profile as oceanbase_profile
 from powercontext.builtin.persistence.seekdb import SeekDBConfig
 from powercontext.builtin.persistence.seekdb import profile as seekdb_profile
 from powercontext.builtin.persistence.sqlite import SQLiteConfig, SQLiteProfile
-from powercontext.builtin.portability import BundleRecoveryRequiredError
 from powercontext.builtin.runtime import BuiltinConfig, open_builtin_contexts
+from powercontext.builtin.scope import ScopeDraft
 from powercontext.server.factory import create_server_app
 from powercontext.server.settings import McpConfig, ServerSettings
 from tests.builtin.persistence.test_server_vector_migrations import ControlledEmbedding, profile
@@ -187,10 +191,34 @@ def test_reused_data_validation_still_checks_live_admission(tmp_path, change):
         "schema": "incompatible_schema",
         "maintenance": "recovery_required",
         "lock": "migration_locked",
-        "restore": None,
+        "restore": r"compatible PowerContext version that started the restore.*archive restore",
     }
-    with pytest.raises(BundleRecoveryRequiredError if change == "restore" else MigrationError, match=expected[change]):
+    with pytest.raises(IncompleteRestoreError if change == "restore" else MigrationError, match=expected[change]):
         asyncio.run(reopen())
+
+
+def test_completed_restore_receipt_preserves_existing_scope_on_reopen(tmp_path):
+    path = tmp_path / "managed.db"
+    config = BuiltinConfig(database=SQLiteConfig(url=f"sqlite+aiosqlite:///{path}"))
+    prepare_server_storage(ServerSettings(database=config.database))
+
+    async def scenario():
+        async with open_builtin_contexts(config) as contexts:
+            scope = await contexts.scopes.create(
+                ScopeDraft(title="Existing scope", summary="Retained data", idempotency_key="existing")
+            )
+        with closing(sqlite3.connect(path)) as connection, connection:
+            connection.execute(
+                "INSERT INTO pc_portable_restore_receipts "
+                "(bundle_id,format_version,total_digest,record_count,status,inserted,already_present,"
+                "projections_ready,updated_at) VALUES ('restore',1,'digest',1,'ready',1,0,1,CURRENT_TIMESTAMP)"
+            )
+        async with open_builtin_contexts(config) as contexts:
+            assert await contexts.scopes.get(scope.scope_id) == scope
+        with closing(sqlite3.connect(path)) as connection:
+            assert connection.execute("SELECT bundle_id FROM pc_portable_restore_receipts").fetchall() == [("restore",)]
+
+    asyncio.run(scenario())
 
 
 def test_startup_validation_does_not_cover_another_runtime_vector_profile(tmp_path):

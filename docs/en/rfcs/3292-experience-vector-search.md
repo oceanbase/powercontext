@@ -256,13 +256,10 @@ revision and embedding profile. Missing or incompatible vectors in any Scope, or
 block startup. This keeps readiness at the database level without a per-Scope cache or per-query scans.
 
 Earlier versions did not generate Experience vectors even when embeddings were enabled. If the database holds
-any such active Experiences, the upgraded CLI fails its startup check before export begins. Use a
-[portable archive](../docs/operate/portable-archive.md) to recover such a database or to enable vector search
-for a text-only database.
-
-1. Use the source version's CLI and original configuration to export the Scopes you need with `powercontext archive export`.
-2. Use the upgraded CLI to run `powercontext archive restore` into a new database with embeddings enabled.
-   Restore automatically generates the Experience vectors.
+any such active Experiences, startup stays blocked until the vectors exist. Current releases have retired the
+portable archive commands. Finish an interrupted `.pcb` restore with the compatible PowerContext version that started it, as described in
+[database migrations](../docs/operate/database-migrations.md). Enabling vectors on a managed database uses
+offline `db-migrate` and online vector backfill, not a current-CLI archive restore.
 
 # Drawbacks
 
