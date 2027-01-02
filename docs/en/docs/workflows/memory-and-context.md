@@ -33,6 +33,12 @@ prepared context share this rule, including when the optional recall gate relaxe
 vector queries are unchanged, and matching words alone do not establish semantic relevance.
 When the entire query consists of execution instructions, its terms remain searchable so a caller can find that policy.
 
+## Compare similar memories in Dashboard
+
+Open an active memory and choose **Find similar memories**. Each search or retry uses the text of the selected revision in the current Scope. If it exceeds 8,192 characters, the panel tells you that only the prefix was searched. Text search works without embeddings. Up to five other active memories appear in search order. A result is a suggestion, with no automatic conflict assessment.
+
+Open a linked revision or choose **Compare text**. The left side shows the starting revision with removals struck through. The right side underlines additions. For instance, compare Python 3.11 with Python 3.12 and check any conditions on the surrounding lines. Both IDs, kinds and revision numbers stay visible. Later edits leave the chosen revisions fixed. An unavailable revision requires a new selection. **Back to results** returns to the suggestions. Collapse **Find similar memories** to clear them without changing either memory.
+
 ## Automatic context and extraction
 
 Recall hooks ask the Server for bounded PreparedContext. An `empty` result is valid when no relevant information is

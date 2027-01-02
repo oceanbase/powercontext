@@ -1,0 +1,56 @@
+<!--
+Copyright (c) 2026 OceanBase.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+-->
+<details class="card mb-3" data-related-memories data-scope="{{ scope }}" data-artifact="{{ item.artifact_id }}"
+         data-revision="{{ item.revision }}" data-language="{{ language }}" data-label="{{ t.revision }}"
+         data-kinds='{{ {"fact": t.fact, "decision": t.decision, "preference": t.preference, "constraint": t.constraint}|tojson }}'
+         data-compare="{{ t.related_compare }}" data-loading="{{ t.loading }}"
+         data-none="{{ t.related_none }}" data-error="{{ t.related_error }}" data-compare-error="{{ t.related_compare_error }}"
+         data-missing="{{ t.related_missing }}" data-denied="{{ t.related_denied }}">
+  <style>
+    me > summary { list-style: none; cursor: pointer; }
+    me > summary::-webkit-details-marker { display: none; }
+    me > summary:focus-visible { outline: 2px solid var(--tblr-primary); outline-offset: -2px; }
+    me > summary .related-chevron { width: 1rem; height: 1rem; opacity: .65; transition: transform .15s ease; }
+    me[open] > summary .related-chevron { transform: rotate(180deg); }
+    [data-bs-theme="dark"] me > summary .related-chevron { filter: invert(1); }
+    me:not([open]) > summary { border-bottom: 0; }
+    me [data-related-count]:empty { display: none; }
+    me [data-related-status]:empty { display: none; }
+  </style>
+  <summary class="card-header d-flex align-items-center justify-content-between gap-2 py-2 px-3" data-related-search>
+    <span class="d-flex align-items-center flex-wrap gap-2">
+      <span class="card-title mb-0 fs-4">{{ t.related_search }}</span>
+      <span class="badge bg-azure-lt" data-related-count></span>
+    </span>
+    <img class="related-chevron flex-shrink-0" src="/dashboard/static/vendor/icons/chevron-down.svg" alt="" aria-hidden="true">
+  </summary>
+  <div class="px-3 py-2 small text-secondary" role="status" data-related-status></div>
+  <div class="px-3 pb-3" data-related-retry-wrap hidden>
+    <button type="button" class="btn btn-sm" data-related-retry hidden>{{ t.retry }}</button>
+  </div>
+  <div data-related-results hidden>
+    <p class="px-3 pt-2 pb-1 mb-0 small text-secondary" data-related-short hidden>{{ t.related_short }}</p>
+    <ul class="list-group list-group-flush mb-0" data-related-list></ul>
+  </div>
+  <div class="card-body p-3" data-related-diff hidden>
+    <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+      <span class="badge bg-blue-lt" data-related-identical>{{ t.related_same }}</span>
+      <span class="small text-secondary" data-related-legend>{{ t.related_removed }} · {{ t.related_added }}</span>
+      <button type="button" class="btn btn-sm" data-related-close>{{ t.related_close }}</button>
+    </div>
+    <div class="row g-3" data-related-sides></div>
+  </div>
+</details>
