@@ -14,5 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 {% from 'components/page-heading.html' import page_heading %}
-{{ page_heading(t['context-diagnostics']) }}
+{% call page_heading(t['context-diagnostics']) %}
+  <div class="d-flex justify-content-md-end"><a class="btn btn-primary" href="{{ link('context-preview', lang=language) }}">{{ t['context-preview'] }}</a></div>
+{% endcall %}
 {% include 'components/context-diagnostic-history.html' %}
