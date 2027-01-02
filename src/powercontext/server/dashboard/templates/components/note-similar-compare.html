@@ -1,0 +1,63 @@
+<!--
+Copyright (c) 2026 OceanBase.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+-->
+{% macro side(lineno, segments, kind, glyph, word) %}
+  <td class="similar-lineno">{{ lineno if lineno is not none else '' }}</td>
+  <td class="similar-glyph">
+    {% if lineno is not none and (kind != 'change' or segments|rejectattr('kind', 'equalto', 'same')|first is defined) %}
+      <span aria-hidden="true">{{ '=' if kind == 'same' else glyph }}</span><span class="visually-hidden">{{ t.similar_memories_diff_unchanged if kind == 'same' else word }}</span>
+    {% endif %}
+  </td>
+  <td class="similar-text">{% for segment in segments -%}
+    {% set text = segment.text|replace('\r', '␍') -%}
+    {% if segment.kind == 'remove' %}<del>{{ text }}</del>{% elif segment.kind == 'add' %}<ins>{{ text }}</ins>{% else %}{{ text }}{% endif %}
+  {%- endfor %}</td>
+{% endmacro %}
+<div class="card similar-comparison" data-similar-comparison tabindex="-1" aria-label="{{ t.similar_memories_compare_heading }}"
+     data-scope="{{ identity.scope }}" data-left-artifact="{{ identity.left_artifact }}" data-left-revision="{{ identity.left_revision }}"
+     data-right-artifact="{{ identity.right_artifact }}" data-right-revision="{{ identity.right_revision }}"
+     data-identical="{{ 'true' if status == 200 and diff.identical else 'false' }}">
+  <div class="card-header d-flex flex-wrap justify-content-between align-items-center gap-2"><h3 class="card-title">{{ t.similar_memories_compare_heading }}</h3>
+    <button type="button" class="btn btn-sm" data-similar-close>{{ t.similar_memories_close }}</button></div>
+  <div class="card-body">
+{% if status == 200 %}
+    {% if diff.identical %}<p class="similar-identical" role="note"><span aria-hidden="true">= </span>{{ t.similar_memories_identical }}</p>{% endif %}
+    {% if diff.line_endings_only %}<p role="note">{{ t.similar_memories_line_endings_differ }}</p>{% endif %}
+    <p class="small text-secondary">{{ t.similar_memories_diff_legend }}</p>
+    <table class="similar-diff">
+      <colgroup><col class="similar-lineno"><col class="similar-glyph"><col><col class="similar-lineno"><col class="similar-glyph"><col></colgroup>
+      <thead><tr>
+        {% for memory, label, link in [(left, t.similar_memories_left_label, links[0]), (right, t.similar_memories_right_label, links[1])] %}<th colspan="3" scope="colgroup">
+          <span class="d-block">{{ label }}</span>
+          <span class="d-block">{{ memory.kind|memory_kind_label(t) }} · <code>{{ memory.artifact_id }}</code></span>
+          <span class="d-block">{{ t.revision }} {{ memory.revision }} · {{ t.current_revision if memory.is_current else t.historical_revision }}</span>
+          <a href="{{ link }}">{{ t.similar_memories_open_revision }} →</a>
+        </th>{% endfor %}
+      </tr></thead>
+      <tbody>
+        {% for row in diff.rows %}<tr data-diff-row="{{ row.kind }}">
+          {{ side(row.left_lineno, row.left, row.kind, '-', t.similar_memories_diff_removed) }}
+          {{ side(row.right_lineno, row.right, row.kind, '+', t.similar_memories_diff_added) }}
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+{% elif unavailable %}
+    <div role="alert">{% for missing in unavailable %}<p class="mb-1">{{ t.similar_memories_revision_unavailable.format(artifact_id=missing.artifact_id, revision=missing.revision) }}</p>{% endfor %}</div>
+{% else %}
+    <div role="alert"><p class="mb-2">{{ t.similar_memories_compare_failed }}</p><button type="button" class="btn btn-sm" data-similar-compare-retry>{{ t.retry }}</button></div>
+{% endif %}
+  </div>
+</div>

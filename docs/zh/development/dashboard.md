@@ -326,6 +326,22 @@ Source 消费、调用意图、执行观察、阻塞和 Dream 记录是独立证
 
 Node 可加载 Playwright 时，可执行 `node scripts/dashboard_processing_browser.cjs SERVER_URL SCOPE_ID OTHER_SCOPE_ID`，选择两个已有且可读取的 Scope。需要鉴权时设置 `POWERCONTEXT_TOKEN`。脚本读取现有数据，并拦截响应来验证失败、过期和导航竞态，不写入服务端数据。第一个 Scope 包含记忆时，还会检查记录选择行为。
 
+## 相似记忆与正文对比
+
+打开一条在役原子记忆，选择**查找相似记忆**。此操作要求拥有当前 Scope 的读取权限。打开详情不会发起检索。每次检索或重试只在当前 Scope 中发送一次 `POST /v1/atomic-memory/search` 请求，参数为 `mode=text` 和 `limit=6`。检索使用所选版本的正文，无需 Embedding Provider。检索文本超过 8,192 个字符时，Dashboard 使用前缀，并展示原始长度、实际发送长度和上限。
+
+列表排除起始记忆的所有版本，按检索顺序最多展示五个其他在役记忆 ID，每个 ID 只保留首次命中。每条建议都附有正文预览和精确版本链接。检索成功但没有匹配项时显示空列表，检索失败时可选择**重试**。Dashboard 不提供重复概率或冲突判断。检索和对比均不改变正文、标签或生命周期状态。
+
+选择**对比正文**，并排阅读两个精确版本。两侧标题展示 ID、版本、类型以及该版本是否为当前版本。减号和删除线标记移除的文本，加号和下划线标记新增的文本，`=` 标记相同的行。视图保留版本号、中文、标点和换行。大段或重复的改动可能按整行标记。只有正文完全相同时才会提示正文一致。仅换行符不同的情况会单独说明。
+
+记忆在检索后更新时，对比仍展示列表中的版本并标记为历史版本。所选版本不可用时，Dashboard 指明 `artifact_id@revision`，不会替换为其他版本。来自其他 Scope 的 ID 不会返回正文。切换 Scope 会清空结果和对比，并忽略晚到的响应。访问被拒绝时，桌面和移动视图中的结果和对比都会清空。会话过期时，请刷新页面并重新登录。
+
+`GET /dashboard/notes/similar` 和 `GET /dashboard/notes/compare` 沿用 Dashboard 会话和既有的 `scope.read` 与记忆读取检查。页面脚本只请求 Dashboard 片段。仅凭单条记忆的共享权限无法使用此操作。
+
+执行 `uv run --locked --group website-tests pytest -q -rs tests/test_dashboard_similar_memories.py tests/e2e/test_dashboard_similar_memories_browser.py`。浏览器用例需要 Playwright 和受支持的 Chromium 浏览器。
+
+手动检查时，启用访问控制并通过 `/dashboard/notes` 上的表单登录。在一个 Scope 中保存两条分别要求 Python 3.11 和 3.12 的记忆，再以不同的 ID 和类型保存第一条的副本。在第二个 Scope 中保存匹配的正文。分别使用 `lang=en` 和 `lang=zh`，从第一条记忆发起检索，检查当前 Scope 中的两条建议及其版本链接。更新 3.12 记忆，保留原列表。对比历史版本，检查 3.11 和 3.12 的标记。对比副本，检查正文一致提示。关闭对比，再打开来源引用和版本历史。
+
 ## 启用与访问
 
 通过 `POWERCONTEXT_SERVER_DASHBOARD_ENABLED=true` 启用 Dashboard。本地 `ACCESS_MODE=disabled` 时直接访问，无需 token；`ACCESS_MODE=enforced` 时要求 `AUTH_TOKEN`，使用内置静态 Bearer 身份，所有 token 持有者共享同一权限。注入认证或授权 Provider 的团队部署必须关闭它。页面遵循服务的访问模式和当前权限，不提供成员或角色管理。个人启用步骤见[安装和运行](../docs/get-started/install-and-run.md)。

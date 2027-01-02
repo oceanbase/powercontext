@@ -1,0 +1,46 @@
+<!--
+Copyright (c) 2026 OceanBase.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+-->
+{% if item.get('family') == 'atomic-memory' and item.get('state') == 'active' and scope and not record_only %}
+<section class="similar-memories mb-4" data-similar-memories
+         data-scope="{{ scope }}" data-artifact="{{ item.artifact_id }}" data-revision="{{ item.revision }}"
+         data-search-url="/dashboard/notes/similar?{{ {'scope':scope,'artifact':item.artifact_id,'revision':item.revision,'lang':language}|urlencode }}"
+         data-compare-url="/dashboard/notes/compare?{{ {'scope':scope,'left_artifact':item.artifact_id,'left_revision':item.revision,'lang':language}|urlencode }}"
+         data-searching="{{ t.similar_memories_searching }}" data-comparing="{{ t.similar_memories_comparing }}"
+         data-failed="{{ t.similar_memories_failed }}" data-compare-failed="{{ t.similar_memories_compare_failed }}"
+         data-retry="{{ t.retry }}" data-denied="{{ t.similar_memories_access_denied }}" data-sign-in="{{ t.similar_memories_sign_in_required }}">
+  <style>
+    me .similar-candidates { list-style: none; padding: 0; margin: 1rem 0 0; }
+    me .similar-candidate + .similar-candidate { border-top: 1px solid var(--tblr-border-color); padding-top: .75rem; margin-top: .75rem; }
+    me .similar-preview { white-space: pre-wrap; overflow-wrap: anywhere; margin: .5rem 0; }
+    me .similar-comparison { margin-top: 1rem; }
+    me .similar-diff { width: 100%; table-layout: fixed; border-collapse: collapse; }
+    me .similar-diff th { vertical-align: top; font-weight: 500; padding: .5rem; overflow-wrap: anywhere; }
+    me .similar-diff td { vertical-align: top; padding: .25rem .375rem; border-top: 1px solid var(--tblr-border-color); }
+    me .similar-lineno { width: 2.5rem; text-align: end; color: var(--tblr-secondary-color); user-select: none; }
+    me .similar-glyph { width: 1.5rem; text-align: center; font-weight: 700; user-select: none; }
+    me .similar-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+    me .similar-diff del { text-decoration: line-through; border: 1px dashed currentColor; background: var(--tblr-red-lt); }
+    me .similar-diff ins { text-decoration: underline; border: 1px solid currentColor; font-weight: 700; background: var(--tblr-green-lt); }
+    me .similar-identical { font-weight: 600; }
+  </style>
+  <h2 class="h4">{{ t.similar_memories_heading }}</h2>
+  <button type="button" class="btn btn-sm" data-similar-search>{{ t.similar_memories_action }}</button>
+  <noscript><p class="small text-secondary">{{ t.similar_memories_no_script }}</p></noscript>
+  <div class="small text-secondary mt-2" data-similar-feedback role="status" aria-live="polite"></div>
+  <div data-similar-results-region></div>
+  <div data-similar-comparison-region></div>
+</section>
+{% endif %}

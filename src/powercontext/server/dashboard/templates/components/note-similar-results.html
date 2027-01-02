@@ -1,0 +1,36 @@
+<!--
+Copyright (c) 2026 OceanBase.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+-->
+<div data-similar-results data-scope="{{ identity.scope }}" data-artifact="{{ identity.artifact }}" data-revision="{{ identity.revision }}"
+     data-count="{{ candidates|length if status == 200 else 0 }}" data-query-shortened="{{ 'true' if status == 200 and prepared.shortened else 'false' }}">
+{% if status == 200 %}
+  <p class="small text-secondary mt-2 mb-0">{{ t.similar_memories_notice }}</p>
+  {% if prepared.shortened %}<p class="small mt-2 mb-0" role="note">{{ t.similar_memories_shortened.format(used=prepared.used_chars, original=prepared.original_chars, limit=limit) }}</p>{% endif %}
+  {% if candidates %}<ol class="similar-candidates">
+    {% for candidate in candidates %}<li class="similar-candidate">
+      <div class="document-meta"><span>{{ candidate.kind|memory_kind_label(t) }}</span><code>{{ candidate.artifact_id }}</code><span>{{ t.revision }} {{ candidate.revision }}</span></div>
+      <p class="similar-preview">{{ candidate.preview }}{% if candidate.preview_cut %}…{% endif %}</p>
+      <div class="d-flex flex-wrap align-items-center gap-3"><a href="{{ links[loop.index0] }}">{{ t.similar_memories_open_revision }} →</a>
+        <button type="button" class="btn btn-sm" data-similar-compare data-right-artifact="{{ candidate.artifact_id }}" data-right-revision="{{ candidate.revision }}">{{ t.similar_memories_compare }}<span class="visually-hidden"> {{ candidate.artifact_id }}</span></button></div>
+    </li>{% endfor %}
+  </ol>{% else %}<p class="text-secondary mt-2 mb-0" role="status">{{ t.similar_memories_empty }}</p>{% endif %}
+{% elif prepared is none and status in (404, 410) %}
+  <p class="mt-2 mb-0" role="alert">{{ t.similar_memories_revision_unavailable.format(artifact_id=identity.artifact, revision=identity.revision) }}</p>
+{% elif prepared is none and status == 409 %}
+  <p class="text-secondary mt-2 mb-0" role="status">{{ t.similar_memories_not_active }}</p>
+{% else %}
+  <div class="mt-2" role="alert"><p class="mb-2">{{ t.similar_memories_failed }}</p><button type="button" class="btn btn-sm" data-similar-retry>{{ t.retry }}</button></div>
+{% endif %}
+</div>

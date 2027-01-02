@@ -57,6 +57,11 @@ def artifact_family_label(family, t):
     return t.get(_FAMILY_LABELS.get(family, family), family)
 
 
+def memory_kind_label(kind, t):
+    """Localize standard memory kinds and preserve application-defined values."""
+    return t[kind] if kind in {"fact", "preference", "decision", "constraint", "working_note"} else kind
+
+
 def artifact_destination(ctx, ref, *, scope=None, return_to=None):
     """Link an immutable Artifact reference to its existing family reader."""
     family = ref["family"]

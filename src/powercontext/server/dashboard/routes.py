@@ -42,7 +42,7 @@ from powercontext.server.dashboard.page import load_builtin_page
 from powercontext.server.dashboard.pagination import PAGE_SIZE
 from powercontext.server.dashboard.plugin_pages import plugin_pages
 from powercontext.server.dashboard.preferences import CATALOGS, presentation, remember_language
-from powercontext.server.dashboard.presenters import artifact_family_label, set_scope, source_view
+from powercontext.server.dashboard.presenters import artifact_family_label, memory_kind_label, set_scope, source_view
 from powercontext.server.dashboard.prompts_editor import (
     MAX_BODY_BYTES,
     PROMPT_KEY,
@@ -89,6 +89,7 @@ ENV = Environment(
 )
 ENV.policies["json.dumps_kwargs"] = {"sort_keys": True, "ensure_ascii": False}
 ENV.filters["artifact_family_label"] = artifact_family_label
+ENV.filters["memory_kind_label"] = memory_kind_label
 ENV.filters["markdown"] = profile_html
 
 
@@ -466,6 +467,20 @@ async def artifact_processing_status(
     from powercontext.server.dashboard.artifact_processing import artifact_processing_status as inspect
 
     return await inspect(request, scope, family)
+
+
+@router.get("/notes/similar")
+async def note_similar_memories(request: Request) -> HTMLResponse:
+    from powercontext.server.dashboard.similar_memories import similar_memories
+
+    return await similar_memories(request)
+
+
+@router.get("/notes/compare")
+async def note_compare_memories(request: Request) -> HTMLResponse:
+    from powercontext.server.dashboard.similar_memories import compare_memories
+
+    return await compare_memories(request)
 
 
 @router.get("/scope-options")

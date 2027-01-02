@@ -341,6 +341,22 @@ Status reads have a separate three-second deadline and do not replace the saved-
 
 With Playwright available to Node, run `node scripts/dashboard_processing_browser.cjs SERVER_URL SCOPE_ID OTHER_SCOPE_ID` against two existing readable Scopes. Use `POWERCONTEXT_TOKEN` for an authenticated server. The script reads existing data and intercepts responses to exercise failures, expiration and navigation races; it does not write server data. A Scope containing a memory also exercises record selection.
 
+## Similar memories and text comparison
+
+Open an active Atomic Memory and choose **Find similar memories**. The action requires read access to the current Scope. Opening the detail view starts no search. Each search or retry sends one `POST /v1/atomic-memory/search` request with `mode=text` and `limit=6` in that Scope. It uses the selected revision’s text and needs no embedding provider. If the query exceeds 8,192 characters, the Dashboard uses a prefix and shows the original length, the length sent and the limit.
+
+The list excludes every revision of the starting memory and shows up to five other active IDs in search order, keeping the first hit per ID. Each suggestion includes a preview and an exact revision link. A successful search with no matches shows an empty list. A failed search offers **Retry**. The Dashboard assigns no duplicate probability or conflict label. These actions leave content, tags and lifecycle state unchanged.
+
+Choose **Compare text** to read both exact revisions side by side. Each header shows the ID, revision, kind and whether the revision is current. A minus sign and strikethrough mark removals, a plus sign and underline mark additions, and `=` marks unchanged lines. The view preserves version numbers, Chinese text, punctuation and line breaks. Large or repetitive changes may be marked by whole line. An identical-text notice requires exact equality. Differences in line endings are reported separately.
+
+If a memory changes after the search, the comparison still shows the listed revision and marks it historical. If a selected revision is unavailable, the Dashboard names `artifact_id@revision` without substituting another revision. An ID from another Scope yields no content. Switching Scope clears the results and comparison and discards late responses. Access denial clears both desktop and mobile views. Reload and sign in again if the session expires.
+
+`GET /dashboard/notes/similar` and `GET /dashboard/notes/compare` use the Dashboard session and the existing `scope.read` and memory read checks. Page scripts only request Dashboard fragments. Individual memory shares alone do not grant access to this action.
+
+Run `uv run --locked --group website-tests pytest -q -rs tests/test_dashboard_similar_memories.py tests/e2e/test_dashboard_similar_memories_browser.py`. Browser cases require Playwright and a supported Chromium browser.
+
+For a manual check, enable access control and sign in through the form on `/dashboard/notes`. In one Scope, save two memories requiring Python 3.11 and 3.12 and a copy of the first with a different ID and kind. Save matching text in a second Scope. In both `lang=en` and `lang=zh`, search from the first memory and check the two local suggestions and their revision links. Update the 3.12 memory without refreshing the list. Compare the historical revision and check the 3.11 and 3.12 marks. Compare the copy and check the identical-text notice. Close the comparison and open the source references and revision history.
+
 ## Enablement and access
 
 Enable Dashboard with `POWERCONTEXT_SERVER_DASHBOARD_ENABLED=true`. Local `ACCESS_MODE=disabled` opens directly without a token. With `ACCESS_MODE=enforced`, it requires `AUTH_TOKEN` and uses the built-in static Bearer identity, with the same permissions for every token holder. Team deployments that inject authentication or authorization Providers must disable it. Pages follow the Server access mode and current authority, and provide no member or role management. See [Install and run](../docs/get-started/install-and-run.md) for personal setup.
