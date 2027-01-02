@@ -568,6 +568,7 @@ def test_history_restore_access_loss_clears_tracker_and_invalidates_pending_read
         hold_pending_status = asyncio.Event()
         release_pending_status = asyncio.Event()
         delay_next_status = False
+        held_status_codes: list[int] = []
         history_restore_statuses: list[int] = []
 
         async with playwright.async_playwright() as runtime:
@@ -586,10 +587,9 @@ def test_history_restore_access_loss_clears_tracker_and_invalidates_pending_read
                     request = route.request
                     is_status = "/dashboard/artifact-processing-status?" in request.url
                     is_history_restore = request.headers.get("hx-history-restore-request") == "true"
-                    if is_status and delay_next_status:
+                    hold_this_status = is_status and delay_next_status
+                    if hold_this_status:
                         delay_next_status = False
-                        hold_pending_status.set()
-                        await asyncio.wait_for(release_pending_status.wait(), timeout=5)
                     req_headers = {
                         key: value
                         for key, value in request.headers.items()
@@ -607,6 +607,10 @@ def test_history_restore_access_loss_clears_tracker_and_invalidates_pending_read
                     )
                     if is_history_restore:
                         history_restore_statuses.append(response.status_code)
+                    if hold_this_status:
+                        held_status_codes.append(response.status_code)
+                        hold_pending_status.set()
+                        await asyncio.wait_for(release_pending_status.wait(), timeout=5)
                     headers = {
                         key: value
                         for key, value in response.headers.items()
@@ -655,6 +659,7 @@ def test_history_restore_access_loss_clears_tracker_and_invalidates_pending_read
                     delay_next_status = True
                     await page.locator("[data-processing-refresh]").click()
                     await asyncio.wait_for(hold_pending_status.wait(), timeout=5)
+                    assert held_status_codes == [200]
                     await context.clear_cookies()
                     await page.go_back()
 
@@ -716,6 +721,7 @@ def test_scope_discovery_401_clears_tracker_and_cached_reading_while_503_preserv
         hold_pending_status = asyncio.Event()
         release_pending_status = asyncio.Event()
         delay_next_status = False
+        held_status_codes: list[int] = []
         fail_next_scope_options_503 = False
         scope_options_503_seen = asyncio.Event()
         scope_options_401_seen = asyncio.Event()
@@ -747,10 +753,9 @@ def test_scope_discovery_401_clears_tracker_and_cached_reading_while_503_preserv
                                 body='{"error":{"code":"service_unavailable"}}',
                             )
                         return
-                    if is_status and delay_next_status:
+                    hold_this_status = is_status and delay_next_status
+                    if hold_this_status:
                         delay_next_status = False
-                        hold_pending_status.set()
-                        await asyncio.wait_for(release_pending_status.wait(), timeout=5)
                     req_headers = {
                         key: value
                         for key, value in request.headers.items()
@@ -770,6 +775,10 @@ def test_scope_discovery_401_clears_tracker_and_cached_reading_while_503_preserv
                         scope_options_statuses.append(response.status_code)
                         if response.status_code == 401:
                             scope_options_401_seen.set()
+                    if hold_this_status:
+                        held_status_codes.append(response.status_code)
+                        hold_pending_status.set()
+                        await asyncio.wait_for(release_pending_status.wait(), timeout=5)
                     headers = {
                         key: value
                         for key, value in response.headers.items()
@@ -819,6 +828,7 @@ def test_scope_discovery_401_clears_tracker_and_cached_reading_while_503_preserv
                     delay_next_status = True
                     await page.locator("[data-processing-refresh]").click()
                     await asyncio.wait_for(hold_pending_status.wait(), timeout=5)
+                    assert held_status_codes == [200]
                     await context.clear_cookies()
                     await page.locator(".scope-picker .ts-control").click()
                     await search.fill("Expired session")

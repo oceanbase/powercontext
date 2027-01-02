@@ -44,6 +44,7 @@ limitations under the License.
   me().run(component => {
     const controller = new AbortController();
     let navigation;
+    let loadSeq = 0;
     const picker = new TomSelect(me('select', component), {
       plugins: ['dropdown_input', 'virtual_scroll'],
       valueField: 'scope_id',
@@ -57,9 +58,10 @@ limitations under the License.
       load(query, callback) {
         const url = this.getUrl(query);
         if (!url) { callback(); return; }
+        const seq = ++loadSeq;
         fetch(url, {credentials: 'same-origin', signal: controller.signal})
           .then(response => {
-            if (response.status === 401 && component.isConnected && !controller.signal.aborted) {
+            if (response.status === 401 && seq === loadSeq && component.isConnected && !controller.signal.aborted) {
               document.dispatchEvent(new CustomEvent('dashboard:session-expired', {detail: {status: 401}}));
             }
             if (!response.ok) throw new Error('scope discovery failed');
