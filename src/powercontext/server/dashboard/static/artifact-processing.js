@@ -16,6 +16,11 @@ limitations under the License.
 (() => {
   const instances = new Map();
   const closing = new WeakMap();
+  const pinnedTargets = new Map();
+
+  function batchKey(root) {
+    return `${root.dataset.scope || ''}::${root.dataset.family || ''}`;
+  }
 
   function closeDrawer(root) {
     const drawer = root.querySelector('[data-processing-drawer]');
@@ -52,6 +57,82 @@ limitations under the License.
     });
   }
 
+  // Keep the pinned batch target and last observed reading across same-Scope HTMX swaps
+  // (e.g. selecting another memory, searching, or switching state tabs).
+  function batchTracker(root) {
+    const field = name => root.querySelector(`[data-batch-${name}]`);
+    const panel = field('progress');
+    if (!panel) return;
+    const key = batchKey(root);
+    const start = field('start');
+    const reset = field('reset');
+    const cancel = field('cancel');
+    const saved = pinnedTargets.get(key);
+    let target = saved ? saved.target : null;
+    let last = saved ? saved.last : null;
+    let current = false;
+
+    function render() {
+      const active = target !== null;
+      const positions = root.querySelector('[data-source-positions]');
+      if (positions) positions.hidden = active;
+      start.hidden = active;
+      cancel.hidden = reset.hidden = panel.hidden = !active;
+      start.disabled = reset.disabled = !current || root.hasAttribute('aria-busy');
+      field('cursor').textContent = active && last ? last.cursor : '';
+      field('target').textContent = active ? target : '';
+      field('head').textContent = active && last ? last.head : '';
+      field('last').hidden = !active || current || !last;
+      field('complete').hidden = !active || !current || !last || last.cursor < target;
+      field('pending').hidden = !active || !current || !last || last.cursor >= target;
+      field('newer').hidden = !active || !current || !last || last.head <= target;
+    }
+
+    function track() {
+      if (!current || !last || root.hasAttribute('aria-busy')) return;
+      target = last.head;
+      pinnedTargets.set(key, {target, last});
+      render();
+      reset.focus();
+    }
+
+    start.addEventListener('click', track);
+    reset.addEventListener('click', track);
+    cancel.addEventListener('click', () => {
+      target = null;
+      pinnedTargets.delete(key);
+      render();
+      (start.disabled ? root.querySelector('[data-processing-refresh]') : start).focus();
+    });
+    render();
+    return {
+      render,
+      loading() {
+        start.disabled = reset.disabled = true;
+      },
+      clear(dropPinned = true) {
+        target = last = null;
+        current = false;
+        if (dropPinned) pinnedTargets.delete(key);
+        render();
+      },
+      observe(snapshot) {
+        const {sourceHead, sourceCursor} = snapshot?.dataset || {};
+        current = false;
+        if (/^\d+$/.test(sourceHead) && /^\d+$/.test(sourceCursor)) {
+          // Server positions are integers and may exceed Number.MAX_SAFE_INTEGER.
+          const cursor = BigInt(sourceCursor);
+          const head = BigInt(sourceHead);
+          if (cursor <= head && (!last || (cursor >= last.cursor && head >= last.head))) {
+            last = {cursor, head};
+            current = true;
+            if (target !== null) pinnedTargets.set(key, {target, last});
+          }
+        }
+      },
+    };
+  }
+
   async function load(root, state) {
     state.controller?.abort();
     const controller = new AbortController();
@@ -61,6 +142,7 @@ limitations under the License.
     const refresh = root.querySelector('[data-processing-refresh]');
     refresh.disabled = true;
     root.setAttribute('aria-busy', 'true');
+    state.batch?.loading();
     const requestedAt = performance.now();
     const deadline = setTimeout(() => controller.abort(), 3500);
     try {
@@ -70,6 +152,7 @@ limitations under the License.
       if ([401, 403, 404].includes(response.status)) {
         await closeDrawer(root);
         if (!root.isConnected || state.controller !== controller || state.suspended) return;
+        state.batch?.clear();
         result.replaceChildren();
         feedback.textContent = root.dataset.denied;
         return;
@@ -84,6 +167,7 @@ limitations under the License.
       if (!root.isConnected || state.controller !== controller || state.suspended) return;
       await closeDrawer(root);
       if (!root.isConnected || state.controller !== controller || state.suspended) return;
+      controller.signal.throwIfAborted();
       result.replaceChildren(content.content);
       feedback.textContent = '';
       const button = root.querySelector('[data-processing-details]');
@@ -99,14 +183,17 @@ limitations under the License.
       // Using request start conservatively includes time spent fetching and rendering the snapshot.
       const lifetime = Date.parse(snapshot.dataset.expires) - Date.parse(snapshot.dataset.queried);
       expire(root, state, requestedAt + lifetime);
+      state.batch?.observe(snapshot);
     } catch {
       if (!root.isConnected || state.controller !== controller || state.suspended) return;
+      state.batch?.observe(null);
       feedback.textContent = root.dataset.error + (result.childElementCount ? ' ' + root.dataset.previous : '');
     } finally {
       clearTimeout(deadline);
       if (root.isConnected && state.controller === controller && !state.suspended) {
         refresh.disabled = false;
         root.removeAttribute('aria-busy');
+        state.batch?.render();
       }
     }
   }
@@ -122,7 +209,7 @@ limitations under the License.
     }
     document.querySelectorAll('[data-artifact-processing]').forEach(root => {
       if (instances.has(root)) return;
-      const state = {controller: null, timer: null, suspended: false};
+      const state = {controller: null, timer: null, suspended: false, batch: batchTracker(root)};
       instances.set(root, state);
       root.querySelector('[data-processing-refresh]').addEventListener('click', () => load(root, state));
       expire(root, state);
@@ -141,6 +228,7 @@ limitations under the License.
       const scopeChanged = url.searchParams.has('scope') && scope !== root.dataset.scope;
       if (url.pathname !== location.pathname || scopeChanged || (family && family !== root.dataset.family)) {
         state.suspended = true;
+        state.batch?.clear();
         root.querySelector('[data-processing-refresh]').disabled = true;
         const navigation = event.detail.xhr;
         state.navigation = navigation;
@@ -167,20 +255,54 @@ limitations under the License.
     for (const [root, state] of instances) {
       if (event.detail.elt !== root && !event.detail.elt.contains(root)) continue;
       state.suspended = true;
+      state.batch?.clear(false);
       state.controller?.abort();
       clearTimeout(state.timer);
       void closeDrawer(root);
       instances.delete(root);
     }
   });
+  document.addEventListener('htmx:afterRequest', event => {
+    const status = event.detail.xhr?.status;
+    if (status === 401 || status === 403) {
+      pinnedTargets.clear();
+      for (const [, state] of instances) state.batch?.clear(true);
+    }
+  });
+  document.addEventListener('powercontext:access-lost', event => {
+    const status = event.detail?.status;
+    if (status === 401 || status === 403) {
+      pinnedTargets.clear();
+      for (const [, state] of instances) state.batch?.clear(true);
+    }
+  });
   document.addEventListener('htmx:beforeHistorySave', () => {
-    // Cached pages must not restore an open drawer or a process-local execution claim.
+    // HTMX fires beforeHistorySave even on same-Scope #notes-browser swaps (note click, search, state tabs).
+    // Clear only the DOM snapshot here; actual route/Scope/family changes, back/forward, access loss and cancel drop pinnedTargets.
     for (const [root, state] of instances) {
       state.suspended = true;
+      state.batch?.clear(false);
       state.controller?.abort();
       clearTimeout(state.timer);
       void closeDrawer(root);
       root.querySelector('[data-processing-result]')?.replaceChildren();
+    }
+  });
+  for (const eventName of ['htmx:historyCacheMiss', 'htmx:historyRestore']) {
+    document.addEventListener(eventName, () => {
+      pinnedTargets.clear();
+      for (const [, state] of instances) state.batch?.clear(true);
+    });
+  }
+  // Normal browser navigation can restore the live DOM from the back/forward cache.
+  window.addEventListener('pagehide', () => {
+    pinnedTargets.clear();
+    for (const state of instances.values()) state.batch?.clear(true);
+  });
+  window.addEventListener('pageshow', event => {
+    if (!event.persisted) return;
+    for (const [root, state] of instances) {
+      if (state.batch && root.isConnected && !state.suspended) void load(root, state);
     }
   });
   document.addEventListener('htmx:load', mount);

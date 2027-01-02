@@ -72,6 +72,7 @@ def test_empty_artifact_pages_offer_independent_status(dashboard, page, params, 
     assert response.status_code == 200, response.text
     assert f'data-family="{family}"' in response.text
     assert "data-artifact-processing" in response.text
+    assert ("data-batch-start" in response.text) == (family == "atomic-memory")
     status = dashboard.get(
         "/dashboard/artifact-processing-status", params={"scope": scope, "family": family, "lang": "en"}
     )
@@ -80,6 +81,10 @@ def test_empty_artifact_pages_offer_independent_status(dashboard, page, params, 
     assert "Current execution state is unavailable" in status.text
     assert "No associated operation records found" in status.text
     assert "data-processing-drawer" in status.text
+    if family == "atomic-memory":
+        assert 'data-source-cursor="0" data-source-head="0"' in status.text
+    else:
+        assert "data-source-cursor" not in status.text
     assert "Dream operations: " in status.text
 
 
@@ -885,6 +890,7 @@ def test_drawer_shows_unavailable_progress_when_cursor_exceeds_head(tmp_path):
                 )
                 assert html.status_code == 200, html.text
                 drawer = html.text.split("data-processing-drawer", maxsplit=1)[1]
+                assert "data-source-cursor" not in html.text
                 assert "Input progress is unavailable" in drawer
                 assert "Consumed through 5; input head is 0." in drawer
 
