@@ -51,6 +51,17 @@ async function main() {
     const feedback = root.locator('[data-status]');
     const retry = root.locator('[data-retry]');
     const endpoint = '**/dashboard/skill-package?*';
+    // 先让服务端生成响应，等导航结束再交给浏览器。
+    const deferResponse = async pattern => {
+      let release;
+      const held = new Promise(resolve => { release = resolve; });
+      await page.route(pattern, async route => {
+        const response = await route.fetch();
+        await held;
+        await route.fulfill({response}).catch(() => {});
+      }, {times: 1});
+      return {request: page.waitForRequest(pattern), release};
+    };
     const revision = async number => {
       await page.locator('#revision-history summary').first().click();
       await page.locator('#revision-history a[href*="revision=' + number + '"][href$="#skill-files"]').first().click();
@@ -70,6 +81,27 @@ async function main() {
     await revision(1);
     await manifest.waitFor();
     assert.doesNotMatch(await manifest.innerText(), /scripts\/check.sh/);
+    // 下载和后退的响应都晚于前进时，旧请求不能替换地址栏所指的版本或继续保存。
+    const zip = await deferResponse(endpoint);
+    await download.click();
+    const transfer = await zip.request;
+    assert.equal(new URL(transfer.url()).searchParams.get('download'), '1');
+    const back = await deferResponse('**/dashboard/skill?*');
+    await page.goBack();
+    const previous = await back.request;
+    assert.equal(previous.headers()['hx-history-restore-request'], 'true');
+    assert.equal(new URL(previous.url()).searchParams.get('revision'), '2');
+    assert.equal(await manifest.count(), 0);
+    await page.goForward();
+    await manifest.waitFor();
+    back.release();
+    zip.release();
+    assert(!(await previous.response()), 'Superseded history request was not cancelled');
+    assert(!(await transfer.response()), 'Superseded ZIP request was not cancelled');
+    assert.equal(new URL(page.url()).searchParams.get('revision'), '1');
+    assert.doesNotMatch(await manifest.innerText(), /scripts\/check.sh/);
+    assert.equal(downloads.length, 0);
+
     const [file] = await Promise.all([page.waitForEvent('download'), download.click()]);
     const bytes = await readFile(await file.path());
     assert.equal(file.suggestedFilename(), 'skill-r1.zip');
@@ -124,19 +156,13 @@ async function main() {
     await manifest.waitFor();
 
     // 保留上一个版本的清单请求, 等待导航后才交付。
-    let release;
-    const held = new Promise(resolve => { release = resolve; });
-    await page.route(endpoint, async route => {
-      const response = await route.fetch();
-      await held;
-      await route.fulfill({response}).catch(() => {});
-    }, {times: 1});
-    const pending = page.waitForRequest(endpoint);
+    const lateManifest = await deferResponse(endpoint);
     await revision(2);
-    await pending;
+    const stale = await lateManifest.request;
     await revision(1);
     await manifest.waitFor();
-    release();
+    lateManifest.release();
+    assert(!(await stale.response()), 'Superseded manifest request was not cancelled');
     assert.doesNotMatch(await manifest.innerText(), /scripts\/check.sh/);
     await page.goto(location(2, 'zh'));
     await manifest.waitFor();
@@ -167,7 +193,7 @@ async function main() {
     await page.locator('[name="token"]').waitFor();
     assert.equal(downloads.length, 1);
     assert.deepEqual(errors, []);
-    console.log('Passed: two revisions, verified old ZIP, rejected corruption, retries, stale reads, Scope and session change');
+    console.log('Passed: two revisions, verified old ZIP, rejected corruption, retries, rapid Back/Forward, cancelled reads, Scope and session change');
   } finally {
     await browser.close();
   }

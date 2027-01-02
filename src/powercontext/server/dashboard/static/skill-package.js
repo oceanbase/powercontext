@@ -105,49 +105,49 @@ limitations under the License.
     void load();
   }
 
-  // 后退和前进不触发 beforeRequest。此时地址栏已经变化，旧面板不能再次请求旧版本。
-  document.addEventListener('htmx:historyCacheMiss', event => {
-    const root = document.querySelector('[data-skill-package]');
-    if (!root) return;
+  function beginNavigation(root, xhr, readOnly) {
+    const previous = navigation;
+    navigation = {root, xhr, readOnly};
     clear();
-    delete root.dataset.url;
-    const {xhr} = event.detail;
-    navigation = {root, xhr};
-    const retry = root.querySelector('[data-retry]');
-    retry.hidden = true;
     root.onclick = null;
-    xhr.addEventListener('loadend', () => {
-      if (!root.isConnected || navigation?.xhr !== xhr) return;
-      navigation = null;
-      root.querySelector('[data-status]').textContent =
-        [401, 403].includes(xhr.status) ? root.dataset.denied : root.dataset.failed;
-      retry.hidden = false;
-      root.onclick = event => {
-        if (event.target.closest('[data-retry]')) location.reload();
-      };
-    }, {once: true});
-  });
-
-  // 导航开始时停止旧页面的传输。导航失败且原页面仍在时允许重新读取。
-  document.addEventListener('htmx:beforeRequest', event => {
-    const root = panel?.root || navigation?.root;
-    if (!root?.dataset.url || !event.detail.target?.contains(root)) return;
-    navigation = {root, xhr: event.detail.xhr};
-    clear();
     root.querySelector('[data-retry]').hidden = true;
-  });
-  document.addEventListener('htmx:afterRequest', event => {
-    if (!navigation || event.detail.xhr !== navigation.xhr) return;
-    const {root, xhr} = navigation;
+    // 历史恢复不参与 hx-sync。先登记新请求，避免 abort 同步触发旧请求的失败处理。
+    if (previous?.readOnly && previous.xhr !== xhr) previous.xhr.abort();
+  }
+
+  function finishNavigation(xhr) {
+    if (navigation?.xhr !== xhr) return;
+    const {root} = navigation;
     navigation = null;
     if (!root.isConnected) return;
     root.querySelector('[data-status]').textContent =
       [401, 403].includes(xhr.status) ? root.dataset.denied : root.dataset.failed;
     root.querySelector('[data-retry]').hidden = false;
     root.onclick = event => {
-      if (event.target.closest('[data-retry]')) mount();
+      if (!event.target.closest('[data-retry]')) return;
+      if (root.dataset.url) mount();
+      else location.reload();
     };
+  }
+
+  // 后退和前进不触发 beforeRequest。此时地址栏已经变化，旧面板不能再次请求旧版本。
+  document.addEventListener('htmx:historyCacheMiss', event => {
+    const root = document.querySelector('[data-skill-package]');
+    if (!root) return;
+    delete root.dataset.url;
+    const {xhr} = event.detail;
+    beginNavigation(root, xhr, true);
+    xhr.addEventListener('loadend', () => finishNavigation(xhr), {once: true});
   });
+
+  // 导航开始时停止旧页面的传输。导航失败且原页面仍在时允许重新读取。
+  document.addEventListener('htmx:beforeRequest', event => {
+    const root = panel?.root || navigation?.root;
+    if (!root || !event.detail.target?.contains(root)) return;
+    const {xhr, requestConfig} = event.detail;
+    beginNavigation(root, xhr, requestConfig.verb === 'get');
+  });
+  document.addEventListener('htmx:afterRequest', event => finishNavigation(event.detail.xhr));
   document.addEventListener('htmx:beforeCleanupElement', event => {
     if (panel && event.detail.elt.contains(panel.root)) clear();
     if (navigation && event.detail.elt.contains(navigation.root)) navigation = null;
