@@ -405,7 +405,12 @@ Redis 队列：
 
 ### 抽取 Profile、Rerank 与 Experience 孵化
 
-- **抽取 Profile**：默认 `coding` 保留跨任务偏好、决策、约束与未完成进度；如需从对话中保留人物事实、关系、精确日期与事件，可设为 `conversation`（仅影响后续 Source 处理）：
+- **抽取 Profile**：默认 `coding` 保留跨任务偏好、决策及其理由、约束、重新发现成本高的事实和恢复未完成工作所需的具体步骤。
+  在 `per_candidate` 和 `one_pass` 两种模式下，默认提示词都会区分项目要求和本机状态。
+  例如，本机安装了 Python 3.9，项目发布构建要求 Python >=3.12，记忆中只需保留发布构建的要求。
+  保留必需的环境变量名，跳过本机缺少的工具、检出路径、工作区改动、单次测试结果和常规补丁摘要。
+  这些规则通过提示词引导模型，请用实际配置的模型验证效果。
+  如需从对话中保留人物事实、关系、精确日期与事件，可设为 `conversation`（仅影响后续 Source 处理）：
 
 ```bash
 export POWERCONTEXT_SERVER_RUNTIME_MEMORY_EXTRACTION_PROFILE=conversation

@@ -581,7 +581,14 @@ Pydantic AI. Scheduled extraction requires both a generation model and
 `POWERCONTEXT_SERVER_RUNTIME_SCHEDULE_SECONDS`. An explicit Memory write does not require either.
 
 The default `coding` extraction profile keeps cross-task work context such as preferences, decisions, constraints,
-expensive facts, and unfinished progress. Select `conversation` when the product must preserve independently
+facts that are expensive to rediscover, and specific steps needed to resume unfinished work. In both
+`per_candidate` and `one_pass`, the default prompt separates project requirements from local observations.
+For example, if a laptop runs Python 3.9 and release builds require Python >=3.12, only the release
+requirement belongs in memory. Keep required environment variable names and the reasons for design decisions.
+Skip missing local tools, checkout paths, dirty files, individual test results and routine patch summaries.
+This is model guidance. Verify the result with your configured model.
+
+Select `conversation` when the product must preserve independently
 answerable personal facts, relationships, events, exact dates, lists, and historical states from dialogue evidence:
 
 ```bash
