@@ -1,0 +1,79 @@
+<!--
+Copyright (c) 2026 OceanBase.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+-->
+
+<div class="memory-similar-results mt-3"
+     data-similar-fragment
+     data-scope="{{ scope }}"
+     data-artifact="{{ artifact_id }}"
+     data-revision="{{ revision }}"
+     {% if error_kind == 'access_lost' %}data-similar-access-lost="1"{% endif %}
+     {% if error_kind == 'unavailable' %}data-similar-unavailable="1"{% endif %}
+     {% if error_kind == 'failed' %}data-similar-error="1"{% endif %}>
+  {% if query_info and query_info.shortened %}
+  <div class="alert alert-info py-2 px-3 small mb-3" role="status" data-query-shortened="1">
+    {{ t.memory_similar_query_shortened.format(used=query_info.used_length, original=query_info.original_length, limit=query_info.max_length) }}
+  </div>
+  {% endif %}
+
+  {% if error_kind == 'access_lost' %}
+  <div class="alert alert-warning py-2 px-3 mb-0" role="alert">
+    <p class="mb-0">{{ t.memory_similar_access_lost }}</p>
+  </div>
+  {% elif error_kind == 'unavailable' %}
+  <div class="alert alert-warning py-2 px-3 mb-0" role="alert">
+    <p class="mb-0">{{ t.memory_similar_starting_unavailable.format(artifact_id=artifact_id, revision=revision) }}</p>
+  </div>
+  {% elif error_kind == 'inactive' %}
+  <div class="alert alert-secondary py-2 px-3 mb-0" role="status">
+    <p class="mb-0">{{ t.memory_similar_inactive }}</p>
+  </div>
+  {% elif error_kind == 'invalid' %}
+  <div class="alert alert-warning py-2 px-3 mb-0" role="alert">
+    <p class="mb-0">{{ t.memory_similar_invalid }}</p>
+  </div>
+  {% elif error_kind == 'failed' %}
+  <div class="alert alert-warning py-2 px-3 mb-0" role="alert">
+    <p class="mb-2">{{ t.memory_similar_failed }}</p>
+    {% if can_retry %}<button type="button" class="btn btn-sm" data-similar-retry>{{ t.retry }}</button>{% endif %}
+    {% if request_id %}<p class="small text-secondary mt-2 mb-0">{{ t.request_id }}: <code>{{ request_id }}</code></p>{% endif %}
+  </div>
+  {% elif not suggestions %}
+  <div class="memory-similar-empty small text-secondary py-2" role="status" data-similar-empty="1">
+    <p class="mb-1 fw-medium text-body">{{ t.memory_similar_empty }}</p>
+    <p class="mb-0">{{ t.memory_similar_empty_hint }}</p>
+  </div>
+  {% else %}
+  <p class="small text-secondary mb-2">{{ t.memory_similar_suggestions_note }}</p>
+  <ul class="list-group list-group-flush memory-similar-list" aria-label="{{ t.memory_similar_results_label }}">
+    {% for hit in suggestions %}
+    <li class="list-group-item px-0 py-3" data-similar-item data-hit-artifact="{{ hit.artifact_id }}" data-hit-revision="{{ hit.revision }}">
+      <div class="d-flex flex-wrap align-items-baseline justify-content-between gap-2 mb-2">
+        <div class="document-meta">
+          <span class="badge bg-secondary-lt">{{ t.get(hit.kind, hit.kind) }}</span>
+          <code>{{ hit.artifact_id }}</code>
+          <span>{{ t.revision }} {{ hit.revision }}</span>
+        </div>
+        <div class="btn-list">
+          <a class="btn btn-sm" href="{{ hit.detail_url }}">{{ t.memory_similar_open_revision }}</a>
+          <button type="button" class="btn btn-sm btn-primary" data-compare-trigger data-compare-url="{{ hit.compare_url }}" aria-pressed="false">{{ t.memory_compare_action }}</button>
+        </div>
+      </div>
+      <p class="note-text memory-similar-preview mb-0">{{ hit.preview }}</p>
+    </li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+</div>

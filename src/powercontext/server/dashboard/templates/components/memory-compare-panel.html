@@ -1,0 +1,125 @@
+<!--
+Copyright (c) 2026 OceanBase.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+-->
+
+<section class="card mt-3 memory-compare-panel"
+         aria-label="{{ t.memory_compare_heading }}"
+         data-compare-fragment
+         data-scope="{{ scope }}"
+         data-left-artifact="{{ left_artifact }}"
+         data-left-revision="{{ left_revision }}"
+         data-right-artifact="{{ right_artifact }}"
+         data-right-revision="{{ right_revision }}"
+         {% if error_kind == 'access_lost' %}data-compare-access-lost="1"{% endif %}
+         {% if error_kind == 'unavailable' %}data-compare-unavailable="1"{% endif %}
+         {% if error_kind == 'failed' %}data-compare-error="1"{% endif %}>
+  <div class="card-header d-flex flex-wrap align-items-center justify-content-between gap-2">
+    <h4 class="card-title mb-0">{{ t.memory_compare_heading }}</h4>
+    <button type="button" class="btn btn-sm" data-compare-close>{{ t.memory_compare_close }}</button>
+  </div>
+
+  {% if error_kind == 'access_lost' %}
+  <div class="card-body">
+    <div class="alert alert-warning mb-0" role="alert">{{ t.memory_similar_access_lost }}</div>
+  </div>
+  {% elif error_kind == 'unavailable' %}
+  <div class="card-body">
+    <div class="alert alert-warning mb-0" role="alert">
+      <p class="mb-2">{{ t.memory_compare_revision_unavailable }}</p>
+      <ul class="small mb-2">
+        {% for missing in missing_refs %}
+        <li><code>{{ missing.artifact_id }}</code> · {{ t.revision }} {{ missing.revision }}</li>
+        {% endfor %}
+      </ul>
+      <p class="small text-secondary mb-0">{{ t.memory_compare_no_substitution }}</p>
+    </div>
+  </div>
+  {% elif error_kind == 'invalid' %}
+  <div class="card-body">
+    <div class="alert alert-warning mb-0" role="alert">{{ t.memory_compare_invalid }}</div>
+  </div>
+  {% elif error_kind == 'failed' %}
+  <div class="card-body">
+    <div class="alert alert-warning mb-0" role="alert">
+      <p class="mb-2">{{ t.memory_compare_failed }}</p>
+      {% if retry_url %}<button type="button" class="btn btn-sm" data-compare-retry data-compare-url="{{ retry_url }}">{{ t.retry }}</button>{% endif %}
+      {% if request_id %}<p class="small text-secondary mt-2 mb-0">{{ t.request_id }}: <code>{{ request_id }}</code></p>{% endif %}
+    </div>
+  </div>
+  {% elif diff and left and right %}
+  <div class="card-body border-bottom py-2">
+    <div class="d-flex flex-wrap align-items-center justify-content-between gap-2">
+      {% if diff.identical %}
+      <div class="d-flex flex-wrap align-items-center gap-2" data-compare-identical="1">
+        <span class="badge bg-secondary-lt">{{ t.memory_compare_identical }}</span>
+        <span class="small text-secondary">{{ t.memory_compare_identical_detail }}</span>
+      </div>
+      {% else %}
+      <div class="d-flex flex-wrap align-items-center gap-2" data-compare-changed="1">
+        <span class="badge bg-azure-lt">{{ t.memory_compare_differences }}</span>
+        <span class="small text-secondary">{{ t.memory_compare_legend }}</span>
+      </div>
+      {% endif %}
+      <div class="small text-secondary memory-compare-markers" aria-label="{{ t.memory_compare_markers_label }}">
+        <span class="memory-compare-marker-chip is-remove"><code>-</code> {{ t.memory_compare_removed }}</span>
+        <span class="memory-compare-marker-chip is-add"><code>+</code> {{ t.memory_compare_added }}</span>
+        <span class="memory-compare-marker-chip is-same"><code>=</code> {{ t.memory_compare_unchanged }}</span>
+      </div>
+    </div>
+  </div>
+  <div class="table-responsive">
+    <table class="table table-sm mb-0 memory-compare-table">
+      <thead>
+        <tr>
+          <th scope="col" colspan="2" class="memory-compare-col-head">
+            <div class="small text-secondary">{{ t.memory_compare_left }}</div>
+            <div class="document-meta mt-1">
+              <span class="badge bg-secondary-lt">{{ t.get(left.kind, left.kind) }}</span>
+              <code class="memory-compare-artifact-id">{{ left.artifact_id }}</code>
+              <span>{{ t.revision }} {{ left.revision }}</span>
+              <a href="{{ left.detail_url }}">{{ t.memory_similar_open_revision }}</a>
+            </div>
+          </th>
+          <th scope="col" colspan="2" class="memory-compare-col-head">
+            <div class="small text-secondary">{{ t.memory_compare_right }}</div>
+            <div class="document-meta mt-1">
+              <span class="badge bg-secondary-lt">{{ t.get(right.kind, right.kind) }}</span>
+              <code class="memory-compare-artifact-id">{{ right.artifact_id }}</code>
+              <span>{{ t.revision }} {{ right.revision }}</span>
+              <a href="{{ right.detail_url }}">{{ t.memory_similar_open_revision }}</a>
+            </div>
+          </th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for row in diff.rows %}
+        <tr class="memory-compare-row {{ 'is-changed' if row.changed else 'is-same' }}">
+          <th scope="row" class="memory-compare-gutter is-{{ row.left.kind }}">
+            {%- if row.left.marker -%}<span class="memory-compare-sign" aria-hidden="true">{{ row.left.marker }}</span><span class="visually-hidden">{{ t.memory_compare_removed if row.left.marker == '-' else t.memory_compare_unchanged }}</span>{%- endif -%}
+            {%- if row.left.line_number is not none -%}<span class="memory-compare-lineno">{{ row.left.line_number }}</span>{%- endif -%}
+          </th>
+          <td class="memory-compare-cell is-{{ row.left.kind }}">{%- for seg in row.left.segments -%}{%- if seg.kind == 'remove' -%}<del class="memory-compare-del{% if seg.is_line_ending %} memory-compare-eol{% endif %}"{% if seg.is_line_ending %} data-line-ending="{{ seg.text }}"{% endif %}>{{ seg.text }}</del>{%- else -%}{{ seg.text }}{%- endif -%}{%- endfor -%}</td>
+          <th scope="row" class="memory-compare-gutter is-{{ row.right.kind }}">
+            {%- if row.right.marker -%}<span class="memory-compare-sign" aria-hidden="true">{{ row.right.marker }}</span><span class="visually-hidden">{{ t.memory_compare_added if row.right.marker == '+' else t.memory_compare_unchanged }}</span>{%- endif -%}
+            {%- if row.right.line_number is not none -%}<span class="memory-compare-lineno">{{ row.right.line_number }}</span>{%- endif -%}
+          </th>
+          <td class="memory-compare-cell is-{{ row.right.kind }}">{%- for seg in row.right.segments -%}{%- if seg.kind == 'add' -%}<ins class="memory-compare-ins{% if seg.is_line_ending %} memory-compare-eol{% endif %}"{% if seg.is_line_ending %} data-line-ending="{{ seg.text }}"{% endif %}>{{ seg.text }}</ins>{%- else -%}{{ seg.text }}{%- endif -%}{%- endfor -%}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+</section>

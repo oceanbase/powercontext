@@ -290,3 +290,28 @@ limitations under the License.
 .artifact-processing { border: 1px solid var(--tblr-border-color); border-radius: .5rem; padding: 1rem 1.25rem; }
 .artifact-processing-drawer { --tblr-offcanvas-width: 30rem; max-width: 100%; }
 .artifact-processing-drawer .offcanvas-body { overflow-wrap: anywhere; }
+
+/* Read-only similar memory lookup and side-by-side exact revision comparison. */
+.memory-compare-panel { overflow: hidden; }
+.memory-compare-markers { display: flex; flex-wrap: wrap; gap: .5rem; }
+.memory-compare-marker-chip { display: inline-flex; align-items: center; gap: .25rem; padding: .1rem .4rem; border: 1px solid var(--tblr-border-color); border-radius: .25rem; }
+.memory-compare-table { width: 100%; table-layout: fixed; border-collapse: collapse; }
+.memory-compare-table thead th.memory-compare-col-head { width: 50%; vertical-align: top; font-weight: 500; text-transform: none; letter-spacing: normal; white-space: normal; background: var(--tblr-bg-surface-secondary); border-bottom: 1px solid var(--tblr-border-color); }
+.memory-compare-table thead .memory-compare-col-head code,
+.memory-compare-artifact-id { text-transform: none; letter-spacing: normal; }
+.memory-compare-col-head + .memory-compare-col-head { border-left: 1px solid var(--tblr-border-color); }
+.memory-compare-gutter { width: 3.5rem; padding: .375rem .5rem; vertical-align: top; font-family: var(--tblr-font-monospace); font-size: .75rem; font-weight: 600; color: var(--tblr-secondary-color); white-space: nowrap; user-select: none; border-right: 1px solid var(--tblr-border-color); }
+.memory-compare-cell + .memory-compare-gutter { border-left: 1px solid var(--tblr-border-color); }
+.memory-compare-sign { display: inline-block; width: 1ch; margin-right: .35rem; }
+.memory-compare-lineno { font-variant-numeric: tabular-nums; font-weight: 400; }
+.memory-compare-cell { padding: .375rem .625rem; vertical-align: top; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.65; }
+.memory-compare-gutter.is-remove, .memory-compare-cell.is-remove { background: color-mix(in srgb, var(--tblr-danger) 8%, transparent); }
+.memory-compare-gutter.is-add, .memory-compare-cell.is-add { background: color-mix(in srgb, var(--tblr-success) 8%, transparent); }
+.memory-compare-gutter.is-empty, .memory-compare-cell.is-empty { background: var(--tblr-bg-surface-tertiary); }
+.memory-compare-del { text-decoration: line-through; text-decoration-thickness: 1.5px; border: 1px dashed currentColor; border-radius: .2rem; padding: 0 .15rem; background: color-mix(in srgb, var(--tblr-danger) 16%, transparent); }
+.memory-compare-ins { text-decoration: underline; text-decoration-thickness: 1.5px; border: 1px solid currentColor; border-radius: .2rem; padding: 0 .15rem; background: color-mix(in srgb, var(--tblr-success) 16%, transparent); }
+.memory-compare-eol { display: inline-block; margin-inline-start: .2rem; font-family: var(--tblr-font-monospace); font-size: .75em; font-weight: 600; vertical-align: baseline; }
+.memory-similar-preview { font-size: .9375rem; line-height: 1.6; }
+@media (max-width: 767.98px) {
+  .memory-compare-table { min-width: 38rem; }
+}
