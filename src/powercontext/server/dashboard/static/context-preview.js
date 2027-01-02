@@ -136,6 +136,13 @@ limitations under the License.
   async function submit(root, state, event) {
     event.preventDefault();
     const validationBox = root.querySelector('[data-preview-validation]');
+    const scopePicker = document.querySelector('#scope');
+    if (scopePicker && scopePicker.value !== root.dataset.scope) {
+      validationBox.textContent = root.dataset.errScopeMismatch || root.dataset.errFailed;
+      validationBox.hidden = false;
+      cancelPending(root, state);
+      return;
+    }
     const {errors, query, families, maxBytes} = validate(root);
     if (errors.length > 0) {
       validationBox.textContent = errors.join(' ');
@@ -170,6 +177,15 @@ limitations under the License.
       if (!root.isConnected || state.seq !== seq) return;
       if (response.status === 401 || response.status === 403) {
         renderError(root, state, root.dataset.errDenied);
+        return;
+      }
+      if (response.status === 422) {
+        const validation = await response.json().catch(() => null);
+        if (validation?.code === 'context_assembly_entry_limit') {
+          renderError(root, state, root.dataset.errAssemblyLimit || root.dataset.errFailed);
+          return;
+        }
+        renderError(root, state, root.dataset.errFailed);
         return;
       }
       if (!response.ok) {
