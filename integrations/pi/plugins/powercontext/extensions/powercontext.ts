@@ -21,7 +21,14 @@ import { resolveConfig } from '../src/config.ts'
 import { configurationWarning, showConfigurationWarning } from '../src/config-notice.ts'
 import { createPendingSourceFlusher } from '../src/flush.ts'
 import { createDiagnosticEmitter, diagnosticWriter, failureEvent } from '../src/diagnostics.ts'
-import { recallBeforeAgentStart, type PluginRuntime } from '../src/recall.ts'
+import {
+  clearLatchedPromptCapture,
+  clearPendingPromptCapture,
+  latchPromptCapture,
+  promotePromptCaptureForCompaction,
+  recallBeforeAgentStart,
+  type PluginRuntime,
+} from '../src/recall.ts'
 import { resolveScopeId } from '../src/scope.ts'
 import { registerTools } from '../src/tools.ts'
 import { GUIDANCE } from '../src/guidance.ts'
@@ -96,8 +103,20 @@ export default function powercontextPi(pi: ExtensionAPI): void {
   }
 
   if (runtime) {
-    registerTools(pi, runtime)
-    registerCommands(pi, runtime)
+    const active = runtime
+    registerTools(pi, active)
+    registerCommands(pi, active)
+    // Latch the capture decision when Pi receives an idle input so pre-prompt auto-compaction cannot observe a later
+    // pause or resume before before_agent_start runs.
+    pi.on('input', (event, ctx) => {
+      if (event.streamingBehavior === undefined && ctx.isIdle?.() !== false) {
+        latchPromptCapture(active, ctx.sessionManager.getSessionId(), event.text)
+      }
+      return { action: 'continue' }
+    })
+    pi.on('session_start', () => {
+      clearLatchedPromptCapture(active)
+    })
   }
 
   // Compaction and branch summaries are standalone model requests inside the Pi session. They are not turns of the
@@ -211,11 +230,13 @@ export default function powercontextPi(pi: ExtensionAPI): void {
   }
 
   pi.on('agent_end', (_event, ctx) => {
+    if (runtime) clearPendingPromptCapture(runtime)
     void runtime?.flushPending?.('agent_end', ctx.signal)
   })
 
   pi.on('session_before_compact', async (event, _ctx) => {
     summarizing = true
+    if (runtime) promotePromptCaptureForCompaction(runtime, event.reason)
     await runtime?.flushPending?.('session_before_compact', event.signal)
   })
 
@@ -224,6 +245,7 @@ export default function powercontextPi(pi: ExtensionAPI): void {
   })
 
   pi.on('session_shutdown', async (_event, ctx) => {
+    if (runtime) clearLatchedPromptCapture(runtime)
     await runtime?.flushPending?.('session_shutdown', ctx.signal)
   })
 }
