@@ -845,6 +845,88 @@ def test_source_list_stops_decoding_when_the_response_budget_is_full(monkeypatch
     asyncio.run(scenario())
 
 
+def _track_source_row_batches(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    batches: list[int] = []
+    original_fetchmany = aiosqlite.Cursor.fetchmany
+    original_fetchone = aiosqlite.Cursor.fetchone
+    original_fetchall = aiosqlite.Cursor.fetchall
+
+    def _is_source_row_cursor(cursor: aiosqlite.Cursor) -> bool:
+        description = cursor.description
+        return description is not None and any(column[0] == "payload" for column in description)
+
+    async def tracked_fetchmany(self: aiosqlite.Cursor, size: int | None = None):
+        rows = list(await original_fetchmany(self, size))
+        if _is_source_row_cursor(self) and rows:
+            batches.append(len(rows))
+        return rows
+
+    async def tracked_fetchone(self: aiosqlite.Cursor):
+        row = await original_fetchone(self)
+        if _is_source_row_cursor(self) and row is not None:
+            batches.append(1)
+        return row
+
+    async def tracked_fetchall(self: aiosqlite.Cursor):
+        rows = list(await original_fetchall(self))
+        if _is_source_row_cursor(self) and rows:
+            batches.append(len(rows))
+        return rows
+
+    monkeypatch.setattr(aiosqlite.Cursor, "fetchmany", tracked_fetchmany)
+    monkeypatch.setattr(aiosqlite.Cursor, "fetchone", tracked_fetchone)
+    monkeypatch.setattr(aiosqlite.Cursor, "fetchall", tracked_fetchall)
+    return batches
+
+
+def test_source_list_bounds_cursor_prefetch_on_byte_limited_cjk_pages(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def scenario() -> None:
+        async with SQLiteProfile.open(SQLiteConfig(), tables=BUILTIN_TABLES) as profile:
+            records, _, sources = _services(profile)
+            cjk_body = "汉" * 180_000
+            for index in range(33):
+                await records.create_source("scope-a", "content", f"{index}:" + cjk_body)
+
+            decoded = 0
+            original_decode = sources.decode_source
+
+            def counting_decode(row):
+                nonlocal decoded
+                decoded += 1
+                return original_decode(row)
+
+            monkeypatch.setattr(sources, "decode_source", counting_decode)
+            source_row_batches = _track_source_row_batches(monkeypatch)
+
+            first = await records.list_sources("scope-a", limit=50, cursor=None, caller="user:one")
+            assert len(first.items) == 7
+            assert first.next_cursor is not None
+            assert decoded == 8
+            assert sum(source_row_batches) == 8
+            assert max(source_row_batches) == 1
+
+            decoded = 0
+            source_row_batches.clear()
+            second = await records.list_sources("scope-a", limit=50, cursor=first.next_cursor, caller="user:one")
+            assert [item.position for item in second.items] == [8, 9, 10, 11, 12, 13, 14]
+            assert second.next_cursor is not None
+            assert decoded == 8
+            assert sum(source_row_batches) == 8
+            assert max(source_row_batches) == 1
+
+            # Callers that consume the full result still batch cursor fetches.
+            decoded = 0
+            source_row_batches.clear()
+            async with profile.database.transaction() as connection:
+                all_sources = await sources.list(connection, "scope-a")
+            assert len(all_sources) == 33
+            assert decoded == 33
+            assert sum(source_row_batches) == 33
+            assert max(source_row_batches) == 32
+
+    asyncio.run(scenario())
+
+
 def test_artifact_create_is_atomic_and_binds_its_system_source() -> None:
     async def scenario() -> None:
         async with _atomic_record_services() as (contexts, records, artifacts, sources):

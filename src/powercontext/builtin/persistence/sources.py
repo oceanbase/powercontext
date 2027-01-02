@@ -81,6 +81,7 @@ SOURCE_PROCESSING_BINDINGS = (
     PROFILE_SOURCE_WINDOW_BINDING,
 )
 _SOURCE_LOOKUP_KEYS_PER_STATEMENT = 400  # Two bind values per key, including SQLite's 999-variable builds.
+_SOURCE_LIST_FETCH_BATCH_SIZE = 32
 _VALIDATORS: dict[str, Any] = {}
 
 # These statements retain structure only; every transaction supplies its own
@@ -870,6 +871,8 @@ class SourceRepository:
     ) -> tuple[StoredSource, ...]:
         """Return a stable journal-ordered page for one scope."""
 
+        # Full-result callers consume every row, so batch cursor fetches while
+        # streaming callers (such as byte-budgeted pagination) default to 1.
         return tuple([
             item
             async for item in self.iter_list(
@@ -879,6 +882,7 @@ class SourceRepository:
                 through=through,
                 limit=limit,
                 source_type=source_type,
+                yield_per=_SOURCE_LIST_FETCH_BATCH_SIZE,
             )
         ])
 
@@ -893,6 +897,7 @@ class SourceRepository:
         limit: int | None = None,
         source_type: str | None = None,
         source_types: tuple[str, ...] | None = None,
+        yield_per: int = 1,
     ) -> AsyncGenerator[StoredSource, None]:
         """Stream a stable journal-ordered page without decoding it eagerly."""
 
@@ -903,6 +908,8 @@ class SourceRepository:
             raise InvalidRepositoryArgumentError("limit", "must be positive")
         if through is not None and through < after:
             raise InvalidRepositoryArgumentError("through", "must not precede after")
+        if yield_per < 1:
+            raise InvalidRepositoryArgumentError("yield_per", "must be positive")
         predicates = [
             SOURCES_TABLE.c.scope_id == scope_id,
             SOURCES_TABLE.c.journal_position > after,
@@ -916,7 +923,7 @@ class SourceRepository:
         statement = select(SOURCES_TABLE).where(*predicates).order_by(SOURCES_TABLE.c.journal_position)
         if limit is not None:
             statement = statement.limit(limit)
-        async with connection.stream(statement.execution_options(yield_per=32)) as result:
+        async with connection.stream(statement.execution_options(yield_per=yield_per)) as result:
             async for row in result.mappings():
                 yield self.decode_source(row)
 
