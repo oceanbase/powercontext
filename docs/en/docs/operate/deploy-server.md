@@ -242,6 +242,27 @@ The combined deployment default skips injection if no explicit or inferred ID is
 
 Set `PC_GATEWAY_INJECTION_CODE=on` to include code evidence from the Scope's code index in the prepared context; it is off by default and requires a configured repository for the Scope. When a replayed value no longer passes the check because a cited source changed (for example, the agent edited a cited file), the gateway discards that conversation's replay and prepares once more for the request instead of returning the withhold.
 
+### Check standalone background capture offline
+
+From a development checkout with Server dependencies installed, inspect the Core environment file and supply the
+Gateway **model base URL** and effective `PC_GATEWAY_SEDIMENT` setting. Keep credentials out of arguments.
+The check reads only the effective Topic Memory generation route. It starts no service and makes no model or
+database requests.
+
+```bash
+uv run python scripts/check_capture_route.py --core-env ./core.env --gateway-url https://gateway.example/gateway/v1 --capture on
+```
+
+The file is authoritative by default. Add `--process-overrides` to reproduce `server run` precedence.
+A trailing slash does not change a route. For different endpoints, independently verify proxy routing and header
+forwarding before using `--route direct` (bypasses this Gateway) or `--route gateway` (reaches it).
+Omit `--capture` if unknown. Add `--json` for the same finding, reason and next step.
+
+Exit codes are 0 for this path excluded, 1 for a potential feedback loop, 2 for invalid configuration and 3 for
+insufficient information. Verify the target Scope before drawing conclusions. Check for a single
+`X-PowerContext-Turn: internal` only on background generation requests. Leave ordinary user traffic unchanged.
+An invalid marker on the Gateway route triggers HTTP 400 even when capture is off. The check cannot prove that a loop occurred.
+
 ### Gateway recall for follow-up requests
 
 Set `PC_GATEWAY_CONTEXT_DISAMBIGUATION=on` and restart the Gateway to let a model resolve follow-up references before recall. This option defaults to `off` and applies to the Chat and Responses routes using API upstreams. It requires context injection. A new user turn with text and no replay entry adds up to one call to the same upstream and model. Tool continuations, internal requests, replay hits, and requests that reference provider-managed history bypass disambiguation.
