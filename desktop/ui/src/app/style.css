@@ -521,6 +521,20 @@ main {
 .menu-separator {
   margin: var(--pc-space-1-5) var(--pc-space-1);
 }
+.scope-switcher-search {
+  position: relative;
+  display: block;
+  margin-bottom: var(--pc-space-1);
+}
+.scope-switcher-note {
+  padding: var(--pc-space-2) var(--pc-space-3);
+  color: var(--muted);
+  font-size: var(--pc-text-caption);
+  line-height: var(--pc-leading-caption);
+}
+.scope-switcher-note[role="alert"] {
+  color: var(--destructive);
+}
 
 /* ---------- Scheme A dashboard ---------- */
 .usage-dashboard {

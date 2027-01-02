@@ -28,32 +28,24 @@ import {
 import { Field, FieldError, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
-import { Check, ChevronsUpDown, Pencil, Plus } from "lucide-react";
+import { Check, ChevronsUpDown } from "lucide-react";
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
-  DropdownMenuRadioGroup,
-  DropdownMenuRadioItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import type {
-  DesktopState,
-  ScopeDescriptor,
-  ScopePage,
-} from "../generated/ipc";
-import { desktopApi } from "../shared/ipc";
-import { connectionError, connectionErrorCode } from "./connection-messages";
+import type { DesktopState, ScopeDescriptor } from "../generated/ipc";
+import { connectionError } from "./connection-messages";
 import {
   activeCheckReport,
   connectionCheckReport,
   connectionVerified,
   canAttemptOperation,
-  refreshConnectionState,
 } from "./context";
 import { messages, type Language } from "./messages";
-import { previewScopes } from "./preview-data";
+import { ScopeMenu } from "./ScopeMenu";
 
 type Props = {
   state: DesktopState | null;
@@ -93,18 +85,32 @@ export function TopBar({
 }: Props) {
   const t = messages[language];
   const [open, setOpen] = useState<"connection" | "scope" | null>(null);
+  const [deniedListSession, setDeniedListSession] = useState<string | null>(
+    null,
+  );
   const [exactScopeGeneration, setExactScopeGeneration] = useState<
     number | null
   >(null);
   const wrap = useRef<HTMLDivElement>(null);
   const scopeTrigger = useRef<HTMLButtonElement>(null);
   const openingScopeDialog = useRef(false);
+  const scopeSelectionPending = useRef(false);
   const active = state?.active;
   const activeProfile = state?.profiles.find(
     (profile) => profile.id === active?.connectionId,
   );
   const hasService = !!activeProfile;
-  const canListSpaces = canAttemptOperation(active?.report, "list_scopes");
+  // Discovery and listing both require server.observe.
+  const canListSpaces =
+    active?.report.discovery?.status !== "denied" &&
+    canAttemptOperation(active?.report, "list_scopes");
+  const listSessionKey = active
+    ? `${active.connectionId}:${active.report.revision}:${active.report.checkedAt}`
+    : null;
+  const currentListSession = useRef(listSessionKey);
+  currentListSession.current = listSessionKey;
+  const listForbidden =
+    !preview && listSessionKey !== null && deniedListSession === listSessionKey;
   const canCreateSpace =
     preview || canAttemptOperation(active?.report, "create_scope");
   const canUpdateSpace =
@@ -156,6 +162,14 @@ export function TopBar({
   useEffect(() => {
     if (hideContent || !hasService) setOpen(null);
   }, [hasService, hideContent]);
+
+  // The trigger is disabled while the selection is pending, so the menu
+  // cannot return focus to it on close.
+  useEffect(() => {
+    if (contextPending || !scopeSelectionPending.current) return;
+    scopeSelectionPending.current = false;
+    if (document.activeElement === document.body) scopeTrigger.current?.focus();
+  }, [contextPending]);
 
   useEffect(() => {
     const element = wrap.current;
@@ -254,7 +268,11 @@ export function TopBar({
                 </DropdownMenuTrigger>
                 <DropdownMenuContent
                   align="start"
+                  aria-label={t.spaceListLabel}
                   className="context-menu min-w-[260px] max-w-[360px]"
+                  onEscapeKeyDown={(event) => {
+                    if (event.isComposing) event.preventDefault();
+                  }}
                   onCloseAutoFocus={(event) => {
                     if (openingScopeDialog.current) {
                       event.preventDefault();
@@ -263,17 +281,29 @@ export function TopBar({
                   }}
                 >
                   <ScopeMenu
-                    key={active.generation}
+                    key={`${listSessionKey}:${active.generation}`}
                     active={active.scope}
                     generation={active.generation}
-                    list={canListSpaces && open === "scope"}
+                    canList={canListSpaces}
+                    listForbidden={listForbidden}
                     canCreate={canCreateSpace && !!onCreateScope}
                     canRename={canUpdateSpace && !!onRenameScope}
                     preview={preview}
                     language={language}
                     onState={onState}
+                    onDismiss={() => {
+                      setOpen(null);
+                      scopeTrigger.current?.focus();
+                    }}
+                    onListForbidden={() => {
+                      if (currentListSession.current === listSessionKey) {
+                        setDeniedListSession(listSessionKey);
+                      }
+                    }}
                     onSelect={(scopeId) => {
+                      setOpen(null);
                       if (scopeId === active.scope?.scope_id) return;
+                      scopeSelectionPending.current = true;
                       void onSelectScope?.(active.generation, scopeId).catch(
                         (error) => onScopeError?.(error),
                       );
@@ -405,182 +435,6 @@ function ConnectionMenu({
       >
         {label}
       </DropdownMenuItem>
-    </>
-  );
-}
-
-function appendScopes(
-  previous: ScopeDescriptor[],
-  next: ScopeDescriptor[],
-): ScopeDescriptor[] {
-  const seen = new Set(previous.map((scope) => scope.scope_id));
-  const items = [...previous];
-  for (const scope of next) {
-    if (seen.has(scope.scope_id)) continue;
-    seen.add(scope.scope_id);
-    items.push(scope);
-  }
-  return items;
-}
-
-function ScopeMenu({
-  active,
-  generation,
-  list,
-  canCreate,
-  canRename,
-  preview,
-  language,
-  onState,
-  onSelect,
-  onSelectById,
-  onCreate,
-  onRename,
-}: {
-  active: ScopeDescriptor | null;
-  generation: number;
-  list: boolean;
-  canCreate: boolean;
-  canRename: boolean;
-  preview: boolean;
-  language: Language;
-  onState?: (state: DesktopState) => void;
-  onSelect: (scopeId: string) => void;
-  onSelectById?: () => void;
-  onCreate: () => void;
-  onRename: (scope: ScopeDescriptor) => void;
-}) {
-  const [request, setRequest] = useState<{ cursor: string | null }>();
-  const [paginationPending, setPaginationPending] = useState(false);
-  const [page, setPage] = useState<ScopePage>();
-  const [error, setError] = useState<unknown>(null);
-  useEffect(() => {
-    if (!list || preview) return;
-    let current = true;
-    const cursor = request?.cursor ?? null;
-    setError(null);
-    void desktopApi.scopes(generation, "", cursor).then(
-      (next) => {
-        if (!current) return;
-        setPage((previous) =>
-          cursor && previous
-            ? { ...next, items: appendScopes(previous.items, next.items) }
-            : next,
-        );
-        setPaginationPending(false);
-      },
-      (reason: unknown) => {
-        if (current) {
-          setError(reason);
-          setPaginationPending(false);
-        }
-        if (onState) void refreshConnectionState(onState);
-      },
-    );
-    return () => {
-      current = false;
-    };
-  }, [request, generation, list, onState, preview]);
-
-  const nextCursor = page?.next_cursor;
-  // Keep page-one recovery available if the restart itself also fails.
-  const restart =
-    connectionErrorCode(error) === "cursor_expired" ||
-    (request?.cursor === null && (paginationPending || error != null));
-  const scopes = preview ? previewScopes(language) : (page?.items ?? []);
-  let choices = scopes;
-  if (active) {
-    choices = scopes.some((scope) => scope.scope_id === active.scope_id)
-      ? scopes.map((scope) =>
-          scope.scope_id === active.scope_id ? active : scope,
-        )
-      : [active, ...scopes];
-  }
-  const showRename = !!active && canRename;
-  const showActions = showRename || canCreate;
-
-  return (
-    <>
-      <DropdownMenuRadioGroup
-        value={active?.scope_id ?? ""}
-        onValueChange={onSelect}
-      >
-        {choices.map((scope) => (
-          <DropdownMenuRadioItem
-            key={scope.scope_id}
-            value={scope.scope_id}
-            className="menu-item"
-          >
-            <span className="min-w-0">
-              <span className="block">{scope.title}</span>
-              {!preview && (
-                <small className="block break-all">{scope.scope_id}</small>
-              )}
-            </span>
-          </DropdownMenuRadioItem>
-        ))}
-      </DropdownMenuRadioGroup>
-      {error != null && (
-        <DropdownMenuItem disabled>
-          {connectionError(error, language)}
-        </DropdownMenuItem>
-      )}
-      {!preview && list && !page && error == null && (
-        <DropdownMenuItem disabled>
-          {messages[language].loadingScopes}
-        </DropdownMenuItem>
-      )}
-      {(restart || nextCursor) && (
-        <DropdownMenuItem
-          disabled={paginationPending}
-          aria-busy={paginationPending}
-          onSelect={(event) => {
-            event.preventDefault();
-            if (paginationPending) return;
-            setPaginationPending(true);
-            setRequest({ cursor: restart ? null : (nextCursor ?? null) });
-          }}
-        >
-          {restart
-            ? messages[language].restartScopeSearch
-            : language === "zh"
-              ? "加载更多空间"
-              : "Load more spaces"}
-        </DropdownMenuItem>
-      )}
-      {onSelectById && (
-        <>
-          {(choices.length > 0 || list) && (
-            <DropdownMenuSeparator className="menu-separator" />
-          )}
-          <DropdownMenuItem className="menu-item" onSelect={onSelectById}>
-            {messages[language].selectScopeById}
-          </DropdownMenuItem>
-        </>
-      )}
-      {showActions && (
-        <>
-          <DropdownMenuSeparator className="menu-separator" />
-          {showRename && active && (
-            <DropdownMenuItem
-              className="menu-item context-menu-action"
-              onSelect={() => onRename(active)}
-            >
-              <Pencil aria-hidden="true" />
-              {language === "zh" ? "重命名当前空间" : "Rename current space"}
-            </DropdownMenuItem>
-          )}
-          {canCreate && (
-            <DropdownMenuItem
-              className="menu-item context-menu-action"
-              onSelect={onCreate}
-            >
-              <Plus aria-hidden="true" />
-              {language === "zh" ? "创建记忆空间" : "Create memory space"}
-            </DropdownMenuItem>
-          )}
-        </>
-      )}
     </>
   );
 }
