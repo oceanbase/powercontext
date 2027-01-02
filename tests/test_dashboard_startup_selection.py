@@ -159,6 +159,7 @@ def test_startup_selection_add_remove_conflict_permissions_and_bootstrap(tmp_pat
                 assert reloaded.status_code == 200
                 assert "Selected for session startup" in reloaded.text
                 assert "Added to session startup" in reloaded.text
+                assert "history.replaceState" in reloaded.text
                 assert "testing" in reloaded.text
                 etag_2, action_2 = _extract_form(reloaded.text)
                 assert action_2 == "remove"
