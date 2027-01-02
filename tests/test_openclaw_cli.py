@@ -20,7 +20,6 @@ import re
 import sys
 from pathlib import Path
 from subprocess import CompletedProcess
-from unittest.mock import Mock
 
 import pytest
 from typer.testing import CliRunner
@@ -594,9 +593,6 @@ if "build" in sys.argv:
     assert (plugin / "dist" / "index.js").is_file()
 
 
-_OPENCLAW_PLUGIN_LIST_COMMAND = ["openclaw", "plugins", "list", "--enabled", "--json"]
-
-
 def _openclaw_plugin_list_output(
     *,
     plugin_id: str | None = "memory-powercontext",
@@ -619,91 +615,37 @@ def _openclaw_plugin_list_output(
     return json.dumps({"plugins": plugins})
 
 
-def test_run_openclaw_diagnostics_reports_installed_plugin(monkeypatch: pytest.MonkeyPatch) -> None:
-    run_process = Mock(
-        return_value=CompletedProcess(_OPENCLAW_PLUGIN_LIST_COMMAND, 0, _openclaw_plugin_list_output(), "")
-    )
+def _stub_openclaw_diagnostics_process(
+    monkeypatch: pytest.MonkeyPatch,
+    output: str,
+    *,
+    active_memory_plugin: str | None = None,
+    install_path: Path | None = None,
+) -> None:
+    def run_process(command: list[str], *, timeout: int, check: bool = True) -> CompletedProcess[str]:
+        del timeout, check
+        if command[1:4] == ["plugins", "list", "--enabled"]:
+            return CompletedProcess(command, 0, output, "")
+        if command[1:4] == ["config", "get", "plugins.slots.memory"]:
+            return CompletedProcess(command, 0, json.dumps(active_memory_plugin), "")
+        if command[1:3] == ["plugins", "inspect"]:
+            payload = {"install": {"installPath": str(install_path)}} if install_path is not None else {}
+            return CompletedProcess(command, 0, json.dumps(payload), "")
+        raise AssertionError(command)
+
     monkeypatch.setattr(openclaw_cli, "openclaw_executable", lambda: "/usr/bin/openclaw")
     monkeypatch.setattr(openclaw_cli, "run_process", run_process)
-
-    diagnostics = openclaw_cli.OpenClawInstaller().verify()
-
-    assert diagnostics["openclaw"].status is DiagnosticStatus.OK
-    assert diagnostics["plugin"].status is DiagnosticStatus.OK
-    assert "installed, enabled and selected" in diagnostics["plugin"].detail
-    assert diagnostics["plugin"].checks is not None
-    assert diagnostics["plugin"].checks["running_host_configuration"] == "not_observed"
 
 
 def test_run_openclaw_diagnostics_reads_memory_slot_when_plugin_list_omits_selection(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     output = _openclaw_plugin_list_output(memory_slot_selected=None)
-
-    def run_process(command: list[str], *, timeout: int, check: bool = True) -> CompletedProcess[str]:
-        del timeout, check
-        if command[1:4] == ["plugins", "list", "--enabled"]:
-            return CompletedProcess(command, 0, output, "")
-        if command[1:4] == ["config", "get", "plugins.slots.memory"]:
-            return CompletedProcess(command, 0, json.dumps("memory-powercontext"), "")
-        if command[1:3] == ["plugins", "inspect"]:
-            return CompletedProcess(command, 0, "{}", "")
-        raise AssertionError(command)
-
-    monkeypatch.setattr(openclaw_cli, "openclaw_executable", lambda: "/usr/bin/openclaw")
-    monkeypatch.setattr(openclaw_cli, "run_process", run_process)
+    _stub_openclaw_diagnostics_process(monkeypatch, output, active_memory_plugin="memory-powercontext")
 
     diagnostics = openclaw_cli.OpenClawInstaller().verify()
 
     assert diagnostics["plugin"].status is DiagnosticStatus.OK
-
-
-def test_run_openclaw_diagnostics_reports_missing_plugin(monkeypatch: pytest.MonkeyPatch) -> None:
-    run_process = Mock(
-        return_value=CompletedProcess(
-            _OPENCLAW_PLUGIN_LIST_COMMAND, 0, _openclaw_plugin_list_output(plugin_id=None), ""
-        )
-    )
-    monkeypatch.setattr(openclaw_cli, "openclaw_executable", lambda: "/usr/bin/openclaw")
-    monkeypatch.setattr(openclaw_cli, "run_process", run_process)
-
-    diagnostics = openclaw_cli.OpenClawInstaller().verify()
-
-    assert diagnostics["openclaw"].status is DiagnosticStatus.OK
-    assert diagnostics["plugin"].status is DiagnosticStatus.FAILED
-    assert (
-        diagnostics["plugin"].detail == "PowerContext OpenClaw plugin is not enabled and selected as the memory plugin"
-    )
-
-
-@pytest.mark.parametrize(
-    ("enabled", "status", "memory_slot_selected"),
-    [
-        (False, "disabled", False),
-        (True, "error", False),
-        (True, "loaded", False),
-    ],
-    ids=["disabled", "load-error", "wrong-memory-slot"],
-)
-def test_run_openclaw_diagnostics_rejects_inactive_plugin(
-    enabled: bool,
-    status: str,
-    memory_slot_selected: bool,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    output = _openclaw_plugin_list_output(
-        enabled=enabled,
-        status=status,
-        memory_slot_selected=memory_slot_selected,
-    )
-    run_process = Mock(return_value=CompletedProcess(_OPENCLAW_PLUGIN_LIST_COMMAND, 0, output, ""))
-    monkeypatch.setattr(openclaw_cli, "openclaw_executable", lambda: "/usr/bin/openclaw")
-    monkeypatch.setattr(openclaw_cli, "run_process", run_process)
-
-    diagnostics = openclaw_cli.OpenClawInstaller().verify()
-
-    assert diagnostics["openclaw"].status is DiagnosticStatus.OK
-    assert diagnostics["plugin"].status is DiagnosticStatus.FAILED
 
 
 def test_run_openclaw_diagnostics_reports_missing_cli(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -719,38 +661,160 @@ def test_run_openclaw_diagnostics_reports_missing_cli(monkeypatch: pytest.Monkey
     assert diagnostics["plugin"].status is DiagnosticStatus.SKIPPED
 
 
-def test_doctor_openclaw_reports_an_installed_plugin_as_json(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, server_checks
+@pytest.mark.parametrize(
+    (
+        "plugin_id",
+        "enabled",
+        "status",
+        "memory_slot_selected",
+        "verified_protocol",
+        "expected_exit_code",
+        "expected_host_status",
+        "expected_plugin_status",
+        "expected_protocol_status",
+    ),
+    [
+        pytest.param(
+            "memory-powercontext",
+            True,
+            "loaded",
+            True,
+            True,
+            0,
+            "ok",
+            "ok",
+            "ok",
+            id="installed-verified",
+        ),
+        pytest.param(
+            "memory-powercontext",
+            True,
+            "loaded",
+            True,
+            False,
+            1,
+            "degraded",
+            "ok",
+            "degraded",
+            id="installed-unverified-protocol",
+        ),
+        pytest.param(
+            None,
+            True,
+            "loaded",
+            True,
+            False,
+            1,
+            "failed",
+            "failed",
+            "degraded",
+            id="missing",
+        ),
+        pytest.param(
+            "memory-powercontext",
+            False,
+            "disabled",
+            False,
+            False,
+            1,
+            "failed",
+            "failed",
+            "degraded",
+            id="disabled",
+        ),
+        pytest.param(
+            "memory-powercontext",
+            True,
+            "error",
+            False,
+            False,
+            1,
+            "failed",
+            "failed",
+            "degraded",
+            id="load-error",
+        ),
+        pytest.param(
+            "memory-powercontext",
+            True,
+            "loaded",
+            False,
+            False,
+            1,
+            "failed",
+            "failed",
+            "degraded",
+            id="wrong-memory-slot",
+        ),
+    ],
+)
+def test_doctor_openclaw_json_reports_plugin_protocol_and_remediation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    server_checks,
+    plugin_id: str | None,
+    enabled: bool,
+    status: str,
+    memory_slot_selected: bool,
+    verified_protocol: bool,
+    expected_exit_code: int,
+    expected_host_status: str,
+    expected_plugin_status: str,
+    expected_protocol_status: str,
 ) -> None:
     monkeypatch.setenv("POWERCONTEXT_OPENCLAW_BASE_URL", "http://127.0.0.1:8000")
-    run_process = Mock(
-        return_value=CompletedProcess(_OPENCLAW_PLUGIN_LIST_COMMAND, 0, _openclaw_plugin_list_output(), "")
+    install_path: Path | None = None
+    if verified_protocol:
+        install_path = tmp_path / "memory-powercontext"
+        install_path.mkdir()
+        (install_path / "package.json").write_text(
+            json.dumps({"powercontext": {"memoryProtocol": "atomic-artifact-v1"}}),
+            encoding="utf-8",
+        )
+    output = _openclaw_plugin_list_output(
+        plugin_id=plugin_id,
+        enabled=enabled,
+        status=status,
+        memory_slot_selected=memory_slot_selected,
     )
-    monkeypatch.setattr(openclaw_cli, "openclaw_executable", lambda: "/usr/bin/openclaw")
-    monkeypatch.setattr(openclaw_cli, "run_process", run_process)
+    _stub_openclaw_diagnostics_process(monkeypatch, output, install_path=install_path)
 
     result = CliRunner().invoke(create_cli([doctor_app]), ["doctor", "openclaw", "--json"])
 
-    assert result.exit_code == 1
+    assert result.exit_code == expected_exit_code
     report = json.loads(result.output)["hosts"]["openclaw"]
-    assert report["checks"]["openclaw"]["ok"] is True
-    assert report["checks"]["plugin"]["ok"] is True
-    assert report["checks"]["plugin_memory_protocol"]["status"] == "degraded"
-    assert "powercontext setup openclaw" in report["checks"]["plugin_memory_protocol"]["detail"]
-
-
-def test_doctor_openclaw_exits_nonzero_when_plugin_is_missing(monkeypatch: pytest.MonkeyPatch, server_checks) -> None:
-    run_process = Mock(
-        return_value=CompletedProcess(
-            _OPENCLAW_PLUGIN_LIST_COMMAND, 0, _openclaw_plugin_list_output(plugin_id=None), ""
+    assert report["status"] == expected_host_status
+    assert report["checks"]["openclaw"]["status"] == "ok"
+    assert report["checks"]["plugin"]["status"] == expected_plugin_status
+    assert report["checks"]["plugin"]["checks"]["running_host_configuration"] == "not_observed"
+    assert report["checks"]["plugin_memory_protocol"]["status"] == expected_protocol_status
+    if expected_plugin_status == "ok":
+        assert "installed, enabled and selected" in report["checks"]["plugin"]["detail"]
+    else:
+        assert (
+            report["checks"]["plugin"]["detail"]
+            == "PowerContext OpenClaw plugin is not enabled and selected as the memory plugin"
         )
-    )
-    monkeypatch.setattr(openclaw_cli, "openclaw_executable", lambda: "/usr/bin/openclaw")
-    monkeypatch.setattr(openclaw_cli, "run_process", run_process)
+    if expected_protocol_status == "ok":
+        assert report["checks"]["plugin_memory_protocol"]["checks"]["memory_protocol"] == "atomic-artifact-v1"
+    else:
+        assert "powercontext setup openclaw" in report["checks"]["plugin_memory_protocol"]["detail"]
+
+
+def test_doctor_openclaw_human_output_reports_missing_plugin_and_remediation(
+    monkeypatch: pytest.MonkeyPatch, server_checks
+) -> None:
+    _stub_openclaw_diagnostics_process(monkeypatch, _openclaw_plugin_list_output(plugin_id=None))
 
     result = CliRunner().invoke(create_cli([doctor_app]), ["doctor", "openclaw"])
 
     assert result.exit_code == 1
+    assert "openclaw: failed" in result.output
+    assert "plugin: failed - PowerContext OpenClaw plugin is not enabled and selected as the memory plugin" in (
+        result.output
+    )
+    assert "plugin_memory_protocol: degraded" in result.output
+    assert "powercontext setup openclaw" in result.output
 
 
 @pytest.mark.parametrize(
