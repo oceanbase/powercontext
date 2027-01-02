@@ -128,9 +128,23 @@ limitations under the License.
     throw new Error('base64_decoder_unavailable');
   }
 
+  function getWebCryptoSubtle(subtle) {
+    if (subtle && typeof subtle.digest === 'function') return subtle;
+    const cryptoApi =
+      typeof crypto !== 'undefined' ? crypto : rootScope && rootScope.crypto ? rootScope.crypto : null;
+    if (cryptoApi && cryptoApi.subtle && typeof cryptoApi.subtle.digest === 'function') {
+      return cryptoApi.subtle;
+    }
+    return null;
+  }
+
+  function hasWebCryptoDigest(subtle) {
+    return getWebCryptoSubtle(subtle) !== null;
+  }
+
   async function sha256Hex(bytes, subtle) {
-    const cryptoSubtle = subtle || (typeof crypto !== 'undefined' ? crypto.subtle : null);
-    if (!cryptoSubtle || typeof cryptoSubtle.digest !== 'function') {
+    const cryptoSubtle = getWebCryptoSubtle(subtle);
+    if (!cryptoSubtle) {
       throw new Error('web_crypto_unavailable');
     }
     const buffer = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
@@ -206,6 +220,7 @@ limitations under the License.
       downloadController: null,
       manifestToken: 0,
       downloadToken: 0,
+      accessGeneration: 0,
       suspended: false,
     };
 
@@ -216,6 +231,28 @@ limitations under the License.
         state.artifact === target.artifact &&
         state.revision === target.revision
       );
+    }
+
+    function isManifestCurrent(target, token, generation, signal) {
+      return (
+        matchesCurrent(target) &&
+        state.manifestToken === token &&
+        state.accessGeneration === generation &&
+        !(signal && signal.aborted)
+      );
+    }
+
+    function isDownloadCurrent(token, generation, signal) {
+      return (
+        !state.suspended &&
+        state.downloadToken === token &&
+        state.accessGeneration === generation &&
+        !(signal && signal.aborted)
+      );
+    }
+
+    function isAccessDenied(kind) {
+      return kind === 'unauthorized' || kind === 'forbidden';
     }
 
     function manifestCacheMatches(target) {
@@ -239,12 +276,17 @@ limitations under the License.
       }
     }
 
-    function clear(reason = 'cleared') {
-      state.suspended = reason === 'scope_change' || reason === 'unmount';
-      abortAll();
+    function invalidateOutstandingReads() {
+      state.accessGeneration += 1;
       state.manifestToken += 1;
       state.downloadToken += 1;
       state.manifest = null;
+      abortAll();
+    }
+
+    function clear(reason = 'cleared') {
+      state.suspended = reason === 'scope_change' || reason === 'unmount';
+      invalidateOutstandingReads();
       onStateChange({
         type: 'cleared',
         reason,
@@ -273,8 +315,16 @@ limitations under the License.
       let payload = null;
       try {
         payload = await response.json();
-      } catch {
+      } catch (error) {
+        if (isAbortError(error) || (signal && signal.aborted)) {
+          throw error;
+        }
         payload = null;
+      }
+      if (signal && signal.aborted) {
+        const abortError = new Error('aborted');
+        abortError.name = 'AbortError';
+        throw abortError;
       }
       if (!response.ok) {
         return {ok: false, kind: classifyHttpError(response.status, payload), status: response.status};
@@ -311,6 +361,7 @@ limitations under the License.
       const controller = new AbortController();
       state.manifestController = controller;
       const token = (state.manifestToken += 1);
+      const generation = state.accessGeneration;
       state.manifest = null;
 
       onStateChange({
@@ -322,11 +373,15 @@ limitations under the License.
 
       try {
         const result = await fetchManifestFor(target, controller.signal);
-        if (!matchesCurrent(target) || state.manifestToken !== token) {
+        if (!isManifestCurrent(target, token, generation, controller.signal)) {
           return {stale: true};
         }
         if (!result.ok) {
-          state.manifest = null;
+          if (isAccessDenied(result.kind)) {
+            invalidateOutstandingReads();
+          } else {
+            state.manifest = null;
+          }
           onStateChange({
             type: 'manifest_error',
             kind: result.kind,
@@ -362,7 +417,7 @@ limitations under the License.
         });
         return {ok: true, packaged: true, manifest: result.payload};
       } catch (error) {
-        if (isAbortError(error) || !matchesCurrent(target) || state.manifestToken !== token) {
+        if (isAbortError(error) || !isManifestCurrent(target, token, generation, controller.signal)) {
           return {stale: true};
         }
         state.manifest = null;
@@ -406,6 +461,7 @@ limitations under the License.
       const controller = new AbortController();
       state.downloadController = controller;
       const token = (state.downloadToken += 1);
+      const generation = state.accessGeneration;
 
       onStateChange({
         type: 'download_started',
@@ -418,14 +474,15 @@ limitations under the License.
         let manifest = manifestCacheMatches(target) ? state.manifest : null;
         if (!manifest) {
           const manifestResult = await fetchManifestFor(target, controller.signal);
-          if (state.suspended || state.downloadToken !== token) return {stale: true};
+          if (!isDownloadCurrent(token, generation, controller.signal)) return {stale: true};
           if (!manifestResult.ok) {
-            if (manifestResult.kind === 'unauthorized' || manifestResult.kind === 'forbidden') {
-              state.manifest = null;
+            if (isAccessDenied(manifestResult.kind)) {
+              invalidateOutstandingReads();
             }
             onStateChange({
               type: 'download_error',
               kind: manifestResult.kind,
+              status: manifestResult.status,
               scope: target.scope,
               artifact: target.artifact,
               revision: target.revision,
@@ -457,7 +514,7 @@ limitations under the License.
           cache: 'no-store',
           signal: controller.signal,
         });
-        if (state.suspended || state.downloadToken !== token) return {stale: true};
+        if (!isDownloadCurrent(token, generation, controller.signal)) return {stale: true};
 
         const contentType = response.headers && typeof response.headers.get === 'function'
           ? String(response.headers.get('content-type') || '').toLowerCase()
@@ -467,12 +524,18 @@ limitations under the License.
           let payload = null;
           try {
             payload = await response.json();
-          } catch {
+          } catch (error) {
+            if (isAbortError(error) || !isDownloadCurrent(token, generation, controller.signal)) {
+              return {stale: true};
+            }
             payload = null;
           }
+          if (!isDownloadCurrent(token, generation, controller.signal)) {
+            return {stale: true};
+          }
           const kind = classifyHttpError(response.status, payload);
-          if (kind === 'unauthorized' || kind === 'forbidden') {
-            state.manifest = null;
+          if (isAccessDenied(kind)) {
+            invalidateOutstandingReads();
           }
           onStateChange({
             type: 'download_error',
@@ -489,9 +552,10 @@ limitations under the License.
         let filename = buildDownloadFilename(manifest.name || state.skillName, target.artifact, target.revision);
         if (contentType.includes('application/zip')) {
           bytes = new Uint8Array(await response.arrayBuffer());
+          if (!isDownloadCurrent(token, generation, controller.signal)) return {stale: true};
         } else {
           const payload = await response.json();
-          if (state.suspended || state.downloadToken !== token) return {stale: true};
+          if (!isDownloadCurrent(token, generation, controller.signal)) return {stale: true};
           if (
             !payload ||
             payload.scope_id !== target.scope ||
@@ -546,7 +610,7 @@ limitations under the License.
           manifest.package.archive_digest,
           subtle
         );
-        if (state.suspended || state.downloadToken !== token) return {stale: true};
+        if (!isDownloadCurrent(token, generation, controller.signal)) return {stale: true};
         if (!verified.ok) {
           onStateChange({
             type: 'download_error',
@@ -573,7 +637,7 @@ limitations under the License.
         });
         return {ok: true, filename, size: verified.size, digest: verified.digest, bytes};
       } catch (error) {
-        if (isAbortError(error) || state.suspended || state.downloadToken !== token) {
+        if (isAbortError(error) || !isDownloadCurrent(token, generation, controller.signal)) {
           return {stale: true};
         }
         onStateChange({
@@ -875,6 +939,7 @@ limitations under the License.
           if (event.type === 'download_error') {
             root.removeAttribute('aria-busy');
             if (event.kind === 'unauthorized' || event.kind === 'forbidden') {
+              root.dataset.packageState = 'error';
               body?.replaceChildren();
               if (downloadLink) downloadLink.hidden = true;
             }
@@ -889,8 +954,18 @@ limitations under the License.
 
       if (downloadLink) {
         downloadLink.addEventListener('click', event => {
-          event.preventDefault();
           const current = controller.getState();
+          downloadLink.setAttribute(
+            'href',
+            buildEndpointUrl(root.dataset.downloadEndpoint || '/dashboard/skill-package/download', {
+              scope: current.scope,
+              artifact: current.artifact,
+              revision: current.revision,
+              lang: root.dataset.lang || 'en',
+            })
+          );
+          if (!hasWebCryptoDigest()) return;
+          event.preventDefault();
           void controller.downloadRevision(current.revision, {
             scope: current.scope,
             artifact: current.artifact,
@@ -929,10 +1004,20 @@ limitations under the License.
         if (link.dataset.skillPackageBound === '1') return;
         link.dataset.skillPackageBound = '1';
         link.addEventListener('click', event => {
-          event.preventDefault();
           const targetScope = link.dataset.scope || root.dataset.scope;
           const targetArtifact = link.dataset.artifact || root.dataset.artifact;
           const targetRevision = Number(link.dataset.revision);
+          link.setAttribute(
+            'href',
+            buildEndpointUrl(root.dataset.downloadEndpoint || '/dashboard/skill-package/download', {
+              scope: targetScope,
+              artifact: targetArtifact,
+              revision: targetRevision,
+              lang: root.dataset.lang || 'en',
+            })
+          );
+          if (!hasWebCryptoDigest()) return;
+          event.preventDefault();
           void controller.downloadRevision(targetRevision, {
             scope: targetScope,
             artifact: targetArtifact,
@@ -1005,6 +1090,7 @@ limitations under the License.
     buildDownloadFilename,
     groupPackageFiles,
     decodeBase64Strict,
+    hasWebCryptoDigest,
     sha256Hex,
     verifyArchiveIntegrity,
     classifyHttpError,

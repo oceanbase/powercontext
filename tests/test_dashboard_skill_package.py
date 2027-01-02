@@ -783,6 +783,439 @@ async function main() {
     'sha256:' + validDigest
   );
   assert.equal(prefixedCheck.ok, true);
+
+  // 6. Access loss (403) during download invalidates an older in-flight preview so releasing it cannot restore files
+  const accessEvents = [];
+  const heldPreview = deferred();
+  let heldPreviewSignal = null;
+  let manifestCall = 0;
+  const accessController = mod.createSkillPackageController({
+    scope: 'sc_1',
+    artifact: 'sk_1',
+    revision: 1,
+    fetchImpl: (url, opts) => {
+      if (url.includes('/manifest')) {
+        manifestCall += 1;
+        if (manifestCall === 1) {
+          heldPreviewSignal = opts.signal;
+          return heldPreview.promise;
+        }
+        if (manifestCall === 2) {
+          return Promise.resolve({
+            ok: false,
+            status: 403,
+            headers: new Headers({ 'content-type': 'application/json' }),
+            json: async () => ({ error: { code: 'forbidden' } }),
+          });
+        }
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          headers: new Headers({ 'content-type': 'application/json' }),
+          json: async () => rev2Payload,
+        });
+      }
+      throw new Error('Unexpected download request after 403 manifest');
+    },
+    onStateChange: ev => accessEvents.push(ev),
+  });
+
+  const pendingPreview = accessController.selectRevision(2);
+  const deniedDownload = await accessController.downloadRevision(2);
+  assert.equal(deniedDownload.ok, false);
+  assert.equal(deniedDownload.kind, 'forbidden');
+  assert.equal(heldPreviewSignal.aborted, true, '403 access loss must abort outstanding preview fetch');
+  assert.equal(accessController.getState().manifest, null);
+  assert.equal(accessEvents[accessEvents.length - 1].type, 'download_error');
+  assert.equal(accessEvents[accessEvents.length - 1].kind, 'forbidden');
+
+  // Releasing the older held preview MUST NOT overwrite Access denied or restore scripts/run.sh
+  heldPreview.resolve({ ok: true, status: 200, json: async () => rev2Payload });
+  const stalePreviewResult = await pendingPreview;
+  assert.equal(stalePreviewResult.stale, true);
+  assert.equal(accessController.getState().manifest, null);
+  assert.equal(accessEvents.filter(e => e.type === 'manifest_ready').length, 0);
+
+  // Only a fresh authorized request after denial may restore the preview
+  const restoredPreview = await accessController.loadManifest({ revision: 2 });
+  assert.equal(restoredPreview.ok, true);
+  assert.equal(accessController.getState().manifest.revision, 2);
+  assert.equal(accessEvents.filter(e => e.type === 'manifest_ready').length, 1);
+
+  // 7. Symmetrical: 403 on manifest reload invalidates an in-flight download so it cannot save a ZIP
+  const heldDownload = deferred();
+  let heldDownloadSignal = null;
+  const savedAfterRevoke = [];
+  const revokeEvents = [];
+  const revokeController = mod.createSkillPackageController({
+    scope: 'sc_1',
+    artifact: 'sk_1',
+    revision: 1,
+    initialManifest: validManifest,
+    saveFile: (bytes, filename) => savedAfterRevoke.push({ bytes, filename }),
+    onStateChange: ev => revokeEvents.push(ev),
+    fetchImpl: (url, opts) => {
+      if (url.includes('/download')) {
+        heldDownloadSignal = opts.signal;
+        return heldDownload.promise;
+      }
+      return Promise.resolve({
+        ok: false,
+        status: 403,
+        headers: new Headers({ 'content-type': 'application/json' }),
+        json: async () => ({ error: { code: 'forbidden' } }),
+      });
+    },
+  });
+  const pendingDl = revokeController.downloadRevision(1);
+  const deniedReload = await revokeController.loadManifest({ revision: 1 });
+  assert.equal(deniedReload.ok, false);
+  assert.equal(deniedReload.kind, 'forbidden');
+  assert.equal(heldDownloadSignal.aborted, true, '403 on manifest reload must abort in-flight download');
+  heldDownload.resolve({
+    ok: true,
+    status: 200,
+    headers: new Headers({ 'content-type': 'application/json' }),
+    json: async () => ({
+      scope_id: 'sc_1',
+      artifact_id: 'sk_1',
+      revision: 1,
+      filename: 'release-check-r1.zip',
+      package: validManifest.package,
+      archive_base64: validBytes.toString('base64'),
+    }),
+  });
+  const staleDlResult = await pendingDl;
+  assert.equal(staleDlResult.stale, true);
+  assert.equal(savedAfterRevoke.length, 0);
+  assert.equal(revokeEvents.filter(e => e.type === 'download_complete').length, 0);
+
+  // 8. Switching revisions while reading a non-2xx download response body suppresses stale download_error
+  for (const bodyOutcome of ['abort_error', 'syntax_error', 'late_403_json']) {
+    const bodyDeferred = deferred();
+    const rev2Deferred = deferred();
+    const bodyEvents = [];
+    let bodyReadStarted = deferred();
+    const bodyController = mod.createSkillPackageController({
+      scope: 'sc_1',
+      artifact: 'sk_1',
+      revision: 1,
+      initialManifest: validManifest,
+      onStateChange: ev => bodyEvents.push(ev),
+      fetchImpl: (url) => {
+        if (url.includes('/download')) {
+          return Promise.resolve({
+            ok: false,
+            status: bodyOutcome === 'late_403_json' ? 403 : 500,
+            headers: new Headers({ 'content-type': 'application/json' }),
+            json: () => {
+              bodyReadStarted.resolve();
+              return bodyDeferred.promise;
+            },
+          });
+        }
+        return rev2Deferred.promise;
+      },
+    });
+
+    const dlPromise = bodyController.downloadRevision(1);
+    await bodyReadStarted.promise;
+
+    // Switch to revision 2 while the previous download's non-2xx response.json() is still pending
+    const rev2Promise = bodyController.selectRevision(2);
+    if (bodyOutcome === 'abort_error') {
+      const abortErr = new Error('The operation was aborted');
+      abortErr.name = 'AbortError';
+      bodyDeferred.reject(abortErr);
+    } else if (bodyOutcome === 'syntax_error') {
+      bodyDeferred.reject(new SyntaxError('Unexpected end of JSON input'));
+    } else {
+      bodyDeferred.resolve({ error: { code: 'forbidden' } });
+    }
+
+    const dlResult = await dlPromise;
+    assert.equal(dlResult.stale, true, `${bodyOutcome}: aborted non-2xx body read must return stale`);
+    assert.equal(
+      bodyEvents.filter(e => e.type === 'download_error').length,
+      0,
+      `${bodyOutcome}: must not emit stale download_error over rev 2 loading state`
+    );
+
+    rev2Deferred.resolve({ ok: true, status: 200, json: async () => rev2Payload });
+    const rev2Res = await rev2Promise;
+    assert.equal(rev2Res.ok, true, `${bodyOutcome}: new rev 2 selection must complete cleanly`);
+    assert.equal(bodyController.getState().revision, 2);
+    assert.equal(bodyController.getState().manifest.revision, 2);
+  }
+}
+
+main().catch(err => {
+  console.error(err);
+  process.exit(1);
+});
+"""
+    completed = subprocess.run(
+        [node, "-e", script, str(_SCRIPT_PATH)],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert completed.returncode == 0, f"stdout:\n{completed.stdout}\nstderr:\n{completed.stderr}"
+
+
+def test_skill_package_download_links_fallback_without_web_crypto() -> None:
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node is not available on PATH")
+
+    script = r"""
+const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const vm = require('node:vm');
+
+const source = fs.readFileSync(process.argv[1], 'utf8');
+
+function makeElement(tag, initialAttrs = {}, initialDataset = {}) {
+  const listeners = new Map();
+  const attrs = new Map(Object.entries(initialAttrs));
+  const el = {
+    tagName: tag.toUpperCase(),
+    dataset: { ...initialDataset },
+    hidden: false,
+    isConnected: true,
+    textContent: '',
+    className: '',
+    style: {},
+    children: [],
+    setAttribute(name, value) { attrs.set(name, String(value)); },
+    getAttribute(name) { return attrs.has(name) ? attrs.get(name) : null; },
+    removeAttribute(name) { attrs.delete(name); },
+    addEventListener(type, fn) {
+      if (!listeners.has(type)) listeners.set(type, []);
+      listeners.get(type).push(fn);
+    },
+    dispatchClick() {
+      const event = {
+        defaultPrevented: false,
+        preventDefault() { this.defaultPrevented = true; },
+      };
+      for (const fn of listeners.get('click') || []) fn(event);
+      return event;
+    },
+    replaceChildren(...nodes) { this.children = nodes; },
+    append(...nodes) { this.children.push(...nodes); },
+    remove() {},
+    click() {},
+    scrollIntoView() {},
+  };
+  return el;
+}
+
+function mountInSandbox({ hasSubtle, fetchImpl }) {
+  const docListeners = new Map();
+  const createdDownloads = [];
+  const root = makeElement('section', {}, {
+    scope: 'sc_1',
+    artifact: 'sk_1',
+    revision: '2',
+    skillName: 'release-check',
+    lang: 'en',
+    manifestEndpoint: '/dashboard/skill-package/manifest',
+    downloadEndpoint: '/dashboard/skill-package/download',
+  });
+  const revisionBadge = makeElement('span');
+  const detailLink = makeElement('a', {
+    href: '/dashboard/skill-package/download?scope=sc_1&artifact=sk_1&revision=2&lang=en',
+  }, { scope: 'sc_1', artifact: 'sk_1', revision: '2' });
+  const retryButton = makeElement('button');
+  const feedback = makeElement('div');
+  const body = makeElement('div');
+  const labelsScript = makeElement('script');
+  labelsScript.textContent = JSON.stringify({
+    revision: 'Revision',
+    file_count: 'Files',
+    archive_size: 'Archive size',
+    unpacked_size: 'Unpacked size',
+    root_dir: 'Package root',
+    category_instructions: 'Instructions',
+    category_references: 'Reference',
+    category_scripts: 'Script',
+    category_other: 'File',
+    executable: 'Executable',
+    non_executable: 'Non-executable',
+    downloading: 'Downloading...',
+    download_ready: 'Downloaded {filename}',
+    loading: 'Loading {revision}',
+    instruction_only_title: 'Instructions only',
+    instruction_only_body: 'No package',
+    error_unauthorized: 'Unauthorized',
+    error_forbidden: 'Access denied',
+    error_not_found: 'Not found',
+    error_transfer: 'Transfer failed',
+    error_integrity: 'Integrity failed',
+  });
+  const historyPreviewRev1 = makeElement('button', {}, { scope: 'sc_1', artifact: 'sk_1', revision: '1' });
+  const historyDownloadRev1 = makeElement('a', {
+    href: '/dashboard/skill-package/download?scope=sc_1&artifact=sk_1&revision=1&lang=en',
+  }, { scope: 'sc_1', artifact: 'sk_1', revision: '1' });
+
+  root.querySelector = selector => ({
+    '[data-skill-package-labels]': labelsScript,
+    '[data-skill-package-initial]': null,
+    '[data-skill-package-revision]': revisionBadge,
+    '[data-skill-package-download]': detailLink,
+    '[data-skill-package-retry]': retryButton,
+    '[data-skill-package-feedback]': feedback,
+    '[data-skill-package-body]': body,
+  })[selector] || null;
+  const container = {
+    querySelectorAll(selector) {
+      if (selector === '[data-skill-package-preview]') return [historyPreviewRev1];
+      if (selector === '#revision-history [data-skill-package-download]') return [historyDownloadRev1];
+      return [];
+    },
+  };
+  root.closest = () => container;
+
+  const doc = {
+    body: { appendChild() {} },
+    createElement(tag) {
+      const node = makeElement(tag);
+      if (tag === 'a') {
+        node.click = () => createdDownloads.push({ href: node.href, download: node.download });
+      }
+      return node;
+    },
+    querySelectorAll(selector) {
+      return selector === '[data-skill-package]' ? [root] : [];
+    },
+    addEventListener(type, fn) {
+      if (!docListeners.has(type)) docListeners.set(type, []);
+      docListeners.get(type).push(fn);
+    },
+  };
+
+  const sandbox = {
+    document: doc,
+    location: { href: 'http://192.168.10.20:8000/dashboard/skill?scope=sc_1&artifact=sk_1&revision=2', pathname: '/dashboard/skill' },
+    URL: Object.assign(function URLWrapper(u, base) { return new globalThis.URL(u, base); }, {
+      createObjectURL: () => 'blob:verified-zip',
+      revokeObjectURL: () => {},
+    }),
+    URLSearchParams,
+    AbortController,
+    Headers,
+    Blob,
+    Uint8Array,
+    atob,
+    setTimeout,
+    fetch: fetchImpl,
+    crypto: hasSubtle ? crypto.webcrypto : {},
+  };
+  sandbox.window = sandbox;
+  sandbox.globalThis = sandbox;
+
+  vm.runInNewContext(source, sandbox, { filename: 'skill-package.js' });
+  for (const fn of docListeners.get('DOMContentLoaded') || []) fn();
+
+  return { root, detailLink, historyPreviewRev1, historyDownloadRev1, feedback, createdDownloads, sandbox };
+}
+
+async function main() {
+  const validBytes = Buffer.from('PK\x03\x04verified-zip-r1');
+  const validDigest = crypto.createHash('sha256').update(validBytes).digest('hex');
+  const rev1Manifest = {
+    packaged: true,
+    scope_id: 'sc_1',
+    artifact_id: 'sk_1',
+    revision: 1,
+    name: 'release-check',
+    package: {
+      archive_size: validBytes.length,
+      archive_digest: validDigest,
+      tree_digest: 'a'.repeat(64),
+      file_count: 1,
+      uncompressed_size: 12,
+    },
+    files: [{ path: 'SKILL.md', size: 12, executable: false, media_type: 'text/markdown', digest: 'a'.repeat(64) }],
+  };
+
+  // 1. Non-loopback HTTP (crypto.subtle unavailable): both Download ZIP links keep native navigation intact
+  const insecureFetches = [];
+  const insecure = mountInSandbox({
+    hasSubtle: false,
+    fetchImpl: async url => {
+      insecureFetches.push(url);
+      if (url.includes('/manifest')) {
+        return { ok: true, status: 200, json: async () => rev1Manifest };
+      }
+      throw new Error('Download fetch must not intercept native link when crypto.subtle is unavailable');
+    },
+  });
+  assert.equal(insecure.sandbox.PowerContextSkillPackage.hasWebCryptoDigest(), false);
+
+  const detailClickRev2 = insecure.detailLink.dispatchClick();
+  assert.equal(detailClickRev2.defaultPrevented, false, 'Detail link must not preventDefault without crypto.subtle');
+  assert.equal(
+    insecure.detailLink.getAttribute('href'),
+    '/dashboard/skill-package/download?scope=sc_1&artifact=sk_1&revision=2&lang=en'
+  );
+  assert.equal(insecureFetches.length, 0);
+
+  const historyClickRev1 = insecure.historyDownloadRev1.dispatchClick();
+  assert.equal(historyClickRev1.defaultPrevented, false, 'History link must not preventDefault without crypto.subtle');
+  assert.equal(
+    insecure.historyDownloadRev1.getAttribute('href'),
+    '/dashboard/skill-package/download?scope=sc_1&artifact=sk_1&revision=1&lang=en'
+  );
+  assert.equal(insecureFetches.length, 0);
+
+  // Preview rev 1 still works over HTTP and updates the detail Download ZIP href to exact rev 1
+  insecure.historyPreviewRev1.dispatchClick();
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(insecureFetches.length, 1);
+  assert.ok(insecureFetches[0].includes('/manifest'));
+  const detailClickRev1 = insecure.detailLink.dispatchClick();
+  assert.equal(detailClickRev1.defaultPrevented, false);
+  assert.equal(
+    insecure.detailLink.getAttribute('href'),
+    '/dashboard/skill-package/download?scope=sc_1&artifact=sk_1&revision=1&lang=en'
+  );
+  assert.equal(insecure.feedback.textContent, '');
+
+  // 2. Secure context (crypto.subtle available): both Download ZIP links intercept and trigger verified blob save
+  const secureFetches = [];
+  const secure = mountInSandbox({
+    hasSubtle: true,
+    fetchImpl: async url => {
+      secureFetches.push(url);
+      if (url.includes('/manifest')) {
+        return { ok: true, status: 200, json: async () => rev1Manifest };
+      }
+      return {
+        ok: true,
+        status: 200,
+        headers: new Headers({ 'content-type': 'application/json' }),
+        json: async () => ({
+          scope_id: 'sc_1',
+          artifact_id: 'sk_1',
+          revision: 1,
+          filename: 'release-check-r1.zip',
+          package: rev1Manifest.package,
+          archive_base64: validBytes.toString('base64'),
+        }),
+      };
+    },
+  });
+  assert.equal(secure.sandbox.PowerContextSkillPackage.hasWebCryptoDigest(), true);
+
+  const secureHistoryClick = secure.historyDownloadRev1.dispatchClick();
+  assert.equal(secureHistoryClick.defaultPrevented, true);
+  await new Promise(resolve => setTimeout(resolve, 30));
+  assert.equal(secure.createdDownloads.length, 1);
+  assert.equal(secure.createdDownloads[0].download, 'release-check-r1.zip');
+  assert.ok(secureFetches.some(url => url.includes('format=json')));
 }
 
 main().catch(err => {
