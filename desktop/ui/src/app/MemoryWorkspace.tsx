@@ -20,7 +20,11 @@ import { PageFeedback } from "@/components/ui/feedback";
 import type { DesktopState } from "../generated/ipc";
 import { desktopApi } from "../shared/ipc";
 import { connectionError } from "./connection-messages";
-import { canAttemptOperation, refreshConnectionState } from "./context";
+import {
+  canAttemptOperation,
+  connectionPrincipal,
+  refreshConnectionState,
+} from "./context";
 import type { MemorySubmissions } from "./memory-submissions";
 import { messages, type Language } from "./messages";
 import { ConnectionRequiredGuide } from "./ConnectionRequiredGuide";
@@ -173,9 +177,20 @@ export function MemoryWorkspace({
       ? previewWorkspaceMemoryCount
       : 0;
 
+  const principal = connectionPrincipal(active.report);
+  // Scope and identity also delimit private read results during a state refresh.
+  const target = JSON.stringify([
+    active.generation,
+    active.connectionId,
+    active.scope.scope_id,
+    active.report.connectionIdentity?.value?.server_id ??
+      active.report.discovery?.server?.server_id,
+    principal?.type,
+    principal?.id,
+  ]);
   return (
     <MemoryWorkspaceContent
-      key={preview ? "preview" : active.generation}
+      key={preview ? "preview" : target}
       language={language}
       scopeId={active.scope.scope_id}
       scopeTitle={active.scope.title}

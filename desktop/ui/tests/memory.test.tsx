@@ -2506,3 +2506,180 @@ test.each([
     expect(screen.getByRole<HTMLInputElement>("textbox").disabled).toBe(true);
   },
 );
+
+const releaseHit = {
+  artifact: {
+    family: "atomic-memory",
+    artifact_id: "release-plan",
+    revision: 3,
+  },
+  text: "Release plan",
+  score: 1,
+  matched_by: ["text"],
+};
+const releaseDetail: AtomicMemoryDetail = {
+  artifact: releaseHit.artifact,
+  kind: "decision",
+  text: "Release on Thursday.",
+  source_refs: [],
+};
+
+function retryWorkspace(state = connectedState, language: "en" | "zh" = "en") {
+  return (
+    <TooltipProvider>
+      <MemoryWorkspace state={state} language={language} />
+    </TooltipProvider>
+  );
+}
+
+async function searchRelease(language: "en" | "zh" = "en") {
+  const input = screen.getByRole("textbox", {
+    name: language === "en" ? "Search memories" : "搜索记忆",
+  });
+  fireEvent.change(input, { target: { value: "release" } });
+  await act(() => vi.advanceTimersByTimeAsync(250));
+  return input;
+}
+
+test("retries a failed query without editing it or dispatching a write", async () => {
+  vi.useFakeTimers();
+  const search = vi
+    .spyOn(desktopApi, "search")
+    .mockRejectedValueOnce({ code: "timeout" })
+    .mockRejectedValueOnce({ code: "network" })
+    .mockResolvedValueOnce({ hits: [releaseHit] });
+  render(retryWorkspace());
+  const input = await searchRelease();
+  expect(screen.getByText("The request timed out.")).toBeTruthy();
+  const retry = screen.getByRole("button", { name: "Retry" });
+  expect(retry.getAttribute("aria-description")).toContain("same query");
+  fireEvent.click(retry);
+  fireEvent.click(retry);
+  expect(screen.getByText("Searching memories…")).toBeTruthy();
+  await act(() => vi.advanceTimersByTimeAsync(250));
+  expect(search).toHaveBeenCalledTimes(2);
+  expect(screen.getByText("Unable to reach the Server.")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+  await act(() => vi.advanceTimersByTimeAsync(250));
+  expect(input).toHaveProperty("value", "release");
+  expect(search.mock.calls).toEqual([
+    [1, "release"],
+    [1, "release"],
+    [1, "release"],
+  ]);
+  expect(screen.getByRole("button", { name: releaseHit.text })).toBeTruthy();
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(invoke).not.toHaveBeenCalled();
+});
+
+test.each(["success", "gone", "forbidden", "another entry"])(
+  "pins detail retry to revision 3 after revision 4 appears (%s)",
+  async (outcome) => {
+    vi.useFakeTimers();
+    const next = {
+      ...releaseHit,
+      artifact: { ...releaseHit.artifact, revision: 4 },
+      text: "Later release plan",
+    };
+    const search = vi
+      .spyOn(desktopApi, "search")
+      .mockResolvedValue({ hits: [releaseHit, next] });
+    let resolve!: (entry: AtomicMemoryDetail) => void;
+    let reject!: (error: unknown) => void;
+    const read = vi
+      .spyOn(desktopApi, "atomicEntry")
+      .mockRejectedValueOnce({ code: "timeout" })
+      .mockReturnValueOnce(
+        new Promise((yes, no) => {
+          resolve = yes;
+          reject = no;
+        }),
+      )
+      .mockResolvedValueOnce({
+        ...releaseDetail,
+        artifact: next.artifact,
+        text: "Revision four body",
+      });
+    render(retryWorkspace());
+    await searchRelease();
+    await act(async () =>
+      fireEvent.click(screen.getByRole("button", { name: releaseHit.text })),
+    );
+    const button = screen.getByRole("button", { name: "Retry" });
+    expect(button.getAttribute("aria-description")).toContain("revision (3)");
+    fireEvent.click(button);
+    fireEvent.click(button);
+    expect(screen.getByText("Reading memory…")).toBeTruthy();
+    expect(screen.getByRole("button", { name: releaseHit.text })).toBeTruthy();
+    expect(read.mock.calls).toEqual([
+      [1, releaseHit.artifact],
+      [1, releaseHit.artifact],
+    ]);
+    if (outcome === "success") {
+      await act(async () => resolve(releaseDetail));
+      expect(screen.getByText(releaseDetail.text)).toBeTruthy();
+    } else if (outcome === "another entry") {
+      await act(async () =>
+        fireEvent.click(screen.getByRole("button", { name: next.text })),
+      );
+      await act(async () => resolve(releaseDetail));
+      expect(screen.queryByText(releaseDetail.text)).toBeNull();
+      expect(screen.getByText("Revision four body")).toBeTruthy();
+    } else if (outcome === "gone") {
+      await act(async () => reject({ code: "not_found" }));
+      expect(screen.getByText("Memory revision 3 is unavailable")).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+      expect(read).toHaveBeenCalledTimes(2);
+    } else {
+      await act(async () => reject({ code: "forbidden" }));
+      expect(screen.getByRole("alert").textContent).toContain(
+        "This identity cannot perform this operation.",
+      );
+      expect(screen.queryByText(releaseHit.text)).toBeNull();
+      expect(screen.queryByText(next.text)).toBeNull();
+    }
+    expect(search).toHaveBeenCalledTimes(1);
+    expect(invoke).not.toHaveBeenCalled();
+  },
+);
+
+test.each(["query", "scope", "connection", "identity"])(
+  "a delayed retry cannot repopulate results after changing %s",
+  async (change) => {
+    vi.useFakeTimers();
+    let finish!: (result: MemorySearchResponse) => void;
+    vi.spyOn(desktopApi, "search")
+      .mockRejectedValueOnce({ code: "server" })
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+      )
+      .mockResolvedValue({ hits: [] });
+    const { rerender } = render(retryWorkspace(connectedState, "zh"));
+    const input = await searchRelease("zh");
+    fireEvent.click(screen.getByRole("button", { name: "重试" }));
+    await act(() => vi.advanceTimersByTimeAsync(250));
+    if (change === "query") {
+      fireEvent.change(input, { target: { value: "another" } });
+      await act(() => vi.advanceTimersByTimeAsync(250));
+    } else {
+      const active = structuredClone(connectedState.active!);
+      if (change === "scope") active.scope!.scope_id = "scope-b";
+      if (change === "connection") active.connectionId = "connection-b";
+      if (change === "identity")
+        active.report.connectionIdentity = {
+          value: {
+            server_id: "server",
+            authentication: "authenticated",
+            access_mode: "enforced",
+            principal: { type: "user", id: "second" },
+          },
+          error: null,
+        };
+      rerender(retryWorkspace({ ...connectedState, active }, "zh"));
+    }
+    await act(async () => finish({ hits: [releaseHit] }));
+    expect(screen.queryByText(releaseHit.text)).toBeNull();
+  },
+);

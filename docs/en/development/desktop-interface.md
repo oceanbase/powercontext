@@ -87,7 +87,7 @@ When the space has bound Agents and memory data, Home becomes an overview:
 
 Memories is a list. Search, status, source, sort, and record-memory stay fixed at the top. A row shows only the summary, recall count, and last-used time needed to choose an item. Do not stack detail tags in the list.
 
-- Search locates specific content.
+- Search locates specific content. If a search times out, choose **Retry** to run the visible query again in the same verified space.
 - Status distinguishes “In use” and “Inactive”.
 - Source distinguishes manual entry and automatic extraction.
 - Sort supports recently created, recently used, and recall count.
@@ -98,6 +98,8 @@ Memories is a list. Search, status, source, sort, and record-memory stay fixed a
 ### 5.2 Side detail
 
 Selecting a row opens a detail panel on the right and keeps the list on the left, so the user can move through items. The panel shows the memory content, source excerpts, and basic status. `Esc` or the close button returns to the list and restores focus to the original row.
+
+If the detail read times out, focus **Retry** and press Enter or Space. The list and selection stay visible. Desktop requests the selected revision again, even if a newer revision exists. If that revision has disappeared, Desktop reports which revision is unavailable. Retrying a read never repeats a save, edit or forget operation.
 
 If the active connection no longer verifies its identity, clear the old memory list and details. When a save has an uncertain outcome, keep the submitted text and original service and space in a read-only recovery view for the current window. The user confirms a check of that target before sending the same text again. Display the space ID in both the picker and the save confirmation so spaces with the same name are distinguishable.
 
