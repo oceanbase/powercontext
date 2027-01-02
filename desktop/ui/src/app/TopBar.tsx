@@ -601,7 +601,9 @@ function ScopeMenu({
 
   function handleSearchKeyDown(event: ReactKeyboardEvent<HTMLInputElement>) {
     if (event.key === "Escape") return;
-    if (event.nativeEvent.isComposing) {
+    // WebKit may emit Enter immediately after compositionend with keyCode 229
+    // while isComposing is already false. Keep the menu open for that event.
+    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) {
       event.stopPropagation();
       return;
     }
