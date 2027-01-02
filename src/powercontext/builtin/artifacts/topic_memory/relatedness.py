@@ -20,7 +20,7 @@ from collections import Counter
 from dataclasses import dataclass
 from math import sqrt
 
-from powercontext.builtin.artifacts.search import admits_fts_text, lexical_query_words
+from powercontext.builtin.artifacts.search import analyze_text, fts_query_requirements, lexical_query_words
 from powercontext.builtin.artifacts.topic_memory.fusion import admits_topic_memory_vector_distance
 from powercontext.builtin.artifacts.topic_memory.generation import MAX_TOPIC_MEMORY_STAGE_ITEMS, TopicMemoryProposal
 from powercontext.builtin.artifacts.topic_memory.models import (
@@ -118,8 +118,28 @@ def topic_memory_related_components(  # noqa: C901
 
     if signatures is None:
         signatures = tuple(topic_memory_lexical_signature(proposal.content) for proposal in proposals)
+    lexical_reqs: list[tuple[frozenset[str], int] | None] = [None] * len(proposals)
+    content_tokens: list[frozenset[str] | None] = [None] * len(proposals)
+
+    def _proposal_req(index: int) -> tuple[frozenset[str], int]:
+        cached = lexical_reqs[index]
+        if cached is None:
+            terms, required = fts_query_requirements(signatures[index])
+            cached = (frozenset(terms), required)
+            lexical_reqs[index] = cached
+        return cached
+
+    def _proposal_tokens(index: int) -> frozenset[str]:
+        cached = content_tokens[index]
+        if cached is None:
+            cached = frozenset(analyze_text(_content_text(proposals[index].content)).split())
+            content_tokens[index] = cached
+        return cached
+
     for left in range(len(proposals)):
         for right in range(left + 1, len(proposals)):
+            if find(left) == find(right):
+                continue
             if (
                 proposals[left].candidate_id is not None
                 and proposals[left].candidate_id == proposals[right].candidate_id
@@ -129,11 +149,15 @@ def topic_memory_related_components(  # noqa: C901
             if secondary_candidates[left] & secondary_candidates[right]:
                 union(left, right)
                 continue
-            left_text = _content_text(proposals[left].content)
-            right_text = _content_text(proposals[right].content)
-            lexical = bool(signatures[left] and signatures[right]) and (
-                admits_fts_text(signatures[left], right_text) and admits_fts_text(signatures[right], left_text)
-            )
+            lexical = False
+            if signatures[left] and signatures[right]:
+                left_terms, left_required = _proposal_req(left)
+                right_terms, right_required = _proposal_req(right)
+                if left_terms and right_terms:
+                    lexical = (
+                        len(left_terms.intersection(_proposal_tokens(right))) >= left_required
+                        and len(right_terms.intersection(_proposal_tokens(left))) >= right_required
+                    )
             semantic = False
             left_vector = None if not vectors else vectors[left]
             right_vector = None if not vectors else vectors[right]

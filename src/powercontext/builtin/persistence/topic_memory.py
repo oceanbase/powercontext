@@ -777,11 +777,11 @@ class TopicMemoryRepository:
                 "start_offset": chunk.start_offset,
                 "end_offset": chunk.end_offset,
                 "chunk_text": chunk.text,
-                "searchable_text": analyze_text(chunk.text),
+                "searchable_text": searchable_text,
                 "policy_version": chunk.policy_version,
             }
             for topic, projection in items
-            for chunk in projection.chunks
+            for chunk, searchable_text in zip(projection.chunks, projection.chunk_searchable_texts(), strict=True)
         ]
         if chunks:
             await connection.execute(insert(TOPIC_MEMORY_ACTIVE_CHUNKS_TABLE), chunks)

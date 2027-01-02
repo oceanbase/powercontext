@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import math
+import struct
 from collections import defaultdict
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
@@ -568,6 +569,93 @@ def atomic_memory_embedding_input_hash(kind: str, body: str, /) -> str:
 
 def atomic_memory_profile_fingerprint(profile: EmbeddingProfile, /) -> str:
     return sha256(canonical_json(profile.model_dump(mode="json"))).hexdigest()
+
+
+def _clamped_cosine_similarity(distance: float) -> float:
+    return max(-1.0, min(1.0, 1.0 - (distance * distance) / 2.0))
+
+
+def _float64_to_ordered_bits(value: float) -> int:
+    return struct.unpack(">Q", struct.pack(">d", value))[0]
+
+
+def _ordered_bits_to_float64(bits: int) -> float:
+    return struct.unpack(">d", struct.pack(">Q", bits))[0]
+
+
+def _first_distance_below_similarity(threshold: float) -> float:
+    """Return the smallest non-negative float64 ``d`` with ``_clamped_cosine_similarity(d) < threshold``."""
+
+    lo = _float64_to_ordered_bits(0.0)
+    hi = _float64_to_ordered_bits(2.5)
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if _clamped_cosine_similarity(_ordered_bits_to_float64(mid)) < threshold:
+            hi = mid
+        else:
+            lo = mid + 1
+    return _ordered_bits_to_float64(lo)
+
+
+def _last_distance_at_least_similarity(threshold: float) -> float:
+    """Return the largest non-negative float64 ``d`` with ``_clamped_cosine_similarity(d) >= threshold``."""
+
+    lo = _float64_to_ordered_bits(0.0)
+    hi = _float64_to_ordered_bits(2.5)
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if _clamped_cosine_similarity(_ordered_bits_to_float64(mid)) >= threshold:
+            lo = mid
+        else:
+            hi = mid - 1
+    return _ordered_bits_to_float64(lo)
+
+
+def atomic_memory_vector_probe_distance_bounds(
+    current_min_similarity: float,
+    lower_min_similarity: float,
+) -> tuple[float, float] | None:
+    """Return exact inclusive L2 distance bounds ``(min_d, max_d)`` for vector recovery.
+
+    A unit-normalized L2 distance ``d >= 0`` satisfies
+    ``lower_min_similarity <= max(-1.0, min(1.0, 1.0 - d*d/2.0)) < current_min_similarity``
+    if and only if ``min_d <= d <= max_d`` (with ``max_d == math.inf`` when
+    ``lower_min_similarity <= -1.0``). Returns ``None`` when no distance can qualify.
+    """
+
+    if (
+        not math.isfinite(current_min_similarity)
+        or lower_min_similarity >= current_min_similarity
+        or lower_min_similarity > 1.0
+        or current_min_similarity <= -1.0
+    ):
+        return None
+    min_distance = 0.0 if current_min_similarity > 1.0 else _first_distance_below_similarity(current_min_similarity)
+    max_distance = (
+        math.inf if lower_min_similarity <= -1.0 else _last_distance_at_least_similarity(lower_min_similarity)
+    )
+    if min_distance > max_distance:
+        return None
+    return (min_distance, max_distance)
+
+
+def atomic_memory_vector_probe_predicate(
+    distance_expr: str,
+    current_min_similarity: float,
+    lower_min_similarity: float,
+    parameters: dict[str, object],
+) -> str | None:
+    """Build a single-evaluation L2 distance predicate for ``probe_recoverable``."""
+
+    bounds = atomic_memory_vector_probe_distance_bounds(current_min_similarity, lower_min_similarity)
+    if bounds is None:
+        return None
+    min_distance, max_distance = bounds
+    parameters["probe_min_distance"] = min_distance
+    if math.isfinite(max_distance):
+        parameters["probe_max_distance"] = max_distance
+        return f"({distance_expr} BETWEEN :probe_min_distance AND :probe_max_distance)"
+    return f"({distance_expr} >= :probe_min_distance)"
 
 
 def sqlite_fts_coverage_sql(terms: tuple[str, ...], /) -> tuple[str, dict[str, object]]:
@@ -1279,52 +1367,27 @@ class RelationalAtomicMemoryIndex:
         dialect = "sqlite" if connection.dialect.name == "sqlite" else "mysql"
         eligibility, parameters = atomic_memory_filter_sql(request.filters, dialect)
         parameters["scope_id"] = scope_id
-        current: list[str] = []
-        recoverable: list[str] = []
+        probes: list[str] = []
         if request.mode in {"fts", "hybrid"}:
             terms, required = fts_query_requirements(request.query, floor=request.admission)
             _, lower_required = fts_query_requirements(request.query, floor=floor)
-            if request.mode == "fts" and (lower_required >= required or lower_required > len(terms)):
-                return False
-            if terms:
+            if terms and lower_required < required and lower_required <= len(terms):
                 coverage_sql = sqlite_fts_coverage_sql if dialect == "sqlite" else oceanbase_fts_coverage_sql
                 lexical, coverage_parameters = coverage_sql(terms)
                 parameters.update(coverage_parameters)
-                parameters.update(probe_required=required, probe_lower_required=lower_required)
-                current.append(f"(({lexical}) >= :probe_required)")
-                recoverable.append(f"(({lexical}) >= :probe_lower_required)")
+                parameters.update(probe_lower_required=lower_required, probe_max_recoverable=required - 1)
+                probes.append(
+                    "EXISTS (SELECT 1 FROM pc_atomic_memory_current WHERE scope_id = :scope_id "  # noqa: S608
+                    f"AND ({eligibility}) AND (({lexical}) BETWEEN :probe_lower_required AND :probe_max_recoverable) "
+                    "LIMIT 1)"
+                )
+        invalid = "0 = 1"
+        bind_probe_vector = False
         if request.mode in {"vector", "hybrid"}:
             vector = self._require_vectors(request)
             profile = self.profile
             if profile is None:
                 raise AtomicMemoryIndexError("embedding-profile", "Vector profile is unavailable")
-            parameters.update(
-                probe_vector=self._encode_embedding(vector),
-                probe_similarity=(
-                    DEFAULT_ADMISSION_FLOOR if request.admission is None else request.admission
-                ).min_semantic_similarity,
-                probe_lower_similarity=floor.min_semantic_similarity,
-            )
-            distance = "vec_distance_l2" if dialect == "sqlite" else "l2_distance"
-            distance_sql = f"{distance}(embedding, :probe_vector)"
-            squared = f"({distance_sql} * {distance_sql})" if dialect == "sqlite" else f"POWER({distance_sql}, 2)"
-            similarity = f"(1.0 - {squared} / 2.0)"
-            current.append(f"({similarity} >= :probe_similarity)")
-            recoverable.append(f"({similarity} >= :probe_lower_similarity)")
-        if not recoverable:
-            return False
-        new_channels = [f"({lower} AND NOT {admitted})" for admitted, lower in zip(current, recoverable, strict=True)]
-        # Keep channel predicates in separate query blocks. Expanding their OR
-        # inside one WHERE can make OceanBase duplicate long lexical expressions
-        # while planning, before it has inspected any eligible rows.
-        probes = [
-            "EXISTS (SELECT 1 FROM pc_atomic_memory_current WHERE scope_id = :scope_id "  # noqa: S608
-            f"AND ({eligibility}) AND {channel} LIMIT 1)"
-            for channel in new_channels
-        ]
-        invalid = "0 = 1"
-        profile = self.profile
-        if request.mode in {"vector", "hybrid"} and profile is not None:
             parameters.update(
                 profile=atomic_memory_profile_fingerprint(profile),
                 projection_format=ATOMIC_MEMORY_PROJECTION_FORMAT,
@@ -1337,8 +1400,28 @@ class RelationalAtomicMemoryIndex:
                 "OR profile_fingerprint IS NULL OR profile_fingerprint <> :profile "
                 f"OR projection_format <> :projection_format{length}) LIMIT 1)"
             )
-        statement = text(f"SELECT CASE WHEN {invalid} THEN -1 ELSE ({' OR '.join(probes)}) END")
-        if request.mode in {"vector", "hybrid"} and dialect == "mysql":
+            current_similarity = (
+                DEFAULT_ADMISSION_FLOOR if request.admission is None else request.admission
+            ).min_semantic_similarity
+            distance = "vec_distance_l2" if dialect == "sqlite" else "l2_distance"
+            vector_predicate = atomic_memory_vector_probe_predicate(
+                f"{distance}(embedding, :probe_vector)",
+                current_similarity,
+                floor.min_semantic_similarity,
+                parameters,
+            )
+            if vector_predicate is not None:
+                parameters["probe_vector"] = self._encode_embedding(vector)
+                bind_probe_vector = dialect == "mysql"
+                probes.append(
+                    "EXISTS (SELECT 1 FROM pc_atomic_memory_current WHERE scope_id = :scope_id "  # noqa: S608
+                    f"AND ({eligibility}) AND {vector_predicate} LIMIT 1)"
+                )
+        if not probes and invalid == "0 = 1":
+            return False
+        recovered = " OR ".join(probes) if probes else "0"
+        statement = text(f"SELECT CASE WHEN {invalid} THEN -1 ELSE ({recovered}) END")
+        if bind_probe_vector:
             statement = statement.bindparams(bindparam("probe_vector", type_=self.table.c.embedding.type))
         result = await connection.scalar(statement, parameters)
         if result == -1:
@@ -1417,6 +1500,8 @@ __all__ = [
     "atomic_memory_profile_fingerprint",
     "atomic_memory_related_requirement",
     "atomic_memory_related_requirement_sql",
+    "atomic_memory_vector_probe_distance_bounds",
+    "atomic_memory_vector_probe_predicate",
     "combine_atomic_memory_channels",
     "combine_atomic_memory_related_ranks",
     "load_atomic_memory_tags",

@@ -45,7 +45,7 @@ from sqlalchemy.sql.elements import TextClause
 from powercontext.artifacts import ArtifactRef
 from powercontext.builtin.artifacts.memory import EmbeddingProfile
 from powercontext.builtin.artifacts.memory.canonical import canonical_embedding
-from powercontext.builtin.artifacts.search import analyze_text, fts_match_query, fts_query_requirements
+from powercontext.builtin.artifacts.search import fts_match_query, fts_query_requirements
 from powercontext.builtin.artifacts.topic_memory import (
     TopicMemoryCapabilities,
     TopicMemoryCapabilityError,
@@ -432,9 +432,9 @@ class SQLiteTopicMemoryFTSIndex:
                     "chunk_ordinal": chunk.ordinal,
                     "start_offset": chunk.start_offset,
                     "chunk_text": chunk.text,
-                    "searchable_text": analyze_text(chunk.text),
+                    "searchable_text": searchable_text,
                 }
-                for chunk in projection.chunks
+                for chunk, searchable_text in zip(projection.chunks, projection.chunk_searchable_texts(), strict=True)
             )
         for fts_table, rows in zip(_FTS_TABLES, (topics, chunks), strict=True):
             if not rows:
@@ -600,57 +600,7 @@ class SQLiteTopicMemoryVectorIndex:
         projection: TopicMemoryProjection,
         /,
     ) -> None:
-        await self._delete_existing(connection, scope_id, topic_ref.artifact_id)
-        if projection.topic_embedding is None or len(projection.chunk_embeddings) != len(projection.chunks):
-            raise TopicMemoryCapabilityError("vector", "projection is incomplete")
-        inserted = await connection.execute(
-            insert(SQLITE_TOPIC_MEMORY_VECTOR_TOPICS_TABLE).values(
-                scope_id=scope_id,
-                artifact_id=topic_ref.artifact_id,
-                revision=topic_ref.revision,
-                profile_fingerprint=self._fingerprint,
-            )
-        )
-        topic_id = inserted.lastrowid
-        await connection.execute(
-            _INSERT_TOPIC_VECTOR_SQL,
-            {
-                "vector_id": topic_id,
-                "scope_id": scope_id,
-                "embedding": _pack_vector(
-                    canonical_embedding(
-                        projection.topic_embedding,
-                        dimension=self.profile.dimension,
-                        normalization=self.profile.normalization,
-                    )
-                ),
-            },
-        )
-        for chunk, embedding in zip(projection.chunks, projection.chunk_embeddings, strict=True):
-            inserted = await connection.execute(
-                insert(SQLITE_TOPIC_MEMORY_VECTOR_CHUNKS_TABLE).values(
-                    scope_id=scope_id,
-                    artifact_id=topic_ref.artifact_id,
-                    revision=topic_ref.revision,
-                    chunk_ordinal=chunk.ordinal,
-                    profile_fingerprint=self._fingerprint,
-                )
-            )
-            vector_id = inserted.lastrowid
-            await connection.execute(
-                _INSERT_CHUNK_VECTOR_SQL,
-                {
-                    "vector_id": vector_id,
-                    "scope_id": scope_id,
-                    "embedding": _pack_vector(
-                        canonical_embedding(
-                            embedding,
-                            dimension=self.profile.dimension,
-                            normalization=self.profile.normalization,
-                        )
-                    ),
-                },
-            )
+        await self.replace_many(connection, scope_id, ((topic_ref, projection),))
 
     async def replace_many(
         self,
@@ -659,8 +609,64 @@ class SQLiteTopicMemoryVectorIndex:
         items: Sequence[tuple[ArtifactRef, TopicMemoryProjection]],
         /,
     ) -> None:
-        for ref, projection in items:
-            await self.replace(connection, scope_id, ref, projection)
+        if not items:
+            return
+        prepared = self._prepare_replace_batch(items)
+        await self._delete_existing_many(connection, scope_id, tuple(prepared))
+        topic_meta_rows = [
+            {
+                "scope_id": scope_id,
+                "artifact_id": topic_ref.artifact_id,
+                "revision": topic_ref.revision,
+                "profile_fingerprint": self._fingerprint,
+            }
+            for topic_ref, _, _ in prepared.values()
+        ]
+        await _insert_topic_vectors(connection, scope_id, topic_meta_rows, prepared)
+        chunk_meta_rows: list[dict[str, object]] = []
+        chunk_embeddings: dict[tuple[str, int], bytes] = {}
+        for topic_ref, _, chunk_entries in prepared.values():
+            for ordinal, embedding in chunk_entries:
+                chunk_meta_rows.append({
+                    "scope_id": scope_id,
+                    "artifact_id": topic_ref.artifact_id,
+                    "revision": topic_ref.revision,
+                    "chunk_ordinal": ordinal,
+                    "profile_fingerprint": self._fingerprint,
+                })
+                chunk_embeddings[(topic_ref.artifact_id, ordinal)] = embedding
+        await _insert_chunk_vectors(connection, scope_id, tuple(prepared), chunk_meta_rows, chunk_embeddings)
+
+    def _prepare_replace_batch(
+        self,
+        items: Sequence[tuple[ArtifactRef, TopicMemoryProjection]],
+    ) -> dict[str, tuple[ArtifactRef, bytes, tuple[tuple[int, bytes], ...]]]:
+        prepared: dict[str, tuple[ArtifactRef, bytes, tuple[tuple[int, bytes], ...]]] = {}
+        for topic_ref, projection in items:
+            if projection.topic_embedding is None or len(projection.chunk_embeddings) != len(projection.chunks):
+                raise TopicMemoryCapabilityError("vector", "projection is incomplete")
+            topic_bytes = _pack_vector(
+                canonical_embedding(
+                    projection.topic_embedding,
+                    dimension=self.profile.dimension,
+                    normalization=self.profile.normalization,
+                )
+            )
+            chunk_entries = tuple(
+                (
+                    chunk.ordinal,
+                    _pack_vector(
+                        canonical_embedding(
+                            embedding,
+                            dimension=self.profile.dimension,
+                            normalization=self.profile.normalization,
+                        )
+                    ),
+                )
+                for chunk, embedding in zip(projection.chunks, projection.chunk_embeddings, strict=True)
+            )
+            prepared[topic_ref.artifact_id] = (topic_ref, topic_bytes, chunk_entries)
+        return prepared
 
     async def search(
         self,
@@ -708,38 +714,53 @@ class SQLiteTopicMemoryVectorIndex:
         return tuple(_channel_hit(row, channel) for row in rows)
 
     async def _delete_existing(self, connection: AsyncConnection, scope_id: str, artifact_id: str) -> None:
-        topics = (
+        await self._delete_existing_many(connection, scope_id, (artifact_id,))
+
+    async def _delete_existing_many(
+        self, connection: AsyncConnection, scope_id: str, artifact_ids: Sequence[str]
+    ) -> None:
+        if not artifact_ids:
+            return
+        for offset in range(0, len(artifact_ids), 500):
+            chunk = artifact_ids[offset : offset + 500]
+            topic_ids = [
+                {"vector_id": int(vector_id)}
+                for vector_id in (
+                    await connection.execute(
+                        select(SQLITE_TOPIC_MEMORY_VECTOR_TOPICS_TABLE.c.vector_id).where(
+                            SQLITE_TOPIC_MEMORY_VECTOR_TOPICS_TABLE.c.scope_id == scope_id,
+                            SQLITE_TOPIC_MEMORY_VECTOR_TOPICS_TABLE.c.artifact_id.in_(chunk),
+                        )
+                    )
+                ).scalars()
+            ]
+            if topic_ids:
+                await connection.execute(_DELETE_TOPIC_VECTOR_SQL, topic_ids)
+            chunk_ids = [
+                {"vector_id": int(vector_id)}
+                for vector_id in (
+                    await connection.execute(
+                        select(SQLITE_TOPIC_MEMORY_VECTOR_CHUNKS_TABLE.c.vector_id).where(
+                            SQLITE_TOPIC_MEMORY_VECTOR_CHUNKS_TABLE.c.scope_id == scope_id,
+                            SQLITE_TOPIC_MEMORY_VECTOR_CHUNKS_TABLE.c.artifact_id.in_(chunk),
+                        )
+                    )
+                ).scalars()
+            ]
+            if chunk_ids:
+                await connection.execute(_DELETE_CHUNK_VECTOR_SQL, chunk_ids)
             await connection.execute(
-                select(SQLITE_TOPIC_MEMORY_VECTOR_TOPICS_TABLE.c.vector_id).where(
-                    SQLITE_TOPIC_MEMORY_VECTOR_TOPICS_TABLE.c.scope_id == scope_id,
-                    SQLITE_TOPIC_MEMORY_VECTOR_TOPICS_TABLE.c.artifact_id == artifact_id,
-                )
-            )
-        ).scalars()
-        for vector_id in topics:
-            await connection.execute(_DELETE_TOPIC_VECTOR_SQL, {"vector_id": int(vector_id)})
-        chunks = (
-            await connection.execute(
-                select(SQLITE_TOPIC_MEMORY_VECTOR_CHUNKS_TABLE.c.vector_id).where(
+                delete(SQLITE_TOPIC_MEMORY_VECTOR_CHUNKS_TABLE).where(
                     SQLITE_TOPIC_MEMORY_VECTOR_CHUNKS_TABLE.c.scope_id == scope_id,
-                    SQLITE_TOPIC_MEMORY_VECTOR_CHUNKS_TABLE.c.artifact_id == artifact_id,
+                    SQLITE_TOPIC_MEMORY_VECTOR_CHUNKS_TABLE.c.artifact_id.in_(chunk),
                 )
             )
-        ).scalars()
-        for vector_id in chunks:
-            await connection.execute(_DELETE_CHUNK_VECTOR_SQL, {"vector_id": int(vector_id)})
-        await connection.execute(
-            delete(SQLITE_TOPIC_MEMORY_VECTOR_CHUNKS_TABLE).where(
-                SQLITE_TOPIC_MEMORY_VECTOR_CHUNKS_TABLE.c.scope_id == scope_id,
-                SQLITE_TOPIC_MEMORY_VECTOR_CHUNKS_TABLE.c.artifact_id == artifact_id,
+            await connection.execute(
+                delete(SQLITE_TOPIC_MEMORY_VECTOR_TOPICS_TABLE).where(
+                    SQLITE_TOPIC_MEMORY_VECTOR_TOPICS_TABLE.c.scope_id == scope_id,
+                    SQLITE_TOPIC_MEMORY_VECTOR_TOPICS_TABLE.c.artifact_id.in_(chunk),
+                )
             )
-        )
-        await connection.execute(
-            delete(SQLITE_TOPIC_MEMORY_VECTOR_TOPICS_TABLE).where(
-                SQLITE_TOPIC_MEMORY_VECTOR_TOPICS_TABLE.c.scope_id == scope_id,
-                SQLITE_TOPIC_MEMORY_VECTOR_TOPICS_TABLE.c.artifact_id == artifact_id,
-            )
-        )
 
 
 async def _has_global_rows(connection: AsyncConnection) -> bool:
@@ -828,6 +849,72 @@ def _channel_hit(row: Mapping[Any, Any], channel: TopicMemoryMatchedBy) -> Topic
         raw_score=None if row.get("raw_score") is None else float(row["raw_score"]),
         metric="sqlite_bm25" if channel.endswith("_fts") else None,
     )
+
+
+async def _insert_topic_vectors(
+    connection: AsyncConnection,
+    scope_id: str,
+    meta_rows: Sequence[Mapping[str, object]],
+    prepared: Mapping[str, tuple[ArtifactRef, bytes, tuple[tuple[int, bytes], ...]]],
+) -> None:
+    if not meta_rows:
+        return
+    # Avoid RETURNING so drivers without RETURNING support keep working; map via unique (scope_id, artifact_id).
+    await connection.execute(insert(SQLITE_TOPIC_MEMORY_VECTOR_TOPICS_TABLE), meta_rows)
+    artifact_ids = tuple(prepared)
+    vector_rows: list[dict[str, object]] = []
+    for offset in range(0, len(artifact_ids), 500):
+        chunk = artifact_ids[offset : offset + 500]
+        rows = await connection.execute(
+            select(
+                SQLITE_TOPIC_MEMORY_VECTOR_TOPICS_TABLE.c.artifact_id,
+                SQLITE_TOPIC_MEMORY_VECTOR_TOPICS_TABLE.c.vector_id,
+            ).where(
+                SQLITE_TOPIC_MEMORY_VECTOR_TOPICS_TABLE.c.scope_id == scope_id,
+                SQLITE_TOPIC_MEMORY_VECTOR_TOPICS_TABLE.c.artifact_id.in_(chunk),
+            )
+        )
+        for artifact_id, vector_id in rows:
+            vector_rows.append({
+                "vector_id": int(vector_id),
+                "scope_id": scope_id,
+                "embedding": prepared[str(artifact_id)][1],
+            })
+    if vector_rows:
+        await connection.execute(_INSERT_TOPIC_VECTOR_SQL, vector_rows)
+
+
+async def _insert_chunk_vectors(
+    connection: AsyncConnection,
+    scope_id: str,
+    artifact_ids: Sequence[str],
+    meta_rows: Sequence[Mapping[str, object]],
+    chunk_embeddings: Mapping[tuple[str, int], bytes],
+) -> None:
+    if not meta_rows:
+        return
+    await connection.execute(insert(SQLITE_TOPIC_MEMORY_VECTOR_CHUNKS_TABLE), meta_rows)
+    vector_rows: list[dict[str, object]] = []
+    for offset in range(0, len(artifact_ids), 500):
+        chunk = artifact_ids[offset : offset + 500]
+        rows = await connection.execute(
+            select(
+                SQLITE_TOPIC_MEMORY_VECTOR_CHUNKS_TABLE.c.artifact_id,
+                SQLITE_TOPIC_MEMORY_VECTOR_CHUNKS_TABLE.c.chunk_ordinal,
+                SQLITE_TOPIC_MEMORY_VECTOR_CHUNKS_TABLE.c.vector_id,
+            ).where(
+                SQLITE_TOPIC_MEMORY_VECTOR_CHUNKS_TABLE.c.scope_id == scope_id,
+                SQLITE_TOPIC_MEMORY_VECTOR_CHUNKS_TABLE.c.artifact_id.in_(chunk),
+            )
+        )
+        for artifact_id, chunk_ordinal, vector_id in rows:
+            vector_rows.append({
+                "vector_id": int(vector_id),
+                "scope_id": scope_id,
+                "embedding": chunk_embeddings[(str(artifact_id), int(chunk_ordinal))],
+            })
+    if vector_rows:
+        await connection.execute(_INSERT_CHUNK_VECTOR_SQL, vector_rows)
 
 
 def _pack_vector(vector: tuple[float, ...]) -> bytes:
