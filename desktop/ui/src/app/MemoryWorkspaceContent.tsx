@@ -22,6 +22,7 @@ import {
   FieldLabel,
 } from "@/components/ui/field";
 import {
+  type RefObject,
   useCallback,
   useEffect,
   useId,
@@ -1340,12 +1341,17 @@ export function MemoryWorkspaceContent({
   const inventoryExpired =
     connectionErrorCode(inventory?.error) === "cursor_expired";
 
-  function readRetryAction(error: unknown, retry: () => void) {
+  function readRetryAction(
+    error: unknown,
+    anchor: RefObject<HTMLElement | null>,
+    retry: () => void,
+  ) {
     const code = connectionErrorCode(error);
     if (
       code !== "timeout" &&
       code !== "network" &&
       code !== "server" &&
+      code !== "authentication_unavailable" &&
       code !== "busy"
     )
       return null;
@@ -1358,6 +1364,9 @@ export function MemoryWorkspaceContent({
           // 同一轮事件里也只允许触发一次。清除错误后立即显示已有的读取进度。
           if (event.currentTarget.disabled) return;
           event.currentTarget.disabled = true;
+          // 键盘重试后按钮会卸载。焦点留在原区域，失败后按 Tab 即可再次重试。
+          if (event.detail === 0)
+            anchor.current?.focus({ preventScroll: true });
           retry();
         }}
       >
@@ -2286,6 +2295,7 @@ export function MemoryWorkspaceContent({
       >
         <section
           ref={listRef}
+          tabIndex={-1}
           className="memory-list"
           aria-label={t.title}
           inert={standaloneDetails}
@@ -2340,7 +2350,7 @@ export function MemoryWorkspaceContent({
               language={language}
               action={
                 canSearch &&
-                readRetryAction(search.error, () => {
+                readRetryAction(search.error, listRef, () => {
                   setSearch(undefined);
                   setSearchRetry((attempt) => attempt + 1);
                 })
@@ -2596,10 +2606,14 @@ export function MemoryWorkspaceContent({
                             ? t.revisionUnavailable(selectedRevision)
                             : undefined
                         }
-                        action={readRetryAction(currentDetail.error, () => {
-                          setDetail(undefined);
-                          setDetailRetry((attempt) => attempt + 1);
-                        })}
+                        action={readRetryAction(
+                          currentDetail.error,
+                          splitScroll ? detailMainRef : detailBodyRef,
+                          () => {
+                            setDetail(undefined);
+                            setDetailRetry((attempt) => attempt + 1);
+                          },
+                        )}
                       />
                     ) : native ? (
                       <PageFeedback compact kind="loading" title={t.reading} />

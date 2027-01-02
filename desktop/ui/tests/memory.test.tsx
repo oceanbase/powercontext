@@ -668,11 +668,93 @@ test("retries the selected revision in Chinese after a newer revision is publish
   expect(invoke).not.toHaveBeenCalled();
 });
 
-test.each(["not_found", "forbidden"] as const)(
+test.each(["search", "detail"] as const)(
+  "retains Retry for %s when authentication is temporarily unavailable after a timeout",
+  async (view) => {
+    const user = userEvent.setup();
+    const search = vi.spyOn(desktopApi, "search");
+    const read = vi.spyOn(desktopApi, "atomicEntry");
+    const unavailable = {
+      code: "authentication_unavailable",
+      dispatched: true,
+    };
+    if (view === "search") {
+      search
+        .mockRejectedValueOnce({ code: "timeout" })
+        .mockRejectedValueOnce(unavailable);
+    } else {
+      read
+        .mockRejectedValueOnce({ code: "timeout" })
+        .mockRejectedValueOnce(unavailable)
+        .mockResolvedValueOnce({
+          artifact: releaseHit.artifact,
+          kind: "fact",
+          text: "Python 3.11",
+          source_refs: [],
+        });
+    }
+    search.mockResolvedValue({ hits: [releaseHit] });
+    render(readWorkspace());
+    const input = screen.getByRole<HTMLInputElement>("textbox", {
+      name: "Search memories",
+    });
+    fireEvent.change(input, { target: { value: " release " } });
+    if (view === "detail") {
+      await user.click(
+        await screen.findByRole("button", { name: releaseHit.text }),
+      );
+    }
+    (await screen.findByRole("button", { name: "Retry" })).focus();
+    const anchor =
+      view === "detail"
+        ? screen
+            .getByRole("heading", { name: "Memory content" })
+            .closest('[tabindex="0"]')
+        : screen.getByRole("region", { name: "Memories" });
+    for (const message of [
+      "The request timed out.",
+      "Authentication is temporarily unavailable. No anonymous retry was attempted.",
+    ]) {
+      expect(await screen.findByText(message)).toBeTruthy();
+      if (document.activeElement === anchor) await user.tab();
+      expect(input.value).toBe(" release ");
+      if (view === "detail") {
+        expect(
+          screen
+            .getByRole("button", { name: releaseHit.text })
+            .getAttribute("data-selected"),
+        ).toBe("true");
+      }
+      expect(document.activeElement).toBe(
+        screen.getByRole("button", { name: "Retry" }),
+      );
+      await user.keyboard(view === "search" ? "{Enter}" : " ");
+      expect(document.activeElement).toBe(anchor);
+    }
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    if (view === "search") {
+      expect(
+        await screen.findByRole("button", { name: releaseHit.text }),
+      ).toBeTruthy();
+      expect(search.mock.calls).toEqual(Array(3).fill([1, "release"]));
+      expect(read).not.toHaveBeenCalled();
+    } else {
+      expect(screen.getByText("Python 3.11")).toBeTruthy();
+      expect(read.mock.calls).toEqual(Array(3).fill([1, releaseHit.artifact]));
+      expect(search).toHaveBeenCalledTimes(1);
+    }
+    expect(document.activeElement).toBe(anchor);
+    expect(invoke).not.toHaveBeenCalled();
+  },
+);
+
+test.each(["not_found", "forbidden", "unauthorized"] as const)(
   "handles %s on a detail retry without falling back to a different revision",
   async (code) => {
     vi.useFakeTimers();
-    vi.spyOn(desktopApi, "search").mockResolvedValue({ hits: [releaseHit] });
+    const search = vi
+      .spyOn(desktopApi, "search")
+      .mockResolvedValue({ hits: [releaseHit] });
     const read = vi
       .spyOn(desktopApi, "atomicEntry")
       .mockRejectedValueOnce({ code: "timeout" })
@@ -703,9 +785,22 @@ test.each(["not_found", "forbidden"] as const)(
       ).toBeTruthy();
     } else {
       expect(
-        screen.getByText("This identity cannot perform this operation."),
+        screen.getByText(
+          code === "forbidden"
+            ? "This identity cannot perform this operation."
+            : "The Server requires a valid credential.",
+        ),
       ).toBeTruthy();
       expect(screen.queryByText(releaseHit.text)).toBeNull();
+      // 被拒后只能从列表重新检查权限，不能重放已关闭的详情请求。
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+        await vi.advanceTimersByTimeAsync(250);
+      });
+      expect(search).toHaveBeenCalledTimes(2);
+      expect(
+        screen.getByRole("button", { name: releaseHit.text }),
+      ).toBeTruthy();
     }
     expect(read).toHaveBeenCalledTimes(3);
     expect(read).toHaveBeenLastCalledWith(1, releaseHit.artifact);
