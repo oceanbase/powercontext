@@ -15,6 +15,7 @@
  */
 
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent'
+import { createTurnCapture } from '../src/capture-pause.ts'
 import { PowerContextClient } from '../src/client.ts'
 import { registerCommands } from '../src/commands.ts'
 import { resolveConfig } from '../src/config.ts'
@@ -108,9 +109,16 @@ export default function powercontextPi(pi: ExtensionAPI): void {
   // the next prompt and every request of one prompt's tool loop uses the same Scope.
   let gatewayScope: { cwd: string; scopeId: Promise<string | undefined> } | undefined
 
+  const turnCapture = createTurnCapture()
+  pi.on('input', (event, ctx) => {
+    // Pi delivers a steer or follow-up message to the running agent, which never captures it.
+    if (event.streamingBehavior === undefined) turnCapture.receive(ctx.sessionManager.getSessionId(), event.text)
+  })
+
   pi.on('before_agent_start', async (event, ctx) => {
     summarizing = false
     if (!runtime) return undefined
+    const capture = turnCapture.take(ctx.sessionManager.getSessionId(), event.prompt)
     const systemPrompt = `${event.systemPrompt}\n\n${GUIDANCE}`
     const recalled = await recallBeforeAgentStart({
       prompt: event.prompt,
@@ -118,6 +126,7 @@ export default function powercontextPi(pi: ExtensionAPI): void {
       cwd: ctx.cwd,
       sessionId: ctx.sessionManager.getSessionId(),
       branch: ctx.sessionManager.getBranch(),
+      capture,
       signal: ctx.signal,
       runtime,
     })
@@ -211,11 +220,14 @@ export default function powercontextPi(pi: ExtensionAPI): void {
   }
 
   pi.on('agent_end', (_event, ctx) => {
+    turnCapture.clear()
     void runtime?.flushPending?.('agent_end', ctx.signal)
   })
 
   pi.on('session_before_compact', async (event, _ctx) => {
     summarizing = true
+    // A manual /compact does not hold an input back.
+    if (event.reason !== 'manual') turnCapture.delay()
     await runtime?.flushPending?.('session_before_compact', event.signal)
   })
 

@@ -100,6 +100,33 @@ pi
 This adds latency and is not the normal interactive setting. Without it, Pi records Source positions and makes a
 short, bounded best-effort flush at agent and session boundaries.
 
+### Pause capture in the current session
+
+To keep part of a conversation out of automatic capture, for example while you weigh options, pause it and resume it
+later without restarting Pi:
+
+```text
+/pc capture pause
+/pc capture status
+/pc capture resume
+```
+
+- Prompts sent while capture is paused are not captured, and resuming does not add them later. Repeating `pause` or
+  `resume` changes nothing.
+- The state when Pi receives a prompt decides. A prompt sent before the pause can still finish its capture, and a prompt
+  sent while paused stays uncaptured even if you resume before Pi starts its turn. Pi's terminal UI holds a message
+  typed during compaction and submits it when compaction ends, so the state at that moment decides for that message. To
+  keep it uncaptured, resume after Pi has started its turn.
+- Prompt recall, `/pc search`, and explicit saves with their confirmation work as before.
+- The pause belongs to one Pi session and lasts until you resume it or Pi exits, including across `/reload` and after
+  switching to another session and back. Every new or forked session starts from `POWERCONTEXT_PI_CAPTURE_PROMPTS`.
+- `/pc capture status` reads the local state, so it works while the Server is unreachable. With
+  `POWERCONTEXT_PI_CAPTURE_PROMPTS=false`, capture stays off after `/pc capture resume`, and the status says so.
+
+The pause controls only this package's automatic capture of your input. Pi still keeps its own session history and sends
+paused prompts to the model, recall still sends them to the Server as queries, and a gateway with
+`PC_GATEWAY_SEDIMENT=on` still captures its turns.
+
 ## Leave prompt-time context to the gateway
 
 When Pi sends its model requests through the PowerContext gateway, the gateway prepares and injects context for each
@@ -311,7 +338,8 @@ Structured work tools change durable state and require interactive confirmation;
 
 Explicit durable writes require confirmation in an interactive Pi session. Without an interactive UI, Pi refuses the
 write rather than persisting it silently. `/pc doctor`, `/pc search <query>`, `/pc remember <text>`, `/pc flush`, and
-`/pc stats` offer direct status and maintenance commands.
+`/pc stats` offer direct status and maintenance commands. `/pc capture <pause|resume|status>` controls
+[automatic capture in the current session](#pause-capture-in-the-current-session).
 
 ## Connect to an authenticated Server
 
