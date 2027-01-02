@@ -198,6 +198,39 @@ cache reads separately in [Gateway evidence](gateway-evidence.md).
 
 Do not route Core's own generation through automatic Gateway recall or capture without a separate recursion boundary.
 
+### Check Gateway capture offline
+
+A standalone Gateway can capture Topic Memory generation as a new Source. If it writes to the Scope being processed, that Source can trigger more generation. Before deployment, run this check from a source checkout with the Server dependencies installed (`uv sync --frozen --no-dev --extra server`).
+
+Save this synthetic example as `core-demo.env` and run the command below.
+
+```dotenv
+POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL=openai:demo
+POWERCONTEXT_SERVER_INFERENCE_GENERATION_BASE_URL=https://gateway.example/gateway/v1/
+```
+
+```bash
+uv run --no-sync python scripts/check_gateway_capture.py --env-file core-demo.env \
+  --gateway-url https://gateway.example/gateway/v1 --capture on
+```
+
+Supply the Gateway **model base URL** without credentials and its effective `PC_GATEWAY_SEDIMENT` value. Omit `--capture` if unknown. The check uses Core's explicit-file loader. File settings take precedence over ambient Server variables, and flat settings override the corresponding fields in `POWERCONTEXT_SERVER_INFERENCE` JSON. If your launcher overrides the file, use a copy reflecting those overrides.
+
+| Change to the example, one at a time | Finding | Exit |
+|---|---|---|
+| None (the trailing slash is ignored) | `potential_feedback_loop` | 1 |
+| Add `POWERCONTEXT_SERVER_INFERENCE_GENERATION_HEADERS='{"X-PowerContext-Turn":"Internal"}'` | `ruled_out` | 0 |
+| Use `"true"` instead of `"Internal"` (Gateway HTTP 400) | `input_error` | 2 |
+| Use `--capture off` | `ruled_out` | 0 |
+| Set the Core base URL to `https://model.example/v1` and add `--route direct` after verifying it bypasses this Gateway | `ruled_out` | 0 |
+| Set the Core base URL to `https://proxy.example/v1` with unknown forwarding | `insufficient_information` | 3 |
+
+For OpenAI, OpenAI Chat, OpenAI Responses and Anthropic, the check reads the provider’s `OPENAI_BASE_URL` or `ANTHROPIC_BASE_URL` when the generation endpoint is unset. It accounts for `OPENAI_CUSTOM_HEADERS` or `ANTHROPIC_CUSTOM_HEADERS` and the explicit generation headers. Run it in the same environment as the service. A matching URL behind an applicable `HTTP_PROXY`, `HTTPS_PROXY` or `ALL_PROXY` still needs route verification. `NO_PROXY` exceptions can depend on the port.
+
+For a proxy or different URLs, use `--route gateway` only after confirming the proxy forwards to this Gateway. Check that the proxy preserves the single, case-insensitive `internal` marker on background generation. Keep normal user traffic unmarked.
+
+Add `--json` for the same `finding`, `reason` and `next_step` fields. `--debug` prints only route and marker classifications to stderr. The check reads local settings without changing them or contacting services. It assesses only this capture path. Verify the target Scope separately before concluding that a loop occurred.
+
 ### Startup discovery and independent model traffic
 
 The Gateway reads `/v1/capabilities` at startup. When both access control and inference protection are `disabled`, Core includes `powercontext.gateway-independent.v1` in `context_protection.check_versions`. Compatible routes with a local upstream then call the model directly without another switch. Required target binding, access-controlled deployments, other protection settings and older Core releases retain both checks. The `enforcing=false` flag alone cannot enable independent execution.
