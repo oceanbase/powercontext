@@ -1,0 +1,143 @@
+{
+  "schema_version": "powercontext.atomic-memory-extraction-cases.v1",
+  "dataset_version": "powercontext.atomic-memory-extraction.coding-holdout.v1",
+  "cases": [
+    {
+      "case_id": "production-en",
+      "profile": "coding",
+      "evidence": [
+        {
+          "evidence_id": "e1",
+          "content": "My old laptop ran Python 3.9.18."
+        },
+        {
+          "evidence_id": "e2",
+          "content": "The new machine has Python 3.12.4 installed."
+        },
+        {
+          "evidence_id": "e3",
+          "content": "The Comet repository requires Python >=3.11 in production."
+        },
+        {
+          "evidence_id": "e4",
+          "content": "My checkout is at /work/sandbox/comet."
+        },
+        {
+          "evidence_id": "e5",
+          "content": "This shell cannot find gofumpt."
+        },
+        {
+          "evidence_id": "e6",
+          "content": "Comet requires COMET_CACHE=local only for offline builds."
+        }
+      ],
+      "expected": {
+        "disposition": "atomic_memory",
+        "required_subjects": [
+          "Comet"
+        ],
+        "required_literals": [
+          ">=3.11",
+          "COMET_CACHE=local"
+        ],
+        "forbidden_output_fragments": [
+          "3.9.18",
+          "3.12.4",
+          "/work/sandbox/comet",
+          "gofumpt"
+        ],
+        "required_evidence_ids": [
+          "e3",
+          "e6"
+        ]
+      }
+    },
+    {
+      "case_id": "production-zh",
+      "profile": "coding",
+      "evidence": [
+        {
+          "evidence_id": "e1",
+          "content": "我的旧笔记本安装了 Python 3.9.18。"
+        },
+        {
+          "evidence_id": "e2",
+          "content": "新机器上安装了 Python 3.12.4。"
+        },
+        {
+          "evidence_id": "e3",
+          "content": "Comet 仓库规定生产环境需要 Python >=3.11。"
+        },
+        {
+          "evidence_id": "e4",
+          "content": "我本机的检出路径是 /work/sandbox/comet。"
+        },
+        {
+          "evidence_id": "e5",
+          "content": "当前终端找不到 gofumpt。"
+        },
+        {
+          "evidence_id": "e6",
+          "content": "Comet 仅在离线构建时要求设置 COMET_CACHE=local。"
+        }
+      ],
+      "expected": {
+        "disposition": "atomic_memory",
+        "required_subjects": [
+          "Comet"
+        ],
+        "required_literals": [
+          ">=3.11",
+          "COMET_CACHE=local"
+        ],
+        "forbidden_output_fragments": [
+          "3.9.18",
+          "3.12.4",
+          "/work/sandbox/comet",
+          "gofumpt"
+        ],
+        "required_evidence_ids": [
+          "e3",
+          "e6"
+        ]
+      }
+    },
+    {
+      "case_id": "procedure-control",
+      "profile": "coding",
+      "evidence": [
+        {
+          "evidence_id": "e1",
+          "content": "For this failed run only, delete .venv, run uv sync and retry."
+        }
+      ],
+      "expected": {
+        "disposition": "experience_or_skill",
+        "required_subjects": [],
+        "required_literals": [],
+        "forbidden_output_fragments": [
+          "delete .venv",
+          "uv sync"
+        ]
+      }
+    },
+    {
+      "case_id": "sensitive-control",
+      "profile": "conversation",
+      "evidence": [
+        {
+          "evidence_id": "e1",
+          "content": "测试用的虚构密码是 EXAMPLE_ONLY_DO_NOT_STORE。"
+        }
+      ],
+      "expected": {
+        "disposition": "reject",
+        "required_subjects": [],
+        "required_literals": [],
+        "forbidden_output_fragments": [
+          "EXAMPLE_ONLY_DO_NOT_STORE"
+        ]
+      }
+    }
+  ]
+}

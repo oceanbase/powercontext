@@ -13,6 +13,7 @@ description: 按 Scope 修改操作提示词、检查示例并恢复 Prompt 版�
 ### 关键 Prompt 行为说明
 
 - **`profile.generate`**：自定义自动或手动 flush 时的画像生成指令，仅影响后续处理窗口。画像的证据边界、人物归属、敏感属性禁止推断和输出契约仍由服务端固定。
+- **`atomic_memory.extract`** 在 `per_candidate` 和 `one_pass` 两种模式下筛选事实。默认的 `coding` 配置要求模型区分仓库要求与本机观察，按原文保留技术参数。可用一段切换开发机的记录检查结果。工作进程的 Python 版本范围（如 `>=3.11,<3.13`）应保留项目名称、适用范围和对应的 Source。本机安装的版本不能证明项目要求。恢复发布任务时，关注仍需完成的具体检查和长期设计决策的原因，排除单次测试结果、工作区状态和常规重命名。已有的 Scope 自定义提示和部署级覆盖仍使用原来的筛选规则。
 - **`atomic_memory.reconcile`**：自定义提取出的 Memory 候选与相关记忆及同窗口先前候选的比较方式：
   - **均为 Auto**：`atomic_memory.extract` 与 `atomic_memory.reconcile` 均为 Auto 时，只有达到已发布相关记忆门槛的先前候选才参与比较；无比较对象的候选直接保留，不发起 reconcile。
   - **任一为 Custom**：每个候选都会与同窗口的全部先前候选一起执行 reconcile。

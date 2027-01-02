@@ -71,12 +71,29 @@ def test_atomic_memory_auto_uses_the_versioned_subject_bound_contract(profile: M
 
     resolved = definition.resolve("scope-a", None)
 
-    assert definition.builtin_version == f"powercontext.atomic-memory.extract.{profile.value}.v4"
+    version = "v5" if profile is MemoryExtractionProfile.CODING else "v4"
+    assert definition.builtin_version == f"powercontext.atomic-memory.extract.{profile.value}.{version}"
     assert definition.definition_version == "powercontext.prompt.atomic-memory.extract.v2"
     assert resolved.compiled_instructions == atomic_memory_extraction_instructions(profile)
     assert resolved.builtin_version == definition.builtin_version
     assert "subject-bound declarative proposition" in resolved.compiled_instructions
     assert "kind, text and description" in resolved.compiled_instructions
+
+
+def test_coding_auto_does_not_rewrite_existing_custom_guidance() -> None:
+    definition = PromptRegistry(builtin_prompt_definitions(MemoryExtractionProfile.CODING)).get("atomic_memory.extract")
+    custom = Prompt(artifact_id="atomic_memory.extract", revision=1, content=_content())
+
+    current = definition.resolve("scope-a", None).compiled_instructions
+    scoped = definition.resolve("scope-a", custom).compiled_instructions
+    previous = "Exclude ordinary logs, temporary steps and cheaply recoverable code facts."
+    assert previous in scoped
+    assert definition.invariant_instructions not in current
+    assert scoped.startswith(definition.invariant_instructions + "\n\n")
+    assert "Keep testing preferences." in scoped
+    assert definition.deployment_invariants == atomic_memory_extraction_instructions(
+        MemoryExtractionProfile.CODING, include_default_guidance=False
+    )
 
 
 def test_custom_atomic_memory_prompt_cannot_remove_subject_and_procedure_invariants() -> None:

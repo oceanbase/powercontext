@@ -25,10 +25,23 @@ from typing import Any, Literal
 import pytest
 from sqlalchemy import insert
 
-from powercontext.builtin.artifacts.atomic_memory.extraction import AtomicMemoryGenerationPipeline
+from evaluation.memory.atomic_extraction.manifest import DEFAULT_MANIFEST, load_manifest
+from powercontext.builtin.artifacts.atomic_memory.extraction import (
+    AtomicMemoryCandidate,
+    AtomicMemoryExtractionInput,
+    AtomicMemoryExtractionOutput,
+    AtomicMemoryGenerationPipeline,
+    atomic_memory_extraction_instructions,
+)
+from powercontext.builtin.artifacts.memory import MemoryExtractionProfile
 from powercontext.builtin.artifacts.prompt import PromptContent, PromptError, PromptRegistry, SystemPromptEntry
 from powercontext.builtin.artifacts.prompt.builtin import builtin_prompt_definitions
-from powercontext.builtin.inference import GenerationResult, InvalidInferenceOutputError, character_token_estimator
+from powercontext.builtin.inference import (
+    GenerationResult,
+    InvalidInferenceOutputError,
+    StructuredGenerator,
+    character_token_estimator,
+)
 from powercontext.builtin.inference.models import ConversationReply, ConversationTurn
 from powercontext.builtin.persistence.artifacts import RepositoryArtifactDraft
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
@@ -38,7 +51,7 @@ from powercontext.builtin.plugins.families import PluginArtifactContent, plugin_
 from powercontext.builtin.records import ArtifactWrite
 from powercontext.builtin.runtime import BuiltinConfig, RuntimeConfig, open_builtin_contexts
 from powercontext.plugins import ArtifactPluginSpec
-from tests.e2e.dream_support import _IndependentMemoryReconciler
+from tests.e2e.dream_support import _IndependentMemoryReconciler, memory_source_text
 from tests.e2e.test_atomic_memory_generation_merge import _RevisionExtractor
 
 SCOPE = "project"
@@ -89,9 +102,10 @@ def _run(
     input_tokens_limit: int = 24_000,
     prompt_registry: PromptRegistry | None = None,
     reconciliation_conversation: _Conversation | None = None,
+    extractor: StructuredGenerator[AtomicMemoryExtractionInput, AtomicMemoryExtractionOutput] | None = None,
 ) -> None:
     pipeline = AtomicMemoryGenerationPipeline(
-        extractor=_RevisionExtractor(),
+        extractor=_RevisionExtractor() if extractor is None else extractor,
         reconciler=_IndependentMemoryReconciler(),
         estimator=character_token_estimator(),
         conversation=conversation,
@@ -881,6 +895,95 @@ def test_window_prepared_in_one_pass_reports_success(tmp_path: Path, caplog) -> 
 
     _run(tmp_path, conversation, scenario)
     assert _one_pass_events(caplog) == [{"outcome": "success"}]
+
+
+@pytest.mark.parametrize("mode", ["per_candidate", "one_pass"])
+@pytest.mark.parametrize(
+    ("dataset", "case_id", "expected_ids"),
+    [
+        ("coding-pairs-v1", "runtime-en", ("e2", "e6")),
+        ("coding-pairs-v1", "runtime-zh", ("e2", "e6")),
+        ("coding-holdout-v1", "production-en", ("e3", "e6")),
+        ("coding-holdout-v1", "production-zh", ("e3", "e6")),
+    ],
+)
+def test_mixed_coding_evidence_keeps_only_project_constraints(
+    tmp_path: Path,
+    mode: Literal["per_candidate", "one_pass"],
+    dataset: str,
+    case_id: str,
+    expected_ids: tuple[str, str],
+) -> None:
+    """Controlled model replies exercise real evidence binding, reconciliation and persistence."""
+    manifest = load_manifest(DEFAULT_MANIFEST.with_name(f"{dataset}.json")).manifest
+    case = next(case for case in manifest.cases if case.case_id == case_id)
+    expected = {
+        item.evidence_id: item.content
+        for item in case.evidence
+        if isinstance(item.content, str) and item.evidence_id in case.expected.required_evidence_ids
+    }
+    assert tuple(expected) == expected_ids
+    evidence: dict[str, str] = {}
+
+    def capture(request: AtomicMemoryExtractionInput) -> None:
+        assert {item.source_ref.source_id: memory_source_text(item) for item in request.evidence} == {
+            source.evidence_id: source.content for source in case.evidence
+        }
+        evidence.update({item.source_ref.source_id: item.evidence_id for item in request.evidence})
+
+    class Extractor:
+        async def generate(self, request: AtomicMemoryExtractionInput, /):
+            assert mode == "per_candidate"
+            capture(request)
+            return GenerationResult(
+                output=AtomicMemoryExtractionOutput(
+                    candidates=tuple(
+                        AtomicMemoryCandidate(
+                            kind="constraint",
+                            text=text,
+                            description="Project requirement",
+                            evidence_ids=(evidence[key],),
+                        )
+                        for key, text in expected.items()
+                    )
+                )
+            )
+
+    def entries(window: dict[str, Any]) -> dict[str, Any]:
+        capture(AtomicMemoryExtractionInput.model_validate(window))
+        return _facts(*expected.values())
+
+    def create(_: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "operations": [
+                _write("create", text, kind="constraint", evidence_ids=[evidence[key]])
+                for key, text in expected.items()
+            ]
+        }
+
+    conversation = _Conversation(entries, create)
+
+    async def scenario(contexts, memory) -> None:
+        for source in case.evidence:
+            await contexts.records.capture_source(SCOPE, "content", source.evidence_id, source.content, {})
+        assert (await contexts.process_memory(SCOPE, len(case.evidence))).current_cursor == len(case.evidence)
+        assert len(conversation.turns) == (2 if mode == "one_pass" else 0)
+        if mode == "one_pass":
+            coding = atomic_memory_extraction_instructions(MemoryExtractionProfile.CODING)
+            assert coding in conversation.turns[0].instructions
+        items = (await memory.list()).items
+        assert len(items) == len(expected)
+        for item in items:
+            (ref,) = item.artifact.lineage.sources
+            assert item.artifact.content.kind == "constraint"
+            assert item.artifact.content.text == expected[ref.source_id]
+        stored = await _texts(memory)
+        assert stored == set(expected.values())
+        for source_id, literal in zip(expected_ids, case.expected.required_literals, strict=True):
+            assert literal in expected[source_id]
+        assert not any(obs in text for obs in case.expected.forbidden_output_fragments for text in stored)
+
+    _run(tmp_path, conversation, scenario, mode=mode, extractor=Extractor())
 
 
 def test_default_mode_never_starts_a_conversation(tmp_path: Path) -> None:
