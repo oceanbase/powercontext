@@ -254,7 +254,32 @@ export function TopBar({
                 </DropdownMenuTrigger>
                 <DropdownMenuContent
                   align="start"
-                  className="context-menu min-w-[260px] max-w-[360px]"
+                  className="context-menu min-w-[260px] max-w-[360px] scroll-pt-[calc(var(--pc-controls-height-field)+0.5rem)]"
+                  onEscapeKeyDown={(event) => {
+                    // 输入法取消候选词时保留菜单，普通 Escape 仍由 Radix 关闭。
+                    if (event.isComposing || event.keyCode === 229)
+                      event.preventDefault();
+                  }}
+                  onKeyDownCapture={(event) => {
+                    if (
+                      event.key !== "ArrowUp" ||
+                      event.keyCode === 229 ||
+                      event.nativeEvent.isComposing
+                    )
+                      return;
+                    const menu = event.currentTarget;
+                    const field = menu.querySelector<HTMLInputElement>(
+                      'input[type="search"]',
+                    );
+                    if (
+                      field &&
+                      menu.querySelector(scopeMenuItems) === event.target
+                    ) {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      field.focus();
+                    }
+                  }}
                   onCloseAutoFocus={(event) => {
                     if (openingScopeDialog.current) {
                       event.preventDefault();
@@ -263,7 +288,11 @@ export function TopBar({
                   }}
                 >
                   <ScopeMenu
-                    key={active.generation}
+                    key={JSON.stringify([
+                      active.connectionId,
+                      active.generation,
+                      canListSpaces,
+                    ])}
                     active={active.scope}
                     generation={active.generation}
                     list={canListSpaces && open === "scope"}
@@ -423,6 +452,98 @@ function appendScopes(
   return items;
 }
 
+const scopeMenuItems =
+  '[role="menuitemradio"], [role="menuitem"]:not([data-disabled]):not(:disabled)';
+
+function useScopeSearch({
+  generation,
+  enabled,
+  onState,
+}: {
+  generation: number;
+  enabled: boolean;
+  onState?: (state: DesktopState) => void;
+}) {
+  const [composing, setComposing] = useState(false);
+  const [query, setQuery] = useState("");
+  const [request, setRequest] = useState<{ cursor: string | null }>();
+  const [paginationPending, setPaginationPending] = useState(false);
+  const [page, setPage] = useState<ScopePage>();
+  const [error, setError] = useState<unknown>(null);
+
+  useEffect(() => {
+    if (!enabled || composing) return;
+    let current = true;
+    const cursor = request?.cursor ?? null;
+    async function readPage() {
+      setError(null);
+      try {
+        const next = await desktopApi.scopes(generation, query, cursor);
+        if (!current) return;
+        setPage((previous) => ({
+          ...next,
+          items: appendScopes(
+            cursor && previous ? previous.items : [],
+            next.items,
+          ),
+        }));
+      } catch (reason) {
+        if (!current) return;
+        setError(reason);
+        if (connectionErrorCode(reason) === "forbidden") setPage(undefined);
+        if (onState)
+          void refreshConnectionState((state) => {
+            if (current) onState(state);
+          });
+      } finally {
+        if (current) setPaginationPending(false);
+      }
+    }
+    // 只对新输入延迟发起读取, 重试和翻页直接使用当前查询。
+    const timer = query && !request ? setTimeout(readPage, 180) : undefined;
+    if (!timer) void readPage();
+    return () => {
+      current = false;
+      clearTimeout(timer);
+    };
+  }, [query, request, generation, enabled, onState, composing]);
+
+  const denied = connectionErrorCode(error) === "forbidden";
+  const nextCursor = page?.next_cursor;
+  // Keep page-one recovery available if the restart itself also fails.
+  const restart =
+    connectionErrorCode(error) === "cursor_expired" ||
+    (request?.cursor === null && (paginationPending || error != null));
+
+  function edit(value: string) {
+    if (value === query) return;
+    setQuery(value);
+    setPage(undefined);
+    setRequest(undefined);
+    setError(null);
+    setPaginationPending(false);
+  }
+
+  function loadMore() {
+    if (paginationPending) return;
+    setPaginationPending(true);
+    setRequest({ cursor: restart ? null : (nextCursor ?? null) });
+  }
+
+  return {
+    query,
+    edit,
+    setComposing,
+    page,
+    error,
+    denied,
+    restart,
+    nextCursor,
+    paginationPending,
+    loadMore,
+  };
+}
+
 function ScopeMenu({
   active,
   generation,
@@ -450,46 +571,28 @@ function ScopeMenu({
   onCreate: () => void;
   onRename: (scope: ScopeDescriptor) => void;
 }) {
-  const [request, setRequest] = useState<{ cursor: string | null }>();
-  const [paginationPending, setPaginationPending] = useState(false);
-  const [page, setPage] = useState<ScopePage>();
-  const [error, setError] = useState<unknown>(null);
-  useEffect(() => {
-    if (!list || preview) return;
-    let current = true;
-    const cursor = request?.cursor ?? null;
-    setError(null);
-    void desktopApi.scopes(generation, "", cursor).then(
-      (next) => {
-        if (!current) return;
-        setPage((previous) =>
-          cursor && previous
-            ? { ...next, items: appendScopes(previous.items, next.items) }
-            : next,
-        );
-        setPaginationPending(false);
-      },
-      (reason: unknown) => {
-        if (current) {
-          setError(reason);
-          setPaginationPending(false);
-        }
-        if (onState) void refreshConnectionState(onState);
-      },
-    );
-    return () => {
-      current = false;
-    };
-  }, [request, generation, list, onState, preview]);
+  const t = messages[language];
+  const search = useRef<HTMLInputElement>(null);
+  const {
+    query,
+    edit,
+    setComposing,
+    page,
+    error,
+    denied,
+    restart,
+    nextCursor,
+    paginationPending,
+    loadMore,
+  } = useScopeSearch({ generation, enabled: list && !preview, onState });
 
-  const nextCursor = page?.next_cursor;
-  // Keep page-one recovery available if the restart itself also fails.
-  const restart =
-    connectionErrorCode(error) === "cursor_expired" ||
-    (request?.cursor === null && (paginationPending || error != null));
+  useEffect(() => {
+    if (list && !preview) search.current?.focus();
+  }, [list, preview]);
+
   const scopes = preview ? previewScopes(language) : (page?.items ?? []);
   let choices = scopes;
-  if (active) {
+  if (active && !query) {
     choices = scopes.some((scope) => scope.scope_id === active.scope_id)
       ? scopes.map((scope) =>
           scope.scope_id === active.scope_id ? active : scope,
@@ -501,6 +604,56 @@ function ScopeMenu({
 
   return (
     <>
+      {list && !preview && (
+        <div className="sticky top-0 z-10 bg-popover p-1">
+          <Input
+            ref={search}
+            type="search"
+            readOnly={denied}
+            aria-label={t.searchSpaceTitle}
+            placeholder={t.searchSpaceTitle}
+            value={query}
+            onCompositionStart={() => setComposing(true)}
+            onCompositionEnd={() => setComposing(false)}
+            onChange={(event) => {
+              const value = Array.from(event.target.value)
+                .slice(0, 256)
+                .join("");
+              edit(value);
+            }}
+            onKeyDown={(event) => {
+              // 输入框处理文字和输入法, 列表中的移动与选择仍由 Radix 负责。
+              if (event.key === "Escape" || event.key === "Tab") return;
+              event.stopPropagation();
+              // Safari 确认候选词时，isComposing 可能已变为 false。
+              if (event.nativeEvent.isComposing || event.keyCode === 229)
+                return;
+              const menu = event.currentTarget.closest('[role="menu"]');
+              if (event.key === "Enter") {
+                event.preventDefault();
+                menu
+                  ?.querySelector<HTMLElement>('[role="menuitemradio"]')
+                  ?.click();
+              }
+              if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+                event.preventDefault();
+                if (query && !page && !error) return;
+                const items =
+                  menu?.querySelectorAll<HTMLElement>(scopeMenuItems);
+                items?.[
+                  event.key === "ArrowDown" ? 0 : items.length - 1
+                ]?.focus();
+              }
+            }}
+          />
+        </div>
+      )}
+      {!preview && !list && (
+        <DropdownMenuItem disabled>{t.spaceListUnavailable}</DropdownMenuItem>
+      )}
+      {query && page && !page.items.length && !error && (
+        <DropdownMenuItem disabled>{t.noSpaceMatches}</DropdownMenuItem>
+      )}
       <DropdownMenuRadioGroup
         value={active?.scope_id ?? ""}
         onValueChange={onSelect}
@@ -512,7 +665,7 @@ function ScopeMenu({
             className="menu-item"
           >
             <span className="min-w-0">
-              <span className="block">{scope.title}</span>
+              <span className="block wrap-anywhere">{scope.title}</span>
               {!preview && (
                 <small className="block break-all">{scope.scope_id}</small>
               )}
@@ -530,24 +683,6 @@ function ScopeMenu({
           {messages[language].loadingScopes}
         </DropdownMenuItem>
       )}
-      {(restart || nextCursor) && (
-        <DropdownMenuItem
-          disabled={paginationPending}
-          aria-busy={paginationPending}
-          onSelect={(event) => {
-            event.preventDefault();
-            if (paginationPending) return;
-            setPaginationPending(true);
-            setRequest({ cursor: restart ? null : (nextCursor ?? null) });
-          }}
-        >
-          {restart
-            ? messages[language].restartScopeSearch
-            : language === "zh"
-              ? "加载更多空间"
-              : "Load more spaces"}
-        </DropdownMenuItem>
-      )}
       {onSelectById && (
         <>
           {(choices.length > 0 || list) && (
@@ -557,6 +692,24 @@ function ScopeMenu({
             {messages[language].selectScopeById}
           </DropdownMenuItem>
         </>
+      )}
+      {!denied && (restart || nextCursor || error != null) && (
+        <DropdownMenuItem
+          disabled={paginationPending}
+          aria-busy={paginationPending}
+          onSelect={(event) => {
+            event.preventDefault();
+            loadMore();
+          }}
+        >
+          {restart
+            ? t.restartScopeSearch
+            : !nextCursor
+              ? t.retryRead
+              : language === "zh"
+                ? "加载更多空间"
+                : "Load more spaces"}
+        </DropdownMenuItem>
       )}
       {showActions && (
         <>

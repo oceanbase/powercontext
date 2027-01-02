@@ -86,6 +86,9 @@ export const messages = {
     interruptedConnection: "连接已中断。请重试以返回原空间。",
     chooseSpace: "选择记忆空间",
     chooseSpaceHint: "请使用顶部的空间选择器继续。",
+    searchSpaceTitle: "按名称查找空间",
+    noSpaceMatches: "没有名称匹配的空间",
+    spaceListUnavailable: "当前连接无法列出空间",
     restartScopeSearch: "从第一页重新查找",
     operationPending: "操作正在进行，请稍候…",
     connectionsEmptyHint:
@@ -323,6 +326,9 @@ export const messages = {
       "The connection was interrupted. Retry to return to your space.",
     chooseSpace: "Choose a memory space",
     chooseSpaceHint: "Use the space picker above to continue.",
+    searchSpaceTitle: "Find spaces by name",
+    noSpaceMatches: "No matching spaces",
+    spaceListUnavailable: "This connection cannot list spaces.",
     restartScopeSearch: "Search again from the first page",
     operationPending: "An operation is in progress. Please wait…",
     connectionsEmptyHint:
