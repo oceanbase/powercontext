@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import ast
+import json
 import re
 import time
 from bisect import bisect_right
@@ -91,6 +92,7 @@ class PythonExtractor:
 class _FactCollector:
     def __init__(self, path: str, content: bytes, deadline: float) -> None:
         self.path = path
+        self._path_json = json.dumps(path, ensure_ascii=False)
         self.content = content
         self.line_offsets = [0, *(match.end() for match in re.finditer(b"\n", content))]
         self.deadline = deadline
@@ -112,11 +114,15 @@ class _FactCollector:
 
     def collect(self, root: Node) -> dict[str, Any]:
         stack: list[tuple[Node, dict[str, Any]]] = [(root, self.file)]
+        steps = 0
         while stack:
-            if time.monotonic() >= self.deadline:
+            steps += 1
+            if steps & 0xFF == 0 and time.monotonic() >= self.deadline:
                 raise CodeError("parse_timeout")
             node, scope = stack.pop()
             stack.extend(self.visit(node, scope))
+        if time.monotonic() >= self.deadline:
+            raise CodeError("parse_timeout")
         self.file["parse_status"] = "partial" if self.errors else "ok"
         return {
             "schema": FACTS_SCHEMA,
@@ -377,7 +383,7 @@ class _FactCollector:
         source: str | None = None,
     ) -> str:
         text = self.text(node) if expression is None else expression
-        key = digest_bytes(json_bytes([self.path, node.start_byte, kind]))
+        key = digest_bytes(f'[{self._path_json},{node.start_byte},"{kind}"]'.encode())
         self.references.append({
             "id": key,
             "source": source or scope["id"],

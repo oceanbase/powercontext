@@ -52,6 +52,9 @@ class PythonResolver:
         # Collect all writes before resolving relationships, including writes in
         # other modules or conditional code. Execution order is not static proof.
         rebound_targets: set[str] = set()
+        self._lookup_cache: dict[tuple[str, str], Resolution] | None = None
+        self._import_cache: dict[tuple[str, str, str, tuple[str, ...]], Resolution] | None = None
+        self._abs_module_cache: dict[tuple[str, str], list[str]] = {}
         for fact in facts:
             for write in fact["attribute_writes"]:
                 rebound_targets.update(self.lookup(write["scope"], write["expression"], frozenset()).targets)
@@ -73,6 +76,8 @@ class PythonResolver:
         return list(dict.fromkeys(result))
 
     def resolve(self) -> tuple[list[dict[str, Any]], dict[str, list[dict[str, Any]]]]:
+        self._lookup_cache = {}
+        self._import_cache = {}
         edges: list[dict[str, Any]] = []
         diagnostics: dict[str, list[dict[str, Any]]] = {}
         for fact in self.facts:
@@ -92,6 +97,7 @@ class PythonResolver:
                         "line": node["start_line"],
                     })
             imports = {binding["reference_id"]: binding for binding in fact["bindings"] if binding["kind"] == "import"}
+            has_parse_error = any(error["reason"] == "parse_error" for error in fact["errors"])
             for reference in fact["references"]:
                 check_deadline(self.deadline)
                 if reference["kind"] == "imports":
@@ -103,7 +109,7 @@ class PythonResolver:
                     result = Resolution(reason="dynamic_receiver")
                 else:
                     result = self.lookup(reference["scope"], reference["expression"], frozenset())
-                if any(error["reason"] == "parse_error" for error in fact["errors"]) and result.targets:
+                if has_parse_error and result.targets:
                     result = Resolution(result.targets, "candidate", "partial_parse", "partial_parse")
                 if not result.targets or result.strength == "candidate":
                     issues.append({
@@ -129,9 +135,18 @@ class PythonResolver:
     def lookup(self, scope_id: str, expression: str, visited: frozenset[tuple[str, str]]) -> Resolution:
         check_deadline(self.deadline)
         key = (scope_id, expression)
+        if not visited and self._lookup_cache is not None:
+            cached = self._lookup_cache.get(key)
+            if cached is not None:
+                return cached
         if key in visited or len(visited) >= 32:
             return Resolution(reason="cyclic_binding")
-        visited = visited | {key}
+        result = self._lookup_uncached(scope_id, expression, visited | {key})
+        if not visited and self._lookup_cache is not None:
+            self._lookup_cache[key] = result
+        return result
+
+    def _lookup_uncached(self, scope_id: str, expression: str, visited: frozenset[tuple[str, str]]) -> Resolution:
         parts = expression.split(".")
         scope = self.nodes[scope_id]
         bindings = self.bindings.get((scope_id, parts[0]), [])
@@ -217,6 +232,11 @@ class PythonResolver:
         member = binding["member"]
         if member == "*":
             return Resolution(reason="wildcard_import")
+        cache_key = (file_id, module, member, tuple(suffix or ()))
+        if not visited and self._import_cache is not None:
+            cached = self._import_cache.get(cache_key)
+            if cached is not None:
+                return cached
         candidates = self.absolute_modules(module, file_id)
         targets: set[str] = set()
         strengths: set[str] = set()
@@ -230,18 +250,26 @@ class PythonResolver:
             targets.update(result.targets)
             strengths.add(result.strength)
         if not targets:
-            return Resolution(reason="external_or_unresolved_import")
-        ambiguous = len(targets) > 1 or "candidate" in strengths
-        return Resolution(
-            tuple(sorted(targets)),
-            "candidate" if ambiguous else "resolved_static",
-            "explicit_import",
-            "ambiguous_module" if ambiguous else "",
-        )
+            resolved = Resolution(reason="external_or_unresolved_import")
+        else:
+            ambiguous = len(targets) > 1 or "candidate" in strengths
+            resolved = Resolution(
+                tuple(sorted(targets)),
+                "candidate" if ambiguous else "resolved_static",
+                "explicit_import",
+                "ambiguous_module" if ambiguous else "",
+            )
+        if not visited and self._import_cache is not None:
+            self._import_cache[cache_key] = resolved
+        return resolved
 
     def absolute_modules(self, module: str, file_id: str) -> list[str]:
         if not module.startswith("."):
             return [module]
+        cache_key = (file_id, module)
+        cached = self._abs_module_cache.get(cache_key)
+        if cached is not None:
+            return cached
         levels = len(module) - len(module.lstrip("."))
         rest = module[levels:]
         results = []
@@ -252,7 +280,9 @@ class PythonResolver:
                 continue
             base = package[: len(package) - levels + 1]
             results.append(".".join([*base, *([rest] if rest else [])]))
-        return list(dict.fromkeys(results))
+        deduped = list(dict.fromkeys(results))
+        self._abs_module_cache[cache_key] = deduped
+        return deduped
 
     def module_target(self, dotted: str, visited: frozenset[tuple[str, str]]) -> Resolution:
         parts = dotted.split(".")

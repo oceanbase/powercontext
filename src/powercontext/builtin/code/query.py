@@ -55,6 +55,7 @@ class GraphQuery:
         self.truncated = False
         self.boundary_edges = 0
         self._counted_boundaries: set[tuple[str, bool, bool]] = set()
+        self._source_cache: dict[str, tuple[str, list[bytes]]] = {}
 
     def evidence(self, node: dict[str, Any], *, include_source: bool = True) -> dict[str, Any]:
         fields = (
@@ -80,10 +81,17 @@ class GraphQuery:
 
     @observed("render_source")
     def read(self, path: str, start: int, end: int, *, maximum: int = 24_000) -> dict[str, Any]:
-        content = self.generation.source(path, self.deadline)
-        lines = [line.encode() for line in source_lines(content.decode())]
-        if not lines:
-            lines = [b""]
+        cached = self._source_cache.get(path)
+        if cached is None:
+            content = self.generation.source(path, self.deadline)
+            # generation.source already verified digest_bytes(content) == record["sha256"].
+            file_sha256 = self.generation.manifest["included_files"][path]["sha256"]
+            lines = [line.encode() for line in source_lines(content.decode())]
+            if not lines:
+                lines = [b""]
+            cached = (file_sha256, lines)
+            self._source_cache[path] = cached
+        file_sha256, lines = cached
         if start > len(lines):
             raise CodeError("code_range_missing", status=422)
         end = min(end, len(lines))
@@ -103,7 +111,7 @@ class GraphQuery:
             "path": path,
             "start_line": start,
             "end_line": last,
-            "file_sha256": digest_bytes(content),
+            "file_sha256": file_sha256,
             "snippet_sha256": digest_bytes(bytes(selected)),
             "content": selected.decode("utf-8"),
         }

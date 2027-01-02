@@ -11,7 +11,6 @@
 
 from __future__ import annotations
 
-import json
 import os
 import shutil
 import stat
@@ -23,7 +22,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from powercontext.builtin.code.capture import check_deadline, digest_bytes, json_bytes, write_private
+from powercontext.builtin.code.capture import check_deadline, digest_bytes, json_bytes, json_loads, write_private
 from powercontext.builtin.code.errors import CodeError
 from powercontext.builtin.code.graph import GraphReader, GraphStore
 from powercontext.builtin.code.store import SQLiteGraphStore
@@ -57,16 +56,19 @@ def hash_file(path: Path, deadline: float) -> str:
 
     digest = hashlib.sha256()
     descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    with os.fdopen(descriptor, "rb") as source:
+    with os.fdopen(descriptor, "rb", buffering=0) as source:
         if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
             raise CodeError("index_integrity_failed")
-        while chunk := source.read(128 * 1024):
+        while chunk := source.read(1024 * 1024):
             check_deadline(deadline)
             digest.update(chunk)
     return digest.hexdigest()
 
 
-def read_private(path: Path, *, maximum: int = 64 * 1024 * 1024) -> bytes:
+MAX_MANIFEST_BYTES = 64 * 1024 * 1024
+
+
+def read_private(path: Path, *, maximum: int = MAX_MANIFEST_BYTES) -> bytes:
     try:
         descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         with os.fdopen(descriptor, "rb") as source:
@@ -80,9 +82,9 @@ def read_private(path: Path, *, maximum: int = 64 * 1024 * 1024) -> bytes:
     return content
 
 
-def read_json(path: Path, *, maximum: int = 64 * 1024 * 1024) -> dict[str, Any]:
+def read_json(path: Path, *, maximum: int = MAX_MANIFEST_BYTES) -> dict[str, Any]:
     try:
-        value = json.loads(read_private(path, maximum=maximum))
+        value = json_loads(read_private(path, maximum=maximum))
     except (UnicodeError, ValueError) as error:
         raise CodeError("index_integrity_failed") from error
     if not isinstance(value, dict):
@@ -161,11 +163,11 @@ class GenerationCache:
         if directory.is_symlink():
             raise CodeError("index_integrity_failed")
         manifest_file = directory / "manifest.json"
-        content = read_private(manifest_file)
+        content = read_private(manifest_file, maximum=MAX_MANIFEST_BYTES)
         if digest_bytes(content) != reference.get("manifest_sha256"):
             raise CodeError("index_integrity_failed")
         try:
-            manifest = json.loads(content)
+            manifest = json_loads(content)
             if not isinstance(manifest, dict):
                 raise CodeError("index_integrity_failed")
             self.store.verify(directory, manifest, deadline)
@@ -282,7 +284,7 @@ class GenerationCache:
             if not isinstance(directory, str):
                 continue
             try:
-                manifest = read_json(self.directory / directory / "manifest.json")
+                manifest = read_json(self.directory / directory / "manifest.json", maximum=MAX_MANIFEST_BYTES)
             except (CodeError, OSError):
                 continue
             graph = manifest.get("graph")
@@ -362,6 +364,13 @@ class GenerationCache:
         attempt: str | None = None,
     ) -> Generation:
         manifest_content = json_bytes(manifest)
+        if len(manifest_content) > MAX_MANIFEST_BYTES and "capture_stats" in manifest:
+            # Keep published manifests within the reader's size limit; readers fall back
+            # to full verification when the optional stat cache is omitted.
+            manifest = {key: value for key, value in manifest.items() if key != "capture_stats"}
+            manifest_content = json_bytes(manifest)
+        if len(manifest_content) > MAX_MANIFEST_BYTES:
+            raise CodeError("code_cache_limit_exceeded")
         write_private(staging / "manifest.json", manifest_content)
         write_private(staging / "reader.lock", b"")
         # Persist directory entries before making a generation reachable from current.json.

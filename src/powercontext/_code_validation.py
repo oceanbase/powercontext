@@ -12,7 +12,6 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from pathlib import PurePosixPath
 from typing import Any
 
 
@@ -20,16 +19,12 @@ def relative_path(value: str, *, allow_root: bool = False) -> str:
     """Validate a losslessly represented repository-relative path."""
     if allow_root and value == "":
         return value
+    if not value or "\\" in value or ":" in value or "\x00" in value or value[0] == "/":
+        raise ValueError("invalid repository-relative path")  # noqa: TRY003
     parts = value.split("/")
-    if (
-        not value
-        or any(part in {"", ".", ".."} for part in parts)
-        or "\\" in value
-        or ":" in value
-        or "\x00" in value
-        or PurePosixPath(value).is_absolute()
-        or any(0xD800 <= ord(character) <= 0xDFFF for character in value)
-    ):
+    if "" in parts or "." in parts or ".." in parts:
+        raise ValueError("invalid repository-relative path")  # noqa: TRY003
+    if not value.isascii() and any(0xD800 <= ord(character) <= 0xDFFF for character in value):
         raise ValueError("invalid repository-relative path")  # noqa: TRY003
     return value
 

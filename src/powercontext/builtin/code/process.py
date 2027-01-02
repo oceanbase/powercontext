@@ -35,15 +35,21 @@ def _progress(line: bytes, count: int) -> tuple[bytes, int]:
     return action, index
 
 
-def _budget_failure(pid: int, remaining: float, memory_bytes: int) -> str | None:
+def _budget_failure(
+    process_handle: Any, remaining: float, memory_bytes: int, last_rss_check: list[float]
+) -> str | None:
     if remaining <= 0:
         return "parse_timeout"
-    if sys.platform != "darwin":
+    if process_handle is None:
         return None
+    now = time.monotonic()
+    if now - last_rss_check[0] < 0.05:
+        return None
+    last_rss_check[0] = now
     import psutil
 
     try:
-        if psutil.Process(pid).memory_info().rss > memory_bytes:
+        if process_handle.memory_info().rss > memory_bytes:
             return "memory_limit"
     except psutil.NoSuchProcess:
         # Drain buffered progress after exit before deciding whether the batch failed.
@@ -53,6 +59,17 @@ def _budget_failure(pid: int, remaining: float, memory_bytes: int) -> str | None
     return None
 
 
+def _darwin_process(pid: int) -> Any:
+    if sys.platform != "darwin":
+        return None
+    import psutil
+
+    try:
+        return psutil.Process(pid)
+    except psutil.NoSuchProcess:
+        return None
+
+
 def _monitor(
     process: subprocess.Popen[bytes], count: int, deadline: float, parse_seconds: float, memory_bytes: int
 ) -> tuple[set[int], int | None, str, bytes]:
@@ -60,6 +77,8 @@ def _monitor(
     current = None
     expires = min(deadline, time.monotonic() + 10)
     buffer = b""
+    process_handle = _darwin_process(process.pid)
+    last_rss_check = [0.0]
     if process.stdout is None:
         raise CodeError("code_parser_failed")
     with selectors.DefaultSelector() as selector:
@@ -67,7 +86,7 @@ def _monitor(
         while True:
             check_deadline(deadline)
             remaining = expires - time.monotonic()
-            if reason := _budget_failure(process.pid, remaining, memory_bytes):
+            if reason := _budget_failure(process_handle, remaining, memory_bytes, last_rss_check):
                 return completed, current, reason, buffer
             if not selector.select(min(0.1, remaining)):
                 continue
@@ -145,7 +164,9 @@ def extract_jobs(
         check_deadline(deadline)
         job_file.unlink(missing_ok=True)
         write_private(
-            job_file, json_bytes({"memory_bytes": memory_bytes, "parse_seconds": parse_seconds, "files": pending})
+            job_file,
+            json_bytes({"memory_bytes": memory_bytes, "parse_seconds": parse_seconds, "files": pending}),
+            sync=False,
         )
         complete, failed, reason = _batch(job_file, len(pending), deadline, parse_seconds, memory_bytes)
         if failed is not None:
@@ -156,7 +177,7 @@ def extract_jobs(
             facts["errors"] = [{"reason": reason, "line": 1}]
             destination = staging / "facts" / f"{entry['extraction_key']}.json"
             destination.unlink(missing_ok=True)
-            write_private(destination, json_bytes(facts))
+            write_private(destination, json_bytes(facts), sync=False)
             complete.add(failed)
         if not complete:
             raise CodeError("code_parser_failed")
