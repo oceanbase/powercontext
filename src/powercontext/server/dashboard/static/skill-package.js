@@ -57,6 +57,7 @@ limitations under the License.
     activeDownload = controller;
     fetch(link.href, {credentials: 'same-origin', signal: controller.signal})
       .then(async response => {
+        if (activeDownload !== controller) return;
         if (response.status === 401 || response.status === 403) {
           showPackageMessage(panel, panel?.dataset.denied || 'Access denied.');
           return;

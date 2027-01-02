@@ -265,10 +265,10 @@ def test_skill_package_preview_revision_switch_download_and_digest_guard(tmp_pat
     asyncio.run(scenario())
 
 
-def test_skill_history_cancels_old_restores_and_clears_denied_manifest() -> None:
+def _run_skill_package_js(scenario: str) -> None:
     node = shutil.which("node")
     if not node:
-        pytest.skip("Node is required to test Dashboard history events")
+        pytest.skip("Node is required to test Dashboard package events")
     script = Path(__file__).resolve().parents[1] / "src/powercontext/server/dashboard/static/skill-package.js"
     harness = r"""
 const assert = require('node:assert/strict');
@@ -281,6 +281,12 @@ global.document = {
 global.location = {href: 'https://example.test/dashboard/skill?scope=a&artifact=b&revision=1'};
 require(process.argv[1]);
 const emit = (key, detail) => listeners.get('htmx:' + key)({detail});
+"""
+    subprocess.run([node, "-e", harness + scenario, str(script)], check=True)
+
+
+def test_skill_history_cancels_old_restores_and_clears_denied_manifest() -> None:
+    _run_skill_package_js(r"""
 function restore(revision) {
   const xhr = {aborted: false, abort() { this.aborted = true; }, addEventListener() {}};
   emit('historyCacheMiss', {path: '/dashboard/skill?scope=a&artifact=b&revision=' + revision, xhr});
@@ -304,13 +310,57 @@ for (const status of [401, 403, 503]) {
 const pending = restore(1);
 emit('beforeRequest', {target: {id: 'workspace'}});
 assert.equal(pending.aborted, true);
-"""
-    subprocess.run([node, "-e", harness, str(script)], check=True)
+""")
 
 
-def test_download_script_replaces_stale_panel_on_access_loss() -> None:
-    script = Path("src/powercontext/server/dashboard/static/skill-package.js").read_text(encoding="utf-8")
-    assert "fetch(link.href" in script
-    assert "response.status === 401 || response.status === 403" in script
-    assert "showPackageMessage(panel, panel?.dataset.denied" in script
-    assert "download.click()" in script
+def test_skill_download_clears_denied_manifest_and_ignores_superseded_responses() -> None:
+    _run_skill_package_js(r"""
+const {Blob, resolveObjectURL} = require('node:buffer');
+const saved = [];
+document.body = {appendChild() {}};
+document.createElement = () => ({
+  click() { saved.push({name: this.download, archive: resolveObjectURL(this.href)}); },
+  remove() {},
+});
+const link = {
+  href: 'https://example.test/dashboard/skill-package-download?scope=a&artifact=b&revision=1',
+  closest: selector => selector === '[data-skill-package-download]' ? link : null,
+};
+function click(response) {
+  global.fetch = async url => {
+    assert.equal(url, link.href);
+    return response;
+  };
+  listeners.get('click')({target: link, preventDefault() {}});
+}
+const success = {
+  status: 200, ok: true,
+  headers: {get: () => 'attachment; filename="b-r1.zip"'},
+  blob: async () => new Blob(['archive r1']),
+};
+(async () => {
+  for (const status of [401, 403]) {
+    panel.textContent = 'r1 files and link';
+    click({status});
+    await new Promise(setImmediate);
+    assert.equal(panel.textContent, 'DENIED');
+    assert.equal(saved.length, 0);
+  }
+
+  panel.textContent = 'r1 files and link';
+  // A second click supersedes an already queued failure from the first click.
+  click({status: 401});
+  click(success);
+  await new Promise(setImmediate);
+  assert.equal(panel.textContent, 'r1 files and link');
+  assert.equal(saved.length, 1);
+  assert.equal(saved[0].name, 'b-r1.zip');
+  assert.equal(await saved[0].archive.text(), 'archive r1');
+
+  click(success);
+  await Promise.resolve(); // Navigate after headers arrive, before the blob is ready.
+  emit('beforeRequest', {target: {id: 'workspace'}});
+  await new Promise(setImmediate);
+  assert.equal(saved.length, 1);
+})().catch(error => { console.error(error); process.exitCode = 1; });
+""")
