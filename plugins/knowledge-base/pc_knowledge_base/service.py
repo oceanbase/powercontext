@@ -438,6 +438,7 @@ class KnowledgeBase:
         }
 
     async def imports(self, request):
+        await self.settings(request.scope_id)
         body = request.body
         items = []
         for path in body.paths:

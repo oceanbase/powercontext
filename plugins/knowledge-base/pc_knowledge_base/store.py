@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import asyncio
+import math
 import struct
 import time
 from typing import Any
@@ -188,6 +189,13 @@ def _with_document_identifiers(lexical: str, identifiers) -> str:
     return " ".join([lexical, *missing]).strip() if missing else lexical
 
 
+def _validate_vector(vector, dimension, label):
+    if len(vector) != dimension:
+        raise ValueError(f"{label} dimension mismatch: expected {dimension}, got {len(vector)}")  # noqa: TRY003
+    if not all(math.isfinite(v) for v in vector):
+        raise ValueError(f"{label} contains non-finite values")  # noqa: TRY003
+
+
 def _build_prepare_rows(
     backend,
     dimension,
@@ -203,8 +211,7 @@ def _build_prepare_rows(
     chunk_rows = []
     search_rows = []
     for ordinal, (block, vector) in enumerate(zip(blocks, vectors, strict=True)):
-        if len(vector) != dimension:
-            raise ValueError(f"Embedding vector dimension mismatch: expected {dimension}, got {len(vector)}")  # noqa: TRY003
+        _validate_vector(vector, dimension, "Embedding vector")
         row_id = identity(scope, document, result, block["chunk_id"])
         lexical = tokens(
             block["text"],
@@ -1140,10 +1147,7 @@ class Store:
                             ranks[row[0]] = ranks.get(row[0], 0.0) + 1 / (60 + rank)
 
             if mode != "fts":
-                if len(vector) != self.dimension:
-                    raise ValueError(  # noqa: TRY003
-                        f"Query vector dimension mismatch: expected {self.dimension}, got {len(vector)}"
-                    )
+                _validate_vector(vector, self.dimension, "Query vector")
                 if self.backend == "sqlite":
                     params["vector"] = struct.pack(f"<{len(vector)}f", *vector)
                     sql = (

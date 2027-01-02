@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import importlib.metadata
+import math
 import threading
 from dataclasses import dataclass
 from pathlib import Path
@@ -118,8 +119,6 @@ class Embedding:
         self.repo = spec.repo
         self.revision = spec.revision
         self.dimension = spec.dimension
-        self.files = spec.files
-        self.input_rules = spec.input_rules
         self.cache = cache
         self.profile = identity(
             "fastembed-v1",
@@ -153,13 +152,12 @@ class Embedding:
         return model_path
 
     def _embed(self, values, query, bodies=None):
-        from fastembed import TextEmbedding
-
         with self._lock:
             if self._model is None:
                 # Pinned BGE v1.5 models use unprefixed inputs for queries and passages. Validate
                 # with a separate, non-truncating tokenizer before invoking inference.
                 import tokenizers
+                from fastembed import TextEmbedding
                 from fastembed.text.onnx_embedding import OnnxTextEmbedding
 
                 model_path = self._resolve_model_path()
@@ -191,6 +189,10 @@ class Embedding:
                         f"Embedding dimension mismatch for {self.model_name}: "
                         f"expected {self.dimension}, got {len(vector)}"
                     )
+                if not all(math.isfinite(v) for v in vector):
+                    raise RuntimeError(  # noqa: TRY003
+                        f"Embedding vector contains non-finite values for {self.model_name}"
+                    )
             return vectors
 
     async def embed(self, values, query=False):
@@ -199,10 +201,10 @@ class Embedding:
         return await asyncio.to_thread(self._embed, values, query)
 
     async def embed_passages(self, values, bodies):
-        if not values:
-            return []
         if len(values) != len(bodies):
             raise ValueError("values and bodies must have the same length")  # noqa: TRY003
+        if not values:
+            return []
         return await asyncio.to_thread(self._embed, values, False, bodies)
 
 

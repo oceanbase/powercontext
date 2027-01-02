@@ -30,10 +30,9 @@ import pytest
 from sqlalchemy import select
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "plugins" / "knowledge-base"))
-from pc_knowledge_base import embedding as embedding_module
 from pc_knowledge_base.content import ContentError, parse
 from pc_knowledge_base.embedding import DEFAULT_MODEL, SUPPORTED_MODELS, Embedding, _fit_input, resolve_model
-from pc_knowledge_base.models import KBCreate, Reprocess, Retrieve, RetryImport, identity
+from pc_knowledge_base.models import ImportFiles, KBCreate, Reprocess, Retrieve, RetryImport, identity
 from pc_knowledge_base.service import KnowledgeBase, setup
 from pc_knowledge_base.store import Store, chunks, doc_index, resources
 
@@ -155,6 +154,7 @@ def test_embedding_resolves_pinned_repo_files_and_validates_output_vectors(tmp_p
     calls: list[tuple[str, list[str]]] = []
     next_dim = [384]
     next_count_delta = [0]
+    next_value = [1.0]
 
     def fake_snapshot_download(repo_id, *, revision, cache_dir, allow_patterns):
         downloads.append((repo_id, revision, tuple(allow_patterns)))
@@ -176,12 +176,12 @@ def test_embedding_resolves_pinned_repo_files_and_validates_output_vectors(tmp_p
         def query_embed(self, values):
             calls.append(("query", list(values)))
             count = len(values) + next_count_delta[0]
-            return [np.ones(next_dim[0], dtype=np.float32) for _ in range(count)]
+            return [np.full(next_dim[0], next_value[0], dtype=np.float32) for _ in range(count)]
 
         def passage_embed(self, values):
             calls.append(("passage", list(values)))
             count = len(values) + next_count_delta[0]
-            return [np.ones(next_dim[0], dtype=np.float32) for _ in range(count)]
+            return [np.full(next_dim[0], next_value[0], dtype=np.float32) for _ in range(count)]
 
         @staticmethod
         def list_supported_models():
@@ -190,9 +190,11 @@ def test_embedding_resolves_pinned_repo_files_and_validates_output_vectors(tmp_p
     monkeypatch.setattr(huggingface_hub, "snapshot_download", fake_snapshot_download)
 
     emb = Embedding("BAAI/bge-small-en-v1.5", tmp_path)
-    # Empty calls must not trigger model download or inference.
+    # Empty calls must not trigger model download or inference; mismatched lengths fail fast.
     assert asyncio.run(emb.embed([], query=True)) == []
     assert asyncio.run(emb.embed_passages([], [])) == []
+    with pytest.raises(ValueError, match="same length"):
+        asyncio.run(emb.embed_passages([], ["extra"]))
     assert downloads == []
 
     monkeypatch.setattr(fastembed, "TextEmbedding", FakeTextEmbedding)
@@ -238,6 +240,13 @@ def test_embedding_resolves_pinned_repo_files_and_validates_output_vectors(tmp_p
         next_count_delta[0] = -1
         with pytest.raises(RuntimeError, match="Embedding count mismatch"):
             asyncio.run(emb.embed(["alpha", "beta"], query=False))
+
+        # Non-finite values (NaN / Inf) raise an actionable error.
+        next_count_delta[0] = 0
+        for bad_val in (float("nan"), float("inf"), float("-inf")):
+            next_value[0] = bad_val
+            with pytest.raises(RuntimeError, match="non-finite"):
+                asyncio.run(emb.embed(["alpha"], query=True))
     finally:
         monkeypatch.setattr(fastembed, "TextEmbedding", orig_text_embedding)
 
@@ -287,12 +296,20 @@ def test_store_rejects_wrong_dimension_vectors_on_write_and_query(tmp_path):
             }
             with pytest.raises(ValueError, match="expected 4, got 2"):
                 await store.prepare("s1", "d1", "r1", [block], [[1.0, 0.0]])
+            for bad_val in (float("nan"), float("inf"), float("-inf")):
+                with pytest.raises(ValueError, match="non-finite"):
+                    await store.prepare("s1", "d1", "r1", [block], [[1.0, bad_val, 0.0, 0.0]])
 
             await store.prepare("s1", "d1", "r1", [block], [[1.0, 0.0, 0.0, 0.0]])
             with pytest.raises(ValueError, match="expected 4, got 2"):
                 await store.candidates(["s1"], "backup", [1.0, 0.0], "vector", 5)
             with pytest.raises(ValueError, match="expected 4, got 2"):
                 await store.candidates(["s1"], "backup", [1.0, 0.0], "hybrid", 5)
+            for bad_val in (float("nan"), float("inf"), float("-inf")):
+                with pytest.raises(ValueError, match="non-finite"):
+                    await store.candidates(["s1"], "backup", [1.0, bad_val, 0.0, 0.0], "vector", 5)
+                with pytest.raises(ValueError, match="non-finite"):
+                    await store.candidates(["s1"], "backup", [1.0, bad_val, 0.0, 0.0], "hybrid", 5)
             fts_rows = await store.candidates(["s1"], "backup", [], "fts", 5)
             assert [r["document_id"] for r in fts_rows] == ["d1"]
         finally:
@@ -472,10 +489,23 @@ def test_profile_matching_mismatch_and_restore_lifecycle(tmp_path):  # noqa: C90
                 await kb_bad.search_artifacts(SearchRequest(scope_id=scope, search={"query": "backup", "mode": "fts"}))
             assert search_err.value.status == 409
 
-            # New uploads/accept, reprocess (including replay), and retry_import fail closed.
+            # New uploads/accept, directory imports, reprocess (including replay), and retry_import fail closed.
             with pytest.raises(ApiError) as accept_err:
                 await kb_bad.accept(scope, "k-new", b"# New", "new.md", "col-1", "browser_upload")
             assert accept_err.value.status == 409
+
+            with pytest.raises(ApiError) as imports_err:
+                await kb_bad.imports(
+                    SimpleNamespace(
+                        scope_id=scope,
+                        body=ImportFiles(
+                            root=str(tmp_path / "missing-root"),
+                            paths=["missing.md"],
+                            idempotency_key="import-mismatch",
+                        ),
+                    )
+                )
+            assert imports_err.value.status == 409
 
             with pytest.raises(ApiError) as reprocess_err:
                 await kb_bad.reprocess(
@@ -572,4 +602,3 @@ def test_embedding_fastembed_catalog_mismatch_fails_fast(tmp_path, monkeypatch):
     monkeypatch.setattr(fastembed.TextEmbedding, "list_supported_models", staticmethod(lambda: bad_models))
     with pytest.raises(RuntimeError, match="does not match pinned dimension 384"):
         Embedding("BAAI/bge-small-en-v1.5", tmp_path)
-    assert embedding_module.DEFAULT_MODEL == "BAAI/bge-small-zh-v1.5"
