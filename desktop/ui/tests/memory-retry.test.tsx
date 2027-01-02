@@ -197,8 +197,10 @@ test("keeps Retry after a temporary authentication outage", async () => {
   fireEvent.change(input, { target: { value: "release" } });
   await act(() => vi.advanceTimersByTimeAsync(250));
 
-  fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-  await waitFor(() => expect(search).toHaveBeenCalledTimes(2));
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+  });
+  expect(search).toHaveBeenCalledTimes(2);
   const retryAgain = screen.getByRole("button", { name: "Retry" });
   expect((retryAgain as HTMLButtonElement).disabled).toBe(false);
 });
