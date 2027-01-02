@@ -94,15 +94,21 @@ A language difference alone is not a factual correction and does not authorize r
 def atomic_memory_extraction_instructions_version(profile: MemoryExtractionProfile) -> str:
     """Return the stable built-in instruction identity for one extraction profile."""
 
-    return f"powercontext.atomic-memory.extract.{profile.value}.v4"
+    version = "v5" if profile is MemoryExtractionProfile.CODING else "v4"
+    return f"powercontext.atomic-memory.extract.{profile.value}.{version}"
 
 
 def atomic_memory_extraction_instructions(
     profile: MemoryExtractionProfile, *, include_default_guidance: bool = True
 ) -> str:
     selection = (
-        "Keep durable preferences, decisions, constraints, expensive-to-rediscover facts and unfinished progress. "
-        "Exclude ordinary logs, temporary steps and cheaply recoverable code facts."
+        "Keep durable preferences, lasting design decisions with their rationale, project constraints, "
+        "required environment variables, expensive-to-rediscover repository facts, and specific unfinished steps "
+        "needed to resume work. Exclude ordinary logs, temporary steps, cheaply recoverable code facts, "
+        "transient machine-specific observations (locally installed tool or interpreter versions, missing local "
+        "tools, checkout-specific absolute paths), one-off test run outcomes, dirty working-tree status, and "
+        "routine descriptions of what a patch changed without a lasting design rationale. From mixed transcripts, "
+        "keep only durable repository facts or unfinished resume steps."
         if profile is MemoryExtractionProfile.CODING
         else "Keep reusable personal facts, preferences, relationships, plans, experiences and historical events. "
         "Preserve exact entities, quantities, dates, reasons, outcomes and applicability."

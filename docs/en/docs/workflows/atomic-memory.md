@@ -312,6 +312,16 @@ fact.
 Scope checks using the same database with supported Builtin or Casbin providers share the business snapshot.
 Independent decision stores and custom providers retain their configured read consistency contracts.
 
+## Default coding extraction guidance
+
+Both `per_candidate` and `one_pass` processing modes share the built-in `coding` extraction guidance (`powercontext.atomic-memory.extract.coding.v5`):
+
+- **Retained**: durable preferences (stated in neutral declarative wording), lasting design decisions with their rationale, explicit project constraints, required environment variables, costly-to-rediscover repository facts, and specific unfinished steps needed to resume work.
+- **Excluded**: transient machine-specific observations (locally installed interpreter or tool versions, missing local tools, checkout-specific absolute paths), one-off test run outcomes, dirty working-tree status, routine descriptions of what a patch changed when readable from the code without a lasting rationale, ordinary logs, and task-specific procedures.
+- **Mixed transcripts**: when a session mixes a durable repository fact with a local machine observation (for example, a laptop's local `python3` version alongside a repository's `pyproject.toml` version constraint), only the durable repository fact or unfinished resume step is extracted with its subject, exact technical literals, and evidence citations.
+
+The `conversation` extraction profile (`powercontext.atomic-memory.extract.conversation.v4`), custom prompt overrides, candidate schema, procedural-material exclusion, and sensitive-content handling remain unchanged.
+
 
 ## Metadata-only recall manifest
 
