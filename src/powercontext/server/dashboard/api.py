@@ -45,6 +45,17 @@ def segment(value: str) -> str:
     return quote(value, safe="")
 
 
+def _dashboard_subrequest_app(app):
+    """Mark in-process Dashboard forwards so they share the outer HTTP admission slot."""
+
+    async def forward(scope, receive, send):
+        if scope["type"] == "http":
+            scope = {**scope, "powercontext.dashboard_subrequest": True}
+        await app(scope, receive, send)
+
+    return forward
+
+
 class DashboardAPI:
     """Adapt public reads with incoming credentials, including authorized built-in batches."""
 
@@ -56,7 +67,7 @@ class DashboardAPI:
         headers = {key: value for key, value in headers.items() if key in {"authorization", "cookie"}}
         headers["X-PowerContext-Dream-Contract"] = "2"
         self.client = httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=request.app, raise_app_exceptions=False),
+            transport=httpx.ASGITransport(app=_dashboard_subrequest_app(request.app), raise_app_exceptions=False),
             base_url=str(request.base_url),
             headers=headers,
         )

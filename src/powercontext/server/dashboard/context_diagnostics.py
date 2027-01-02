@@ -23,7 +23,8 @@ from powercontext.server.dashboard.errors import ReadError
 from powercontext.server.dashboard.presenters import artifact_destination
 
 
-def _receipt_value(raw, prepared):
+def validate_prepared_receipt(raw, prepared):
+    """Validate bounded public receipt evidence against its exact prepared text."""
     encoded = json.dumps(raw, ensure_ascii=False, separators=(",", ":"))
     if len(encoded.encode()) > 8192:
         raise ValueError
@@ -99,7 +100,7 @@ async def inspect_record(api, ctx, record):
     error = "missing"
     if record["receipt_payload"] is not None:
         try:
-            receipt = _receipt_value(record["receipt_payload"], prepared)
+            receipt = validate_prepared_receipt(record["receipt_payload"], prepared)
             error = None
         except (ValueError, RecursionError):
             error = "invalid"

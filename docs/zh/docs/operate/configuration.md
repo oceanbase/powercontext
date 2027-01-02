@@ -234,7 +234,7 @@ Server 环境变量统一使用 `POWERCONTEXT_SERVER_` 前缀。
 
 ### HTTP 并发、请求体上限与 MCP
 
-- **并发准入**：每进程默认接纳 64 个并发外部 HTTP 请求（含 REST、MCP、Dashboard、健康检查与流式响应），满载立即返回 `503`（`server_overloaded`）与 `Retry-After: 1`，不排队也不读请求体；进程内可信 MCP 转发不重复计数。
+- **并发准入**：每进程默认接纳 64 个并发外部 HTTP 请求（含 REST、MCP、Dashboard、健康检查与流式响应），满载立即返回 `503`（`server_overloaded`）与 `Retry-After: 1`，不排队也不读请求体；进程内可信 MCP 转发和 Dashboard API 转发复用外层准入名额。启用 Dashboard 时，其随包提供的 `/dashboard/static/` 挂载下的 GET/HEAD 请求不占业务请求槽位，使单并发上限下也能并发加载脚本和样式。动态 Dashboard 路由、插件路由、API 调用和健康检查仍受准入限制；随包静态资源仍执行请求体上限。
 - **请求体上限**：解析前按实际接收字节限流（默认 16 MiB，含分块上传），超限返回 `413`（`request_too_large`）并立即停止读取。默认值可容纳 5 MiB Skill archive 的 base64 编码及 JSON 封装；按内存评估配额（64 × 16 MiB 仅缓冲即占 1 GiB）。Dashboard 登录取配置值与 32 KiB 较小者；远端 Skill 注册仅允许 `POST`、要求 HTTPS 或回环地址（除非开启 `POWERCONTEXT_SERVER_ALLOW_INSECURE_HTTP`），请求体上限取配置值与 8 KiB 较小者；远端 Skill reconciliation、Receipt 与包下载在读请求体前校验 Receiver 凭据。来源速率配额与跨进程总额度由反向代理控制。
 - **无状态 MCP**：MCP 采用 stateless Streamable HTTP，每次工具调用沿用当前请求认证身份，不发放传输 Session ID，也不保留跨请求 SSE 会话；从旧 stateful Server 升级后重新连接客户端即可。
 

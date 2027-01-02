@@ -10,6 +10,99 @@ approved Experience, committed Profile snapshots, and Topic Memory, arrange thei
 rank and confidence status.
 Use an existing Scope that you can read; reading referenced Scopes also requires permission.
 
+## Preview in the Dashboard
+
+With the Dashboard enabled, sign in and choose **Observation → Context preview** for the current Scope.
+Enter a non-blank question of at most 8,192 Unicode characters, select at least one family, and choose an integer
+budget from 512 to 32,768 UTF-8 bytes. The form starts with Atomic Memory only, up to two Memory items, and 4,096 bytes.
+Each selected family has its own limit: 1–8 items for Memory, Profile and Topic Memory, and 1–2 for Experience; other
+newly selected families start at one. These are preview-form choices, not changes to Server defaults.
+
+The fixed request order is Atomic Memory (`memory`), Experience (`experience`), Profile (`profile`), then Topic Memory
+(`topic-memory`). Section limits cap output entries, not retrieval work, model calls or fees. Profile reads committed
+snapshots; it does not generate a profile. When the built-in Runtime exposes its assembly limit, the page shows the
+sum of selected limits and the deployment limit (`context_assembly_max_entries`). If the sum exceeds that limit,
+validation warns before submission; use the explicit **Fit to deployment limit** button to reduce later families in
+the fixed order, unchecking later families only when needed. If the sum is below the limit, **Fill in order**
+increases earlier families in the fixed order until the total reaches the limit or every selected family reaches its
+cap. Both buttons only update the visible family choices and limits; they send no request, are never replaced by a
+silent server rewrite, and submission sends the exact limits shown without automatic retry. When the built-in Runtime
+exposes an assembly limit below two, the form defaults Memory to one item. If the page cannot read the deployment
+limit (for example, an embedded injected mount), fill and fit are unavailable; an over-limit request is still rejected
+by the Server with an error.
+
+Click **Prepare preview** to run one preparation. Opening the page, editing fields and choosing the 4,096- or 512-byte
+shortcut do not prepare context. Preparation may perform retrieval, incur model usage and create diagnostic records.
+It does not generate an answer, deliver context to a session or change defaults. Requests use the Dashboard sign-in
+session; credentials do not belong in page scripts.
+
+The result shows the returned text as plain text, its actual UTF-8 byte count and the submitted budget. Copying
+reproduces only the original text, preserving whitespace and line endings. Clipboard failures are reported.
+A valid receipt shows each selected item's source Scope, Artifact ID, exact revision, rendered bytes and truncation
+status, plus omission groups with their reported reasons and counts. When the Dashboard has a reader page for a
+selected family, the source links directly to that exact revision and preserves the preview page's language, period
+and explicit theme. A missing or invalid receipt leaves valid text
+readable and copyable; omission details remain unknown.
+
+An empty response means **No context was returned**. Receipt reasons such as `no_fitting_truncation` can explain a
+budget omission. `not_retrieved` says that the family supplied no candidates in that preparation; it does not count
+missing database records or prove a successful zero-hit search. Do not add omission counts together as a total of
+unique memories. Without a valid receipt, the cause remains unknown. Denied access and service failure are shown
+separately from a successful empty response.
+
+### Editing, navigation and recovery
+
+The page retains one latest successful result with its Scope, question, families, entry limits and budget. Editing
+marks it stale; copying an earlier result still copies only its original text. A new successful result replaces it.
+A failed request leaves the previous result visible with its own parameters and a separate failure notice.
+
+You may edit during preparation, but cannot submit again until that request finishes or you click **Stop waiting**.
+Stopping ends this page's wait, ignores the stopped request's late responses and keeps the previous successful result.
+It does not confirm cancellation or completion in the background and sends no retry. Submitting again is a new request
+and may incur usage again. Editing invalidates both its
+success and error responses, even if you subsequently restore the original inputs. Switching Scope clears inputs,
+results and errors immediately. Late responses cannot repopulate the view. Back and Forward history restores cancel
+earlier workspace requests, and superseded restores cannot replace the latest Scope or clear its draft. If Scope
+navigation fails or is cancelled and the original page remains, its selector returns to the original Scope and
+the address bar returns to the original page before submission becomes available after any pending preparation
+finishes; recovery never prepares automatically. Leaving and returning clears old results and form inputs and
+invalidates earlier requests, including when the browser restores the same page instance from bfcache.
+
+The Dashboard applies a 20-second deadline to its internal API call; the browser-side `fetch` has no separate timeout,
+so this is not an absolute limit on the complete browser wait. A timeout or lost response cannot establish whether
+preparation completed in the background. There is no automatic retry; submitting again is a new request and may incur
+usage again.
+Duplicate-submit protection applies to the current waiting page, not across tabs or navigation. Questions and results
+stay in page memory rather than the URL or browser local storage. The Server may retain ordinary preparation diagnostics.
+
+In-process Dashboard API forwarding shares the outer HTTP admission slot while still running full HTTP body limits,
+authentication, authorization and the 20-second internal call deadline. A single-concurrency limit
+(`max_concurrent_requests=1`) can therefore serve a signed-in preview request without rejecting its inner preparation
+call for a second slot. Other
+dynamic requests still follow the same limit. GET/HEAD requests for packaged `/dashboard/static/` assets use no
+business admission slot, allowing concurrent script and stylesheet loading even with this limit; body limits remain
+in force. Plugin routes are not exempt.
+
+### Reproduce the budget comparison
+
+1. Use an isolated Scope containing two Atomic Memories: a short release step such as
+   `Project release: run make test before publishing a signed tag`, and a longer rollback convention such as
+   `Project rollback: restore the last stable release, verify database compatibility and check service metrics`,
+   extended with the actual rollback steps for the example. Keep the records unchanged during the comparison.
+2. With access control enabled, sign in through the Dashboard and select that Scope. Enter
+   `How do we release this project?`, select Atomic Memory only and keep its limit at two.
+3. Submit with 4,096 bytes. Record the returned text, byte count and exact revisions. Verify that copying reproduces
+   the returned string, including leading/trailing whitespace and newlines.
+4. Choose 512 bytes. Observe the old result marked stale without a preparation request, then submit explicitly.
+   Record actual truncation, whole-item omissions or an empty result and receipt reasons; no particular truncation
+   pattern is required. The preparations are independent: data or retrieval can change too, so this comparison alone
+   does not prove the budget was the only cause.
+5. Separately use a clearly labelled simulated response with valid text and no receipt. Verify that text remains
+   copyable and the page invents no omission details. Mark this as simulation rather than real-Service evidence.
+
+Screenshots or a recording should distinguish real Server/browser comparison from simulated missing-receipt and failure
+cases. SQLite checks do not establish OceanBase behavior; local retrieval does not establish real-model or host acceptance.
+
 ## Select and order sections
 
 Save this request as `prepare.json`, replacing `scope_id` with your Scope ID:
