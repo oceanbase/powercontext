@@ -16,7 +16,7 @@ Sign in, select a Scope and open **Context preview**. Enter a question, choose o
 
 To compare budgets, save two memories of different lengths about release steps and rollback. Ask “How do we release this project?” with **Atomic Memory** selected, first at 4,096 bytes and then at 512 bytes. Compare the returned text and its UTF-8 size. Use **Copy text** to preserve whitespace. The receipt shows source Scopes, exact revisions, truncation and omission counts. At the smaller budget the Server may shorten a memory, omit it entirely or return no text. A missing receipt leaves the text available and gives no evidence about omissions.
 
-The preview requests up to two Atomic Memories (`memory` in the request, `atomic-memory` in receipts), then one Experience, one Profile and one Topic Memory, skipping unchecked families. Each submission can incur model usage and produce diagnostic records. It does not generate an answer, deliver context to a session or update defaults.
+The preview requests up to two Atomic Memories (`memory` in the request, `atomic-memory` in receipts), then one Experience, one Profile and one Topic Memory, skipping unchecked families. The Server reserves one entry per selected family. A second Atomic Memory is requested only when the entry limit permits it. Select fewer families if they exceed the limit. Each submission can incur model usage and produce diagnostic records. It does not generate an answer, deliver context to a session or update defaults.
 
 ## Select and order sections
 

@@ -19,14 +19,14 @@ limitations under the License.
 {{ page_heading(t['context-preview']) }}
 <div class="row g-3" data-preview>
   <div class="col-12 col-lg-4">
-    <form class="card" data-preview-form hx-boost="false" novalidate autocomplete="off"
+    <form class="card" data-preview-form data-limit="{{ preview_limit }}" hx-boost="false" novalidate autocomplete="off"
           action="/dashboard/context-preview" method="post" data-scope="{{ scope }}">
       <div class="card-body">
         <label class="form-label" for="preview-query">{{ t.preview_question }}</label>
         <textarea class="form-control" name="query" id="preview-query" rows="4" maxlength="8192" required
                   aria-describedby="preview-required"></textarea>
         <p id="preview-required" class="text-danger mt-1 mb-0" role="alert" hidden>{{ t.preview_question_invalid }}</p>
-        <fieldset class="my-3" aria-describedby="preview-families">
+        <fieldset class="my-3" aria-describedby="preview-families preview-limit">
           <legend class="form-label">{{ t.preview_sources }}</legend>
           {% for family, label in [('memory', t.preview_memory), ('experience', t.experience), ('profile', t.profile), ('topic-memory', t.topic_memory)] %}
           <label class="form-check">
@@ -35,6 +35,7 @@ limitations under the License.
           </label>
           {% endfor %}
           <p id="preview-families" class="text-danger mb-0" role="alert" hidden>{{ t.preview_sources_invalid }}</p>
+          <p id="preview-limit" class="text-danger mb-0" role="alert" hidden>{{ t.preview_family_limit }}</p>
         </fieldset>
         <label class="form-label" for="preview-budget">{{ t.context_budget }}</label>
         <div class="input-group">

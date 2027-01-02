@@ -7,6 +7,7 @@
   "preview_notice": "Submitting may run retrieval, incur model usage and create diagnostic records. A preview does not generate an answer, deliver context to a session or change defaults.",
   "preview_question_invalid": "Enter a question.",
   "preview_sources_invalid": "Choose at least one family.",
+  "preview_family_limit": "Choose fewer families to fit the Server entry limit.",
   "preview_budget_invalid": "Enter a whole number from 512 to 32,768 bytes.",
   "preview_text": "Prepared text",
   "preview_hint": "Submit a question to see the exact text and its UTF-8 size.",

@@ -123,3 +123,32 @@ def test_without_receipt_preserves_text(dashboard, params, monkeypatch):
 
     monkeypatch.setattr(DashboardAPI, "read", read)
     assert dashboard.post(URL, headers=ORIGIN, json=params).json() == {"content": text, "receipt": None}
+
+
+@pytest.mark.parametrize(
+    ("cap", "families"),
+    [
+        (1, ["memory"]),
+        (4, ["memory", "experience", "profile", "topic-memory"]),
+        (2, ["experience", "profile"]),
+        (1, ["memory", "profile"]),
+    ],
+)
+def test_preview_reserves_one_entry_per_family(dashboard, params, monkeypatch, cap, families):
+    monkeypatch.setattr(dashboard.app.state.application, "context_assembly_max_entries", cap)
+    calls = []
+    send = DashboardAPI.send
+
+    async def record(api, method, path, *args):
+        if path == "/v1/context/prepare":
+            calls.append(args[0]["assembly"]["sections"])
+        return await send(api, method, path, *args)
+
+    monkeypatch.setattr(DashboardAPI, "send", record)
+    response = dashboard.post(URL, headers=ORIGIN, json={**params, "families": families})
+    if len(families) > cap:
+        assert response.status_code == 422
+        assert not calls
+    else:
+        assert response.status_code == 200
+        assert calls == [[{"family": family, "limit": 1} for family in families]]

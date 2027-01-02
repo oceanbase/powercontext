@@ -114,6 +114,7 @@
     const budget = form.elements.max_bytes;
     form.querySelector("#preview-required").hidden = Boolean(query.trim());
     form.querySelector("#preview-families").hidden = families.length > 0;
+    form.querySelector("#preview-limit").hidden = families.length <= Number(form.dataset.limit);
     form.querySelector("#preview-valid").hidden = budget.validity.valid;
     if (form.querySelector("[role=alert]:not([hidden])")) return;
 

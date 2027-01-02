@@ -7,6 +7,7 @@
   "preview_notice": "提交后可能执行检索、产生模型用量并写入诊断记录。预览不会生成回答、向会话发送上下文或更改默认配置。",
   "preview_question_invalid": "请输入问题。",
   "preview_sources_invalid": "请至少选择一个类别。",
+  "preview_family_limit": "所选类别数超过服务端的条目上限，请减少类别。",
   "preview_budget_invalid": "请输入 512 到 32,768 之间的整数字节数。",
   "preview_text": "上下文原文",
   "preview_hint": "填写问题并提交，即可查看返回原文和实际字节数。",

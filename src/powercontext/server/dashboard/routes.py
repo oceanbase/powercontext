@@ -30,7 +30,7 @@ from pydantic import ValidationError
 
 from powercontext.server.dashboard.api import DashboardAPI, ReadError, segment
 from powercontext.server.dashboard.content import RECORDS, load_content, load_profile, load_record, select_note
-from powercontext.server.dashboard.context_preview import PreviewRequest, prepare_preview
+from powercontext.server.dashboard.context_preview import PreviewRequest, prepare_preview, preview_entry_limit
 from powercontext.server.dashboard.markdown import handoff_markdown, profile_html
 from powercontext.server.dashboard.navigation import (
     collection_return,
@@ -381,6 +381,7 @@ def initial_context(request: Request, page: str) -> dict[str, Any]:
         "processing_show_topic_status": False,
         "automatic_status": [],
         "context_diagnostic": None,
+        "preview_limit": preview_entry_limit(request.app.state.application) if page == "context-preview" else None,
         "runtime_health": {},
         "runtime_configuration": None,
         "runtime_checked_at": None,

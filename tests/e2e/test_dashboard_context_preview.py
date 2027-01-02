@@ -81,6 +81,11 @@ async def _compare(page, expect, requests, scope):
     assert len(requests) == 2
     await page.get_by_label("Profile", exact=True).check()
     await expect(page.locator("[data-receipt]")).to_be_hidden()
+    await page.get_by_label("Experience", exact=True).check()
+    await submit.click()
+    await expect(page.get_by_text("Choose fewer families", exact=False)).to_be_visible()
+    await page.get_by_label("Experience", exact=True).uncheck()
+    await expect(page.locator("#preview-limit")).to_be_hidden()
     assert len(requests) == 2
 
 
@@ -150,7 +155,13 @@ def test_dashboard_context_preview(tmp_path):
 
     async def scenario():
         async with (
-            running_server(tmp_path, extra_env={"POWERCONTEXT_SERVER_DASHBOARD_ENABLED": "true"}) as client,
+            running_server(
+                tmp_path,
+                extra_env={
+                    "POWERCONTEXT_SERVER_DASHBOARD_ENABLED": "true",
+                    "POWERCONTEXT_SERVER_RUNTIME_CONTEXT_ASSEMBLY_MAX_ENTRIES": "2",
+                },
+            ) as client,
             playwright.async_playwright() as pw,
         ):
             executable = os.environ.get("POWERCONTEXT_TEST_CHROMIUM", pw.chromium.executable_path)

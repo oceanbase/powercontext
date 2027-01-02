@@ -21,7 +21,12 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from powercontext.server.dashboard.api import DashboardAPI, ReadError
 
-LIMITS = {"memory": 2, "experience": 1, "profile": 1, "topic-memory": 1}
+FAMILIES = ("memory", "experience", "profile", "topic-memory")
+
+
+def preview_entry_limit(runtime: Any) -> int:
+    # 自定义应用可能未声明内置 Runtime 的策略。保留原先的请求上限。
+    return getattr(runtime, "context_assembly_max_entries", len(FAMILIES) + 1)
 
 
 class PreviewRequest(BaseModel):
@@ -67,7 +72,11 @@ def _receipt(receipt: dict[str, Any], request: PreviewRequest) -> dict[str, Any]
 
 
 async def prepare_preview(api: DashboardAPI, preview: PreviewRequest) -> dict[str, Any]:
-    sections = [{"family": f, "limit": limit} for f, limit in LIMITS.items() if f in preview.families]
+    cap = preview_entry_limit(api.app.state.application)
+    if len(preview.families) > cap:
+        raise ReadError(422, "preview_family_limit")
+    memory_limit = 2 if len(preview.families) < cap else 1
+    sections = [{"family": f, "limit": memory_limit if f == "memory" else 1} for f in FAMILIES if f in preview.families]
     result = await api.read(
         "/v1/context/prepare",
         {
