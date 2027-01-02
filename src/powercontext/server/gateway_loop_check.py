@@ -18,19 +18,21 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from collections.abc import Iterable, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
 from enum import StrEnum
-from ipaddress import ip_address
+from ipaddress import IPv4Address, IPv6Address, ip_address
 from pathlib import Path
 from typing import cast
 from urllib.parse import urlsplit
 
+import httpx2
 from pydantic import SecretStr, ValidationError
 from pydantic_settings import SettingsError
 
-from powercontext.env_file import EnvironmentFileError, read_environment_file
+from powercontext.env_file import EnvironmentFileError
 from powercontext.server.configuration import ServerConfigurationError, server_settings_context
 
 CHECKED_ROUTE_BACKGROUND_GENERATION = "background_generation"
@@ -48,6 +50,24 @@ _GATEWAY_MODEL_PATHS = frozenset({
 _CHAT_PROVIDERS = frozenset({"openai-chat", "deepseek", "qwen", "kimi"})
 _RESPONSES_PROVIDERS = frozenset({"openai", "openai-responses", "grok"})
 _OPENAI_COMPAT_PROVIDERS = frozenset({"openai", "openai-chat", "openai-responses"})
+_OPENAI_SDK_PROVIDERS = frozenset({
+    "openai",
+    "openai-chat",
+    "openai-responses",
+    "deepseek",
+    "qwen",
+    "kimi",
+    "grok",
+    "openai-codex",
+})
+_RELEVANT_EXACT_ENV_VARS = frozenset({
+    "OPENAI_BASE_URL",
+    "ANTHROPIC_BASE_URL",
+    "OPENAI_CUSTOM_HEADERS",
+    "ANTHROPIC_CUSTOM_HEADERS",
+    "REQUEST_METHOD",
+})
+_RELEVANT_PROXY_SCHEMES = frozenset({"http", "https", "all", "no"})
 
 
 class CheckStatus(StrEnum):
@@ -286,15 +306,201 @@ def endpoints_match(
     )
 
 
-def _detect_proxy_env_vars(effective_env: Mapping[str, str], scheme: str) -> tuple[str, ...]:
-    """Return sorted names (never values) of outbound proxy env vars active for `scheme`."""
+def _snapshot_relevant_env(env: Mapping[str, str]) -> dict[str, str]:
+    """Capture only the non-Core provider and proxy variables relevant to route analysis."""
 
-    candidates = (
-        ("HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy")
-        if scheme == "http"
-        else ("HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy")
-    )
-    return tuple(sorted(name for name in candidates if effective_env.get(name, "").strip()))
+    snapshot: dict[str, str] = {}
+    for name, value in env.items():
+        if name in _RELEVANT_EXACT_ENV_VARS or (
+            len(name) > 5
+            and name[-6] == "_"
+            and name[-5:].lower() == "proxy"
+            and name[:-6].lower() in _RELEVANT_PROXY_SCHEMES
+        ):
+            snapshot[name] = value
+    return snapshot
+
+
+def _parse_sdk_custom_headers(raw: str | None) -> dict[str, str]:
+    """Parse newline-delimited SDK custom headers matching OpenAI/Anthropic SDK behavior."""
+
+    if raw is None:
+        return {}
+    merged: dict[str, tuple[str, str]] = {}
+    for line in raw.split("\n"):
+        colon = line.find(":")
+        if colon >= 0:
+            name = line[:colon].strip()
+            value = line[colon + 1 :].strip()
+            merged[name.lower()] = (name, value)
+    return dict(merged.values())
+
+
+def _effective_generation_headers(
+    generation_model: str | None,
+    generation_headers: Mapping[str, SecretStr],
+    effective_env: Mapping[str, str],
+) -> list[tuple[str, str | SecretStr]]:
+    """Combine provider SDK custom-header env vars with dedicated generation headers."""
+
+    provider = generation_model.split(":", 1)[0] if generation_model and ":" in generation_model else ""
+    sdk_env_name: str | None = None
+    if provider in _OPENAI_SDK_PROVIDERS:
+        sdk_env_name = "OPENAI_CUSTOM_HEADERS"
+    elif provider == "anthropic":
+        sdk_env_name = "ANTHROPIC_CUSTOM_HEADERS"
+
+    sdk_headers = _parse_sdk_custom_headers(effective_env.get(sdk_env_name) if sdk_env_name is not None else None)
+    explicit_lower = {name.lower() for name in generation_headers}
+    effective: list[tuple[str, str | SecretStr]] = [
+        (name, value) for name, value in sdk_headers.items() if name.lower() not in explicit_lower
+    ]
+    effective.extend(generation_headers.items())
+    return effective
+
+
+def _is_ipv4_hostname(hostname: str) -> bool:
+    try:
+        IPv4Address(hostname.split("/")[0])
+    except ValueError:
+        return False
+    return True
+
+
+def _is_ipv6_hostname(hostname: str) -> bool:
+    try:
+        IPv6Address(hostname.split("/")[0])
+    except ValueError:
+        return False
+    return True
+
+
+@dataclass(frozen=True, slots=True)
+class _ProxyPattern:
+    """Match URLs with the same rules and specificity order as `httpx2._utils.URLPattern`."""
+
+    scheme: str
+    host: str
+    port: int | None
+    host_regex: re.Pattern[str] | None
+
+    @classmethod
+    def parse(cls, pattern: str) -> _ProxyPattern:
+        if pattern and ":" not in pattern:
+            raise ValueError(f"Invalid proxy pattern: {pattern}")  # noqa: TRY003
+        url = httpx2.URL(pattern)
+        scheme = "" if url.scheme == "all" else url.scheme
+        host = "" if url.host == "*" else url.host
+        if not url.host or url.host == "*":
+            host_regex: re.Pattern[str] | None = None
+        elif url.host.startswith("*."):
+            domain = re.escape(url.host[2:])
+            host_regex = re.compile(rf"^.+\.{domain}$")
+        elif url.host.startswith("*"):
+            domain = re.escape(url.host[1:])
+            host_regex = re.compile(rf"^(.+\.)?{domain}$")
+        else:
+            domain = re.escape(url.host)
+            host_regex = re.compile(rf"^{domain}$")
+        return cls(scheme=scheme, host=host, port=url.port, host_regex=host_regex)
+
+    @property
+    def priority(self) -> tuple[int, int, int]:
+        port_priority = 0 if self.port is not None else 1
+        host_priority = -len(self.host)
+        scheme_priority = -len(self.scheme)
+        return (port_priority, host_priority, scheme_priority)
+
+    def matches(self, other: httpx2.URL) -> bool:
+        if self.scheme and self.scheme != other.scheme:
+            return False
+        if self.host and self.host_regex is not None and not self.host_regex.match(other.host):
+            return False
+        return self.port is None or self.port == other.port
+
+
+def _parse_proxy_environment(effective_env: Mapping[str, str]) -> tuple[dict[str, str], dict[str, str]]:
+    """Parse proxy values and winning variable names matching `urllib.request.getproxies_environment`."""
+
+    proxies: dict[str, str] = {}
+    sources: dict[str, str] = {}
+    entries: list[tuple[str, str, str]] = []
+    for name, raw_value in effective_env.items():
+        if len(name) > 5 and name[-6] == "_" and name[-5:].lower() == "proxy":
+            scheme = name[:-6].lower()
+            if scheme in _RELEVANT_PROXY_SCHEMES:
+                value = raw_value.strip()
+                entries.append((name, value, scheme))
+                if value:
+                    proxies[scheme] = value
+                    sources[scheme] = name
+    if "REQUEST_METHOD" in effective_env:
+        proxies.pop("http", None)
+        sources.pop("http", None)
+    for name, value, scheme in entries:
+        if name[-6:] == "_proxy":
+            if value:
+                proxies[scheme] = value
+                sources[scheme] = name
+            else:
+                proxies.pop(scheme, None)
+                sources.pop(scheme, None)
+    return proxies, sources
+
+
+def _no_proxy_mount_key(hostname: str) -> str:
+    """Convert one `NO_PROXY` token into its `httpx2` mount key."""
+
+    if "://" in hostname:
+        return hostname
+    if _is_ipv4_hostname(hostname):
+        return f"all://{hostname}"
+    if _is_ipv6_hostname(hostname):
+        if "/" in hostname:
+            addr, _, subnet = hostname.partition("/")
+            return f"all://[{addr}]/{subnet}"
+        return f"all://[{hostname}]"
+    if hostname.lower() == "localhost":
+        return f"all://{hostname}"
+    return f"all://*{hostname}"
+
+
+def _detect_active_proxy_env_vars(
+    effective_env: Mapping[str, str],
+    endpoint: NormalizedEndpoint,
+) -> tuple[str, ...]:
+    """Return active outbound proxy env var names (never values) for `endpoint`, matching `httpx2`."""
+
+    proxies, sources = _parse_proxy_environment(effective_env)
+    if endpoint.scheme not in proxies and "all" not in proxies:
+        return ()
+
+    mounts: dict[str, str | None] = {
+        f"{scheme}://": sources[scheme] for scheme in ("http", "https", "all") if scheme in proxies
+    }
+
+    for raw_host in proxies.get("no", "").split(","):
+        hostname = raw_host.strip()
+        if hostname == "*":
+            return ()
+        if hostname:
+            mounts[_no_proxy_mount_key(hostname)] = None
+
+    parsed_mounts: list[tuple[_ProxyPattern, str | None]] = []
+    for pattern_str, source_var in mounts.items():
+        try:
+            pattern = _ProxyPattern.parse(pattern_str)
+        except (httpx2.InvalidURL, ValueError):
+            # Ignore unparseable NO_PROXY entries so malformed bypass rules never mask an active proxy.
+            continue
+        parsed_mounts.append((pattern, source_var))
+    parsed_mounts.sort(key=lambda item: item[0].priority)
+
+    target_url = httpx2.URL(endpoint.canonical_url)
+    for pattern, source_var in parsed_mounts:
+        if pattern.matches(target_url):
+            return () if source_var is None else (source_var,)
+    return ()
 
 
 def _sanitize_configuration_error(error: ServerConfigurationError) -> str:
@@ -456,6 +662,7 @@ def check_gateway_capture_loop(  # noqa: C901
             process_environment_overrides=process_environment_overrides,
         ) as settings:
             inference = settings.inference
+            effective_env: Mapping[str, str] = _snapshot_relevant_env(os.environ)
     except ServerConfigurationError as error:
         return GatewayLoopCheckResult(
             status=CheckStatus.INVALID_CONFIGURATION,
@@ -469,15 +676,12 @@ def check_gateway_capture_loop(  # noqa: C901
             limitations=("This check applies only to the Core background generation route.",),
         )
 
-    if env_file is not None:
-        file_env = read_environment_file(env_file)
-        effective_env: Mapping[str, str] = {**file_env, **os.environ} if process_environment_overrides else file_env
-    elif environment is not None:
-        effective_env = dict(environment)
-    else:
-        effective_env = dict(os.environ)
-
-    turn_header_status = validate_turn_header(inference.generation_headers)
+    effective_headers = _effective_generation_headers(
+        inference.generation_model,
+        inference.generation_headers,
+        effective_env,
+    )
+    turn_header_status = validate_turn_header(effective_headers)
 
     if inference.generation_model is None:
         core_summary = CoreRouteSummary(
@@ -533,7 +737,7 @@ def check_gateway_capture_loop(  # noqa: C901
             limitations=("This check applies only to the Core background generation route.",),
         )
 
-    proxy_vars = () if core_base is None else _detect_proxy_env_vars(effective_env, core_base.scheme)
+    proxy_vars = () if core_base is None else _detect_active_proxy_env_vars(effective_env, core_base)
     core_summary = CoreRouteSummary(
         config_source=config_source,
         generation_model=inference.generation_model,
@@ -581,7 +785,9 @@ def check_gateway_capture_loop(  # noqa: C901
             limitations=("This check applies only to the Core background generation route.",),
         )
 
-    if endpoints_match(core_base, core_request, normalized_gateway):
+    matches_gateway = endpoints_match(core_base, core_request, normalized_gateway)
+
+    if matches_gateway and not proxy_vars:
         if verified_direct_route:
             return GatewayLoopCheckResult(
                 status=CheckStatus.INVALID_CONFIGURATION,
@@ -616,7 +822,9 @@ def check_gateway_capture_loop(  # noqa: C901
                 gateway=gateway_summary,
                 operator_actions=(
                     "Set X-PowerContext-Turn to 'internal' (single ASCII case-insensitive value with no "
-                    "spaces or duplicates) in POWERCONTEXT_SERVER_INFERENCE_GENERATION_HEADERS.",
+                    "spaces or duplicates) in POWERCONTEXT_SERVER_INFERENCE_GENERATION_HEADERS (and fix or "
+                    "remove any invalid X-PowerContext-Turn entry in provider SDK custom headers such as "
+                    "OPENAI_CUSTOM_HEADERS or ANTHROPIC_CUSTOM_HEADERS).",
                 ),
                 limitations=("This finding applies only to the checked Core background generation route.",),
             )
@@ -708,7 +916,8 @@ def check_gateway_capture_loop(  # noqa: C901
             limitations=("This finding applies only to the checked Core background generation route.",),
         )
 
-    # Core's configured endpoint differs from the supplied Gateway URL.
+    # Either Core's configured endpoint differs from the supplied Gateway URL,
+    # or an active outbound proxy makes forwarding unresolved even when the URLs match.
     if verified_direct_route and not proxy_vars:
         return GatewayLoopCheckResult(
             status=CheckStatus.RULED_OUT,
@@ -730,6 +939,15 @@ def check_gateway_capture_loop(  # noqa: C901
         )
 
     if capture is GatewayCaptureSetting.OFF:
+        unresolved_note = (
+            "Outbound proxy environment variables are active for Core's endpoint, so offline inspection "
+            "cannot verify proxy forwarding; verify routing if another Gateway instance has capture enabled."
+            if proxy_vars
+            else (
+                "Core's endpoint differs from the supplied Gateway URL and was not verified direct; "
+                "verify routing if another Gateway instance has capture enabled."
+            )
+        )
         return GatewayLoopCheckResult(
             status=CheckStatus.RULED_OUT,
             reason="capture_disabled",
@@ -744,8 +962,7 @@ def check_gateway_capture_loop(  # noqa: C901
             limitations=(
                 "This finding applies only to the checked Core background generation route and the "
                 "supplied Gateway capture setting (PC_GATEWAY_SEDIMENT=off).",
-                "Core's endpoint differs from the supplied Gateway URL and was not verified direct; "
-                "verify routing if another Gateway instance has capture enabled.",
+                unresolved_note,
             ),
         )
 
@@ -755,8 +972,8 @@ def check_gateway_capture_loop(  # noqa: C901
             status=CheckStatus.INSUFFICIENT_INFORMATION,
             reason="proxy_routing_unresolved",
             summary=(
-                "Insufficient information: outbound proxy environment variables are configured in Core's "
-                f"environment ({proxy_list}), so offline inspection cannot confirm a direct route."
+                "Insufficient information: outbound proxy environment variables are active for Core's "
+                f"background generation endpoint ({proxy_list}), so offline inspection cannot confirm a direct route."
             ),
             checked_route=CHECKED_ROUTE_BACKGROUND_GENERATION,
             route_assessment=RouteAssessment.UNRESOLVED,
@@ -765,8 +982,7 @@ def check_gateway_capture_loop(  # noqa: C901
             operator_actions=(
                 f"Verify how outbound proxy routing ({proxy_list}) and NO_PROXY handle Core's "
                 "background generation endpoint and confirm traffic cannot reach the Gateway.",
-                "Remove the outbound proxy or confirm that the proxy bypasses the Gateway before "
-                "treating this route as direct.",
+                "Remove the outbound proxy or bypass the endpoint via NO_PROXY before treating this route as direct.",
             ),
             limitations=(
                 "Offline configuration inspection cannot evaluate proxy forwarding or network routing rules.",
@@ -775,13 +991,27 @@ def check_gateway_capture_loop(  # noqa: C901
         )
 
     actions: list[str] = []
-    if proxy_vars:
+    if proxy_vars and matches_gateway:
         proxy_list = ", ".join(proxy_vars)
         reason = "proxy_routing_unresolved"
         summary = (
-            "Insufficient information: outbound proxy environment variables are configured "
-            f"({proxy_list}) and different URL strings alone cannot prove a direct route, so offline "
-            "inspection cannot determine whether Core background generation bypasses the supplied Gateway."
+            "Insufficient information: outbound proxy environment variables are active for Core's "
+            f"background generation endpoint ({proxy_list}), so requests are sent to the proxy rather "
+            "than directly to the supplied Gateway and offline inspection cannot determine how the proxy "
+            "forwards them."
+        )
+        actions.append(
+            f"Verify how outbound proxy routing ({proxy_list}) and NO_PROXY handle Core's background "
+            "generation endpoint and whether the proxy forwards requests to the supplied Gateway."
+        )
+    elif proxy_vars:
+        proxy_list = ", ".join(proxy_vars)
+        reason = "proxy_routing_unresolved"
+        summary = (
+            "Insufficient information: outbound proxy environment variables are active for Core's "
+            f"background generation endpoint ({proxy_list}) and different URL strings alone cannot prove "
+            "a direct route, so offline inspection cannot determine whether Core background generation "
+            "bypasses the supplied Gateway."
         )
         actions.append(
             f"Verify outbound proxy routing ({proxy_list}), reverse proxies, DNS aliases, tunnels, and "
@@ -812,13 +1042,28 @@ def check_gateway_capture_loop(  # noqa: C901
             "Core configures X-PowerContext-Turn: internal; if traffic passes through a proxy to the "
             "Gateway, verify that the proxy preserves the X-PowerContext-Turn header unchanged."
         )
-    actions.append(
-        "If you confirm the route goes directly to the model provider without reaching the Gateway, "
-        "re-run with --verified-direct-route."
-    )
+    if proxy_vars and matches_gateway:
+        actions.append(
+            "If Core should reach the Gateway without this proxy, exclude the endpoint via NO_PROXY or "
+            "unset the proxy variable and re-run this check."
+        )
+    else:
+        actions.append(
+            "If you confirm the route goes directly to the model provider without reaching the Gateway, "
+            "re-run with --verified-direct-route."
+        )
     actions.append(
         "If the route reaches the Gateway with capture enabled, configure X-PowerContext-Turn: internal "
         "in POWERCONTEXT_SERVER_INFERENCE_GENERATION_HEADERS or set PC_GATEWAY_SEDIMENT=off."
+    )
+    limitation_note = (
+        "Offline configuration inspection cannot evaluate outbound proxy forwarding, header rewriting, "
+        "or network routing rules."
+        if proxy_vars and matches_gateway
+        else (
+            "Different URL strings alone cannot prove a direct route; offline configuration inspection "
+            "cannot resolve DNS, reverse proxies, tunnels, or outbound proxy forwarding."
+        )
     )
     return GatewayLoopCheckResult(
         status=CheckStatus.INSUFFICIENT_INFORMATION,
@@ -830,8 +1075,7 @@ def check_gateway_capture_loop(  # noqa: C901
         gateway=gateway_summary,
         operator_actions=tuple(actions),
         limitations=(
-            "Different URL strings alone cannot prove a direct route; offline configuration inspection "
-            "cannot resolve DNS, reverse proxies, tunnels, or outbound proxy forwarding.",
+            limitation_note,
             "This finding applies only to the checked Core background generation route.",
         ),
     )

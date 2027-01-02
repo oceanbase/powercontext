@@ -15,10 +15,14 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import Any
 
+import httpx2
 import pytest
+from openai import AsyncOpenAI
+from openai._models import FinalRequestOptions
 from pydantic import SecretStr
 from typer.testing import CliRunner, Result
 
@@ -41,6 +45,27 @@ def _write_env(path: Path, lines: list[str]) -> bytes:
     content = ("\n".join(lines) + "\n").encode("utf-8")
     path.write_bytes(content)
     return content
+
+
+@pytest.fixture(autouse=True)
+def _clean_ambient_provider_and_proxy_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep tests deterministic regardless of host shell proxy or provider env vars."""
+
+    for name in list(os.environ):
+        upper = name.upper()
+        if (
+            upper.startswith("POWERCONTEXT_SERVER_")
+            or upper
+            in {
+                "OPENAI_BASE_URL",
+                "OPENAI_CUSTOM_HEADERS",
+                "ANTHROPIC_BASE_URL",
+                "ANTHROPIC_CUSTOM_HEADERS",
+                "REQUEST_METHOD",
+            }
+            or upper.endswith("_PROXY")
+        ):
+            monkeypatch.delenv(name, raising=False)
 
 
 def _invoke_pair(args: list[str]) -> tuple[Result, Result, dict[str, Any]]:
@@ -682,3 +707,373 @@ def test_offline_check_creates_no_database_and_supports_root_json_flag(tmp_path:
     assert payload["reason"] == "valid_internal_turn_header"
     assert not missing_db.exists()
     assert not missing_db.parent.exists()
+
+
+def test_file_mode_retains_inherited_provider_and_proxy_settings(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Inherited OPENAI_BASE_URL from process env applies when absent from core.env.
+    core_env = tmp_path / "core.env"
+    _write_env(
+        core_env,
+        [
+            "POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL=openai-chat:local-fixture",
+        ],
+    )
+    monkeypatch.setenv("OPENAI_BASE_URL", "http://127.0.0.1:8787/gateway/v1")
+
+    text_res, _, payload = _invoke_pair([
+        "--env-file",
+        str(core_env),
+        "--gateway-url",
+        "http://127.0.0.1:8787/gateway/v1",
+        "--gateway-capture",
+        "on",
+    ])
+    assert text_res.exit_code == 1
+    assert payload["status"] == "potential_feedback_loop"
+    assert payload["reason"] == "gateway_capture_without_internal_turn_header"
+    assert payload["core"]["generation_base_url"] == "http://127.0.0.1:8787/gateway/v1"
+    assert payload["core"]["endpoint_source"] == "OPENAI_BASE_URL"
+
+    # When core.env explicitly sets OPENAI_BASE_URL, file mode wins over process env;
+    # --process-env-overrides flips precedence back to the process environment.
+    file_override_env = tmp_path / "file_override.env"
+    _write_env(
+        file_override_env,
+        [
+            "POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL=openai-chat:local-fixture",
+            "OPENAI_BASE_URL=https://api.openai.com/v1",
+        ],
+    )
+    file_wins = check_gateway_capture_loop(
+        env_file=file_override_env,
+        process_environment_overrides=False,
+        gateway_url="http://127.0.0.1:8787/gateway/v1",
+        gateway_capture="on",
+        verified_direct_route=True,
+    )
+    assert file_wins.status is CheckStatus.RULED_OUT
+    assert file_wins.reason == "verified_direct_route"
+    assert file_wins.core.generation_base_url == "https://api.openai.com/v1"
+
+    process_wins = check_gateway_capture_loop(
+        env_file=file_override_env,
+        process_environment_overrides=True,
+        gateway_url="http://127.0.0.1:8787/gateway/v1",
+        gateway_capture="on",
+    )
+    assert process_wins.status is CheckStatus.POTENTIAL_FEEDBACK_LOOP
+    assert process_wins.core.generation_base_url == "http://127.0.0.1:8787/gateway/v1"
+
+    # Inherited HTTPS_PROXY in process env prevents --verified-direct-route from returning 0 in file mode.
+    monkeypatch.delenv("OPENAI_BASE_URL")
+    monkeypatch.setenv("HTTPS_PROXY", "http://proxyuser:inherited-proxy-secret@proxy.internal:8080")
+    direct_env = tmp_path / "direct.env"
+    _write_env(
+        direct_env,
+        [
+            "POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL=openai-chat:local-fixture",
+            "POWERCONTEXT_SERVER_INFERENCE_GENERATION_BASE_URL=https://api.openai.com/v1",
+        ],
+    )
+    text_res, json_res, payload = _invoke_pair([
+        "--env-file",
+        str(direct_env),
+        "--gateway-url",
+        "http://127.0.0.1:8787/gateway/v1",
+        "--gateway-capture",
+        "on",
+        "--verified-direct-route",
+    ])
+    assert text_res.exit_code == 3
+    assert payload["status"] == "insufficient_information"
+    assert payload["reason"] == "proxy_routing_unresolved"
+    assert payload["core"]["proxy_env_vars"] == ["HTTPS_PROXY"]
+    assert "inherited-proxy-secret" not in text_res.output
+    assert "inherited-proxy-secret" not in json_res.output
+
+
+def test_openai_and_anthropic_sdk_custom_headers_precedence_and_redaction(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # 1. OPENAI_CUSTOM_HEADERS='X-PowerContext-Turn: Internal' alone rules out the capture loop (exit 0).
+    sdk_valid_env = tmp_path / "sdk_valid.env"
+    _write_env(
+        sdk_valid_env,
+        [
+            "POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL=openai-chat:local-fixture",
+            "POWERCONTEXT_SERVER_INFERENCE_GENERATION_BASE_URL=http://127.0.0.1:8787/gateway/v1",
+            "OPENAI_CUSTOM_HEADERS='X-PowerContext-Turn: Internal'",
+        ],
+    )
+    text_res, _, payload = _invoke_pair([
+        "--env-file",
+        str(sdk_valid_env),
+        "--gateway-url",
+        "http://127.0.0.1:8787/gateway/v1",
+        "--gateway-capture",
+        "on",
+    ])
+    assert text_res.exit_code == 0
+    assert payload["status"] == "ruled_out"
+    assert payload["reason"] == "valid_internal_turn_header"
+    assert payload["core"]["turn_header"] == "valid_internal"
+
+    # Cross-check with real OpenAI SDK client.
+    monkeypatch.setenv("OPENAI_CUSTOM_HEADERS", "X-PowerContext-Turn: Internal")
+    sdk_headers = AsyncOpenAI(api_key="test")._build_headers(
+        FinalRequestOptions(method="post", url="/chat/completions")
+    )
+    assert sdk_headers.get_list("x-powercontext-turn") == ["Internal"]
+    monkeypatch.delenv("OPENAI_CUSTOM_HEADERS")
+
+    # 2. OPENAI_CUSTOM_HEADERS='X-PowerContext-Turn: true' reports invalid_configuration (exit 2).
+    sdk_invalid_env = tmp_path / "sdk_invalid.env"
+    _write_env(
+        sdk_invalid_env,
+        [
+            "POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL=openai-chat:local-fixture",
+            "POWERCONTEXT_SERVER_INFERENCE_GENERATION_BASE_URL=http://127.0.0.1:8787/gateway/v1",
+            "OPENAI_CUSTOM_HEADERS='X-PowerContext-Turn: true'",
+        ],
+    )
+    text_res, _, payload = _invoke_pair([
+        "--env-file",
+        str(sdk_invalid_env),
+        "--gateway-url",
+        "http://127.0.0.1:8787/gateway/v1",
+        "--gateway-capture",
+        "on",
+    ])
+    assert text_res.exit_code == 2
+    assert payload["status"] == "invalid_configuration"
+    assert payload["reason"] == "invalid_turn_header"
+    assert payload["core"]["turn_header"] == "invalid"
+
+    # 3. Dedicated generation_headers take case-insensitive precedence over OPENAI_CUSTOM_HEADERS.
+    dedicated_wins_valid = check_gateway_capture_loop(
+        environment={
+            "POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL": "openai-chat:local-fixture",
+            "POWERCONTEXT_SERVER_INFERENCE_GENERATION_BASE_URL": "http://127.0.0.1:8787/gateway/v1",
+            "POWERCONTEXT_SERVER_INFERENCE_GENERATION_HEADERS": '{"X-PowerContext-Turn":"internal"}',
+            "OPENAI_CUSTOM_HEADERS": "x-powercontext-turn: true",
+        },
+        gateway_url="http://127.0.0.1:8787/gateway/v1",
+        gateway_capture="on",
+    )
+    assert dedicated_wins_valid.status is CheckStatus.RULED_OUT
+    assert dedicated_wins_valid.core.turn_header is TurnHeaderStatus.VALID_INTERNAL
+
+    dedicated_wins_invalid = check_gateway_capture_loop(
+        environment={
+            "POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL": "openai-chat:local-fixture",
+            "POWERCONTEXT_SERVER_INFERENCE_GENERATION_BASE_URL": "http://127.0.0.1:8787/gateway/v1",
+            "POWERCONTEXT_SERVER_INFERENCE_GENERATION_HEADERS": '{"x-powercontext-turn":"true"}',
+            "OPENAI_CUSTOM_HEADERS": "X-PowerContext-Turn: internal",
+        },
+        gateway_url="http://127.0.0.1:8787/gateway/v1",
+        gateway_capture="on",
+    )
+    assert dedicated_wins_invalid.status is CheckStatus.INVALID_CONFIGURATION
+    assert dedicated_wins_invalid.reason == "invalid_turn_header"
+
+    # Other dedicated headers do not suppress X-PowerContext-Turn from OPENAI_CUSTOM_HEADERS.
+    other_dedicated_header = check_gateway_capture_loop(
+        environment={
+            "POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL": "openai-chat:local-fixture",
+            "POWERCONTEXT_SERVER_INFERENCE_GENERATION_BASE_URL": "http://127.0.0.1:8787/gateway/v1",
+            "POWERCONTEXT_SERVER_INFERENCE_GENERATION_HEADERS": '{"Authorization":"Bearer token-secret"}',
+            "OPENAI_CUSTOM_HEADERS": "X-PowerContext-Turn: Internal",
+        },
+        gateway_url="http://127.0.0.1:8787/gateway/v1",
+        gateway_capture="on",
+    )
+    assert other_dedicated_header.status is CheckStatus.RULED_OUT
+    assert other_dedicated_header.core.turn_header is TurnHeaderStatus.VALID_INTERNAL
+
+    # Multi-line OPENAI_CUSTOM_HEADERS uses last-wins case-insensitively, matching AsyncOpenAI.
+    multiline_sdk = check_gateway_capture_loop(
+        environment={
+            "POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL": "openai-chat:local-fixture",
+            "POWERCONTEXT_SERVER_INFERENCE_GENERATION_BASE_URL": "http://127.0.0.1:8787/gateway/v1",
+            "OPENAI_CUSTOM_HEADERS": "X-PowerContext-Turn: true\nx-powercontext-turn: Internal\nX-Extra: foo",
+        },
+        gateway_url="http://127.0.0.1:8787/gateway/v1",
+        gateway_capture="on",
+    )
+    assert multiline_sdk.status is CheckStatus.RULED_OUT
+    assert multiline_sdk.core.turn_header is TurnHeaderStatus.VALID_INTERNAL
+
+    # Header values in OPENAI_CUSTOM_HEADERS are never exposed in text or JSON output.
+    secret_sdk_env = tmp_path / "sdk_secret.env"
+    _write_env(
+        secret_sdk_env,
+        [
+            "POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL=openai-chat:local-fixture",
+            "POWERCONTEXT_SERVER_INFERENCE_GENERATION_BASE_URL=http://127.0.0.1:8787/gateway/v1",
+            'OPENAI_CUSTOM_HEADERS="X-PowerContext-Turn: turn-env-secret-111\\nAuthorization: Bearer auth-env-secret-222"',
+        ],
+    )
+    text_res, json_res, payload = _invoke_pair([
+        "--env-file",
+        str(secret_sdk_env),
+        "--gateway-url",
+        "http://127.0.0.1:8787/gateway/v1",
+        "--gateway-capture",
+        "on",
+    ])
+    assert text_res.exit_code == 2
+    assert payload["reason"] == "invalid_turn_header"
+    for secret in ("turn-env-secret-111", "auth-env-secret-222"):
+        assert secret not in text_res.output
+        assert secret not in json_res.output
+
+    # Provider isolation: ANTHROPIC_CUSTOM_HEADERS applies to anthropic, not OPENAI_CUSTOM_HEADERS.
+    anthropic_env_marker = check_gateway_capture_loop(
+        environment={
+            "POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL": "anthropic:claude-sonnet-4-5",
+            "POWERCONTEXT_SERVER_INFERENCE_GENERATION_BASE_URL": "http://127.0.0.1:8787/gateway/v1",
+            "ANTHROPIC_CUSTOM_HEADERS": "X-PowerContext-Turn: Internal",
+        },
+        gateway_url="http://127.0.0.1:8787/gateway/v1",
+        gateway_capture="on",
+    )
+    assert anthropic_env_marker.status is CheckStatus.RULED_OUT
+    assert anthropic_env_marker.core.turn_header is TurnHeaderStatus.VALID_INTERNAL
+
+    wrong_provider_env_marker = check_gateway_capture_loop(
+        environment={
+            "POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL": "anthropic:claude-sonnet-4-5",
+            "POWERCONTEXT_SERVER_INFERENCE_GENERATION_BASE_URL": "http://127.0.0.1:8787/gateway/v1",
+            "OPENAI_CUSTOM_HEADERS": "X-PowerContext-Turn: Internal",
+        },
+        gateway_url="http://127.0.0.1:8787/gateway/v1",
+        gateway_capture="on",
+    )
+    assert wrong_provider_env_marker.status is CheckStatus.POTENTIAL_FEEDBACK_LOOP
+    assert wrong_provider_env_marker.core.turn_header is TurnHeaderStatus.ABSENT
+
+
+def test_matching_gateway_endpoint_with_active_proxy_is_unresolved_and_respects_no_proxy(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Equal generation and Gateway bases with HTTP_PROXY set and NO_PROXY covering only a different port
+    # sends requests to the proxy listener -> insufficient_information (exit 3), not exit 1.
+    proxy_env = tmp_path / "proxy_mismatch_port.env"
+    _write_env(
+        proxy_env,
+        [
+            "POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL=openai-chat:local-fixture",
+            "POWERCONTEXT_SERVER_INFERENCE_GENERATION_BASE_URL=http://127.0.0.1:8787/gateway/v1",
+            "HTTP_PROXY=http://proxyuser:proxy-secret-999@127.0.0.1:9999",
+            "NO_PROXY=127.0.0.1:9999",
+        ],
+    )
+    text_res, json_res, payload = _invoke_pair([
+        "--env-file",
+        str(proxy_env),
+        "--gateway-url",
+        "http://127.0.0.1:8787/gateway/v1",
+        "--gateway-capture",
+        "on",
+    ])
+    assert text_res.exit_code == 3
+    assert payload["status"] == "insufficient_information"
+    assert payload["reason"] == "proxy_routing_unresolved"
+    assert payload["route_assessment"] == "unresolved"
+    assert payload["core"]["proxy_env_vars"] == ["HTTP_PROXY"]
+    assert "different URL strings" not in payload["summary"]
+    assert "proxy-secret-999" not in text_res.output
+    assert "proxy-secret-999" not in json_res.output
+
+    # Cross-check with real httpx2 client: NO_PROXY=127.0.0.1:9999 still proxies 127.0.0.1:8787.
+    monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:9999")
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1:9999")
+    client = httpx2.AsyncClient()
+    assert client._transport_for_url(httpx2.URL("http://127.0.0.1:8787/gateway/v1/chat/completions")) is not (
+        client._transport
+    )
+    monkeypatch.delenv("HTTP_PROXY")
+    monkeypatch.delenv("NO_PROXY")
+
+    # Even with a valid or invalid X-PowerContext-Turn header, active proxy forwarding remains unresolved.
+    for turn_value, expected_header in (
+        ("internal", TurnHeaderStatus.VALID_INTERNAL),
+        ("true", TurnHeaderStatus.INVALID),
+    ):
+        proxied_with_header = check_gateway_capture_loop(
+            environment={
+                "POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL": "openai-chat:local-fixture",
+                "POWERCONTEXT_SERVER_INFERENCE_GENERATION_BASE_URL": "http://127.0.0.1:8787/gateway/v1",
+                "POWERCONTEXT_SERVER_INFERENCE_GENERATION_HEADERS": f'{{"X-PowerContext-Turn":"{turn_value}"}}',
+                "HTTP_PROXY": "http://127.0.0.1:9999",
+                "NO_PROXY": "127.0.0.1:9999",
+            },
+            gateway_url="http://127.0.0.1:8787/gateway/v1",
+            gateway_capture="on",
+        )
+        assert proxied_with_header.status is CheckStatus.INSUFFICIENT_INFORMATION
+        assert proxied_with_header.reason == "proxy_routing_unresolved"
+        assert proxied_with_header.route_assessment is RouteAssessment.UNRESOLVED
+        assert proxied_with_header.core.turn_header is expected_header
+
+    # When NO_PROXY covers the matching host/port (or wildcard *), httpx2 bypasses the proxy -> known Gateway route.
+    for no_proxy_value in ("127.0.0.1:8787", "http://127.0.0.1:8787", "127.0.0.1", "*"):
+        bypassed = check_gateway_capture_loop(
+            environment={
+                "POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL": "openai-chat:local-fixture",
+                "POWERCONTEXT_SERVER_INFERENCE_GENERATION_BASE_URL": "http://127.0.0.1:8787/gateway/v1",
+                "HTTP_PROXY": "http://127.0.0.1:9999",
+                "NO_PROXY": no_proxy_value,
+            },
+            gateway_url="http://127.0.0.1:8787/gateway/v1",
+            gateway_capture="on",
+        )
+        assert bypassed.status is CheckStatus.POTENTIAL_FEEDBACK_LOOP
+        assert bypassed.route_assessment is RouteAssessment.MATCHES_GATEWAY
+        assert bypassed.core.proxy_env_vars == ()
+
+    # Lowercase empty http_proxy clears uppercase HTTP_PROXY (matching urllib.request.getproxies_environment).
+    cleared_proxy = check_gateway_capture_loop(
+        environment={
+            "POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL": "openai-chat:local-fixture",
+            "POWERCONTEXT_SERVER_INFERENCE_GENERATION_BASE_URL": "http://127.0.0.1:8787/gateway/v1",
+            "HTTP_PROXY": "http://127.0.0.1:9999",
+            "http_proxy": "",
+        },
+        gateway_url="http://127.0.0.1:8787/gateway/v1",
+        gateway_capture="on",
+    )
+    assert cleared_proxy.status is CheckStatus.POTENTIAL_FEEDBACK_LOOP
+    assert cleared_proxy.core.proxy_env_vars == ()
+
+    # ALL_PROXY also makes matching http Gateway endpoint unresolved unless bypassed.
+    all_proxy = check_gateway_capture_loop(
+        environment={
+            "POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL": "openai-chat:local-fixture",
+            "POWERCONTEXT_SERVER_INFERENCE_GENERATION_BASE_URL": "http://127.0.0.1:8787/gateway/v1",
+            "ALL_PROXY": "http://127.0.0.1:9999",
+        },
+        gateway_url="http://127.0.0.1:8787/gateway/v1",
+        gateway_capture="on",
+    )
+    assert all_proxy.status is CheckStatus.INSUFFICIENT_INFORMATION
+    assert all_proxy.reason == "proxy_routing_unresolved"
+    assert all_proxy.core.proxy_env_vars == ("ALL_PROXY",)
+
+    # HTTPS_PROXY does not apply to an http:// Gateway endpoint.
+    https_only = check_gateway_capture_loop(
+        environment={
+            "POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL": "openai-chat:local-fixture",
+            "POWERCONTEXT_SERVER_INFERENCE_GENERATION_BASE_URL": "http://127.0.0.1:8787/gateway/v1",
+            "HTTPS_PROXY": "http://127.0.0.1:9999",
+        },
+        gateway_url="http://127.0.0.1:8787/gateway/v1",
+        gateway_capture="on",
+    )
+    assert https_only.status is CheckStatus.POTENTIAL_FEEDBACK_LOOP
+    assert https_only.core.proxy_env_vars == ()
