@@ -836,6 +836,20 @@ limitations under the License.
     }
   });
 
+  document.addEventListener('dashboard:session-expired', () => {
+    for (const [root, state] of instances) {
+      state.guard.invalidate();
+      if (!root.isConnected) {
+        instances.delete(root);
+        continue;
+      }
+      setBusy(root, false, state.config);
+      clearFieldErrors(root);
+      clearResult(root, state);
+      showErrorBanner(root, {kind: 'denied', status: 401, requestId: null}, state.config);
+    }
+  });
+
   document.addEventListener('htmx:afterSwap', mount);
   document.addEventListener('htmx:load', mount);
   document.addEventListener('DOMContentLoaded', mount);

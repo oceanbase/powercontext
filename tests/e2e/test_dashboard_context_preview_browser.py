@@ -584,6 +584,144 @@ def _verify_scope_switch_history_and_access_loss(
         assert prior_id not in login_html
 
 
+def _sign_in_to_preview(page: Any, base_url: str, scope_id: str, token: str) -> None:
+    page.goto(f"{base_url}/dashboard/context-preview?scope={scope_id}&lang=en")
+    page.locator('input[name="token"]').fill(token)
+    page.locator('button[type="submit"]').click()
+    page.wait_for_url("**/dashboard/**")
+    resp = page.goto(f"{base_url}/dashboard/context-preview?scope={scope_id}&lang=en")
+    assert resp is not None and resp.status == 200
+    page.wait_for_function(f"document.querySelector('[data-context-preview]')?.dataset.scope === {scope_id!r}")
+
+
+def _verify_scope_discovery_session_expiry(
+    playwright: Any,
+    context: Any,
+    page: Any,
+    run_requests: list[dict[str, Any]],
+    scope_a: str,
+    short_mem: str,
+    base_url: str,
+    token: str,
+) -> None:
+    _sign_in_to_preview(page, base_url, scope_a, token)
+
+    page.locator("[data-preview-query]").fill("deploy checklist")
+    page.locator("[data-preview-submit]").click()
+    playwright.expect(page.locator("[data-preview-result]")).to_be_visible()
+    assert short_mem in (page.locator("[data-preview-content]").text_content() or "")
+    prior_ids = _read_meta_ids(page)
+    assert len(prior_ids) >= 2
+
+    # Transient 503 on /dashboard/scope-options must leave the rendered preview intact.
+    def fail_scope_options_503(route: Any) -> None:
+        route.fulfill(
+            status=503,
+            headers={"Content-Type": "application/json", "Cache-Control": "no-store"},
+            body=json.dumps({"error": {"code": "service_unavailable"}}),
+        )
+
+    page.route("**/dashboard/scope-options*", fail_scope_options_503)
+    try:
+        page.locator(".scope-picker .ts-control").click()
+        search = page.locator(".scope-picker .dropdown-input")
+        with page.expect_response(
+            lambda resp: "/dashboard/scope-options" in resp.url and "TransientOutageCheck" in resp.url
+        ) as resp_503_info:
+            search.fill("TransientOutageCheck")
+        assert resp_503_info.value.status == 503
+        playwright.expect(page.locator("[data-scope-error]")).to_be_visible()
+        playwright.expect(page.locator("[data-preview-result]")).to_be_visible()
+        playwright.expect(page.locator("[data-preview-error]")).to_be_hidden()
+        assert short_mem in (page.locator("[data-preview-content]").text_content() or "")
+        assert _read_meta_ids(page) == prior_ids
+        search.press("Escape")
+    finally:
+        page.unroute("**/dashboard/scope-options*", fail_scope_options_503)
+
+    # Real 401 on /dashboard/scope-options must immediately scrub preview text, Receipt ID,
+    # and Request ID from page.content() BEFORE any further submit or navigation.
+    runs_before = len(run_requests)
+    context.clear_cookies()
+    page.locator(".scope-picker .ts-control").click()
+    search = page.locator(".scope-picker .dropdown-input")
+    with page.expect_response(
+        lambda resp: "/dashboard/scope-options" in resp.url and "SessionExpiredCheck" in resp.url
+    ) as resp_401_info:
+        search.fill("SessionExpiredCheck")
+    assert resp_401_info.value.status == 401
+    assert len(run_requests) == runs_before
+    playwright.expect(page.locator("[data-preview-error]")).to_be_visible()
+    playwright.expect(page.locator("[data-preview-error]")).to_have_attribute("data-error-kind", "denied")
+    playwright.expect(page.locator("[data-preview-error]")).to_have_attribute("data-error-status", "401")
+    _assert_result_scrubbed(playwright, page, prior_ids)
+    assert short_mem not in page.content()
+
+    # An in-flight preview fetch must also be aborted immediately when /dashboard/scope-options returns 401.
+    _sign_in_to_preview(page, base_url, scope_a, token)
+    page.locator("[data-preview-query]").fill("deploy checklist")
+
+    held_run_routes: list[Any] = []
+    aborted_run_urls: list[str] = []
+
+    def on_run_failed(req: Any) -> None:
+        if req.url.endswith("/dashboard/context-preview/run"):
+            aborted_run_urls.append(req.url)
+
+    def hold_run(route: Any) -> None:
+        held_run_routes.append(route)
+
+    page.on("requestfailed", on_run_failed)
+    page.route("**/dashboard/context-preview/run", hold_run)
+    try:
+        page.locator("[data-preview-submit]").click()
+        deadline = time.monotonic() + 5.0
+        while not held_run_routes and time.monotonic() < deadline:
+            page.wait_for_timeout(20)
+        assert len(held_run_routes) == 1
+        playwright.expect(page.locator("[data-preview-submit]")).to_be_disabled()
+
+        context.clear_cookies()
+        page.locator(".scope-picker .ts-control").click()
+        search = page.locator(".scope-picker .dropdown-input")
+        with page.expect_response(
+            lambda resp: "/dashboard/scope-options" in resp.url and "InFlightAbortCheck" in resp.url
+        ) as resp_abort_401:
+            search.fill("InFlightAbortCheck")
+        assert resp_abort_401.value.status == 401
+
+        playwright.expect(page.locator("[data-preview-submit]")).to_be_enabled()
+        playwright.expect(page.locator("[data-preview-error]")).to_be_visible()
+        playwright.expect(page.locator("[data-preview-error]")).to_have_attribute("data-error-status", "401")
+        for held_route in held_run_routes:
+            with suppress(Exception):
+                held_route.fulfill(
+                    status=200,
+                    headers={"Content-Type": "application/json", "Cache-Control": "no-store"},
+                    body=json.dumps({
+                        "scope_id": scope_a,
+                        "status": "ready",
+                        "content": "LATE RESPONSE AFTER SCOPE 401 MUST NOT APPEAR",
+                        "actual_utf8_bytes": 46,
+                        "reported_content_bytes": 46,
+                        "requested_max_bytes": 4096,
+                        "requested_sections": [{"family": "memory", "limit": 3}],
+                        "receipt_status": "unavailable",
+                        "receipt": None,
+                        "empty_explanation": None,
+                        "request_id": "req-late-after-scope-401",
+                    }),
+                )
+        page.wait_for_timeout(150)
+        assert aborted_run_urls
+        playwright.expect(page.locator("[data-preview-result]")).to_be_hidden()
+        assert "LATE RESPONSE AFTER SCOPE 401 MUST NOT APPEAR" not in page.content()
+        assert "req-late-after-scope-401" not in page.content()
+    finally:
+        page.unroute("**/dashboard/context-preview/run", hold_run)
+        page.remove_listener("requestfailed", on_run_failed)
+
+
 def test_context_preview_end_to_end_in_real_chromium(tmp_path: Path) -> None:
     playwright = pytest.importorskip("playwright.sync_api")
 
@@ -634,6 +772,9 @@ def test_context_preview_end_to_end_in_real_chromium(tmp_path: Path) -> None:
                 _verify_no_receipt_and_service_failure(playwright, page, scope_a)
                 _verify_scope_switch_history_and_access_loss(
                     playwright, context, page, scope_a, scope_b, short_mem, base_url, token
+                )
+                _verify_scope_discovery_session_expiry(
+                    playwright, context, page, run_requests, scope_a, short_mem, base_url, token
                 )
                 assert page_errors == []
             finally:
