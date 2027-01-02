@@ -402,6 +402,44 @@ def test_lowercase_no_proxy_takes_precedence(
     )
 
 
+@pytest.mark.parametrize(
+    ("scheme", "proxies", "expected"),
+    [
+        ("http", {"HTTP_PROXY": True, "http_proxy": False}, None),
+        ("http", {"HTTP_PROXY": True, "http_proxy": True}, "http_proxy"),
+        ("https", {"HTTPS_PROXY": True, "https_proxy": False}, None),
+        ("https", {"HTTPS_PROXY": True, "ALL_PROXY": True}, "HTTPS_PROXY"),
+        ("http", {"HTTP_PROXY": True, "http_proxy": False, "ALL_PROXY": True}, "ALL_PROXY"),
+        ("http", {"ALL_PROXY": True, "all_proxy": False}, None),
+        ("https", {"ALL_PROXY": True, "all_proxy": True}, "all_proxy"),
+    ],
+)
+def test_only_effective_proxy_affects_gateway_route(
+    monkeypatch: pytest.MonkeyPatch,
+    scheme: str,
+    proxies: dict[str, bool],
+    expected: str | None,
+) -> None:
+    endpoint = f"{scheme}://127.0.0.1:8787/v1"
+    for name, enabled in proxies.items():
+        monkeypatch.setenv(name, "http://127.0.0.1:8080" if enabled else "")
+    report = checker.evaluate_gateway_capture_loop(
+        environment={
+            "POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL": "openai-chat:gpt-4o-mini",
+            "POWERCONTEXT_SERVER_INFERENCE_GENERATION_BASE_URL": endpoint,
+        },
+        gateway_url=endpoint,
+        gateway_capture="enabled",
+    )
+    if expected is None:
+        assert report.finding == "potential_feedback_loop"
+        assert report.checks.proxy_env_vars_present == ()
+    else:
+        assert report.finding == "insufficient_information"
+        expected_name = expected.upper() if os.name == "nt" else expected
+        assert report.checks.proxy_env_vars_present == (expected_name,)
+
+
 def test_no_proxy_bypasses_matching_host() -> None:
     env = {
         "POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL": "openai:gpt-4o-mini",

@@ -67,11 +67,6 @@ _TURN_HEADER_KEY = "x-powercontext-turn"
 _MAX_HEADER_ID_BYTES = 256
 _OPENAI_PROVIDERS = frozenset({"openai", "openai-chat", "openai-responses"})
 _CLI_PROVIDERS = frozenset({"claude-cli", "gemini-cli", "grok", "openai-codex", "qwen", "kimi"})
-_PROXY_VARS_BY_SCHEME: dict[str, tuple[str, ...]] = {
-    "http": ("http_proxy", "HTTP_PROXY", "all_proxy", "ALL_PROXY"),
-    "https": ("https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY"),
-}
-_ALL_PROXY_VARS = ("http_proxy", "HTTP_PROXY", "https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY")
 
 
 @dataclass(frozen=True)
@@ -297,18 +292,27 @@ def _split_no_proxy_entry(entry: str) -> tuple[str, int | None]:
     return entry, None
 
 
+def _effective_proxy_name(env: Mapping[str, str], scheme: str) -> str | None:
+    # An empty lowercase value clears its uppercase counterpart, but leaves ALL_PROXY available.
+    for lower in (f"{scheme}_proxy", "all_proxy"):
+        name = lower if lower in env else lower.upper()
+        if env.get(name, "").strip():
+            return name
+    return None
+
+
 def _active_proxy_var_names(env: Mapping[str, str], endpoint: NormalizedEndpoint | None) -> tuple[str, ...]:
     """Return names (never values) of proxy environment variables that may affect the target."""
     if endpoint is None:
-        return tuple(sorted(name for name in _ALL_PROXY_VARS if env.get(name, "").strip()))
-    # HTTPX follows urllib: even an empty lowercase value clears the uppercase exclusion.
+        active = {_effective_proxy_name(env, scheme) for scheme in ("http", "https")}
+        return tuple(sorted(name for name in active if name is not None))
     no_proxy = env.get("no_proxy", env.get("NO_PROXY", ""))
     if no_proxy and any(
         _matches_no_proxy_entry(endpoint.hostname, endpoint.port, item) for item in no_proxy.split(",")
     ):
         return ()
-    candidates = _PROXY_VARS_BY_SCHEME.get(endpoint.scheme, _ALL_PROXY_VARS)
-    return tuple(sorted(name for name in candidates if env.get(name, "").strip()))
+    proxy = _effective_proxy_name(env, endpoint.scheme)
+    return (proxy,) if proxy else ()
 
 
 def _safe_error_fields(cause: Exception) -> tuple[str, ...]:
