@@ -39,7 +39,20 @@ limitations under the License.
     if ([401, 403].includes(detail.xhr?.status)) clearSelection();
   }
 
+  // HTMX may deliver a full Dashboard login page for an expired session before
+  // responseError fires. Stop that swap so stale startup forms cannot return.
+  function beforeSwap({detail}) {
+    const xhr = detail.xhr;
+    if (![401, 403].includes(xhr?.status)) return;
+    const dashboardHtml = xhr.getResponseHeader?.('X-Dashboard-HTML') === '1';
+    if (!dashboardHtml) return;
+    detail.shouldSwap = false;
+    detail.isError = false;
+    clearSelection();
+  }
+
   document.addEventListener('powercontext:access-denied', clearSelection);
+  document.addEventListener('htmx:beforeSwap', beforeSwap);
   document.addEventListener('htmx:beforeRequest', trackRead);
   document.addEventListener('htmx:historyCacheMiss', trackRead);
   document.addEventListener('htmx:historyCacheMissLoadError', onError);
