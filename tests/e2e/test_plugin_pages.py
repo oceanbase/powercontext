@@ -223,8 +223,8 @@ const frame = {
 };
 let listener;
 globalThis.me = selector =>
-  selector === undefined ? { run: body => body({}) } : selector === 'iframe' ? frame : { remove() {}, hidden: true };
-globalThis.document = { documentElement: { getAttribute: () => 'light' } };
+  selector === undefined ? { run: body => body(new EventTarget()) } : selector === 'iframe' ? frame : { remove() {}, hidden: true };
+globalThis.document = Object.assign(new EventTarget(), { documentElement: { getAttribute: () => 'light' } });
 globalThis.location = new URL('http://dashboard.test/dashboard/plugins/demo');
 globalThis.window = { addEventListener: (type, handler) => { listener = handler; }, removeEventListener() {} };
 globalThis.fetch = async (url, init) => {

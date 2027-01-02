@@ -26,6 +26,8 @@ import { Reader } from "./pages/Reader";
 import { Retrieval } from "./pages/Retrieval";
 import { Settings } from "./pages/Settings";
 import type { Location } from "./types";
+import { ApiError } from "./services";
+
 function Workspace({
   space,
   initialScope = "",
@@ -41,6 +43,8 @@ function Workspace({
   const [selected, setSelected] = useState(initialScope);
   const [tab, setTab] = useState("documents");
   const [location, setLocation] = useState<Location>();
+  // React Query keeps the old list after a failed refresh. Discard the reader and pending searches on expiry.
+  if (libraries.error instanceof ApiError && libraries.error.status === 401) return <Failure error={libraries.error} />;
   const items = libraries.data?.items || [];
   const kb = items.find((item) => item.scope_id === selected);
   const displayedLibrary = items.find((item) => item.scope_id === (location?.scope ?? selected));
@@ -140,6 +144,10 @@ export function App() {
   const host = useHostContext();
   const hostLibrary = useLibrary(host.data?.scopeId);
   const [selected, setSelected] = useState<string>();
+  const sessionError = [spaces.error, defaults.error, hostLibrary.error, changeDefault.error].find(
+    (error) => error instanceof ApiError && error.status === 401,
+  );
+  if (sessionError) return <Failure error={sessionError} />;
   const preferred =
     selected ?? hostLibrary.data?.space_scope_id ?? (defaults.data?.available ? defaults.data.space_scope_id : "");
   const space = spaces.data?.items.find((item) => item.space_scope_id === preferred);
