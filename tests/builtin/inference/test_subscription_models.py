@@ -27,7 +27,6 @@ from pydantic import BaseModel
 from pydantic_ai import Agent
 from pydantic_ai.exceptions import UserError
 
-from powercontext.builtin.artifacts.memory.reranking import MemoryRerankCandidate
 from powercontext.builtin.inference import gemini_cli
 from powercontext.builtin.inference.budget import EffectiveRequestBudget
 from powercontext.builtin.inference.claude_cli import ClaudeCliModel
@@ -38,15 +37,15 @@ from powercontext.builtin.inference.pydantic_ai import (
 )
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
 from powercontext.builtin.processing_diagnostics import ProcessingFailureReason, classify_processing_error
-from powercontext.builtin.runtime import BuiltinConfig, RuntimeConfig, preflight_builtin_runtime
+from powercontext.builtin.records import ArtifactWrite
+from powercontext.builtin.runtime import BuiltinConfig, RuntimeConfig, open_builtin_runtime, preflight_builtin_runtime
 from powercontext.builtin.runtime.composition import (
     BuiltinConfigurationError,
-    _generation_pipelines,
     _open_pydantic_ai_model,
 )
 from powercontext.builtin.runtime.config import GenerationRequestBudgetConfig, InferenceConfig
 from powercontext.builtin.runtime.decision_model import DecisionOutcome, DecisionRequest
-from powercontext.builtin.sources import BUILTIN_SOURCE_REGISTRY
+from powercontext.builtin.scope import ScopeDraft
 
 
 class _Input(BaseModel):
@@ -238,21 +237,36 @@ def test_claude_cli_can_supply_composed_rerank_and_decision(tmp_path, claude_exe
 
     async def run() -> None:
         await preflight_builtin_runtime(config)
-        async with AsyncExitStack() as resources:
-            pipelines = await _generation_pipelines(
-                config.inference, config.runtime, resources, None, BUILTIN_SOURCE_REGISTRY
+        async with open_builtin_runtime(config) as runtime:
+            assert runtime.scopes is not None
+            scope = (
+                await runtime.scopes.create(
+                    ScopeDraft(title="Claude CLI", summary="Claude CLI", idempotency_key="claude-cli")
+                )
+            ).scope_id
+            for text in ("relevant memory first candidate", "relevant memory second candidate"):
+                await runtime.records.for_scope(scope).create_artifact(
+                    "atomic-memory", ArtifactWrite(content={"kind": "decision", "text": text})
+                )
+
+            monkeypatch.setenv("SYNTHETIC_CLAUDE_RESULT", '{"selected_ranks":[1]}')
+            assert runtime.atomic_memory is not None
+            first_selected = await runtime.atomic_memory.for_scope(scope).search(
+                "relevant memory", limit=1, mode="text"
             )
-            reranker, decision = pipelines[6:8]
-            assert reranker is not None and decision is not None
             monkeypatch.setenv("SYNTHETIC_CLAUDE_RESULT", '{"selected_ranks":[2]}')
-            reranked = await reranker.rerank(
-                "Find the relevant Memory",
-                (MemoryRerankCandidate(rank=1, text="first"), MemoryRerankCandidate(rank=2, text="second")),
-                1,
+            second_selected = await runtime.atomic_memory.for_scope(scope).search(
+                "relevant memory", limit=1, mode="text"
             )
-            assert reranked.selected_ranks == (2,)
+            assert len(first_selected.hits) == 1 and len(second_selected.hits) == 1
+            assert {first_selected.hits[0].text, second_selected.hits[0].text} == {
+                "relevant memory first candidate",
+                "relevant memory second candidate",
+            }
+
+            assert runtime.decision_model is not None
             monkeypatch.setenv("SYNTHETIC_CLAUDE_RESULT", '{"answer":"yes"}')
-            result = await decision.evaluate(DecisionRequest("test", "Is the Memory relevant?", "second"))
+            result = await runtime.decision_model.evaluate(DecisionRequest("test", "Is the Memory relevant?", "second"))
             assert result.outcome == DecisionOutcome.YES and not result.used_fallback
 
     asyncio.run(run())

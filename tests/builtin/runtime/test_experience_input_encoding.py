@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-from contextlib import AsyncExitStack
 from typing import Literal
 
 import pytest
@@ -28,16 +27,10 @@ from pydantic_ai.models.function import FunctionModel
 from pydantic_ai.usage import RequestUsage
 
 from powercontext.builtin.artifacts.experience import ExperienceContent
-from powercontext.builtin.artifacts.generation import (
-    ArtifactGenerationInput,
-    GenerationEvidence,
-    GenerationEvidenceKind,
-)
 from powercontext.builtin.inference.errors import InferencePrivacyError, InvalidInferenceOutputError
 from powercontext.builtin.inference.input_encoding import INPUT_ENCODING_SCHEMA, INPUT_ENCODING_SCHEMA_V2, decode_input
-from powercontext.builtin.inference.models import InferenceUsage
 from powercontext.builtin.inference.privacy import InferenceProtectionConfig
-from powercontext.builtin.inference.usage import bind_usage_reporter, collect_input_encodings
+from powercontext.builtin.inference.usage import collect_input_encodings
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
 from powercontext.builtin.records import ArtifactWrite
 from powercontext.builtin.review import InvalidCandidateError
@@ -46,15 +39,17 @@ from powercontext.builtin.runtime import (
     BuiltinConfig,
     CaptureSource,
     GenerateExperienceRequest,
+    GenerateSkillRequest,
     GetExperienceRequest,
     ListCandidatesRequest,
+    SkillGenerationOrigin,
     composition,
     open_builtin_runtime,
 )
 from powercontext.builtin.runtime.config import InferenceConfig, RuntimeConfig
 from powercontext.builtin.scope import ScopeDraft
-from powercontext.builtin.sources import BUILTIN_SOURCE_REGISTRY
-from powercontext.builtin.statistics import ModelUsageOperation, ModelUsagePurpose
+from powercontext.builtin.statistics import ModelUsagePurpose
+from powercontext.sources import SourceRef
 
 
 def _proposal() -> ExperienceContent:
@@ -66,20 +61,21 @@ def _proposal() -> ExperienceContent:
     )
 
 
-def _repeated_input() -> ArtifactGenerationInput:
-    # A deterministic algorithm fixture, not a claim about dataset compression.
-    content = "Run the migration and preserve the observed failure before retrying. " * 100
-    return ArtifactGenerationInput(
-        evidence=tuple(
-            GenerationEvidence(
-                evidence_id=f"source:content/task-{index}",
-                kind=GenerationEvidenceKind.SOURCE,
-                content=content,
+_REPEATED_EVIDENCE = "Run the migration and preserve the observed failure before retrying. " * 100
+
+
+async def _capture_repeated_sources(runtime, name: str) -> tuple[str, tuple[SourceRef, ...]]:
+    assert runtime.scopes is not None
+    scope = (await runtime.scopes.create(ScopeDraft(title=name, summary=name, idempotency_key=name))).scope_id
+    refs = tuple([
+        (
+            await runtime.sources.for_scope(scope).capture(
+                CaptureSource(source_id=f"task-{index}", content=_REPEATED_EVIDENCE, metadata={})
             )
-            for index in range(3)
-        ),
-        target_evidence_id=None,
-    )
+        ).source_ref
+        for index in range(3)
+    ])
+    return scope, refs
 
 
 def _prompt(messages) -> str:
@@ -110,10 +106,9 @@ def controlled_model(monkeypatch):
 
 @pytest.mark.parametrize("mode", ["off", "shadow", "active"])
 def test_configured_experience_encoding_preserves_evidence_and_attributes_actual_usage(
-    controlled_model, mode: Literal["off", "shadow", "active"]
+    controlled_model, tmp_path, mode: Literal["off", "shadow", "active"]
 ) -> None:
     prompts: list[str] = []
-    usages: list[InferenceUsage] = []
 
     async def respond(messages, info):
         prompts.append(_prompt(messages))
@@ -122,35 +117,26 @@ def test_configured_experience_encoding_preserves_evidence_and_attributes_actual
             usage=RequestUsage(input_tokens=19, output_tokens=11),
         )
 
-    async def report(purpose, operation, usage):
-        assert purpose is ModelUsagePurpose.EXPERIENCE_GENERATION
-        assert operation is ModelUsageOperation.GENERATION
-        usages.append(usage)
-
     controlled_model(respond)
 
     async def scenario():
-        async with AsyncExitStack() as resources:
-            pipelines = await composition._generation_pipelines(
-                InferenceConfig(generation_model="test", input_encoding={"experience.generate": mode}),
-                RuntimeConfig(),
-                resources,
-                None,
-                BUILTIN_SOURCE_REGISTRY,
-            )
-            generator = pipelines[3]
-            assert generator is not None
-            value = _repeated_input()
-            with (
-                collect_input_encodings() as reports,
-                bind_usage_reporter(report, generation_purpose=ModelUsagePurpose.EXPERIENCE_GENERATION),
-            ):
-                assert await generator.generate(value) == _proposal()
+        config = BuiltinConfig(
+            database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / f'usage-{mode}.db'}"),
+            inference=InferenceConfig(generation_model="test", input_encoding={"experience.generate": mode}),
+            runtime=RuntimeConfig(model_usage_write_timeout_seconds=5.0, model_usage_flush_timeout_seconds=10.0),
+        )
+        async with open_builtin_runtime(config) as runtime:
+            scope, refs = await _capture_repeated_sources(runtime, f"usage-{mode}")
+            with collect_input_encodings() as reports:
+                generated = await runtime.experience.for_scope(scope).generate(GenerateExperienceRequest(sources=refs))
+            assert generated.candidate is not None
+            assert generated.candidate.proposal == _proposal()
             assert len(prompts) == 1
-            assert _restored(prompts[0]) == value.model_dump_json()
-            assert len(usages) == 1
-            assert (usages[0].requests, usages[0].input_tokens, usages[0].output_tokens) == (1, 19, 11)
-            assert usages[0].input_encodings == tuple(reports)
+            document = json.loads(_restored(prompts[0]))
+            assert [json.loads(item["content"])["content"] for item in document["evidence"]] == [_REPEATED_EVIDENCE] * 3
+            assert (json.loads(prompts[0]).get("schema") in {INPUT_ENCODING_SCHEMA, INPUT_ENCODING_SCHEMA_V2}) is (
+                mode == "active"
+            )
             if mode == "off":
                 assert reports == []
             else:
@@ -159,12 +145,20 @@ def test_configured_experience_encoding_preserves_evidence_and_attributes_actual
                 assert reports[0].candidate_bytes is not None
                 assert reports[0].candidate_bytes < reports[0].original_bytes
                 assert reports[0].reason == ("applied" if mode == "active" else "shadow_candidate")
-            assert (prompts[0] != value.model_dump_json()) is (mode == "active")
+
+        async with open_builtin_runtime(config) as reopened:
+            statistics = await reopened.statistics.for_scope(scope).overview()
+            usage = statistics.usage.totals.generation
+            assert (usage.requests, usage.input_tokens, usage.output_tokens) == (1, 19, 11)
+            purpose = next(
+                item for item in statistics.usage.by_purpose if item.purpose is ModelUsagePurpose.EXPERIENCE_GENERATION
+            )
+            assert purpose.generation == usage
 
     asyncio.run(scenario())
 
 
-def test_shared_input_type_does_not_enable_skill_encoding(controlled_model) -> None:
+def test_shared_input_type_does_not_enable_skill_encoding(controlled_model, tmp_path) -> None:
     prompts: list[str] = []
 
     async def respond(messages, info):
@@ -174,24 +168,23 @@ def test_shared_input_type_does_not_enable_skill_encoding(controlled_model) -> N
     controlled_model(respond)
 
     async def scenario():
-        async with AsyncExitStack() as resources:
-            pipelines = await composition._generation_pipelines(
-                InferenceConfig(generation_model="test", input_encoding={"experience.generate": "active"}),
-                RuntimeConfig(),
-                resources,
-                None,
-                BUILTIN_SOURCE_REGISTRY,
-            )
-            experience, skill = pipelines[3:5]
-            assert experience is not None and skill is not None
-            value = _repeated_input()
+        config = BuiltinConfig(
+            database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'skill-off.db'}"),
+            inference=InferenceConfig(generation_model="test", input_encoding={"experience.generate": "active"}),
+        )
+        async with open_builtin_runtime(config) as runtime:
+            scope, refs = await _capture_repeated_sources(runtime, "skill-off")
             with collect_input_encodings() as reports:
-                assert await experience.generate(value) is None
-                assert await skill.generate(value) is None
+                experience = await runtime.experience.for_scope(scope).generate(GenerateExperienceRequest(sources=refs))
+                skill = await runtime.skill.for_scope(scope).generate(
+                    GenerateSkillRequest(origin=SkillGenerationOrigin.SOURCE, sources=refs, artifacts=())
+                )
+            assert experience.candidate is None
+            assert skill.candidate is None
             assert len(prompts) == 2
-            assert prompts[0] != value.model_dump_json()
-            assert _restored(prompts[0]) == value.model_dump_json()
-            assert prompts[1] == value.model_dump_json()
+            assert json.loads(prompts[0]).get("schema") in {INPUT_ENCODING_SCHEMA, INPUT_ENCODING_SCHEMA_V2}
+            assert "schema" not in json.loads(prompts[1])
+            assert _restored(prompts[0]) == prompts[1]
             assert [report.stage for report in reports] == ["experience.generate"]
 
     asyncio.run(scenario())
@@ -397,7 +390,9 @@ def test_experience_original_privacy_failure_never_calls_model_or_writes_candida
     asyncio.run(scenario())
 
 
-def test_experience_candidate_outside_privacy_profile_falls_back_to_checked_original(controlled_model) -> None:
+def test_experience_candidate_outside_privacy_profile_falls_back_to_checked_original(
+    controlled_model, tmp_path
+) -> None:
     prompts: list[str] = []
 
     async def respond(messages, info):
@@ -407,24 +402,24 @@ def test_experience_candidate_outside_privacy_profile_falls_back_to_checked_orig
     controlled_model(respond)
 
     async def scenario():
-        async with AsyncExitStack() as resources:
-            pipelines = await composition._generation_pipelines(
-                InferenceConfig(
-                    generation_model="test",
-                    input_encoding={"experience.generate": "active"},
-                    protection=InferenceProtectionConfig(mode="enforcing", max_json_depth=8),
-                ),
-                RuntimeConfig(),
-                resources,
-                None,
-                BUILTIN_SOURCE_REGISTRY,
-            )
-            generator = pipelines[3]
-            assert generator is not None
-            value = _repeated_input()
+        config = BuiltinConfig(
+            database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'privacy-fallback.db'}"),
+            inference=InferenceConfig(
+                generation_model="test",
+                input_encoding={"experience.generate": "active"},
+                protection=InferenceProtectionConfig(mode="enforcing", max_json_depth=8),
+            ),
+        )
+        async with open_builtin_runtime(config) as runtime:
+            scope, refs = await _capture_repeated_sources(runtime, "privacy-fallback")
             with collect_input_encodings() as reports:
-                assert await generator.generate(value) is None
-            assert prompts == [value.model_dump_json()]
+                generated = await runtime.experience.for_scope(scope).generate(GenerateExperienceRequest(sources=refs))
+            assert generated.candidate is None
+            assert len(prompts) == 1
+            assert "schema" not in json.loads(prompts[0])
+            assert [json.loads(item["content"])["content"] for item in json.loads(prompts[0])["evidence"]] == [
+                _REPEATED_EVIDENCE
+            ] * 3
             assert len(reports) == 1
             assert reports[0].reason == "privacy_profile_unsupported"
             assert reports[0].candidate_bytes is not None and reports[0].candidate_bytes < reports[0].original_bytes
@@ -433,33 +428,28 @@ def test_experience_candidate_outside_privacy_profile_falls_back_to_checked_orig
     asyncio.run(scenario())
 
 
-def test_forbidden_candidate_is_rejected_instead_of_falling_back_to_original(controlled_model) -> None:
+def test_forbidden_candidate_is_rejected_instead_of_falling_back_to_original(controlled_model, tmp_path) -> None:
     async def respond(messages, info):
         pytest.fail("A prohibited candidate must not fall back and reach the model")
 
     controlled_model(respond)
 
     async def scenario():
-        async with AsyncExitStack() as resources:
-            pipelines = await composition._generation_pipelines(
-                InferenceConfig(
-                    generation_model="test",
-                    input_encoding={"experience.generate": "active"},
-                    protection=InferenceProtectionConfig(
-                        mode="enforcing", forbidden_values=(SecretStr(INPUT_ENCODING_SCHEMA_V2),)
-                    ),
+        config = BuiltinConfig(
+            database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'forbidden-candidate.db'}"),
+            inference=InferenceConfig(
+                generation_model="test",
+                input_encoding={"experience.generate": "active"},
+                protection=InferenceProtectionConfig(
+                    mode="enforcing", forbidden_values=(SecretStr(INPUT_ENCODING_SCHEMA_V2),)
                 ),
-                RuntimeConfig(),
-                resources,
-                None,
-                BUILTIN_SOURCE_REGISTRY,
-            )
-            generator = pipelines[3]
-            assert generator is not None
-            value = _repeated_input()
-            assert INPUT_ENCODING_SCHEMA_V2 not in value.model_dump_json()
+            ),
+        )
+        async with open_builtin_runtime(config) as runtime:
+            scope, refs = await _capture_repeated_sources(runtime, "forbidden-candidate")
+            assert INPUT_ENCODING_SCHEMA_V2 not in _REPEATED_EVIDENCE
             with pytest.raises(InferencePrivacyError) as error:
-                await generator.generate(value)
+                await runtime.experience.for_scope(scope).generate(GenerateExperienceRequest(sources=refs))
             assert error.value.decision == "block"
             assert error.value.reason_codes == ("forbidden_content",)
 

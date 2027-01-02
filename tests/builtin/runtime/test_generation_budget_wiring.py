@@ -17,7 +17,7 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import AsyncExitStack
+import json
 from types import SimpleNamespace
 from typing import Any
 
@@ -26,42 +26,29 @@ from pydantic_ai.messages import ModelResponse, TextPart
 from pydantic_ai.models.function import FunctionModel
 from pydantic_ai.usage import RequestUsage
 
-from powercontext.artifacts import ArtifactRef
-from powercontext.builtin.artifacts.atomic_memory.extraction import (
-    AtomicMemoryEvidence,
-    AtomicMemoryExtractionInput,
-)
-from powercontext.builtin.artifacts.memory import MemoryHit
 from powercontext.builtin.artifacts.profile.service import _generate_within_budget
 from powercontext.builtin.inference import InferenceBudgetExceededError
 from powercontext.builtin.inference.budget import RequestEstimate, admit_request
-from powercontext.builtin.runtime import composition
+from powercontext.builtin.persistence.sqlite import SQLiteConfig
+from powercontext.builtin.records import ArtifactWrite
+from powercontext.builtin.runtime import (
+    BuiltinConfig,
+    CaptureSource,
+    GenerateSkillRequest,
+    SkillGenerationOrigin,
+    composition,
+    open_builtin_runtime,
+)
 from powercontext.builtin.runtime.config import (
     GenerationOperationBudgetConfig,
     GenerationRequestBudgetConfig,
     InferenceConfig,
     RuntimeConfig,
 )
-from powercontext.builtin.sources import BUILTIN_SOURCE_REGISTRY
-from powercontext.sources import SourceRef
+from powercontext.builtin.scope import ScopeDraft
 
 
-def _value() -> AtomicMemoryExtractionInput:
-    return AtomicMemoryExtractionInput(
-        evidence=tuple(
-            AtomicMemoryEvidence(
-                evidence_id=f"source:{index}",
-                source_ref=SourceRef(source_type="content", source_id=f"turn-{index}"),
-                journal_position=index + 1,
-                content={"content": "Use migration tests.", "metadata": {"note": "preserve evidence; " * 120}},
-                source_metadata={"metadata": {"note": "preserve evidence; " * 120}},
-            )
-            for index in range(3)
-        )
-    )
-
-
-def test_atomic_extraction_rejects_before_dispatch_when_the_payload_does_not_fit(monkeypatch) -> None:
+def test_atomic_extraction_rejects_before_dispatch_when_the_payload_does_not_fit(monkeypatch, tmp_path) -> None:
     sent: list[Any] = []
 
     async def respond(messages, info):
@@ -75,24 +62,33 @@ def test_atomic_extraction_rejects_before_dispatch_when_the_payload_does_not_fit
     monkeypatch.setattr(composition, "_open_pydantic_ai_model", open_model)
 
     async def scenario() -> None:
-        async with AsyncExitStack() as resources:
-            pipelines = await composition._generation_pipelines(
-                InferenceConfig(
-                    generation_model="test",
-                    generation_request_budget=GenerationRequestBudgetConfig(input_tokens_limit=1_000),
-                    generation_operation_budgets={
-                        "atomic_memory.extract": GenerationOperationBudgetConfig(input_tokens_limit=50)
-                    },
-                ),
-                RuntimeConfig(),
-                resources,
-                None,
-                BUILTIN_SOURCE_REGISTRY,
-            )
-            pipeline = pipelines[1]
-            assert pipeline is not None
+        config = BuiltinConfig(
+            database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'extract-budget.db'}"),
+            inference=InferenceConfig(
+                generation_model="test",
+                generation_request_budget=GenerationRequestBudgetConfig(input_tokens_limit=1_000),
+                generation_operation_budgets={
+                    "atomic_memory.extract": GenerationOperationBudgetConfig(input_tokens_limit=50)
+                },
+            ),
+        )
+        async with open_builtin_runtime(config) as runtime:
+            assert runtime.scopes is not None and runtime.atomic_memory is not None
+            scope = (
+                await runtime.scopes.create(
+                    ScopeDraft(title="extract-budget", summary="extract-budget", idempotency_key="extract-budget")
+                )
+            ).scope_id
+            for index in range(3):
+                await runtime.sources.for_scope(scope).capture(
+                    CaptureSource(
+                        source_id=f"turn-{index}",
+                        content="Use migration tests.",
+                        metadata={"note": "preserve evidence; " * 120},
+                    )
+                )
             with pytest.raises(InferenceBudgetExceededError) as rejected:
-                await pipeline.extract(_value())
+                await runtime.atomic_memory.for_scope(scope).flush(limit=3)
             assert rejected.value.decision.operation == "atomic_memory.extract"
             assert rejected.value.decision.dimension == "input_tokens"
             assert rejected.value.decision.limit_value == 50
@@ -166,21 +162,7 @@ def test_profile_generation_rejects_a_single_source_that_does_not_fit() -> None:
     assert generator.calls == [2, 1]
 
 
-def _hits() -> tuple[MemoryHit, ...]:
-    return tuple(
-        MemoryHit(
-            memory_ref=ArtifactRef(family="atomic-memory", artifact_id="memory", revision=1),
-            entry_id=f"entry-{rank}",
-            entry_version_id=f"entry-{rank}-v1",
-            text=f"Candidate {rank}",
-            score=1 / rank,
-            matched_by=("fts",),
-        )
-        for rank in range(1, 2)
-    )
-
-
-def test_rerank_admits_against_the_declared_endpoint_capacity(monkeypatch) -> None:
+def test_rerank_admits_against_the_declared_endpoint_capacity(monkeypatch, tmp_path) -> None:
     sent: list[Any] = []
 
     async def respond(messages, info):
@@ -196,26 +178,31 @@ def test_rerank_admits_against_the_declared_endpoint_capacity(monkeypatch) -> No
     monkeypatch.setattr(composition, "_open_pydantic_ai_model", open_model)
 
     async def scenario() -> None:
-        async with AsyncExitStack() as resources:
-            pipelines = await composition._generation_pipelines(
-                InferenceConfig(
-                    generation_model="test",
-                    rerank_model="test/rerank",
-                    rerank_context_window_tokens=200,
-                    rerank_request_budget=GenerationRequestBudgetConfig(
-                        input_tokens_limit=10,
-                        output_reserve_tokens=1,
-                    ),
+        config = BuiltinConfig(
+            database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'rerank-budget.db'}"),
+            inference=InferenceConfig(
+                generation_model="test",
+                rerank_model="test/rerank",
+                rerank_context_window_tokens=200,
+                rerank_request_budget=GenerationRequestBudgetConfig(
+                    input_tokens_limit=10,
+                    output_reserve_tokens=1,
                 ),
-                RuntimeConfig(memory_rerank_enabled=True),
-                resources,
-                None,
-                BUILTIN_SOURCE_REGISTRY,
+            ),
+            runtime=RuntimeConfig(memory_rerank_enabled=True),
+        )
+        async with open_builtin_runtime(config) as runtime:
+            assert runtime.scopes is not None and runtime.atomic_memory is not None
+            scope = (
+                await runtime.scopes.create(
+                    ScopeDraft(title="rerank-budget", summary="rerank-budget", idempotency_key="rerank-budget")
+                )
+            ).scope_id
+            await runtime.records.for_scope(scope).create_artifact(
+                "atomic-memory", ArtifactWrite(content={"kind": "decision", "text": "Candidate 1"})
             )
-            reranker = pipelines[6]
-            assert reranker is not None
             with pytest.raises(InferenceBudgetExceededError) as rejected:
-                await reranker.rerank("query", _hits(), 1)
+                await runtime.atomic_memory.for_scope(scope).search("Candidate", limit=1, mode="text")
             assert rejected.value.decision.operation == "memory.rerank"
             assert rejected.value.decision.dimension == "input_tokens"
 
@@ -224,7 +211,7 @@ def test_rerank_admits_against_the_declared_endpoint_capacity(monkeypatch) -> No
     assert sent == []
 
 
-def test_operation_request_limit_is_enforced_by_the_composed_skill_generator(monkeypatch) -> None:
+def test_operation_request_limit_is_enforced_by_the_composed_skill_generator(monkeypatch, tmp_path) -> None:
     calls = []
 
     async def respond(messages, info):
@@ -238,32 +225,31 @@ def test_operation_request_limit_is_enforced_by_the_composed_skill_generator(mon
     monkeypatch.setattr(composition, "_open_pydantic_ai_model", open_model)
 
     async def scenario():
-        from powercontext.builtin.artifacts.generation import (
-            ArtifactGenerationInput,
-            GenerationEvidence,
-            GenerationEvidenceKind,
-        )
         from powercontext.builtin.inference.errors import InferenceError
 
-        async with AsyncExitStack() as resources:
-            pipelines = await composition._generation_pipelines(
-                InferenceConfig(
-                    generation_model="test",
-                    generation_operation_budgets={"skill.generate": GenerationOperationBudgetConfig(max_requests=1)},
-                ),
-                RuntimeConfig(),
-                resources,
-                None,
-                BUILTIN_SOURCE_REGISTRY,
+        config = BuiltinConfig(
+            database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'skill-requests.db'}"),
+            inference=InferenceConfig(
+                generation_model="test",
+                generation_operation_budgets={"skill.generate": GenerationOperationBudgetConfig(max_requests=1)},
+            ),
+        )
+        async with open_builtin_runtime(config) as runtime:
+            assert runtime.scopes is not None
+            scope = (
+                await runtime.scopes.create(
+                    ScopeDraft(title="skill-requests", summary="skill-requests", idempotency_key="skill-requests")
+                )
+            ).scope_id
+            captured = await runtime.sources.for_scope(scope).capture(
+                CaptureSource(source_id="e", content="Fact", metadata={})
             )
-            generator = pipelines[4]
-            assert generator is not None
             with pytest.raises(InferenceError):
-                await generator.generate(
-                    ArtifactGenerationInput(
-                        evidence=(
-                            GenerationEvidence(evidence_id="e", kind=GenerationEvidenceKind.SOURCE, content="Fact"),
-                        )
+                await runtime.skill.for_scope(scope).generate(
+                    GenerateSkillRequest(
+                        origin=SkillGenerationOrigin.SOURCE,
+                        sources=(captured.source_ref,),
+                        artifacts=(),
                     )
                 )
 
@@ -271,7 +257,7 @@ def test_operation_request_limit_is_enforced_by_the_composed_skill_generator(mon
     assert len(calls) == 1
 
 
-def test_operation_timeout_is_enforced_by_the_composed_skill_generator(monkeypatch) -> None:
+def test_operation_timeout_is_enforced_by_the_composed_skill_generator(monkeypatch, tmp_path) -> None:
     from powercontext.builtin.inference import InferenceTimeoutError
 
     async def respond(messages, info):
@@ -285,33 +271,29 @@ def test_operation_timeout_is_enforced_by_the_composed_skill_generator(monkeypat
     monkeypatch.setattr(composition, "_open_pydantic_ai_model", open_model)
 
     async def scenario():
-        from powercontext.builtin.artifacts.generation import (
-            ArtifactGenerationInput,
-            GenerationEvidence,
-            GenerationEvidenceKind,
+        config = BuiltinConfig(
+            database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'skill-timeout.db'}"),
+            inference=InferenceConfig(
+                generation_model="test",
+                generation_operation_budgets={"skill.generate": GenerationOperationBudgetConfig(timeout_seconds=0.05)},
+            ),
         )
-
-        async with AsyncExitStack() as resources:
-            pipelines = await composition._generation_pipelines(
-                InferenceConfig(
-                    generation_model="test",
-                    generation_operation_budgets={
-                        "skill.generate": GenerationOperationBudgetConfig(timeout_seconds=0.05)
-                    },
-                ),
-                RuntimeConfig(),
-                resources,
-                None,
-                BUILTIN_SOURCE_REGISTRY,
+        async with open_builtin_runtime(config) as runtime:
+            assert runtime.scopes is not None
+            scope = (
+                await runtime.scopes.create(
+                    ScopeDraft(title="skill-timeout", summary="skill-timeout", idempotency_key="skill-timeout")
+                )
+            ).scope_id
+            captured = await runtime.sources.for_scope(scope).capture(
+                CaptureSource(source_id="e", content="Fact", metadata={})
             )
-            generator = pipelines[4]
-            assert generator is not None
             with pytest.raises(InferenceTimeoutError):
-                await generator.generate(
-                    ArtifactGenerationInput(
-                        evidence=(
-                            GenerationEvidence(evidence_id="e", kind=GenerationEvidenceKind.SOURCE, content="Fact"),
-                        )
+                await runtime.skill.for_scope(scope).generate(
+                    GenerateSkillRequest(
+                        origin=SkillGenerationOrigin.SOURCE,
+                        sources=(captured.source_ref,),
+                        artifacts=(),
                     )
                 )
 
@@ -319,8 +301,6 @@ def test_operation_timeout_is_enforced_by_the_composed_skill_generator(monkeypat
 
 
 def test_profile_retry_growth_does_not_start_a_new_generation() -> None:
-    import json
-
     from pydantic_ai.messages import UserPromptPart
 
     from powercontext.builtin.artifacts.profile.generation import LLMProfileGenerator
@@ -378,61 +358,85 @@ def test_profile_local_reselection_shares_one_deadline() -> None:
 
 
 @pytest.mark.parametrize("operation", ["atomic_memory.extract", "atomic_memory.reconcile"])
-def test_one_pass_turn_uses_its_operation_request_and_output_limits(monkeypatch, operation) -> None:
+def test_one_pass_turn_uses_its_operation_request_and_output_limits(monkeypatch, tmp_path, operation) -> None:
     from powercontext.builtin.inference import InferenceError
-    from powercontext.builtin.inference.models import ConversationTurn
 
-    calls = []
+    calls: list[dict[str, Any] | None] = []
+    step1_reply = json.dumps({
+        "items": [{"memory": "Migration rule", "details": ["Use migration tests."], "query": "migration"}]
+    })
 
     async def respond(messages, info):
         calls.append(info.model_settings)
+        if operation == "atomic_memory.reconcile" and len(calls) == 1:
+            return ModelResponse(parts=[TextPart(step1_reply)])
         return ModelResponse(parts=[TextPart("invalid reply")])
 
     async def open_model(*args, **kwargs):
         model = FunctionModel(respond)
         return model, model
 
-    def reject(reply):
-        raise InvalidInferenceOutputError("fixture", "reply must satisfy the operation schema")
-
-    from powercontext.builtin.inference import InvalidInferenceOutputError
-
     monkeypatch.setattr(composition, "_open_pydantic_ai_model", open_model)
 
     async def scenario():
-        async with AsyncExitStack() as resources:
-            pipelines = await composition._generation_pipelines(
-                InferenceConfig(
-                    generation_model="test",
-                    generation_operation_budgets={
-                        operation: GenerationOperationBudgetConfig(max_requests=1, output_tokens_limit=128)
-                    },
-                ),
-                RuntimeConfig(),
-                resources,
-                None,
-                BUILTIN_SOURCE_REGISTRY,
+        config = BuiltinConfig(
+            database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / f'one-pass-{operation}.db'}"),
+            inference=InferenceConfig(
+                generation_model="test",
+                generation_operation_budgets={
+                    operation: GenerationOperationBudgetConfig(max_requests=1, output_tokens_limit=128)
+                },
+            ),
+            runtime=RuntimeConfig(atomic_memory_processing_mode="one_pass"),
+        )
+        async with open_builtin_runtime(config) as runtime:
+            assert runtime.scopes is not None and runtime.atomic_memory is not None
+            scope = (
+                await runtime.scopes.create(
+                    ScopeDraft(title="one-pass-limit", summary="one-pass-limit", idempotency_key="one-pass-limit")
+                )
+            ).scope_id
+            await runtime.sources.for_scope(scope).capture(
+                CaptureSource(source_id="turn-1", content="Use migration tests.", metadata={})
             )
-            pipeline = pipelines[1]
-            assert pipeline is not None
-            generator = pipeline.conversation if operation.endswith("extract") else pipeline.reconciliation_conversation
-            assert generator is not None
             with pytest.raises(InferenceError):
-                await generator.generate(ConversationTurn(instructions="Rules.", message="evidence", check=reject))
+                await runtime.atomic_memory.for_scope(scope).flush(limit=1)
 
     asyncio.run(scenario())
-    assert len(calls) == 1
-    assert calls[0]["max_tokens"] == 128
+    expected_calls = 1 if operation == "atomic_memory.extract" else 2
+    assert len(calls) == expected_calls
+    target_settings = calls[-1]
+    assert target_settings is not None
+    assert target_settings["max_tokens"] == 128
 
 
-def test_one_pass_reconciliation_admits_the_prior_conversation(monkeypatch) -> None:
-    from powercontext.builtin.inference.models import ConversationTurn
-
-    calls = []
+def test_one_pass_reconciliation_admits_the_prior_conversation(monkeypatch, tmp_path) -> None:
+    calls: list[Any] = []
+    oversized_step1_reply = json.dumps({
+        "items": [{"memory": "Migration rule", "details": ["detail " * 800], "query": "migration"}]
+    })
 
     async def respond(messages, info):
         calls.append(messages)
-        return ModelResponse(parts=[TextPart("reply " * 1000)])
+        if len(calls) == 1:
+            return ModelResponse(parts=[TextPart(oversized_step1_reply)])
+        # One-pass falls back to per-candidate extraction when step 2 + prior conversation exceeds reconcile budget.
+        return ModelResponse(
+            parts=[
+                TextPart(
+                    json.dumps({
+                        "candidates": [
+                            {
+                                "kind": "fact",
+                                "text": "Use migration tests.",
+                                "description": "Migration testing rule.",
+                                "evidence_ids": ["source:1"],
+                            }
+                        ]
+                    })
+                )
+            ]
+        )
 
     async def open_model(*args, **kwargs):
         model = FunctionModel(respond)
@@ -441,31 +445,44 @@ def test_one_pass_reconciliation_admits_the_prior_conversation(monkeypatch) -> N
     monkeypatch.setattr(composition, "_open_pydantic_ai_model", open_model)
 
     async def scenario():
-        async with AsyncExitStack() as resources:
-            pipelines = await composition._generation_pipelines(
-                InferenceConfig(
-                    generation_model="test",
-                    generation_operation_budgets={
-                        "atomic_memory.reconcile": GenerationOperationBudgetConfig(input_tokens_limit=500)
-                    },
-                ),
-                RuntimeConfig(),
-                resources,
-                None,
-                BUILTIN_SOURCE_REGISTRY,
+        config = BuiltinConfig(
+            database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'one-pass-reconcile.db'}"),
+            inference=InferenceConfig(
+                generation_model="test",
+                generation_operation_budgets={
+                    "atomic_memory.reconcile": GenerationOperationBudgetConfig(input_tokens_limit=500)
+                },
+            ),
+            runtime=RuntimeConfig(
+                atomic_memory_processing_mode="one_pass",
+                atomic_memory_related_mode="fts",
+                atomic_memory_related_fts_fallback=True,
+            ),
+        )
+        async with open_builtin_runtime(config) as runtime:
+            assert runtime.scopes is not None and runtime.atomic_memory is not None
+            scope = (
+                await runtime.scopes.create(
+                    ScopeDraft(title="one-pass-budget", summary="one-pass-budget", idempotency_key="one-pass-budget")
+                )
+            ).scope_id
+            await runtime.sources.for_scope(scope).capture(
+                CaptureSource(source_id="turn-1", content="Use migration tests.", metadata={})
             )
-            pipeline = pipelines[1]
-            assert pipeline is not None and pipeline.conversation is not None
-            assert pipeline.reconciliation_conversation is not None
-            first = await pipeline.conversation.generate(
-                ConversationTurn(instructions="Rules.", message="evidence", check=str)
+            await runtime.records.for_scope(scope).create_artifact(
+                "atomic-memory",
+                ArtifactWrite(
+                    content={"kind": "decision", "text": "Existing migration tests rule. " + "history " * 400}
+                ),
             )
             with pytest.raises(InferenceBudgetExceededError) as rejected:
-                await pipeline.reconciliation_conversation.generate(
-                    ConversationTurn(instructions="Rules.", message="memories", check=str, history=first.output.history)
-                )
+                await runtime.atomic_memory.for_scope(scope).flush(limit=2)
             assert rejected.value.decision.operation == "atomic_memory.reconcile"
             assert rejected.value.requests_sent == 0
 
     asyncio.run(scenario())
-    assert len(calls) == 1
+    # Step 1 ran once in one-pass; step 2 was never dispatched because the prior conversation exceeded
+    # atomic_memory.reconcile's budget, and fallback reconciliation also rejected before dispatch.
+    assert len(calls) == 2
+    # Every model call was a single-turn request (no second conversation turn carrying the step-1 history).
+    assert all(len(messages) == 1 for messages in calls)
