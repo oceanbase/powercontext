@@ -159,6 +159,16 @@ Expand a type in place to see cursor / input head, the current bottleneck or sta
 Inspection uses selected-Scope read authorization and completed audit, without model calls, work dispatch or business writes. One type's inspection failure preserves other types and independently authorized Source reads. A non-built-in Runtime without a public inspection operation reports unavailable status while Sources remain readable through existing public operations. This is not service-wide monitoring, per-Source execution history or an artifact-completion percentage.
 
 
+### Context preview
+
+Observation → Context preview (`/dashboard/context-preview`) lets users inspect what `POST /v1/context/prepare` would return for a question in the current Scope before relying on automatic recall. Opening the page or editing inputs never calls `POST /v1/context/prepare`; preparation runs only on explicit submission through the same-origin Dashboard endpoint `POST /dashboard/context-preview/run`, which forwards the current Dashboard session credentials and returns `Cache-Control: no-store`.
+
+Each valid submission maps the selected UI choices in fixed order into `assembly.sections` (`memory` with limit 3, `experience` with limit 2, `profile` with limit 1, `topic-memory` with limit 2; total at most 8) and sets `include_receipt: true`. Atomic Memory always sends `memory` in `assembly.sections`, even when the returned receipt identifies selected items as `atomic-memory`. The byte budget accepts integers from 512 to 32,768 UTF-8 bytes (default 4,096). Preview calls may run retrieval, incur model usage, and create a diagnostic record; they do not generate an answer, deliver context to a session, or change defaults.
+
+On success, the page renders the exact verbatim response text, its measured UTF-8 byte count alongside the requested budget, and a copy control that reproduces the exact returned text byte-for-byte. When a verified receipt is present, it lists each selected item's source, exact revision, rendered bytes, and truncation status, together with the receipt's reported omission reasons and counts. When a receipt is absent or fails integrity checks, the verbatim text remains visible, receipt details are hidden, and no assumptions are made about omissions.
+
+Access denials (`401`/`403`) and service or network failures (`5xx`/timeout) stay distinct from an empty context response and clear previously displayed protected content. Empty responses explain reported budget omissions such as `no_fitting_truncation`, report "no matches" only when the verified receipt shows completed retrieval with `not_retrieved` across all requested families and no other omissions or failures, and otherwise state simply that no context was returned. Editing inputs marks existing results stale and cancels any in-flight request; switching Scopes or navigating with browser Back/Forward cancels in-flight requests and clears both inputs and results so late responses cannot overwrite the active view.
+
 ### Context diagnostics
 
 The built-in Server captures prepare diagnostics without an enable switch. Capture uses a separate

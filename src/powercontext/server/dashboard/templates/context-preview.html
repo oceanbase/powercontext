@@ -1,0 +1,150 @@
+<!--
+Copyright (c) 2026 OceanBase.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+-->
+{% from 'components/page-heading.html' import page_heading %}
+{{ page_heading(t['context-preview']) }}
+<section class="context-preview-view" data-context-preview data-scope="{{ scope }}">
+  <script type="application/json" data-preview-config>{{ context_preview|tojson }}</script>
+
+  <div class="context-preview-disclosure d-flex flex-wrap flex-md-nowrap align-items-center justify-content-between gap-3 mb-3" data-preview-disclosure>
+    <p class="mb-0 flex-fill">{{ t.preview_disclosure }}</p>
+    <a class="btn btn-sm btn-outline-primary flex-shrink-0" href="{{ link('context-diagnostics') }}">{{ t.preview_view_diagnostics }}</a>
+  </div>
+
+  <noscript>
+    <div class="alert alert-warning" role="alert">{{ t.preview_noscript }}</div>
+  </noscript>
+
+  <section class="card mb-3" aria-labelledby="context-preview-form-heading">
+    <div class="card-header d-flex flex-wrap align-items-center justify-content-between gap-2">
+      <h2 class="card-title mb-0" id="context-preview-form-heading">{{ t.preview_form_heading }}</h2>
+      <span class="text-secondary small">{{ t.preview_scope_target }}: <strong>{{ scope_descriptor.title }}</strong> <code class="ms-1">{{ scope }}</code></span>
+    </div>
+    <form class="card-body" data-context-preview-form hx-boost="false" novalidate autocomplete="off">
+      <div class="alert alert-danger mb-3" data-error-for="form" role="alert" hidden></div>
+
+      <div class="mb-3">
+        <label class="form-label required" for="preview-question">{{ t.preview_question_label }}</label>
+        <textarea class="form-control" id="preview-question" name="query" rows="3" maxlength="{{ context_preview.max_query_length }}" placeholder="{{ t.preview_question_placeholder }}" data-preview-query autocomplete="off"></textarea>
+        <div class="invalid-feedback" data-error-for="query" role="alert" hidden></div>
+      </div>
+
+      <fieldset class="mb-3" data-preview-families>
+        <legend class="form-label required">{{ t.preview_families_label }}</legend>
+        <p class="form-hint mt-0 mb-2">{{ t.preview_families_hint }}</p>
+        <div class="context-preview-families">
+          {% for spec in context_preview.families %}
+          <label class="context-preview-family" for="preview-family-{{ spec.id }}">
+            <input class="form-check-input" type="checkbox" id="preview-family-{{ spec.id }}" name="families" value="{{ spec.id }}" data-preview-family {% if spec.id == 'memory' %}checked{% endif %} autocomplete="off">
+            <span class="context-preview-family-body">
+              <span class="context-preview-family-name">{{ spec.label }}</span>
+              <span class="context-preview-family-meta">{{ t.preview_family_limit_caption.format(family=spec.id, limit=spec.limit) }}</span>
+            </span>
+          </label>
+          {% endfor %}
+        </div>
+        <div class="invalid-feedback d-block" data-error-for="families" role="alert" hidden></div>
+      </fieldset>
+
+      <div class="mb-4">
+        <label class="form-label required" for="preview-budget">{{ t.preview_budget_label }}</label>
+        <div class="context-preview-budget-row">
+          <input class="form-control context-preview-budget-input" type="text" inputmode="numeric" id="preview-budget" name="max_bytes" value="{{ context_preview.default_bytes }}" aria-describedby="preview-budget-hint" data-preview-budget autocomplete="off">
+          <div class="btn-group btn-group-sm" role="group" aria-label="{{ t.preview_budget_preset_label }}">
+            <button class="btn btn-outline-secondary" type="button" data-budget-preset="512">512 B</button>
+            <button class="btn btn-outline-secondary" type="button" data-budget-preset="4096">4,096 B</button>
+            <button class="btn btn-outline-secondary" type="button" data-budget-preset="8000">8,000 B</button>
+          </div>
+        </div>
+        <div class="invalid-feedback d-block" data-error-for="max_bytes" role="alert" hidden></div>
+        <div class="form-hint" id="preview-budget-hint">{{ t.preview_budget_range_hint }} {{ t.context_budget_bytes_hint }}</div>
+      </div>
+
+      <div class="d-flex flex-wrap align-items-center gap-2">
+        <button class="btn btn-primary" type="submit" data-preview-submit>
+          <span class="spinner-border spinner-border-sm me-2" data-preview-spinner aria-hidden="true" hidden></span>
+          <span data-preview-submit-label>{{ t.preview_submit }}</span>
+        </button>
+        <button class="btn btn-outline-secondary" type="button" data-preview-reset>{{ t.preview_reset }}</button>
+      </div>
+    </form>
+  </section>
+
+  <div class="alert alert-warning mb-3" data-preview-stale role="status" hidden>{{ t.preview_stale_notice }}</div>
+  <div class="alert mb-3" data-preview-error role="alert" hidden></div>
+
+  <section class="context-preview-result" data-preview-result aria-live="polite" hidden>
+    <section class="card mb-3" aria-labelledby="context-preview-summary-heading">
+      <div class="card-header">
+        <h2 class="card-title mb-0" id="context-preview-summary-heading">{{ t.preview_summary_heading }}</h2>
+      </div>
+      <dl class="card-body context-preview-summary">
+        {% for label, name in [(t.context_result, 'status'), (t.context_budget, 'bytes'), (t.preview_receipt_label, 'receipt-status'), (t.context_selected, 'selected-count')] %}
+        <div><dt>{{ label }}</dt><dd data-preview-{{ name }}></dd></div>
+        {% endfor %}
+      </dl>
+    </section>
+
+    <div class="alert mb-3" data-preview-empty-explanation role="status" hidden></div>
+
+    <section class="card mb-3" data-preview-text-card aria-labelledby="context-preview-text-heading" hidden>
+      <div class="card-header d-flex flex-wrap align-items-center justify-content-between gap-2">
+        <div class="d-flex align-items-center gap-2">
+          <h2 class="card-title mb-0" id="context-preview-text-heading">{{ t.preview_text_heading }}</h2>
+          <span class="badge bg-secondary-lt" data-preview-text-bytes></span>
+        </div>
+        <div class="d-flex align-items-center gap-2">
+          <span class="small text-secondary" data-preview-copy-status role="status"></span>
+          <button class="btn btn-sm btn-outline-primary" type="button" data-preview-copy>{{ t.preview_copy_button }}</button>
+        </div>
+      </div>
+      <div class="card-body">
+        <pre class="context-preview-text" data-preview-content></pre>
+      </div>
+    </section>
+
+    <div class="alert alert-warning mb-3" data-preview-receipt-notice role="status" hidden></div>
+
+    <div data-preview-receipt-details hidden>
+      <section class="card mb-3" data-preview-selected-section aria-labelledby="context-preview-selected-heading">
+        <div class="card-header">
+          <h2 class="card-title mb-0" id="context-preview-selected-heading">{{ t.preview_selected_heading }}</h2>
+        </div>
+        <div class="table-responsive">
+          <table class="table table-vcenter mb-0" data-preview-selected-table>
+            <thead><tr>{% for label in [t.preview_selected_source, t.preview_selected_revision, t.context_bytes, t.preview_selected_truncation] %}<th>{{ label }}</th>{% endfor %}</tr></thead>
+            <tbody data-preview-selected-body></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="card mb-3" data-preview-omitted-section aria-labelledby="context-preview-omitted-heading">
+        <div class="card-header">
+          <h2 class="card-title mb-0" id="context-preview-omitted-heading">{{ t.preview_omitted_heading }}</h2>
+        </div>
+        <div class="table-responsive">
+          <table class="table table-vcenter mb-0" data-preview-omitted-table>
+            <thead><tr>{% for label in [t.preview_omitted_family, t.preview_omitted_reason, t.preview_omitted_count] %}<th>{{ label }}</th>{% endfor %}</tr></thead>
+            <tbody data-preview-omitted-body></tbody>
+          </table>
+        </div>
+        <div class="card-footer text-secondary small">{{ t.preview_omitted_hint }}</div>
+      </section>
+    </div>
+
+    <div class="d-flex flex-wrap gap-3 text-secondary small mb-2" data-preview-meta></div>
+    <p class="text-secondary small mb-0">{{ t.preview_boundary }}</p>
+  </section>
+</section>

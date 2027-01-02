@@ -79,6 +79,7 @@ PAGES = {
     "processing",
     "runtime",
     "observability",
+    "context-preview",
     "context-diagnostics",
     "context-diagnostic-detail",
     "entry",
@@ -415,6 +416,7 @@ def initial_context(request: Request, page: str) -> dict[str, Any]:
         "reading_return": request_reading_return(request),
         "page_title": None,
         "plugin_page": None,
+        "context_preview": None,
     }
     if ctx["return_to"]:
         ctx["return_to"] = with_language(ctx["return_to"], ctx["language"])
@@ -994,6 +996,13 @@ def _profile_prompt_saved_url(
     return _profile_prompt_url(request, ctx, scope=submission.scope, saved=True, revision=revision)
 
 
+@router.post("/context-preview/run")
+async def context_preview_run(request: Request) -> JSONResponse:
+    from powercontext.server.dashboard.context_preview import run_context_preview
+
+    return await run_context_preview(request)
+
+
 @router.get("/{page}")
 async def screen(request: Request, page: str) -> HTMLResponse:  # noqa: C901 -- Keep page loading, recovery and final rendering explicit.
     ctx = initial_context(request, page if page in PAGES else "home")
@@ -1016,6 +1025,10 @@ async def screen(request: Request, page: str) -> HTMLResponse:  # noqa: C901 -- 
                 await load_content(api, request, ctx)
             if ctx["errors"] and not ctx["scope_descriptor"] and not ctx["record_only"]:
                 raise next(iter(ctx["errors"].values()))
+        if page == "context-preview" and ctx["scope_descriptor"]:
+            from powercontext.server.dashboard.context_preview import preview_page_context
+
+            ctx["context_preview"] = preview_page_context(ctx)
         if page in {"context-diagnostics", "context-diagnostic-detail"} and ctx["scope_descriptor"]:
             from powercontext.server.dashboard.context_diagnostics import load_detail, load_history
 
