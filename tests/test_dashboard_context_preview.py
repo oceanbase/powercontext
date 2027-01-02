@@ -26,7 +26,10 @@ import pytest
 from fastapi.testclient import TestClient
 
 from powercontext.server.dashboard.api import DashboardAPI
-from powercontext.server.dashboard.context_preview import (\n    _build_preview_result,\n    _is_context_assembly_entry_limit,\n)
+from powercontext.server.dashboard.context_preview import (
+    _build_preview_result,
+    _is_context_assembly_entry_limit,
+)
 from powercontext.server.dashboard.routes import router as dashboard_router
 from tests.e2e.test_access_control_regressions import _scope, _server
 from tests.test_dashboard import create_scope
