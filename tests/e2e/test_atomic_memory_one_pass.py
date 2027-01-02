@@ -898,19 +898,31 @@ def test_window_prepared_in_one_pass_reports_success(tmp_path: Path, caplog) -> 
 
 
 @pytest.mark.parametrize("mode", ["per_candidate", "one_pass"])
-@pytest.mark.parametrize("case_id", ["runtime-en", "runtime-zh"])
+@pytest.mark.parametrize(
+    ("dataset", "case_id", "expected_ids"),
+    [
+        ("coding-pairs-v1", "runtime-en", ("e2", "e6")),
+        ("coding-pairs-v1", "runtime-zh", ("e2", "e6")),
+        ("coding-holdout-v1", "production-en", ("e3", "e6")),
+        ("coding-holdout-v1", "production-zh", ("e3", "e6")),
+    ],
+)
 def test_mixed_coding_evidence_keeps_only_project_constraints(
-    tmp_path: Path, mode: Literal["per_candidate", "one_pass"], case_id: str
+    tmp_path: Path,
+    mode: Literal["per_candidate", "one_pass"],
+    dataset: str,
+    case_id: str,
+    expected_ids: tuple[str, str],
 ) -> None:
     """Controlled model replies exercise real evidence binding, reconciliation and persistence."""
-    manifest = load_manifest(DEFAULT_MANIFEST.with_name("coding-pairs-v1.json")).manifest
+    manifest = load_manifest(DEFAULT_MANIFEST.with_name(f"{dataset}.json")).manifest
     case = next(case for case in manifest.cases if case.case_id == case_id)
     expected = {
         item.evidence_id: item.content
         for item in case.evidence
         if isinstance(item.content, str) and item.evidence_id in case.expected.required_evidence_ids
     }
-    assert set(expected) == {"e2", "e6"}
+    assert tuple(expected) == expected_ids
     evidence: dict[str, str] = {}
 
     def capture(request: AtomicMemoryExtractionInput) -> None:
@@ -927,7 +939,10 @@ def test_mixed_coding_evidence_keeps_only_project_constraints(
                 output=AtomicMemoryExtractionOutput(
                     candidates=tuple(
                         AtomicMemoryCandidate(
-                            kind="constraint", text=text, description="Atlas requirement", evidence_ids=(evidence[key],)
+                            kind="constraint",
+                            text=text,
+                            description="Project requirement",
+                            evidence_ids=(evidence[key],),
                         )
                         for key, text in expected.items()
                     )
@@ -962,7 +977,11 @@ def test_mixed_coding_evidence_keeps_only_project_constraints(
             (ref,) = item.artifact.lineage.sources
             assert item.artifact.content.kind == "constraint"
             assert item.artifact.content.text == expected[ref.source_id]
-        assert await _texts(memory) == set(expected.values())
+        stored = await _texts(memory)
+        assert stored == set(expected.values())
+        for source_id, literal in zip(expected_ids, case.expected.required_literals, strict=True):
+            assert literal in expected[source_id]
+        assert not any(obs in text for obs in case.expected.forbidden_output_fragments for text in stored)
 
     _run(tmp_path, conversation, scenario, mode=mode, extractor=Extractor())
 

@@ -116,10 +116,14 @@ whole-case scores. A failed request leaves that run incomplete. Keep the default
 
 The two processing modes in the pytest command use controlled model replies. They check input, Source lineage and
 publication. Only the separate real-provider runs measure extraction quality.
+The [additional mixed production window](coding-comparison.md#mixed-production-holdout) reports exact
+values, local observations and the results before and after real reconciliation separately.
 
 ### 编码记忆的对照方法
 
 [实测对照和复现步骤](coding-comparison.md)记录了默认编码提示的版本变更和中文样本中仍会遗漏的条件。
+[新增中英混合样本](coding-comparison.md#mixed-production-holdout)分别检查生产版本下限、离线配置的字面值和四项本机信息。
+真实模型的候选和最终写入分开统计。归并后写入零条意味着必要信息也丢失了。
 
 使用同一份清单、模型和配置，分别在基线和候选代码中运行上面的命令。两次运行需使用不同的运行标识和输出目录，
 并各自执行默认的九例回归。换机后，核对 Atlas 工作进程的版本范围和无头 CI 配置是否仍有准确的证据。

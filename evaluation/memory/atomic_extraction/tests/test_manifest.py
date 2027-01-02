@@ -78,6 +78,19 @@ def test_coding_pairs_have_one_predeclared_observation_per_source() -> None:
             assert isinstance(content, str) and fragment in content
 
 
+def test_production_holdout_uses_the_same_controls_and_independent_six_source_windows() -> None:
+    pairs = load_manifest(DEFAULT_MANIFEST.with_name("coding-pairs-v1.json")).manifest.cases
+    cases = load_manifest(DEFAULT_MANIFEST.with_name("coding-holdout-v1.json")).manifest.cases
+    assert cases[2:] == tuple(case for case in pairs if case.expected.disposition != "atomic_memory")
+    assert [case.case_id for case in cases[:2]] == ["production-en", "production-zh"]
+    for case in cases[:2]:
+        assert case.profile is MemoryExtractionProfile.CODING
+        assert case.expected.required_evidence_ids == ("e3", "e6")
+        assert case.expected.required_literals == (">=3.11", "COMET_CACHE=local")
+        assert case.expected.forbidden_output_fragments == ("3.9.18", "3.12.4", "/work/sandbox/comet", "gofumpt")
+        assert [source.evidence_id for source in case.evidence] == [f"e{i}" for i in range(1, 7)]
+
+
 def test_manifest_atomic_cases_require_exact_supplied_evidence_ids() -> None:
     loaded = load_manifest()
 

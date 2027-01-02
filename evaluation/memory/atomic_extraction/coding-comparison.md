@@ -51,6 +51,76 @@ and checked for new losses per fact. Some removed more incidental details but al
 or an exact requirement. Those changes were discarded. The final source trees were rerun with the same
 seed. This checks repeatability on this setup and does not measure generalization to unseen sessions.
 
+## Mixed production holdout
+
+The [additional bilingual window](cases/coding-holdout-v1.json) reconstructs the reported scenario
+from its description. The wording, project, checkout path and offline variable are synthetic. The two
+original controls are unchanged. The file SHA-256 is
+`cc859071338a98b32963a17eb6562aa26b887859f0605a1434c5eed869b93ae1`.
+This was a holdout for v4 and v5 only. Subsequent prompt experiments used it for development.
+
+For each language, check the Comet production Python bound `>=3.11` (e3) and the offline build
+assignment `COMET_CACHE=local` (e6) separately. Require the literal, project, condition and only
+the corresponding evidence. Count the old and new installations, checkout path and unavailable tool
+as four independent local details, even when two appear in one memory. Inspect paraphrases manually.
+These checks supplement the original 10 required and 14 unwanted units. They never offset an original loss.
+
+### Extraction CLI
+
+| Guidance | English bound / assignment | English local details kept | Chinese bound / assignment | Chinese local details kept | Whole cases passed |
+| --- | --- | ---: | --- | ---: | ---: |
+| v4 | no / no | 3/4 | yes / yes | 4/4 | 2/4 |
+| v5 | no / no | 1/4 | yes / yes | 4/4 | 2/4 |
+| Discarded trial | yes / yes | 0/4 | yes / yes | 4/4 | 3/4 |
+
+Both controls returned zero candidates in each run. English v4 kept the new interpreter, checkout
+and missing tool. English v5 kept the checkout. Both reworded the two English technical expressions.
+The standalone CLI therefore missed a regression that was visible in the live pipeline below.
+
+For the trial, append the following to the v5 coding selection with a single leading space. Its full
+instruction digest was `03c1d4101f16ab506369c969a205092bbbe0e8fe129ef6623bd9d578d1093080`.
+
+> Each retained expression must be a continuous substring of its source, including comparison signs and punctuation. Keep each discovery and pending step independently, even in a mixed transcript. Restate the subject in each.
+
+On the original pairs this trial kept 7/14 unwanted units, lost 6/10 required units and passed
+3/8 cases. It lost the English worker range and **both** headless CI assignments compared with v5.
+The original regression dropped to 8/9 with one missing subject. We discarded this trial.
+The holdout remains a failing regression on v5.
+
+### Live pipeline
+
+Use a fresh in-memory SQLite store for each language and mode with the same provider settings as the CLI.
+The [live test](../../../tests/e2e/test_atomic_memory_coding_live.py) runs the generation pipeline directly
+with Pydantic AI generators, character token estimation and FTS. It does not start an HTTP application server.
+The test observes proposed facts before real `per_candidate` reconciliation and separately reads
+published memories with their source lineage. `one_pass` uses the real conversation and tool path.
+The CLI uses evaluation source identifiers and skips reconciliation. Its counts cannot stand in for
+either live mode.
+
+| Guidance | Language | Stage | Facts | Bound / assignment | Local details kept |
+| --- | --- | --- | ---: | --- | ---: |
+| v4 | English | `per_candidate` proposed | 6 | yes / yes | 4/4 |
+| v4 | Chinese | `per_candidate` proposed | 6 | yes / yes | 4/4 |
+| v4 | English | `one_pass` published | 5 | yes / yes | 4/4 |
+| v4 | Chinese | `one_pass` published | 5 | yes / yes | 4/4 |
+| v5 | English | `per_candidate` proposed | 6 | no / no | 4/4 |
+| v5 | Chinese | `per_candidate` proposed | 6 | no / yes | 4/4 |
+| v5 | English | `one_pass` published | 5 | yes / yes | 4/4 |
+| v5 | Chinese | `one_pass` published | 6 | yes / yes | 4/4 |
+
+**The live proposals reproduce the bound regression in both languages.** v4 preserved the exact
+bound and assignment. v5 lost both English literals and the Chinese bound. Both versions retained
+all four local observations in both languages. This example did not reproduce a difference in local
+details at that stage.
+
+Every `per_candidate` run advanced the cursor through all six sources and published **zero**
+memories. In particular, both v5 windows went from six proposals to zero published facts. Each
+lost both required facts at publication. Empty storage is a failed retention check. In `one_pass`,
+all four local details reached storage alongside the two correctly attributed requirements.
+All eight live checks failed. The scripted two-mode tests passed all eight combinations of the
+original and additional windows. Those fixtures verify binding and persistence of supplied answers
+and provide no evidence of model quality.
+
 ## Earlier experiments
 
 An earlier, longer selection policy was tested with greedy decoding (temperature 0, top-p 1), two
@@ -128,7 +198,7 @@ POWERCONTEXT_SERVER_INFERENCE_GENERATION_TIMEOUT_SECONDS=120
 POWERCONTEXT_SERVER_INFERENCE_GENERATION_MAX_REQUESTS=3
 ```
 
-From the repository root, keep both manifests and the evaluator on the current revision. Read the
+From the repository root, keep all three manifests and the evaluator on the current revision. Read the
 prior extraction policy from the base revision into a temporary source tree.
 
 ```sh
@@ -143,12 +213,15 @@ prefix=$(date +%Y%m%d-%H%M%S)
 for version in base current; do
   tree="$work"
   if [ "$version" = current ]; then tree="$PWD/src"; fi
-  for dataset in atomic-extraction-v2 coding-pairs-v1; do
+  for dataset in atomic-extraction-v2 coding-pairs-v1 coding-holdout-v1; do
     run="$prefix-$version-$dataset"
     PYTHONPATH="$tree:$PWD" uv run python -m evaluation.memory.atomic_extraction run \
       --env-file "$PROVIDER_ENV" --manifest "$suite/cases/$dataset.json" \
       --run-id "$run" --output-directory "$suite/results/$run" || echo "Review $run"
   done
+  PYTHONPATH="$tree:$PWD" uv run python -m pytest -q --tb=short --run-real-e2e \
+    --real-e2e-env-file "$PROVIDER_ENV" tests/e2e/test_atomic_memory_coding_live.py \
+    || echo "Review $version live failures"
 done
 ```
 
