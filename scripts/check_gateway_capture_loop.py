@@ -45,6 +45,7 @@ EndpointSource = Literal[
     "generation_base_url",
     "openai_base_url_env",
     "anthropic_base_url_env",
+    "azure_openai_endpoint_env",
     "cli_provider",
     "sdk_default",
     "none",
@@ -65,7 +66,7 @@ EXIT_CODES: dict[Finding, int] = {
 TURN_HEADER_NAME = "X-PowerContext-Turn"
 _TURN_HEADER_KEY = "x-powercontext-turn"
 _MAX_HEADER_ID_BYTES = 256
-_OPENAI_PROVIDERS = frozenset({"openai", "openai-chat", "openai-responses"})
+_OPENAI_PROVIDERS = frozenset({"openai", "openai-chat", "openai-responses", "azure", "azure-openai", "azure-openai-chat"})
 _CLI_PROVIDERS = frozenset({"claude-cli", "gemini-cli", "grok", "openai-codex", "qwen", "kimi"})
 
 
@@ -260,17 +261,41 @@ def _provider_name(generation_model: str | None) -> str | None:
     return generation_model.split(":", maxsplit=1)[0].strip().lower()
 
 
-def _matches_no_proxy_entry(hostname: str, port: int, entry: str) -> bool:
+def _matches_no_proxy_entry(hostname: str, port: int | None, entry: str, *, scheme: str) -> bool:
+    """Mirror HTTPX URLPattern matching for one NO_PROXY entry.
+
+    HTTPX treats a scheme-qualified entry (for example
+    http://127.0.0.1:8080) as scheme- and port-specific. An unqualified
+    host matches either scheme, while a default HTTP(S) port is represented as
+    None by HTTPX, so :80/:443 do not match an implicit default port.
+    """
     candidate = entry.strip().lower()
     if not candidate:
         return False
     if candidate == "*":
         return True
-    entry_host, entry_port = _split_no_proxy_entry(candidate)
+    entry_scheme: str | None = None
+    if "://" in candidate:
+        try:
+            parsed = urlsplit(candidate)
+            entry_scheme = parsed.scheme.lower()
+            if entry_scheme == "all":
+                entry_scheme = None
+            elif entry_scheme not in {"http", "https"}:
+                return False
+            entry_host = (parsed.hostname or "").lower()
+            entry_port = parsed.port
+        except ValueError:
+            return False
+        if not entry_host:
+            return False
+    else:
+        entry_host, entry_port = _split_no_proxy_entry(candidate)
+    if entry_scheme is not None and entry_scheme != scheme:
+        return False
     if entry_port is not None and entry_port != port:
         return False
     if entry_host.startswith("."):
-        # HTTPX treats a leading dot as subdomains only, never the bare host.
         return hostname.endswith(entry_host) and len(hostname) > len(entry_host)
     if entry_host == "localhost":
         return hostname == entry_host
@@ -306,9 +331,14 @@ def _active_proxy_var_names(env: Mapping[str, str], endpoint: NormalizedEndpoint
     if endpoint is None:
         active = {_effective_proxy_name(env, scheme) for scheme in ("http", "https")}
         return tuple(sorted(name for name in active if name is not None))
+    proxy_port = None if (
+        (endpoint.scheme == "http" and endpoint.port == 80)
+        or (endpoint.scheme == "https" and endpoint.port == 443)
+    ) else endpoint.port
     no_proxy = env.get("no_proxy", env.get("NO_PROXY", ""))
     if no_proxy and any(
-        _matches_no_proxy_entry(endpoint.hostname, endpoint.port, item) for item in no_proxy.split(",")
+        _matches_no_proxy_entry(endpoint.hostname, proxy_port, item, scheme=endpoint.scheme)
+        for item in no_proxy.split(",")
     ):
         return ()
     proxy = _effective_proxy_name(env, endpoint.scheme)
@@ -462,6 +492,7 @@ def _resolve_effective_endpoint(
     fields = {
         "generation_base_url": "inference.generation_base_url",
         "openai_base_url_env": "OPENAI_BASE_URL",
+        "azure_openai_endpoint_env": "AZURE_OPENAI_ENDPOINT",
         "anthropic_base_url_env": "ANTHROPIC_BASE_URL",
     }
     field = fields.get(resolution.source)
@@ -499,6 +530,11 @@ def _resolve_fallback_endpoint(loaded: _LoadedConfig) -> _EndpointResolution:
     if provider in _OPENAI_PROVIDERS and "OPENAI_BASE_URL" in loaded.effective_env:
         return _EndpointResolution(
             source="openai_base_url_env", endpoint=_parse_endpoint(loaded.effective_env["OPENAI_BASE_URL"])
+        )
+    if provider in {"azure", "azure-openai", "azure-openai-chat"} and "AZURE_OPENAI_ENDPOINT" in loaded.effective_env:
+        return _EndpointResolution(
+            source="azure_openai_endpoint_env",
+            endpoint=_parse_endpoint(loaded.effective_env["AZURE_OPENAI_ENDPOINT"]),
         )
     if provider in {"anthropic", "claude-cli"} and "ANTHROPIC_BASE_URL" in loaded.effective_env:
         return _EndpointResolution(
