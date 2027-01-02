@@ -123,6 +123,8 @@ pub struct GateRejection {
 /// Statuses that represent a deterministic request-level rejection by Core.
 /// 401/403 are credential/deployment problems, 408/429 are retryable, and 409/413
 /// can be transient (reuse conflict / lowered capacity), so they stay `gate_paused`.
+/// The executor handles the sole before_release 413 `context_payload_too_large`
+/// Core-envelope rejection separately as non-retryable `Withheld`.
 pub const REQUEST_REJECTION_STATUSES: [u16; 2] = [400, 422];
 
 pub fn is_request_rejection(status: u16) -> bool {
@@ -186,8 +188,9 @@ pub fn gate_rejection(status: u16, body: &[u8]) -> GateRejection {
     GateRejection {
         status,
         reason: text("/error/details/reason"),
-        // A permanent rejection needs Core's standard envelope with its stable code.
-        // An unrelated `{"error":{"message":...}}` object stays a retryable pause.
+        // Core's standard envelope with its stable code. The executor treats only
+        // before_release 413 `context_payload_too_large` as a non-retryable withhold;
+        // an unrelated `{"error":{"message":...}}` object stays a retryable pause.
         core: code.is_some() && value.get("error").is_some_and(serde_json::Value::is_object),
         code,
     }

@@ -32,6 +32,8 @@ use crate::turn_message::{is_text_part, last_user_index, text_part};
 
 /// Core 的 before_send 在复用证明的依赖已变化或证明已失效时给出的 withhold 原因。
 const CONTEXT_REFRESH_REQUIRED: &str = "context-refresh-required";
+/// Core confirms that the generated response exceeds its configured payload limit.
+const CONTEXT_PAYLOAD_TOO_LARGE: &str = "context_payload_too_large";
 use crate::{GateClient, GateError};
 use crate::{LifecycleStopReason, ModelSendState, RequestControl};
 use pc_gateway_evidence::{
@@ -1251,7 +1253,10 @@ where
                                 CheckDecision::Block | CheckDecision::Withhold
                             )
                     }
-                    Err(outcome) => matches!(outcome, ManagedOutcome::GateRejected { .. }),
+                    Err(outcome) => matches!(
+                        outcome,
+                        ManagedOutcome::GateRejected { .. } | ManagedOutcome::Withheld { .. }
+                    ),
                 };
                 if refused && !incomplete_epoch_stream {
                     epoch.release_refused();
@@ -2000,6 +2005,17 @@ fn check_outcome(
     target_profile: &str,
 ) -> ManagedOutcome {
     if let GateError::GateRejected(rejection) = &error {
+        let response_too_large = phase == "before_release"
+            && rejection.core
+            && rejection.status == 413
+            && rejection.code.as_deref() == Some(CONTEXT_PAYLOAD_TOO_LARGE);
+        if response_too_large {
+            recording.gate_rejected(rejection);
+            return ManagedOutcome::Withheld {
+                reason_codes: vec![CONTEXT_PAYLOAD_TOO_LARGE.into()],
+                retryable: false,
+            };
+        }
         let request_rejection = rejection.core
             && rejection.reason.is_some()
             && crate::is_request_rejection(rejection.status);

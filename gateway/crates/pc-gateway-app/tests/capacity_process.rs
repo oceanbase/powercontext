@@ -58,6 +58,11 @@ struct Receiver {
     sends: AtomicUsize,
     checked: Mutex<Vec<String>>,
     response_bytes: AtomicUsize,
+    response_body: Mutex<Option<Vec<u8>>>,
+    send_rejection: Mutex<Option<(u16, Value)>>,
+    release_rejection: Mutex<Option<(u16, Value)>>,
+    release_checks: AtomicUsize,
+    epoch_steps: Mutex<Vec<String>>,
     chunked_response: bool,
     fallback_seen: Mutex<Vec<(usize, bool)>>,
 }
@@ -69,11 +74,19 @@ async fn check(
     let body = request["payload"]["body"].as_str().unwrap();
     if request["phase"] == "before_send" {
         state.checked.lock().unwrap().push(body.into());
+        if let Some((status, error)) = state.send_rejection.lock().unwrap().clone() {
+            return (StatusCode::from_u16(status).unwrap(), Json(error));
+        }
         if body.len() > state.check_limit.load(Ordering::SeqCst) {
             return (
                 StatusCode::PAYLOAD_TOO_LARGE,
                 Json(json!({"error": "context-check-too-large"})),
             );
+        }
+    } else if request["phase"] == "before_release" {
+        state.release_checks.fetch_add(1, Ordering::SeqCst);
+        if let Some((status, error)) = state.release_rejection.lock().unwrap().clone() {
+            return (StatusCode::from_u16(status).unwrap(), Json(error));
         }
     }
     (
@@ -84,6 +97,36 @@ async fn check(
             "policy_version": "test", "valid_until": "2999-01-01T00:00:00Z", "binding": "test-binding"
         })),
     )
+}
+
+async fn epoch_resolve() -> Json<Value> {
+    Json(json!({
+        "handle": "capacity-epoch",
+        "version": 1,
+        "execution_state": "idle",
+        "compatibility": json!(["openai-chat", "chat", "test", "epoch-v1"]).to_string()
+    }))
+}
+
+async fn epoch_acquire(Json(command): Json<Value>) -> Json<Value> {
+    Json(json!({
+        "handle": command["handle"],
+        "version": command["version"].as_u64().unwrap() + 1,
+        "process_generation": command["generation"],
+        "owner": command["owner"]
+    }))
+}
+
+async fn advance_epoch(
+    State(state): State<Arc<Receiver>>,
+    Json(request): Json<Value>,
+) -> StatusCode {
+    state
+        .epoch_steps
+        .lock()
+        .unwrap()
+        .push(request["step"].as_str().unwrap().to_owned());
+    StatusCode::NO_CONTENT
 }
 
 struct Chunks(VecDeque<Bytes>);
@@ -107,7 +150,9 @@ async fn provider(State(state): State<Arc<Receiver>>, body: Bytes) -> axum::resp
         .iter()
         .any(|checked| checked.as_bytes() == body));
     let size = state.response_bytes.load(Ordering::SeqCst);
-    let body = if size == 0 {
+    let body = if let Some(body) = state.response_body.lock().unwrap().clone() {
+        body
+    } else if size == 0 {
         b"{\"ok\":true}".to_vec()
     } else {
         let mut body = vec![b'x'; size];
@@ -225,10 +270,20 @@ impl Gateway {
             sends: AtomicUsize::new(0),
             checked: Mutex::new(vec![]),
             response_bytes: AtomicUsize::new(0),
+            response_body: Mutex::new(None),
+            send_rejection: Mutex::new(None),
+            release_rejection: Mutex::new(None),
+            release_checks: AtomicUsize::new(0),
+            epoch_steps: Mutex::new(vec![]),
             chunked_response,
             fallback_seen: Mutex::new(vec![]),
         });
         let app = Router::new()
+            .route("/_powercontext/private/gateway-epochs/process", post(|| async { Json(json!({"generation": "current"})) }))
+            .route("/_powercontext/private/gateway-epochs/cleanup", post(|| async { StatusCode::NO_CONTENT }))
+            .route("/_powercontext/private/gateway-epochs/resolve", post(epoch_resolve))
+            .route("/_powercontext/private/gateway-epochs/acquire", post(epoch_acquire))
+            .route("/_powercontext/private/gateway-epochs/advance", post(advance_epoch))
             .route("/v1/capabilities", get(|State(s): State<Arc<Receiver>>| async move { (if s.caps.is_null() { StatusCode::SERVICE_UNAVAILABLE } else { StatusCode::OK }, Json(s.caps.clone())) }))
             .route("/v1/context/check", post(check))
             .route("/v1/context/prepare", post(|| async { Json(json!({
@@ -357,6 +412,24 @@ impl Gateway {
         gateway.base = format!("http://{address}");
         gateway
     }
+
+    async fn start_with_epoch(caps: Value, deployment_limit: usize) -> Self {
+        Self::start_with_env(
+            caps,
+            deployment_limit,
+            Some(false),
+            false,
+            false,
+            true,
+            &[
+                ("PC_GATEWAY_STATE_TOKEN", "test-state"),
+                ("PC_GATEWAY_API_KEY", "gateway-test-key"),
+                ("PC_GATEWAY_UPSTREAM_PROFILE", "chat"),
+            ],
+        )
+        .await
+    }
+
     async fn request(&self, route: &str, body: String, chunked: bool) -> (u16, String) {
         if !chunked {
             let response = reqwest::Client::new()
@@ -397,6 +470,19 @@ impl Gateway {
         (status, response.split_once("\r\n\r\n").unwrap().1.into())
     }
 
+    async fn request_epoch(&self, route: &str, body: String) -> (u16, String) {
+        let response = reqwest::Client::new()
+            .post(format!("{}{route}", self.base))
+            .bearer_auth("gateway-test-key")
+            .header("X-PowerContext-Conversation-ID", "capacity-conversation")
+            .header("content-type", "application/json")
+            .body(body)
+            .send()
+            .await
+            .unwrap();
+        (response.status().as_u16(), response.text().await.unwrap())
+    }
+
     async fn request_when_model_capacity_available(
         &self,
         route: &str,
@@ -430,6 +516,29 @@ impl Gateway {
 const CHAT: &str = "/gateway/v1/chat/completions";
 fn chat(text: &str) -> String {
     json!({"model": "test", "messages": [{"role": "user", "content": text}]}).to_string()
+}
+
+fn large_chat_completion() -> Vec<u8> {
+    let marker = "SYNTHETIC_CAPACITY_RESPONSE_SECRET";
+    let mut content = String::with_capacity(8192);
+    content.push_str(marker);
+    content.push_str(&"x".repeat(8192 - marker.len()));
+    assert_eq!(content.len(), 8192);
+    assert!(content.is_ascii());
+    json!({
+        "id": "chatcmpl-capacity-fixture",
+        "object": "chat.completion",
+        "created": 1,
+        "model": "test",
+        "choices": [{
+            "index": 0,
+            "message": {"role": "assistant", "content": content},
+            "finish_reason": "stop"
+        }],
+        "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}
+    })
+    .to_string()
+    .into_bytes()
 }
 
 #[tokio::test]
@@ -647,6 +756,157 @@ async fn lowered_core_limit_still_requires_a_new_send_verdict() {
     assert_eq!(body["decision"], "gate_paused");
     assert!(body["detail"].as_str().unwrap().contains("HTTP 413"));
     assert_eq!(gateway.state.sends.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn core_response_size_rejection_after_send_is_non_retryable_and_never_resent() {
+    let mut gateway = Gateway::start_with_epoch(capabilities(json!(4096)), 4096).await;
+    *gateway.state.response_body.lock().unwrap() = Some(large_chat_completion());
+    *gateway.state.release_rejection.lock().unwrap() = Some((
+        413,
+        json!({
+            "error": {
+                "code": "context_payload_too_large",
+                "message": "SYNTHETIC_CORE_RESPONSE_SECRET"
+            }
+        }),
+    ));
+
+    let (status, result) = gateway
+        .request_epoch(CHAT, chat("SYNTHETIC_CAPACITY_PROMPT_SECRET"))
+        .await;
+    assert_eq!(status, 400, "{result}");
+    let payload: Value = serde_json::from_str(&result).unwrap();
+    assert_eq!(
+        payload,
+        json!({"decision": "withhold", "reason_codes": ["context_payload_too_large"]})
+    );
+    assert!(result.len() < 256, "no response body released: {result}");
+    assert_eq!(gateway.state.sends.load(Ordering::SeqCst), 1);
+    assert_eq!(gateway.state.release_checks.load(Ordering::SeqCst), 1);
+    let steps = gateway.state.epoch_steps.lock().unwrap().clone();
+    assert_eq!(
+        steps.last().map(String::as_str),
+        Some("failed"),
+        "{steps:?}"
+    );
+    assert!(!steps.iter().any(|step| step == "unknown"), "{steps:?}");
+
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if gateway
+                .evidence
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|r| r["event"] == "call" && r["evidence"]["terminal"] == "withheld")
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let records = gateway.evidence.lock().unwrap().clone();
+    let calls: Vec<_> = records
+        .iter()
+        .filter(|r| r["event"] == "call" && r["evidence"]["terminal"] == "withheld")
+        .collect();
+    assert_eq!(calls.len(), 1);
+    let call = &calls[0]["evidence"];
+    assert_eq!(call["sending"], "response_received");
+    assert_eq!(call["attempts"], 1);
+    assert_eq!(call["upstream_status"], 200);
+    assert_eq!(call["core_status"], 413);
+    assert_eq!(call["core_error_code"], "context_payload_too_large");
+    let output = serde_json::to_string(&records).unwrap();
+    for marker in [
+        "SYNTHETIC_CAPACITY_PROMPT_SECRET",
+        "SYNTHETIC_CAPACITY_RESPONSE_SECRET",
+        "SYNTHETIC_CORE_RESPONSE_SECRET",
+        "SYNTHETIC_CAPACITY_PROVIDER_KEY",
+    ] {
+        assert!(!output.contains(marker));
+    }
+    let stderr = gateway.take_stderr();
+    for marker in [
+        "SYNTHETIC_CAPACITY_PROMPT_SECRET",
+        "SYNTHETIC_CAPACITY_RESPONSE_SECRET",
+        "SYNTHETIC_CORE_RESPONSE_SECRET",
+        "SYNTHETIC_CAPACITY_PROVIDER_KEY",
+    ] {
+        assert!(!stderr.contains(marker), "stderr leaked {marker}");
+    }
+}
+
+#[tokio::test]
+async fn non_target_core_rejections_keep_retryable_gate_paused_behavior() {
+    let standard_413 = json!({
+        "error": {
+            "code": "context_payload_too_large",
+            "message": "SYNTHETIC_CORE_RESPONSE_SECRET"
+        }
+    });
+    for (phase, core_status, error, expected_sends) in [
+        ("before_send", 413, standard_413, 0),
+        (
+            "before_release",
+            413,
+            json!({"error": "context_payload_too_large"}),
+            1,
+        ),
+        (
+            "before_release",
+            413,
+            json!({"error": {"code": "other_payload_too_large", "message": "too large"}}),
+            1,
+        ),
+        (
+            "before_release",
+            500,
+            json!({"error": {"code": "context_payload_too_large", "message": "temporary"}}),
+            1,
+        ),
+        (
+            "before_release",
+            429,
+            json!({"error": {"code": "context_payload_too_large", "message": "try later"}}),
+            1,
+        ),
+    ] {
+        let gateway = Gateway::start_with_epoch(capabilities(json!(4096)), 4096).await;
+        let rejection = Some((core_status, error));
+        if phase == "before_send" {
+            *gateway.state.send_rejection.lock().unwrap() = rejection;
+        } else {
+            *gateway.state.release_rejection.lock().unwrap() = rejection;
+        }
+        let (status, result) = gateway.request_epoch(CHAT, chat("hello")).await;
+        assert_eq!(status, 503, "{phase} {core_status}: {result}");
+        let payload: Value = serde_json::from_str(&result).unwrap();
+        assert_eq!(payload["decision"], "gate_paused");
+        assert_eq!(
+            payload["detail"],
+            format!("gate rejected: HTTP {core_status}")
+        );
+        assert_eq!(gateway.state.sends.load(Ordering::SeqCst), expected_sends);
+        assert_eq!(
+            gateway.state.release_checks.load(Ordering::SeqCst),
+            usize::from(phase == "before_release")
+        );
+        let expected_step = if phase == "before_send" {
+            "failed"
+        } else {
+            "unknown"
+        };
+        let steps = gateway.state.epoch_steps.lock().unwrap().clone();
+        assert_eq!(
+            steps.last().map(String::as_str),
+            Some(expected_step),
+            "{phase} {core_status}: {steps:?}"
+        );
+    }
 }
 
 #[tokio::test]
