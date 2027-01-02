@@ -607,7 +607,13 @@ def test_prompt_recall_off_keeps_turn_capture_tools_and_flush(make_provider):
 def test_json_config_is_loaded_from_hermes_home(tmp_path, hermes_modules):
     provider_module, _cli_module = hermes_modules
     client = FakeClient()
-    provider = provider_module.PowerContextMemoryProvider(client_factory=lambda config: client)
+    captured_configs: list[dict[str, Any]] = []
+
+    def client_factory(config):
+        captured_configs.append(dict(config))
+        return client
+
+    provider = provider_module.PowerContextMemoryProvider(client_factory=client_factory)
     config_path = tmp_path / "powercontext" / "config.json"
     config_path.parent.mkdir()
     config_path.write_text(
@@ -620,13 +626,21 @@ def test_json_config_is_loaded_from_hermes_home(tmp_path, hermes_modules):
     )
 
     provider.initialize("session-1", hermes_home=str(tmp_path), agent_identity="coder", user_id="user-7")
+    try:
+        recalled = provider.prefetch("Check loaded config.")
+        provider.sync_turn("Should not be captured.", "Turn capture is disabled.", session_id="session-1")
+    finally:
+        provider.shutdown()
 
-    assert provider._client is client
-    assert provider._config["base_url"] == "http://powercontext.test:9000"
-    assert provider._config["max_bytes"] == 1200
-    assert provider._config["capture_turns"] is False
-    assert provider._scope_id == "scp_00000000000000000000000000"
-    provider.shutdown()
+    assert captured_configs[0]["base_url"] == "http://powercontext.test:9000"
+    assert "remembered project context" in recalled
+    assert client.calls == [
+        (
+            "prepare_context",
+            ("scp_00000000000000000000000000", "Check loaded config."),
+            {"max_bytes": 1200},
+        )
+    ]
 
 
 def test_memory_setup_schema_exposes_powercontext_configuration(hermes_modules):
@@ -691,15 +705,24 @@ def test_turn_coverage_uses_the_uncut_pair_and_preserves_identity(provider_and_c
     projected = f"[user]\n{user}\n\n[assistant]\nok"
     provider.sync_turn(user, "ok", session_id="session-1")
     provider.sync_turn(user, "ok", session_id="session-1")
+    provider.sync_turn(user, "ok", session_id="session-2")
+    if extra > 0:
+        provider.sync_turn(user, "o2", session_id="session-1")
     provider._wait_for_background()
 
-    first, replay = client.calls
+    first, replay, other_session, *truncated_variants = client.calls
     assert first == replay
-    assert first[1][1] == provider._turn_source_id("session-1", user, "ok")
+    assert isinstance(first[1][1], str)
+    assert first[1][1]
+    assert other_session[1][1] != first[1][1]
     assert first[1][2] == projected[:50_000]
     coverage = first[2]["metadata"]["powercontext_capture_coverage"]
     assert coverage["status"] == ("partial" if extra > 0 else "complete")
     assert coverage["reasons"] == (["character_limit"] if extra > 0 else [])
+    if extra > 0:
+        (same_truncated_prefix,) = truncated_variants
+        assert same_truncated_prefix[1][2] == first[1][2]
+        assert same_truncated_prefix[1][1] != first[1][1]
 
 
 def test_turn_marker_is_data_and_empty_pairs_are_not_captured(provider_and_client):
@@ -712,9 +735,8 @@ def test_turn_marker_is_data_and_empty_pairs_are_not_captured(provider_and_clien
     assert client.calls[0][2]["metadata"]["powercontext_capture_coverage"]["status"] == "complete"
 
 
-def test_optional_partial_checkpoint_does_not_skip_uncaptured_entries(provider_and_client):
-    provider, client = provider_and_client
-    provider._config["capture_pre_compress"] = True
+def test_optional_partial_checkpoint_does_not_skip_uncaptured_entries(precompress_provider_and_client):
+    provider, client = precompress_provider_and_client
     first = {"role": "user", "content": "a" * 20_000}
     second = {"role": "assistant", "content": "b" * 20_000}
     provider.on_pre_compress([first, second])
@@ -729,21 +751,23 @@ def test_optional_partial_checkpoint_does_not_skip_uncaptured_entries(provider_a
     assert captures[1][2]["metadata"]["powercontext_capture_coverage"]["status"] == "complete"
 
 
-def test_optional_oversized_first_entry_creates_no_empty_source(provider_and_client):
-    provider, client = provider_and_client
-    provider._config["capture_pre_compress"] = True
+def test_optional_oversized_first_entry_creates_no_empty_source(precompress_provider_and_client):
+    provider, client = precompress_provider_and_client
     provider.on_pre_compress([{"role": "user", "content": "x" * 30_001}])
     assert client.calls == []
-    assert provider._precompress_snapshot == []
+
+    provider.on_pre_compress([{"role": "user", "content": "Valid follow-up turn."}])
+    captures = [call for call in client.calls if call[0] == "capture_content"]
+    assert len(captures) == 1
+    assert captures[0][1][2] == "[user] Valid follow-up turn."
 
 
 @pytest.mark.parametrize("first_partial", [False, True])
 def test_checkpoint_replay_preserves_its_first_declaration_after_lost_ack(
-    provider_and_client, monkeypatch, first_partial
+    precompress_provider_and_client, monkeypatch, first_partial
 ):
-    provider, client = provider_and_client
+    provider, client = precompress_provider_and_client
     module = hermes_provider_module(provider)
-    provider._config["capture_pre_compress"] = True
     stored = {}
     attempts = []
     lost_ack = module.PowerContextTransportError("Acknowledgement lost after capture committed")
@@ -763,7 +787,6 @@ def test_checkpoint_replay_preserves_its_first_declaration_after_lost_ack(
     prefix = [{"role": "user", "content": "Already stored."}]
     oversized_window = [*prefix, {"role": "assistant", "content": "x" * 30_001}]
     provider.on_pre_compress(oversized_window if first_partial else prefix)
-    assert provider._precompress_snapshot == []
     provider.on_pre_compress(prefix if first_partial else oversized_window, require_checkpoint=first_partial)
     provider.on_pre_compress(prefix, require_checkpoint=True)
     with pytest.raises(module.PreCompressCheckpointError):
@@ -775,16 +798,16 @@ def test_checkpoint_replay_preserves_its_first_declaration_after_lost_ack(
     assert attempts[0][1]["metadata"]["powercontext_capture_coverage"]["status"] == (
         "partial" if first_partial else "complete"
     )
-    assert len(provider._precompress_snapshot) == 1
 
 
 @pytest.mark.parametrize("first_partial", [False, True])
-def test_checkpoint_recomputes_declaration_after_definitive_rejection(provider_and_client, monkeypatch, first_partial):
+def test_checkpoint_recomputes_declaration_after_definitive_rejection(
+    precompress_provider_and_client, monkeypatch, first_partial
+):
     """A definitive rejection proves nothing was persisted, so a later retry of the
     same prefix recomputes its declaration from the new host window."""
-    provider, client = provider_and_client
+    provider, client = precompress_provider_and_client
     module = hermes_provider_module(provider)
-    provider._config["capture_pre_compress"] = True
     attempts = []
     rejection = module.PowerContextHTTPError(401, path="/v1/sources/content")
 
@@ -808,13 +831,12 @@ def test_checkpoint_recomputes_declaration_after_definitive_rejection(provider_a
 
 @pytest.mark.parametrize("first_partial", [False, True])
 def test_definitive_rejection_after_uncertain_attempt_keeps_frozen_declaration(
-    provider_and_client, monkeypatch, first_partial
+    precompress_provider_and_client, monkeypatch, first_partial
 ):
     """A later definitive rejection cannot prove an earlier uncertain attempt did not
     persist, so the frozen declaration survives and is reused on the next retry."""
-    provider, client = provider_and_client
+    provider, client = precompress_provider_and_client
     module = hermes_provider_module(provider)
-    provider._config["capture_pre_compress"] = True
     attempts = []
     lost_ack = module.PowerContextTransportError("Acknowledgement lost after capture committed")
     rejection = module.PowerContextHTTPError(401, path="/v1/sources/content")
@@ -843,11 +865,10 @@ def test_definitive_rejection_after_uncertain_attempt_keeps_frozen_declaration(
 @pytest.mark.parametrize("operation", ["turn", "precompress"])
 @pytest.mark.parametrize("legacy_succeeds", [False, True])
 def test_capture_409_retries_only_the_exact_legacy_payload(
-    provider_and_client, monkeypatch, operation, legacy_succeeds
+    precompress_provider_and_client, monkeypatch, operation, legacy_succeeds
 ):
-    provider, client = provider_and_client
+    provider, client = precompress_provider_and_client
     module = hermes_provider_module(provider)
-    provider._config["capture_pre_compress"] = True
     conflict = module.PowerContextHTTPError(409, path="/v1/sources/content")
     requests = []
     diagnostics = []
@@ -860,15 +881,15 @@ def test_capture_409_retries_only_the_exact_legacy_payload(
 
     monkeypatch.setattr(client, "capture_content", capture)
     monkeypatch.setattr(provider, "_emit_failure_diagnostic", lambda event, error: diagnostics.append(error))
+    window = [{"role": "user", "content": "Keep the decision."}]
     if operation == "turn":
         provider.sync_turn("Keep the decision.", "Understood.")
         provider._wait_for_background()
     elif legacy_succeeds:
-        provider.on_pre_compress([{"role": "user", "content": "Keep the decision."}], require_checkpoint=True)
+        provider.on_pre_compress(window, require_checkpoint=True)
     else:
         with pytest.raises(module.PreCompressCheckpointError):
-            provider.on_pre_compress([{"role": "user", "content": "Keep the decision."}], require_checkpoint=True)
-        assert provider._precompress_snapshot == []
+            provider.on_pre_compress(window, require_checkpoint=True)
 
     assert len(requests) == 2
     original = requests[0]
@@ -881,6 +902,11 @@ def test_capture_409_retries_only_the_exact_legacy_payload(
     assert requests[1] == legacy
     assert "powercontext_capture_coverage" in original["metadata"]
     assert diagnostics == ([] if legacy_succeeds else [conflict])
+    if operation == "precompress" and not legacy_succeeds:
+        # A failed checkpoint must not record the window as already captured.
+        with pytest.raises(module.PreCompressCheckpointError):
+            provider.on_pre_compress(window, require_checkpoint=True)
+        assert len(requests) == 4
 
 
 @pytest.mark.parametrize("status", [401, 403, 503, None])
@@ -937,9 +963,8 @@ def test_session_end_skips_flush_when_memory_extraction_is_disabled(provider_and
     assert [call[0] for call in client.calls] == ["capture_content", "get_capabilities"]
 
 
-def test_pre_compress_persists_context_before_compression(provider_and_client):
-    provider, client = provider_and_client
-    provider._config["capture_pre_compress"] = True
+def test_pre_compress_persists_context_before_compression(precompress_provider_and_client):
+    provider, client = precompress_provider_and_client
 
     result = provider.on_pre_compress([
         {"role": "user", "content": "The service must stay backward compatible."},
@@ -964,9 +989,8 @@ def test_pre_compress_is_disabled_by_default(provider_and_client):
     assert client.calls == []
 
 
-def test_pre_compress_filters_roles_and_redacts_secrets(provider_and_client):
-    provider, client = provider_and_client
-    provider._config["capture_pre_compress"] = True
+def test_pre_compress_filters_roles_and_redacts_secrets(precompress_provider_and_client):
+    provider, client = precompress_provider_and_client
 
     provider.on_pre_compress([
         {"role": "system", "content": "system-secret=system-value"},
@@ -1025,9 +1049,8 @@ def test_pre_compress_keeps_recognized_credentials_out_of_the_checkpoint(tmp_pat
         )
 
 
-def test_required_checkpoint_commits_a_window_with_a_recognized_credential_once(provider_and_client):
-    provider, client = provider_and_client
-    provider._config["capture_pre_compress"] = True
+def test_required_checkpoint_commits_a_window_with_a_recognized_credential_once(precompress_provider_and_client):
+    provider, client = precompress_provider_and_client
     window = [
         {"role": "user", "content": "Which header does the deploy job send?"},
         # The plugin's own rule consumes the scheme word and leaves this value; the shared rule replaces it.
@@ -1161,6 +1184,11 @@ def make_provider(tmp_path, hermes_modules):
         provider.shutdown()
 
 
+@pytest.fixture
+def precompress_provider_and_client(make_provider):
+    return make_provider({"capture_pre_compress": True}, user_id="user-7")
+
+
 @pytest.mark.parametrize(
     ("agent_context", "platform"),
     [("cron", "cli"), ("flush", "cli"), ("subagent", "cli"), ("", "cron"), ("", "subagent")],
@@ -1195,9 +1223,8 @@ def test_non_primary_agent_context_keeps_recall_available(make_provider):
     assert client.calls[0][0] == "prepare_context"
 
 
-def test_pre_compress_captures_only_new_overlapping_windows(provider_and_client):
-    provider, client = provider_and_client
-    provider._config["capture_pre_compress"] = True
+def test_pre_compress_captures_only_new_overlapping_windows(precompress_provider_and_client):
+    provider, client = precompress_provider_and_client
 
     first_window = [
         {"role": "user", "content": "First user turn."},
@@ -1236,9 +1263,8 @@ def test_provider_advertises_the_fail_closed_checkpoint_contract(provider_and_cl
     assert provider.pre_compress_checkpoint_api_version == 2
 
 
-def test_pre_compress_prefers_host_normalized_evidence(provider_and_client):
-    provider, client = provider_and_client
-    provider._config["capture_pre_compress"] = True
+def test_pre_compress_prefers_host_normalized_evidence(precompress_provider_and_client):
+    provider, client = precompress_provider_and_client
 
     provider.on_pre_compress(
         [{"role": "user", "content": "raw transcript turn"}],
@@ -1262,9 +1288,8 @@ def test_required_checkpoint_raises_when_capture_is_disabled(provider_and_client
     assert client.calls == []
 
 
-def test_required_checkpoint_raises_when_the_transcript_cannot_be_stored(provider_and_client, monkeypatch):
-    provider, client = provider_and_client
-    provider._config["capture_pre_compress"] = True
+def test_required_checkpoint_raises_when_the_transcript_cannot_be_stored(precompress_provider_and_client, monkeypatch):
+    provider, client = precompress_provider_and_client
     provider_module = hermes_provider_module(provider)
     failure = provider_module.PowerContextTransportError("server unreachable")
 
@@ -1280,9 +1305,10 @@ def test_required_checkpoint_raises_when_the_transcript_cannot_be_stored(provide
         )
 
 
-def test_optional_checkpoint_still_fails_open_when_the_transcript_cannot_be_stored(provider_and_client, monkeypatch):
-    provider, client = provider_and_client
-    provider._config["capture_pre_compress"] = True
+def test_optional_checkpoint_still_fails_open_when_the_transcript_cannot_be_stored(
+    precompress_provider_and_client, monkeypatch
+):
+    provider, client = precompress_provider_and_client
 
     failure = hermes_provider_module(provider).PowerContextTransportError("server unreachable")
 
@@ -1294,9 +1320,8 @@ def test_optional_checkpoint_still_fails_open_when_the_transcript_cannot_be_stor
     assert provider.on_pre_compress([{"role": "user", "content": "Capture me."}]) == ""
 
 
-def test_required_checkpoint_succeeds_when_the_transcript_is_stored(provider_and_client):
-    provider, client = provider_and_client
-    provider._config["capture_pre_compress"] = True
+def test_required_checkpoint_succeeds_when_the_transcript_is_stored(precompress_provider_and_client):
+    provider, client = precompress_provider_and_client
 
     provider.on_pre_compress(
         [{"role": "user", "content": "The service must stay backward compatible."}],
@@ -1306,9 +1331,8 @@ def test_required_checkpoint_succeeds_when_the_transcript_is_stored(provider_and
     assert [call[0] for call in client.calls] == ["capture_content", "get_capabilities", "flush_memory"]
 
 
-def test_required_checkpoint_raises_when_the_transcript_would_be_truncated(provider_and_client):
-    provider, client = provider_and_client
-    provider._config["capture_pre_compress"] = True
+def test_required_checkpoint_raises_when_the_transcript_would_be_truncated(precompress_provider_and_client):
+    provider, client = precompress_provider_and_client
     provider_module = hermes_provider_module(provider)
 
     with pytest.raises(provider_module.PreCompressCheckpointError):
@@ -1318,12 +1342,12 @@ def test_required_checkpoint_raises_when_the_transcript_would_be_truncated(provi
         )
 
     assert client.calls == []
-    assert provider._precompress_snapshot == []
+    provider.on_pre_compress([{"role": "user", "content": "Valid follow-up turn."}], require_checkpoint=True)
+    assert [call[0] for call in client.calls] == ["capture_content", "get_capabilities", "flush_memory"]
 
 
-def test_required_checkpoint_accepts_a_window_that_is_already_captured(provider_and_client):
-    provider, client = provider_and_client
-    provider._config["capture_pre_compress"] = True
+def test_required_checkpoint_accepts_a_window_that_is_already_captured(precompress_provider_and_client):
+    provider, client = precompress_provider_and_client
     window = [
         {"role": "user", "content": "Only user turn."},
         {"role": "assistant", "content": "Only assistant turn."},
@@ -1336,31 +1360,35 @@ def test_required_checkpoint_accepts_a_window_that_is_already_captured(provider_
     assert len(capture_calls) == 1
 
 
-def test_required_checkpoint_raises_when_scope_changes_during_capture(provider_and_client, monkeypatch):
-    provider, client = provider_and_client
-    provider._config["capture_pre_compress"] = True
+def test_required_checkpoint_raises_when_scope_changes_during_capture(precompress_provider_and_client, monkeypatch):
+    provider, client = precompress_provider_and_client
     provider_module = hermes_provider_module(provider)
     capture_content = client.capture_content
+    switched = False
 
     def capture_switches_scope(*args, **kwargs):
-        capture_content(*args, **kwargs)
-        provider._switch_scope("scp_other_scope")
+        nonlocal switched
+        result = capture_content(*args, **kwargs)
+        if not switched:
+            switched = True
+            provider.handle_slash_command("scope bind scp_other_scope")
+        return result
 
     monkeypatch.setattr(client, "capture_content", capture_switches_scope)
 
+    window = [{"role": "user", "content": "Capture before the scope switch."}]
     with pytest.raises(provider_module.PreCompressCheckpointError):
-        provider.on_pre_compress(
-            [{"role": "user", "content": "Capture before the scope switch."}],
-            require_checkpoint=True,
-        )
+        provider.on_pre_compress(window, require_checkpoint=True)
 
-    assert [call[0] for call in client.calls] == ["capture_content"]
-    assert provider._precompress_snapshot == []
+    assert [call[0] for call in client.calls if call[0] == "capture_content"] == ["capture_content"]
+    # Because the first checkpoint was invalidated by the scope switch, retrying on the new scope captures cleanly.
+    provider.on_pre_compress(window, require_checkpoint=True)
+    captures = [call for call in client.calls if call[0] == "capture_content"]
+    assert [call[1][0] for call in captures] == [client.default_scope_id, "scp_other_scope"]
 
 
-def test_committed_checkpoint_survives_a_memory_extraction_failure(provider_and_client, monkeypatch):
-    provider, client = provider_and_client
-    provider._config["capture_pre_compress"] = True
+def test_committed_checkpoint_survives_a_memory_extraction_failure(precompress_provider_and_client, monkeypatch):
+    provider, client = precompress_provider_and_client
 
     failure = hermes_provider_module(provider).PowerContextTransportError("flush unavailable")
 
@@ -1443,7 +1471,7 @@ def test_memory_write_does_not_retire_unmapped_same_text(provider_and_client):
     provider, client = provider_and_client
     text = "The user prefers uv."
     client.remember_memory(
-        provider._scope_id,
+        client.default_scope_id,
         kind="preference",
         text=text,
         reason="created directly in PowerContext",
@@ -1571,7 +1599,7 @@ def test_extended_slash_commands_dispatch_json_operations(provider_and_client):
 
 
 def test_handoff_tools_accept_and_forward_advisory_rollover_reasons(provider_and_client):
-    provider, _client = provider_and_client
+    provider, client = provider_and_client
     boundary_source = {"name": "content", "source_id": "turn-1"}
     reasons = ["host_context_budget", "context_quality"]
     schemas = {schema["name"]: schema["parameters"] for schema in provider.get_tool_schemas()}
@@ -1635,20 +1663,20 @@ def test_handoff_tools_accept_and_forward_advisory_rollover_reasons(provider_and
         "boundary_source": boundary_source,
         "objective": "Continue in a fresh session.",
         "rollover_reasons": reasons,
-        "scope_id": provider._scope_id,
+        "scope_id": client.default_scope_id,
     }
     assert prepared["payload"] == {
         "objective": "Continue in a fresh session.",
         "evidence": [{"kind": "source", "source_ref": boundary_source}],
         "rollover_reasons": reasons,
-        "scope_id": provider._scope_id,
+        "scope_id": client.default_scope_id,
     }
 
 
 def test_slash_commands_parse_unwrapped_citation_json_from_readme(provider_and_client):
     provider, client = provider_and_client
     citation = client.remember_memory(
-        provider._scope_id,
+        client.default_scope_id,
         kind="preference",
         text="The user prefers uv.",
         reason="seed test citation",
@@ -1673,7 +1701,7 @@ def test_slash_commands_parse_unwrapped_citation_json_from_readme(provider_and_c
             "kind": "preference",
             "text": "The user prefers rye.",
             "reason": None,
-            "scope_id": provider._scope_id,
+            "scope_id": client.default_scope_id,
         },
     }
     assert retired["records"][0]["state"] == "forgotten"
@@ -1759,9 +1787,15 @@ def test_explicit_scope_precedes_server_bindings(tmp_path, hermes_modules):
     )
 
     provider.initialize("session-1", hermes_home=str(tmp_path), cwd=str(tmp_path))
+    try:
+        status = json.loads(provider.handle_slash_command("scope status"))
+        provider.prefetch("check explicit scope")
+    finally:
+        provider.shutdown()
 
-    assert provider._scope_id == "scp_explicit"
-    provider.shutdown()
+    assert status["active_scope_id"] == "scp_explicit"
+    assert client.calls[0][0] == "prepare_context"
+    assert client.calls[0][1][0] == "scp_explicit"
 
 
 def test_scope_binding_clear_restores_default_scope(tmp_path, hermes_modules):
@@ -1779,7 +1813,7 @@ def test_scope_binding_clear_restores_default_scope(tmp_path, hermes_modules):
         agent_identity="coder",
         user_id="user-7",
     )
-    default_scope_id = provider._scope_id
+    default_scope_id = json.loads(provider.handle_slash_command("scope status"))["active_scope_id"]
 
     try:
         bound = json.loads(provider.handle_slash_command("scope bind shared:scope"))
@@ -2455,15 +2489,13 @@ def test_provider_endpoint_changes_clear_old_native_consent(hermes_modules, monk
 @pytest.mark.parametrize("assembly", [{"sections": []}, {"sections": [{"family": "memory", "limit": 3}]}])
 @pytest.mark.parametrize("entrypoint", ["tool", "slash"])
 @pytest.mark.parametrize("from_environment", [False, True])
-def test_manual_prepare_uses_configured_assembly(
-    provider_and_client, monkeypatch, assembly, entrypoint, from_environment
-):
-    provider, _client = provider_and_client
+def test_manual_prepare_uses_configured_assembly(make_provider, monkeypatch, assembly, entrypoint, from_environment):
     if from_environment:
         monkeypatch.setenv("POWERCONTEXT_HERMES_CONTEXT_ASSEMBLY", json.dumps(assembly))
+        provider, client = make_provider(user_id="user-7")
     else:
         monkeypatch.delenv("POWERCONTEXT_HERMES_CONTEXT_ASSEMBLY", raising=False)
-        provider._config["context_assembly"] = assembly
+        provider, client = make_provider({"context_assembly": assembly}, user_id="user-7")
     monkeypatch.setenv("POWERCONTEXT_HERMES_MAX_BYTES", "2048")
     payload = {"query": "OpenAPI", "max_bytes": 1024, "scope_id": "attacker-scope"}
 
@@ -2474,7 +2506,7 @@ def test_manual_prepare_uses_configured_assembly(
     )
 
     assert result["payload"] == {
-        "scope_id": provider._scope_id,
+        "scope_id": client.default_scope_id,
         "query": "OpenAPI",
         "max_bytes": 1024,
         "assembly": assembly,
