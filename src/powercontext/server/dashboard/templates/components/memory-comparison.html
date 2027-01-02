@@ -1,0 +1,51 @@
+<!--
+Copyright (c) 2026 OceanBase.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+-->
+
+{% macro reference(memory) %}
+  {% set ref = memory.artifact %}
+  {% set params = {'scope':scope, 'artifact':ref.artifact_id, 'revision':ref.revision, 'lang':language} %}
+  <div class="small text-secondary mb-1">{{ t.get(memory.kind, memory.kind) }} · {{ t.revision }} {{ ref.revision }}</div>
+  <a class="note-reference small" href="/dashboard/notes?{{ params|urlencode }}#note-reading">{{ ref.artifact_id }}</a>
+{% endmacro %}
+{% if suggestions is defined %}
+<div data-memory-suggestions data-scope="{{ scope }}">
+  {% if shortened %}<p class="mb-2">{{ t.memory_shortened }}</p>{% endif %}
+  {% if suggestions %}<p class="text-secondary mb-2">{{ t.memory_suggestions }}</p>{% endif %}
+  {% for memory in suggestions %}
+    <div class="border-top py-2">
+      <button type="button" class="btn btn-sm float-end ms-2" data-compare="{{ memory.artifact.artifact_id }}" data-revision="{{ memory.artifact.revision }}">{{ t.memory_compare }}</button>
+      {{ reference(memory) }}
+      <p class="note-text mt-2 mb-0">{{ memory.text|truncate(220,true) }}</p>
+    </div>
+  {% else %}<p class="mb-0">{{ t.memory_no_matches }}</p>{% endfor %}
+</div>
+{% else %}
+<div data-memory-diff data-scope="{{ scope }}" tabindex="-1">
+  <button type="button" class="btn btn-sm float-end" data-close-diff>{{ t.memory_close }}</button>
+  <h3 class="mb-3">{{ t.memory_identical if source.text == selected.text else t.memory_comparison }}</h3>
+  <div class="memory-pair">
+    {% for memory in [source, selected] %}
+      {% set side = loop.index0 %}
+      <div class="border rounded p-3">
+          <strong class="d-block mb-2">{{ t.memory_left if side == 0 else t.memory_right }}</strong>
+          {% if source.text != selected.text %}<span class="small float-end">{{ t.memory_removals if side == 0 else t.memory_additions }}</span>{% endif %}
+          {{ reference(memory) }}
+          <p class="note-text mt-3 mb-0">{% for part in changes %}{% if part[2] and part[side] %}{% if side == 0 %}<del>{{ part[0] }}</del>{% else %}<ins>{{ part[1] }}</ins>{% endif %}{% else %}{{ part[side] }}{% endif %}{% endfor %}</p>
+      </div>
+    {% endfor %}
+  </div>
+</div>
+{% endif %}
