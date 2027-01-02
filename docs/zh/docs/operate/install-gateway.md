@@ -100,6 +100,39 @@ pc-gateway
 - **认证边界**：Gateway 默认监听回环地址；监听非回环地址时必须设置 `PC_GATEWAY_API_KEY` 保护两个模型路由。转发 Core API、MCP 与 Dashboard 路由仍需独立的 Core 凭据。详见[网关认证边界](deploy-server.md#网关认证边界)。
 - **连通性检查**：`curl --fail http://127.0.0.1:8787/healthz` 检查 Gateway 监听状态；同机 UDS 部署时，携带认证通过 Gateway 请求 `/v1/server-info` 应返回与 Core 一致的 Server 身份（独立 HTTP 模式不转发 Core 路由）。上游供应商与模型连通性需另行验证。
 
+## 检查采集回环风险
+
+在独立部署中，如果 Core 启用了后台生成且 `pc-gateway` 开启了回合采集（`PC_GATEWAY_SEDIMENT=on`），当 Core 的后台生成请求经过 Gateway 且未携带 `X-PowerContext-Turn: internal` 时，Gateway 可能将 Core 自身的后台生成请求采集为新的 Source。
+
+使用离线、只读配置检查命令，将 Core 的生效后台生成路由与 Gateway 模型端点及采集配置进行比对；该命令不会启动任何服务、连接数据库或调用模型：
+
+```bash
+powercontext config check-gateway-loop \
+  --env-file /path/to/core.env \
+  --gateway-url http://127.0.0.1:8787/gateway/v1 \
+  --gateway-capture on
+```
+
+常用选项：
+
+- `--env-file <path>`：使用现有 Core 配置加载器读取环境文件（默认以文件为准；省略时自动发现当前目录 `.env` 或回退到进程环境变量，也可传 `--no-env-file` 仅读取进程环境变量）。
+- `--process-env-overrides`：允许进程环境变量覆盖 `--env-file`，与 `powercontext server run` 优先级一致。
+- `--gateway-url <url>`：独立 Gateway 的模型端点或基础 URL（例如 `http://127.0.0.1:8787/gateway/v1` 或 `http://127.0.0.1:8787/gateway/v1/chat/completions`）；仅末尾斜杠不同的端点视为等价。
+- `--gateway-capture <on|off|unknown>`：Gateway 的 `PC_GATEWAY_SEDIMENT` 采集设置（默认 `unknown`）。
+- `--verified-direct-route`：声明运维人员已独立核实 Core 后台生成路由直连模型供应商且不会经过 Gateway。仅凭 URL 字符串不同无法证明路由直连。
+- `--json`：以结构化 JSON 格式输出，与终端摘要给出完全一致的状态和结论，且不输出密钥、API key、Bearer token、密码或原始请求头值。
+
+检查状态与退出码：
+
+| 状态（`status`） | 退出码 | 含义 |
+| --- | --- | --- |
+| `ruled_out` | `0` | 已排除所检查后台生成路径上的该采集回环：携带单个不区分 ASCII 大小写的有效 `X-PowerContext-Turn: internal` 请求头、显式关闭采集（`off`），或在无生效代理环境变量的前提下确认 `--verified-direct-route`。 |
+| `potential_feedback_loop` | `1` | Core 后台生成路由命中 Gateway、采集为 `on` 且缺少 `X-PowerContext-Turn`。请核实采集目标 Scope（`X-PowerContext-Scope-ID` 或 `PC_GATEWAY_DEFAULT_SCOPE`）；离线配置检查无法证明运行时已实际发生回环。 |
+| `invalid_configuration` | `2` | Core 配置无效、命令行输入无效、`--verified-direct-route` 与已知 Gateway 路由矛盾，或在已知 Gateway 路由上配置了无效的 `X-PowerContext-Turn` 值（例如 `true`，Gateway 会以 HTTP 400 `invalid_turn_header` 拒绝）。 |
+| `insufficient_information` | `3` | 缺少/未知端点、采集开关未知、存在生效代理环境变量或存在未验证的不同 URL，无法下结论；请按输出中的核查项逐项确认。 |
+
+该检查不会修改任何配置文件，且结论仅适用于所检查的 Core 后台生成路由。
+
 ## 升级与回退
 
 升级时先停止 Gateway，下载并校验与 Core 匹配的新版本，替换可执行文件后使用原配置重启；Core 的数据库迁移需按 Server 规范单独执行。建议保留旧版二进制以便回退进程；回退 Gateway 二进制不会回退 Core 数据库状态。
