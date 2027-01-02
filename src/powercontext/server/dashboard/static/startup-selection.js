@@ -40,14 +40,13 @@ limitations under the License.
   }
 
   // HTMX may deliver a full Dashboard login page for an expired session before
-  // responseError fires. Stop that swap so stale startup forms cannot return.
+  // responseError fires. Clear startup controls, then preserve the workspace
+  // listener's existing login-page swap and error handling.
   function beforeSwap({detail}) {
     const xhr = detail.xhr;
     if (![401, 403].includes(xhr?.status)) return;
     const dashboardHtml = xhr.getResponseHeader?.('X-Dashboard-HTML') === '1';
     if (!dashboardHtml) return;
-    detail.shouldSwap = false;
-    detail.isError = false;
     clearSelection();
   }
 
