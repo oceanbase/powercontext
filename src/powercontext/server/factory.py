@@ -311,13 +311,15 @@ def create_server_app(  # noqa: C901
                     enabled=config.runtime.artifact_processing_role != "api" and bool(processing_capabilities(config)),
                     injected=configured_access_control is not None,
                 )
+                configuration = (lambda: managed.manager.current.values) if managed else None
+                refresh_configuration = managed.manager.refresh if managed else None
                 runtime = await resources.enter_async_context(
                     open_builtin_runtime(
                         config,
                         # Only the serving lifespan owns backfill, including in split-role deployments.
                         _run_vector_backfill=True,
-                        configuration=(lambda: managed.manager.current.values) if managed else None,
-                        refresh_configuration=managed.manager.refresh if managed else None,
+                        configuration=configuration,
+                        refresh_configuration=refresh_configuration,
                         read_retention_days=read_retention_days if managed else None,
                         candidate_pipeline=candidate_pipeline,
                         experience_pipeline=experience_pipeline,
@@ -421,7 +423,11 @@ def create_server_app(  # noqa: C901
                     rescan_seconds=resolved.plugins_rescan_seconds,
                     tag_max_per_artifact=resolved.runtime.tag_max_per_artifact,
                     tag_max_query_labels=resolved.runtime.tag_max_query_labels,
-                    supervisor_options=partial(artifact_processing_queue_options, config.runtime, records.database),
+                    supervisor_options=lambda: {
+                        **artifact_processing_queue_options(config.runtime, records.database),
+                        "configuration": configuration,
+                        "refresh_configuration": refresh_configuration,
+                    },
                     # Host processes authorize callers in every role that serves requests.
                     host_security_builder=lambda: build_host_security(
                         resolved,
