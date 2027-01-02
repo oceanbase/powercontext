@@ -46,11 +46,11 @@ limitations under the License.
         <p class="form-hint mt-0 mb-2">{{ t.preview_families_hint }}</p>
         <div class="context-preview-families">
           {% for spec in context_preview.families %}
-          <label class="context-preview-family" for="preview-family-{{ spec.choice_id }}">
-            <input class="form-check-input" type="checkbox" id="preview-family-{{ spec.choice_id }}" name="families" value="{{ spec.choice_id }}" data-preview-family {% if spec.choice_id == 'memory' %}checked{% endif %} autocomplete="off">
+          <label class="context-preview-family" for="preview-family-{{ spec.id }}">
+            <input class="form-check-input" type="checkbox" id="preview-family-{{ spec.id }}" name="families" value="{{ spec.id }}" data-preview-family {% if spec.id == 'memory' %}checked{% endif %} autocomplete="off">
             <span class="context-preview-family-body">
               <span class="context-preview-family-name">{{ spec.label }}</span>
-              <span class="context-preview-family-meta">{{ t.preview_family_limit_caption.format(family=spec.request_family, limit=spec.default_limit) }}</span>
+              <span class="context-preview-family-meta">{{ t.preview_family_limit_caption.format(family=spec.id, limit=spec.limit) }}</span>
             </span>
           </label>
           {% endfor %}
@@ -91,22 +91,9 @@ limitations under the License.
         <h2 class="card-title mb-0" id="context-preview-summary-heading">{{ t.preview_summary_heading }}</h2>
       </div>
       <dl class="card-body context-preview-summary">
-        <div>
-          <dt>{{ t.context_result }}</dt>
-          <dd data-preview-status></dd>
-        </div>
-        <div>
-          <dt>{{ t.context_budget }}</dt>
-          <dd data-preview-bytes></dd>
-        </div>
-        <div>
-          <dt>{{ t.preview_receipt_label }}</dt>
-          <dd data-preview-receipt-status></dd>
-        </div>
-        <div>
-          <dt>{{ t.context_selected }}</dt>
-          <dd data-preview-selected-count></dd>
-        </div>
+        {% for label, name in [(t.context_result, 'status'), (t.context_budget, 'bytes'), (t.preview_receipt_label, 'receipt-status'), (t.context_selected, 'selected-count')] %}
+        <div><dt>{{ label }}</dt><dd data-preview-{{ name }}></dd></div>
+        {% endfor %}
       </dl>
     </section>
 
@@ -137,14 +124,7 @@ limitations under the License.
         </div>
         <div class="table-responsive">
           <table class="table table-vcenter mb-0" data-preview-selected-table>
-            <thead>
-              <tr>
-                <th>{{ t.preview_selected_source }}</th>
-                <th>{{ t.preview_selected_revision }}</th>
-                <th>{{ t.context_bytes }}</th>
-                <th>{{ t.preview_selected_truncation }}</th>
-              </tr>
-            </thead>
+            <thead><tr>{% for label in [t.preview_selected_source, t.preview_selected_revision, t.context_bytes, t.preview_selected_truncation] %}<th>{{ label }}</th>{% endfor %}</tr></thead>
             <tbody data-preview-selected-body></tbody>
           </table>
         </div>
@@ -156,13 +136,7 @@ limitations under the License.
         </div>
         <div class="table-responsive">
           <table class="table table-vcenter mb-0" data-preview-omitted-table>
-            <thead>
-              <tr>
-                <th>{{ t.preview_omitted_family }}</th>
-                <th>{{ t.preview_omitted_reason }}</th>
-                <th>{{ t.preview_omitted_count }}</th>
-              </tr>
-            </thead>
+            <thead><tr>{% for label in [t.preview_omitted_family, t.preview_omitted_reason, t.preview_omitted_count] %}<th>{{ label }}</th>{% endfor %}</tr></thead>
             <tbody data-preview-omitted-body></tbody>
           </table>
         </div>
