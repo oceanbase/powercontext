@@ -22,6 +22,7 @@ import {
   FieldLabel,
 } from "@/components/ui/field";
 import {
+  type RefObject,
   useCallback,
   useEffect,
   useId,
@@ -278,6 +279,7 @@ const copy = {
     searchPrompt: "输入关键词搜索当前空间的记忆",
     searching: "正在搜索记忆…",
     reading: "正在读取记忆…",
+    revisionUnavailable: (revision: number) => `版本 ${revision} 不可用。`,
     saving: "正在保存…",
     saveUnknown: "保存结果未知。请关闭对话框，并在恢复区域核对原提交。",
     backToTop: "回到顶部",
@@ -398,6 +400,8 @@ const copy = {
     searchPrompt: "Enter a keyword to search this space",
     searching: "Searching memories…",
     reading: "Reading memory…",
+    revisionUnavailable: (revision: number) =>
+      `Revision ${revision} is unavailable.`,
     saving: "Saving…",
     saveUnknown:
       "The save outcome is unknown. Close this dialog and review the original submission in the recovery section.",
@@ -1072,6 +1076,7 @@ export function MemoryWorkspaceContent({
   // Search errors belong to their query. This is the feedback for a detail read.
   const [readAccessError, setReadAccessError] = useState<unknown>(null);
   const [searchRetry, setSearchRetry] = useState(0);
+  const [detailRetry, setDetailRetry] = useState(0);
   // Responses started before access was denied cannot restore private results.
   const readAccessVersion = useRef(0);
   const searchVersion = useRef(0);
@@ -1336,6 +1341,40 @@ export function MemoryWorkspaceContent({
   const inventoryExpired =
     connectionErrorCode(inventory?.error) === "cursor_expired";
 
+  function readRetryAction(
+    error: unknown,
+    anchor: RefObject<HTMLElement | null>,
+    retry: () => void,
+  ) {
+    const code = connectionErrorCode(error);
+    if (
+      code !== "timeout" &&
+      code !== "network" &&
+      code !== "server" &&
+      code !== "authentication_unavailable" &&
+      code !== "busy"
+    )
+      return null;
+    return (
+      <Button
+        type="button"
+        size="sm"
+        variant="outline"
+        onClick={(event) => {
+          // 同一轮事件里也只允许触发一次。清除错误后立即显示已有的读取进度。
+          if (event.currentTarget.disabled) return;
+          event.currentTarget.disabled = true;
+          // 键盘重试后按钮会卸载。焦点留在原区域，失败后按 Tab 即可再次重试。
+          if (event.detail === 0)
+            anchor.current?.focus({ preventScroll: true });
+          retry();
+        }}
+      >
+        {t.retry}
+      </Button>
+    );
+  }
+
   function restartInventory() {
     setSavedSelection(undefined);
     setInventoryReload((current) => current + 1);
@@ -1559,6 +1598,7 @@ export function MemoryWorkspaceContent({
     };
   }, [
     canRead,
+    detailRetry,
     generation,
     refreshAfterReadFailure,
     selectedArtifact,
@@ -2255,6 +2295,7 @@ export function MemoryWorkspaceContent({
       >
         <section
           ref={listRef}
+          tabIndex={-1}
           className="memory-list"
           aria-label={t.title}
           inert={standaloneDetails}
@@ -2304,7 +2345,17 @@ export function MemoryWorkspaceContent({
             searchTerm &&
             search?.term === searchTerm &&
             search.error ? (
-            <ErrorFeedback error={search.error} language={language} />
+            <ErrorFeedback
+              error={search.error}
+              language={language}
+              action={
+                canSearch &&
+                readRetryAction(search.error, listRef, () => {
+                  setSearch(undefined);
+                  setSearchRetry((attempt) => attempt + 1);
+                })
+              }
+            />
           ) : native &&
             searchTerm &&
             canSearch &&
@@ -2549,6 +2600,20 @@ export function MemoryWorkspaceContent({
                       <ErrorFeedback
                         error={currentDetail.error}
                         language={language}
+                        title={
+                          connectionErrorCode(currentDetail.error) ===
+                            "not_found" && selectedRevision !== undefined
+                            ? t.revisionUnavailable(selectedRevision)
+                            : undefined
+                        }
+                        action={readRetryAction(
+                          currentDetail.error,
+                          splitScroll ? detailMainRef : detailBodyRef,
+                          () => {
+                            setDetail(undefined);
+                            setDetailRetry((attempt) => attempt + 1);
+                          },
+                        )}
                       />
                     ) : native ? (
                       <PageFeedback compact kind="loading" title={t.reading} />
