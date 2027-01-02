@@ -26,6 +26,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 from fastapi import Request
 from fastapi.responses import FileResponse, HTMLResponse, Response
@@ -59,6 +60,13 @@ def _loaded(request: Request, name: str) -> tuple[Any, Any] | None:
         return None
     return plugin, manifest
 
+
+def _scope_path(path: str, scope: str | None) -> str:
+    """Keep the selected Scope on Dashboard retry links."""
+    if not scope:
+        return path
+    separator = "&" if "?" in path else "?"
+    return f"{path}{separator}scope={quote(scope, safe=\"\")}"
 
 def plugin_pages(request: Request, language: str) -> list[dict[str, str]]:
     """Navigation entries for every loaded plugin that declares pages."""
@@ -157,6 +165,7 @@ async def plugin_page(request: Request, name: str) -> HTMLResponse:
     ctx["page_title"] = entry["title"]
     ctx["plugin_page"] = {
         **entry,
+        "path": _scope_path(entry["path"], ctx["scope"]),
         "src": f"/dashboard/plugins/{name}/ui/{pages.entry}",
         "api": f"/dashboard/plugins/{name}/api",
         # Only Artifact plugins have a family whose generic API the page may call.
