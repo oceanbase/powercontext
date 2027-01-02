@@ -1,0 +1,44 @@
+<!--
+Copyright (c) 2026 OceanBase.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+-->
+
+<dialog id="memory-comparison" aria-labelledby="memory-comparison-title" hx-boost="false"
+        data-url="/dashboard/notes/comparison?lang={{ language }}" data-scope="{{ scope }}"
+        data-source='{{ selected_note.artifact|tojson }}' data-loading="{{ t.loading }}"
+        data-search-error="{{ t.memory_search_failed }}" data-compare-error="{{ t.memory_compare_failed }}"
+        data-unavailable="{{ t.memory_revision_unavailable }}" data-denied="{{ t.memory_access_lost }}">
+  <style>
+    me { width: min(70rem, 96vw); max-height: 90dvh; padding: 0; border: 1px solid var(--tblr-border-color);
+         border-radius: var(--tblr-border-radius-lg); background: var(--tblr-bg-surface); color: var(--tblr-body-color); }
+    me::backdrop { background: rgba(12, 20, 36, .55); }
+    me header { position: sticky; top: 0; background: var(--tblr-bg-surface); z-index: 1; }
+    me .memory-preview { min-width: 0; flex: 1 1 16rem; }
+    me .memory-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; }
+    me .memory-copy { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.8; }
+    me .memory-copy del { background: var(--tblr-danger-lt); text-decoration: line-through; }
+    me .memory-copy ins { background: var(--tblr-success-lt); text-decoration: underline double; }
+    @media (max-width: 575.98px) { me .memory-columns { grid-template-columns: minmax(0, 1fr); } }
+  </style>
+  <header class="border-bottom d-flex align-items-center gap-3 p-3">
+    <h2 id="memory-comparison-title" class="h3 m-0">{{ t.memory_find_similar }}</h2>
+    <button type="button" class="btn-close ms-auto" data-memory-close aria-label="{{ t.ps_close }}" autofocus></button>
+  </header>
+  <div class="p-3">
+    <div role="status" data-memory-status></div>
+    <button type="button" class="btn mt-2" data-memory-retry hidden>{{ t.retry }}</button>
+    <div data-memory-matches></div>
+    <div data-memory-pair></div>
+  </div>
+</dialog>

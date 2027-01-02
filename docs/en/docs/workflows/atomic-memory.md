@@ -141,6 +141,20 @@ both accept `kind`, `tags` and `tag_match: "all" | "any"`, with limits of 1–10
 [Artifact tag API](manage-artifact-tags.md) with `{type: "artifact", family: "atomic-memory", artifact_id: "M"}`
 for new targets.
 
+### Compare two memories in the Dashboard
+
+If two memories specify Python 3.11 and Python 3.12, compare their wording before deciding whether they apply to
+the same environment.
+
+1. In **Memories**, open an active memory and choose **Find similar memories**. The Dashboard uses the displayed
+   revision's text to search the current Scope. Text search works without an embedding provider.
+2. Choose one of up to five other active memories. Check the IDs, kinds and revision numbers above the two texts.
+   The comparison marks additions and removals and tells you when the texts are identical.
+3. Follow either revision link to inspect that version. If a selected revision becomes unavailable, search again
+   to select a new pair. Changing Scope clears the comparison.
+
+A match is a suggestion. Searching and comparing leave the memories, tags and lifecycle states unchanged.
+
 ## Merge and restore
 
 `POST /v1/atomic-memory/merges` requires at least two exact active input references and state versions, plus result content:
