@@ -15,6 +15,7 @@
  */
 
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent'
+import { getProcessCapturePauseController } from '../src/capture-control.ts'
 import { PowerContextClient } from '../src/client.ts'
 import { registerCommands } from '../src/commands.ts'
 import { resolveConfig } from '../src/config.ts'
@@ -64,12 +65,14 @@ function createRuntime(): PluginRuntime {
     }
   }
   const flusher = createPendingSourceFlusher(client, config, diagnostic)
+  const captureControl = getProcessCapturePauseController()
   return {
     client,
     config,
     resolveScope(cwd) {
       return resolveScopeId(client, cwd, config.scopeId)
     },
+    captureControl,
     recordCapture: (scopeId, position) => flusher.record(scopeId, position),
     flushPending: (lifecycleEvent, signal) => flusher.flush(lifecycleEvent, signal),
     diagnostic,
@@ -107,6 +110,17 @@ export default function powercontextPi(pi: ExtensionAPI): void {
   // The workspace Scope sent to the gateway provider, resolved once per user message so a changed binding applies to
   // the next prompt and every request of one prompt's tool loop uses the same Scope.
   let gatewayScope: { cwd: string; scopeId: Promise<string | undefined> } | undefined
+
+  // Snapshot capture pause state when Pi receives user input so automatic compaction between input receipt and
+  // before_agent_start cannot change whether that input is captured.
+  pi.on('input', (event, ctx) => {
+    if (!runtime) return { action: 'continue' }
+    if (event.streamingBehavior !== undefined || ctx.isIdle?.() === false) {
+      return { action: 'continue' }
+    }
+    runtime.captureControl?.recordInput?.(ctx.sessionManager.getSessionId(), event.text)
+    return { action: 'continue' }
+  })
 
   pi.on('before_agent_start', async (event, ctx) => {
     summarizing = false
@@ -223,7 +237,13 @@ export default function powercontextPi(pi: ExtensionAPI): void {
     await runtime?.flushPending?.('session_before_switch', ctx.signal)
   })
 
-  pi.on('session_shutdown', async (_event, ctx) => {
+  pi.on('session_shutdown', async (event, ctx) => {
     await runtime?.flushPending?.('session_shutdown', ctx.signal)
+    const sessionId = ctx.sessionManager?.getSessionId()
+    if (event?.reason === 'quit') {
+      runtime?.captureControl?.clear?.(sessionId)
+    } else {
+      runtime?.captureControl?.clearPendingInputs?.(sessionId)
+    }
   })
 }

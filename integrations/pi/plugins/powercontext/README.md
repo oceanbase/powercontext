@@ -17,7 +17,9 @@ diagnostics. Candidate inspection is read-only; candidate approve, reject, and r
 
 The package resolves an explicit Scope, a durable workspace binding, or the Server default. Use
 `POWERCONTEXT_PI_BASE_URL`, `POWERCONTEXT_PI_SCOPE_ID`, and `POWERCONTEXT_PI_CAPTURE_PROMPTS` to adjust the connection,
-explicit override, and automatic prompt capture. Set `POWERCONTEXT_PI_PROMPT_RECALL=false` when Pi's model requests go
+explicit override, and automatic prompt capture. Inside a running Pi session, `/pc capture pause`,
+`/pc capture resume`, and `/pc capture status` pause, resume, or inspect automatic prompt capture for the current
+session only (without affecting Pi host history, model requests, independent Gateway capture, or other sessions). Set `POWERCONTEXT_PI_PROMPT_RECALL=false` when Pi's model requests go
 through the PowerContext gateway, which then injects context itself, and set `POWERCONTEXT_PI_GATEWAY_PROVIDER` to the
 gateway's Pi provider so that the gateway works in the workspace's Scope. When the package cannot resolve the Scope, or
 the gateway's `X-PowerContext-Scope-ID` header cannot carry its ID, the package marks that provider's requests
