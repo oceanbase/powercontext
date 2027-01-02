@@ -523,3 +523,70 @@ test("retains keyboard focus when scrolling moves items under a stationary point
   await user.click(underPointer);
   expect(onSelectScope).toHaveBeenCalledWith(1, "scope-42");
 });
+
+test.each([
+  ["unauthorized", false],
+  ["forbidden", false],
+  ["unauthorized", true],
+  ["forbidden", true],
+] as const)(
+  "clears listed spaces and paging controls on %s (restart=%s)",
+  async (code, restart) => {
+    const user = userEvent.setup();
+    const selectScope = vi.fn(async () => undefined);
+    const list = vi
+      .mocked(desktopApi.scopes)
+      .mockResolvedValueOnce({ items: [], next_cursor: null })
+      .mockResolvedValueOnce({
+        items: [makeScope("private-id", "Private project")],
+        next_cursor: "next",
+      });
+    if (restart) list.mockRejectedValueOnce({ code: "cursor_expired" });
+    list.mockRejectedValueOnce({ code });
+
+    render(
+      <TopBar
+        state={makeState()}
+        language="en"
+        onManageConnections={() => undefined}
+        onSelectScope={selectScope}
+      />,
+    );
+    await user.click(
+      screen.getByRole("button", {
+        name: "Current memory space: Active Project",
+      }),
+    );
+    const search = await screen.findByRole("searchbox");
+    await user.click(search);
+    await user.paste("Private");
+    expect(await screen.findByText("private-id")).toBeTruthy();
+    await user.click(
+      screen.getByRole("menuitem", { name: "Load more spaces" }),
+    );
+    if (restart) {
+      await user.click(
+        await screen.findByRole("menuitem", {
+          name: "Search again from the first page",
+        }),
+      );
+    }
+    const message =
+      code === "unauthorized"
+        ? "The Server requires a valid credential."
+        : "This identity cannot perform this operation.";
+    expect(await screen.findByText(message)).toBeTruthy();
+    expect(document.activeElement).toBe(search);
+    expect(screen.queryByText("private-id")).toBeNull();
+    expect(screen.queryByText("Private project")).toBeNull();
+    expect(
+      screen.queryByRole("menuitem", {
+        name: /Load more spaces|Search again from the first page|Retry/,
+      }),
+    ).toBeNull();
+    expect(
+      screen.getByRole("menuitem", { name: "Select space by ID" }),
+    ).toBeTruthy();
+    expect(selectScope).not.toHaveBeenCalled();
+  },
+);

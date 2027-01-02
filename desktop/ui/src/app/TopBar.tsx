@@ -433,6 +433,11 @@ function appendScopes(
   return items;
 }
 
+function scopeListAccessDenied(error: unknown): boolean {
+  const code = connectionErrorCode(error);
+  return code === "unauthorized" || code === "forbidden";
+}
+
 function ScopeMenu({
   active,
   generation,
@@ -546,6 +551,11 @@ function ScopeMenu({
       },
       (reason: unknown) => {
         if (!current || reqId !== requestIdRef.current) return;
+        if (scopeListAccessDenied(reason)) {
+          setPage(undefined);
+          if (paginationRef.current === document.activeElement)
+            searchInputRef.current?.focus();
+        }
         setError(reason);
         setLoading(false);
         setPaginationPending(false);
@@ -640,9 +650,11 @@ function ScopeMenu({
 
   const nextCursor = page?.next_cursor;
   // Keep page-one recovery available if the restart itself also fails.
+  const denied = scopeListAccessDenied(error);
   const restart =
-    connectionErrorCode(error) === "cursor_expired" ||
-    (request.isRestartAttempt && (paginationPending || error != null));
+    !denied &&
+    (connectionErrorCode(error) === "cursor_expired" ||
+      (request.isRestartAttempt && (paginationPending || error != null)));
   const scopes = preview ? previewScopes(language) : (page?.items ?? []);
   const activeInResults =
     !!active && scopes.some((scope) => scope.scope_id === active.scope_id);
@@ -664,7 +676,7 @@ function ScopeMenu({
     list &&
     error != null &&
     connectionErrorCode(error) !== "cursor_expired" &&
-    connectionErrorCode(error) !== "forbidden" &&
+    !denied &&
     request.cursor === null;
   const showRename = !!active && canRename;
   const showActions = showRename || canCreate;
