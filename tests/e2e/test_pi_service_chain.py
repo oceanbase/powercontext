@@ -102,15 +102,18 @@ class CompactionSummaryGate:
         while True:
             message = await receive()
             chunks.append(dict(message))
+            if message["type"] == "http.disconnect":
+                break
             if message["type"] == "http.request":
                 body.extend(message.get("body", b""))
                 if not message.get("more_body", False):
                     break
-        payload = json.loads(body) if body else {}
-        if payload.get("model") != "memory-fixture" and not payload.get("tools"):
-            self.armed = False
-            self.reached.set()
-            await asyncio.to_thread(self.released.wait, 60)
+        if chunks[-1]["type"] != "http.disconnect":
+            payload = json.loads(body) if body else {}
+            if payload.get("model") != "memory-fixture" and not payload.get("tools"):
+                self.armed = False
+                self.reached.set()
+                await asyncio.to_thread(self.released.wait, 60)
         pending = iter(chunks)
 
         async def replay() -> Any:
@@ -369,6 +372,51 @@ def test_pi_capture_pause_retains_decision_when_resumed_during_pre_prompt_compac
         prompt_b,
         prompt_c,
     ]
+    assert [r["request"]["content"] for r in requests if r["path"] == "/v1/sources/content"] == [prompt_a, prompt_c]
+    assert sorted(pi_stack.sources()) == sorted([prompt_a, prompt_c])
+
+
+def test_pi_capture_pause_isolates_concurrent_prompt_during_pre_prompt_compaction(pi_stack: PiStack) -> None:
+    prompt_a = "Alpha prompt submitted before pause"
+    prompt_b = "Beta prompt submitted while paused before concurrent compaction"
+    prompt_c = "Gamma prompt submitted after resume while beta is still compacting"
+    pi_stack.model.streamed_prompt_tokens = 60_000
+    host = pi_stack.open()
+    try:
+        host.prompt(prompt_a)
+        host.request("set_auto_compaction", enabled=True)
+        host.request("prompt", message="/pc capture pause")
+
+        # Hold prompt B's compaction summary so a resumed prompt C arrives while B is still compacting.
+        pi_stack.summary_gate.armed = True
+        before_b = len(host.events)
+        host.send({"id": "prompt-b-compaction", "type": "prompt", "message": prompt_b})
+        deadline = time.monotonic() + 90
+        while not any(event.get("type") == "compaction_start" for event in host.events[before_b:]):
+            host.next(deadline)
+        assert pi_stack.summary_gate.reached.wait(timeout=30), "compaction_summary_gate_not_reached"
+
+        # Resume and submit C concurrently before releasing B's compaction summary.
+        host.request("prompt", message="/pc capture resume")
+        pi_stack.model.streamed_prompt_tokens = None
+        before_c = len(host.events)
+        host.send({"id": "prompt-c-concurrent", "type": "prompt", "message": prompt_c})
+        while not any(event.get("type") == "agent_end" for event in host.events[before_c:]):
+            host.next(deadline)
+
+        after_c = len(host.events)
+        pi_stack.summary_gate.released.set()
+        while not any(event.get("type") == "agent_end" for event in host.events[after_c:]):
+            host.next(deadline)
+    finally:
+        host.close()
+
+    requests = pi_stack.wire.arrivals
+    assert sorted(r["request"]["query"] for r in requests if r["path"] == "/v1/context/prepare") == sorted([
+        prompt_a,
+        prompt_b,
+        prompt_c,
+    ])
     assert [r["request"]["content"] for r in requests if r["path"] == "/v1/sources/content"] == [prompt_a, prompt_c]
     assert sorted(pi_stack.sources()) == sorted([prompt_a, prompt_c])
 

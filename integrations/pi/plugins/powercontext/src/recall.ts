@@ -65,27 +65,74 @@ export function promptCaptureState(runtime: PluginRuntime, value: string): 'disa
 type LatchedCaptureDecision = {
   sessionId: string
   shouldCapture: boolean
+  text: string
 }
 
-const latchedCaptureDecisions = new WeakMap<PluginRuntime, LatchedCaptureDecision>()
+type LatchedCaptureSlots = {
+  compacting?: LatchedCaptureDecision
+  pending?: LatchedCaptureDecision
+}
 
-export function latchPromptCapture(runtime: PluginRuntime, value: string): boolean {
+const latchedCaptureDecisions = new WeakMap<PluginRuntime, LatchedCaptureSlots>()
+
+export function latchPromptCapture(runtime: PluginRuntime, value: string, text: string): void {
   const id = sessionId(value)
   const shouldCapture = promptCaptureState(runtime, id) === 'active'
-  latchedCaptureDecisions.set(runtime, { sessionId: id, shouldCapture })
-  return shouldCapture
+  const slots = latchedCaptureDecisions.get(runtime) ?? {}
+  slots.pending = { sessionId: id, shouldCapture, text: text.trim() }
+  latchedCaptureDecisions.set(runtime, slots)
+}
+
+export function promotePromptCaptureForCompaction(runtime: PluginRuntime, reason?: string): void {
+  if (reason === 'manual') {
+    clearLatchedPromptCapture(runtime)
+    return
+  }
+  const slots = latchedCaptureDecisions.get(runtime)
+  if (!slots?.pending || slots.compacting) return
+  slots.compacting = slots.pending
+  delete slots.pending
+}
+
+export function clearPendingPromptCapture(runtime: PluginRuntime): void {
+  const slots = latchedCaptureDecisions.get(runtime)
+  if (!slots) return
+  delete slots.pending
+  if (!slots.compacting) latchedCaptureDecisions.delete(runtime)
 }
 
 export function clearLatchedPromptCapture(runtime: PluginRuntime): void {
   latchedCaptureDecisions.delete(runtime)
 }
 
-function consumePromptCaptureDecision(runtime: PluginRuntime, value: string): boolean {
+function consumePromptCaptureDecision(runtime: PluginRuntime, value: string, prompt: string): boolean {
   const id = sessionId(value)
-  const latched = latchedCaptureDecisions.get(runtime)
-  latchedCaptureDecisions.delete(runtime)
-  if (latched && latched.sessionId === id) return latched.shouldCapture
-  return promptCaptureState(runtime, id) === 'active'
+  const slots = latchedCaptureDecisions.get(runtime)
+  if (!slots) return promptCaptureState(runtime, id) === 'active'
+
+  if (slots.compacting && slots.compacting.sessionId !== id) delete slots.compacting
+  if (slots.pending && slots.pending.sessionId !== id) delete slots.pending
+
+  let decision: LatchedCaptureDecision | undefined
+  const normalized = prompt.trim()
+  if (slots.compacting && slots.pending) {
+    if (slots.pending.text === normalized && slots.compacting.text !== normalized) {
+      decision = slots.pending
+      delete slots.pending
+    } else {
+      decision = slots.compacting
+      delete slots.compacting
+    }
+  } else if (slots.compacting) {
+    decision = slots.compacting
+    delete slots.compacting
+  } else if (slots.pending) {
+    decision = slots.pending
+    delete slots.pending
+  }
+
+  if (!slots.compacting && !slots.pending) latchedCaptureDecisions.delete(runtime)
+  return decision ? decision.shouldCapture : promptCaptureState(runtime, id) === 'active'
 }
 
 export interface BeforeAgentStartInput {
@@ -121,7 +168,7 @@ export async function recallBeforeAgentStart(input: BeforeAgentStartInput): Prom
   const { promptRecall } = input.runtime.config
   // Use the decision latched when Pi received the input (before pre-prompt compaction), or live state when called directly.
   // A pause or resume during compaction, Scope resolution, or recall only affects subsequent inputs.
-  const shouldCapture = consumePromptCaptureDecision(input.runtime, input.sessionId)
+  const shouldCapture = consumePromptCaptureDecision(input.runtime, input.sessionId, prompt)
   if (!prompt || (!promptRecall && !shouldCapture)) return undefined
 
   let scopeId: string

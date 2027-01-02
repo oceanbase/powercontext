@@ -23,7 +23,9 @@ import { createPendingSourceFlusher } from '../src/flush.ts'
 import { createDiagnosticEmitter, diagnosticWriter, failureEvent } from '../src/diagnostics.ts'
 import {
   clearLatchedPromptCapture,
+  clearPendingPromptCapture,
   latchPromptCapture,
+  promotePromptCaptureForCompaction,
   recallBeforeAgentStart,
   type PluginRuntime,
 } from '../src/recall.ts'
@@ -108,7 +110,7 @@ export default function powercontextPi(pi: ExtensionAPI): void {
     // pause or resume before before_agent_start runs.
     pi.on('input', (event, ctx) => {
       if (event.streamingBehavior === undefined && ctx.isIdle?.() !== false) {
-        latchPromptCapture(active, ctx.sessionManager.getSessionId())
+        latchPromptCapture(active, ctx.sessionManager.getSessionId(), event.text)
       }
       return { action: 'continue' }
     })
@@ -228,12 +230,13 @@ export default function powercontextPi(pi: ExtensionAPI): void {
   }
 
   pi.on('agent_end', (_event, ctx) => {
-    if (runtime) clearLatchedPromptCapture(runtime)
+    if (runtime) clearPendingPromptCapture(runtime)
     void runtime?.flushPending?.('agent_end', ctx.signal)
   })
 
   pi.on('session_before_compact', async (event, _ctx) => {
     summarizing = true
+    if (runtime) promotePromptCaptureForCompaction(runtime, event.reason)
     await runtime?.flushPending?.('session_before_compact', event.signal)
   })
 

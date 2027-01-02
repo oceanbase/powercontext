@@ -79,7 +79,7 @@ function captureSession(sessionId = 'session-42', extension: typeof powercontext
     input: (text: string, options: { source?: 'interactive' | 'rpc' | 'extension'; streamingBehavior?: 'steer' | 'followUp' } = {}) =>
       handlers.get('input')!({ type: 'input', text, source: options.source ?? 'rpc', streamingBehavior: options.streamingBehavior }, context),
     prompt: (prompt: string) => handlers.get('before_agent_start')!({ prompt, systemPrompt: 'Base' }, context),
-    emit: (event: string) => handlers.get(event)?.({}, context),
+    emit: (event: string, payload: Record<string, unknown> = {}) => handlers.get(event)?.(payload, context),
   }
 }
 
@@ -887,6 +887,105 @@ describe('PowerContext Pi extension', () => {
       { content: 'after session_start cleanup', sessionId: 'session-1' },
       { content: 'active on session-2', sessionId: 'session-2' },
     ])
+  })
+
+  it('keeps an in-flight compacting prompt latch isolated from queued or concurrent input in either ordering', async () => {
+    vi.stubEnv('POWERCONTEXT_PI_PROMPT_RECALL', 'false')
+    const captured: string[] = []
+    vi.stubGlobal('fetch', scopeAwareFetch(async (url, init) => {
+      if (url.endsWith('/v1/sources/content')) {
+        captured.push(JSON.parse(String(init?.body)).content)
+        return Response.json({ position: captured.length }, { status: 202 })
+      }
+      if (url.endsWith('/v1/memory/flush')) {
+        return Response.json(flushProgress(captured.length))
+      }
+      throw new Error(`unexpected request: ${url}`)
+    }))
+    const { pc, input, prompt, emit } = captureSession()
+
+    // Pause -> B enters pre-prompt compaction -> resume -> C arrives before before_agent_start(B) (B-first ordering).
+    await pc('capture pause')
+    await input('B1 paused before compaction')
+    await emit('session_before_compact', { reason: 'threshold' })
+    await pc('capture resume')
+    await input('C1 queued after resume')
+    await emit('session_compact', { reason: 'threshold' })
+    await prompt('B1 paused before compaction (expanded)')
+    await prompt('C1 queued after resume')
+    await emit('agent_end')
+
+    // Same pause -> resume race, but C reaches before_agent_start (and even agent_end) ahead of B (C-first ordering).
+    await pc('capture pause')
+    await input('B2 paused before compaction')
+    await emit('session_before_compact', { reason: 'threshold' })
+    await pc('capture resume')
+    await input('C2 concurrent after resume')
+    await prompt('C2 concurrent after resume')
+    await emit('agent_end')
+    await emit('session_compact', { reason: 'threshold' })
+    await prompt('B2 paused before compaction')
+    await emit('agent_end')
+
+    // Symmetric: active -> B enters pre-prompt compaction -> pause -> C arrives before before_agent_start(B) (B-first).
+    await input('B3 active before compaction')
+    await emit('session_before_compact', { reason: 'overflow' })
+    await pc('capture pause')
+    await input('C3 queued after pause')
+    await emit('session_compact', { reason: 'overflow' })
+    await prompt('B3 active before compaction')
+    await prompt('C3 queued after pause')
+    await emit('agent_end')
+
+    // Symmetric C-first ordering: active -> B compacts -> pause -> C runs first -> B still captures.
+    await pc('capture resume')
+    await input('B4 active before compaction')
+    await emit('session_before_compact', { reason: 'threshold' })
+    await pc('capture pause')
+    await input('C4 concurrent after pause')
+    await prompt('C4 concurrent after pause')
+    await emit('agent_end')
+    await emit('session_compact', { reason: 'threshold' })
+    await prompt('B4 active before compaction')
+    await emit('agent_end')
+
+    expect(captured).toEqual([
+      'C1 queued after resume',
+      'C2 concurrent after resume',
+      'B3 active before compaction',
+      'B4 active before compaction',
+    ])
+  })
+
+  it('clears stale pending capture latches on manual compaction', async () => {
+    vi.stubEnv('POWERCONTEXT_PI_PROMPT_RECALL', 'false')
+    const captured: string[] = []
+    vi.stubGlobal('fetch', scopeAwareFetch(async (url, init) => {
+      if (url.endsWith('/v1/sources/content')) {
+        captured.push(JSON.parse(String(init?.body)).content)
+        return Response.json({ position: captured.length }, { status: 202 })
+      }
+      if (url.endsWith('/v1/memory/flush')) {
+        return Response.json(flushProgress(captured.length))
+      }
+      throw new Error(`unexpected request: ${url}`)
+    }))
+    const { pc, input, prompt, emit } = captureSession()
+
+    // Stale paused input that never reached before_agent_start is cleared by manual /compact, not promoted.
+    await pc('capture pause')
+    await input('handled before agent start')
+    await pc('capture resume')
+    await emit('session_before_compact', { reason: 'manual' })
+    await prompt('direct after manual compact while active')
+
+    // Symmetric: stale active input is also cleared by manual /compact.
+    await input('handled while active')
+    await pc('capture pause')
+    await emit('session_before_compact', { reason: 'manual' })
+    await prompt('direct after manual compact while paused')
+
+    expect(captured).toEqual(['direct after manual compact while active'])
   })
 
   it('keeps search and interactive save confirmation available while paused', async () => {
