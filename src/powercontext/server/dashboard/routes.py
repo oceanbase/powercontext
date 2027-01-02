@@ -367,6 +367,7 @@ def initial_context(request: Request, page: str) -> dict[str, Any]:
         "home_changes": [],
         "work_followup": [],
         "selected_note": None,
+        "skill_package": None,
         "requested_note": request.query_params.get("artifact") if page == "notes" else None,
         "notes_pager": None,
         "notes_page_size": PAGE_SIZE,
@@ -612,6 +613,17 @@ async def download_handoff(request: Request) -> Response:
     finally:
         await api.client.aclose()
     return render(request, ctx)
+
+
+@router.get("/skill-package-download")
+async def skill_package_download(request: Request) -> Response:
+    from powercontext.server.dashboard.skill_package import download_skill_package_zip
+
+    api = DashboardAPI(request)
+    try:
+        return await download_skill_package_zip(api, request)
+    finally:
+        await api.client.aclose()
 
 
 @router.post("/rollback")
@@ -1016,6 +1028,17 @@ async def screen(request: Request, page: str) -> HTMLResponse:  # noqa: C901 -- 
                 await load_content(api, request, ctx)
             if ctx["errors"] and not ctx["scope_descriptor"] and not ctx["record_only"]:
                 raise next(iter(ctx["errors"].values()))
+        if page == "skill" and ctx.get("data", {}).get("skill") and ctx.get("scope"):
+            from powercontext.server.dashboard.skill_package import load_skill_package_manifest
+
+            skill_record = ctx["data"]["skill"]
+            ctx["skill_package"] = await load_skill_package_manifest(
+                api,
+                scope=ctx["scope"],
+                artifact_id=str(skill_record["artifact_id"]),
+                revision=int(skill_record["revision"]),
+                skill=skill_record,
+            )
         if page in {"context-diagnostics", "context-diagnostic-detail"} and ctx["scope_descriptor"]:
             from powercontext.server.dashboard.context_diagnostics import load_detail, load_history
 

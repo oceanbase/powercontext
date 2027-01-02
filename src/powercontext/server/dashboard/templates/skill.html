@@ -26,6 +26,58 @@ limitations under the License.
 {% include 'components/operation-outcomes.html' %}
     <div class="reading-body">
       <section><h2>{{ t.skill_instructions }}</h2><div class="document-body">{{ (data.skill.instructions or t.skill_body_unavailable)|markdown }}</div></section>
+      {% if skill_package %}
+      <section id="skill-package" class="mt-4 pt-3 border-top" data-skill-package
+               data-denied="{{ t.skill_pkg_denied }}" data-error="{{ t.skill_pkg_error }}"
+               data-scope="{{ skill_package.scope }}"
+               data-artifact="{{ skill_package.artifact_id }}"
+               data-revision="{{ skill_package.revision }}"
+               data-package-status="{{ skill_package.status }}">
+        <h2>{{ t.skill_pkg_title }}</h2>
+        {% if skill_package.status == 'instruction_only' %}
+          <p class="text-secondary mb-0">{{ t.skill_pkg_instruction_only }}</p>
+        {% elif skill_package.status == 'denied' %}
+          <p class="alert alert-warning py-2 px-3 small mb-0" role="alert">{{ t.skill_pkg_denied }}</p>
+        {% elif skill_package.status == 'unavailable' %}
+          <p class="text-secondary mb-2">{{ t.skill_pkg_unavailable }}</p>
+          <a class="btn btn-sm" href="{{ link('skill', artifact=skill_package.artifact_id, revision=skill_package.revision, fragment='skill-package') }}">{{ t.skill_pkg_reload }}</a>
+        {% elif skill_package.status == 'error' %}
+          <p class="alert alert-danger py-2 px-3 small mb-2" role="alert">{{ t.skill_pkg_error }}</p>
+          <a class="btn btn-sm" href="{{ link('skill', artifact=skill_package.artifact_id, revision=skill_package.revision, fragment='skill-package') }}">{{ t.skill_pkg_reload }}</a>
+        {% else %}
+          <p class="small text-secondary mb-2">
+            {{ t.revision }} <strong>{{ skill_package.revision }}</strong> ·
+            {{ t.skill_pkg_files }}: <strong>{{ skill_package.package.file_count }}</strong> ·
+            {{ t.skill_pkg_archive_size }}: <strong>{{ skill_package.package.archive_size }} B</strong> ·
+            {{ t.skill_pkg_unpacked_size }}: <strong>{{ skill_package.package.uncompressed_size }} B</strong>
+          </p>
+          <p class="small text-secondary mb-3">{{ t.skill_pkg_note }}</p>
+          <div class="mb-3">
+            <a class="btn btn-sm btn-primary" href="{{ skill_package.download_url }}" hx-boost="false" download data-skill-package-download>{{ t.skill_pkg_download.format(revision=skill_package.revision) }}</a>
+          </div>
+          {% for group in skill_package.directories %}
+          <details class="mb-2" open>
+            <summary class="fw-medium"><code>{{ group.directory }}</code></summary>
+            <div class="table-responsive mt-1">
+              <table class="table table-sm mb-0">
+                <thead><tr><th>{{ t.skill_pkg_col_path }}</th><th>{{ t.skill_pkg_col_category }}</th><th>{{ t.skill_pkg_col_size }}</th><th>{{ t.skill_pkg_col_exec }}</th></tr></thead>
+                <tbody>
+                {% for entry in group.files %}
+                  <tr>
+                    <td><code>{{ entry.path }}</code></td>
+                    <td><span class="badge bg-secondary-lt">{{ t['skill_pkg_cat_' ~ entry.category] }}</span></td>
+                    <td>{{ entry.size }} B</td>
+                    <td>{% if entry.executable %}<span class="badge bg-yellow-lt">{{ t.skill_pkg_executable }}</span>{% else %}{{ t.skill_pkg_non_executable }}{% endif %}</td>
+                  </tr>
+                {% endfor %}
+                </tbody>
+              </table>
+            </div>
+          </details>
+          {% endfor %}
+        {% endif %}
+      </section>
+      {% endif %}
       {% if data.skill.validation %}<section><h2>{{ t.validation }}</h2><ul>{% for check in data.skill.validation %}<li>{{ check }}</li>{% endfor %}</ul></section>{% endif %}
 <details class="supporting-details"><summary>{{ t.source_references }}</summary>      {% call record_references(data.skill, 'skill') %}
         {% include 'components/record-sources.html' %}
