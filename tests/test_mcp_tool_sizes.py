@@ -128,3 +128,18 @@ def test_stable_top_ten_optional_fields_and_ties():
 )
 def test_invalid_exports_do_not_disclose_source(data, fragment):
     assert fragment in invoke(data, "--json", fails=True)
+
+
+@pytest.mark.parametrize("annotations", ["private", 42, [], False, None])
+def test_reject_non_object_annotations_with_position(annotations):
+    first = {"name": "ok", "inputSchema": SCHEMA, "annotations": {"readOnlyHint": True}}
+    second = {"name": "bad", "inputSchema": SCHEMA, "annotations": annotations}
+    error = invoke(export([first, second]), fails=True)
+    assert "annotations" in error and "tool 2" in error
+
+
+def test_redirected_unicode_is_utf8_in_both_formats(monkeypatch):
+    monkeypatch.setenv("PYTHONIOENCODING", "cp1252")
+    data = export([{"name": "查找", "inputSchema": SCHEMA, "annotations": {"readOnlyHint": True}}])
+    assert '["查找"]' in invoke(data)
+    assert json.loads(invoke(data, "--json"))["original"]["names"] == ["查找"]

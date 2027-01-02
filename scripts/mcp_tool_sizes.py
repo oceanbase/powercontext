@@ -75,6 +75,8 @@ def _validate(tool, position):
         raise CatalogError(f"Check the object schema for tool {position}. An inputSchema is required.")  # noqa: TRY003
     if any(key in tool and not isinstance(tool[key], str) for key in ("description", "title")):
         raise CatalogError(f"Check the title and description strings for tool {position}.")  # noqa: TRY003
+    if "annotations" in tool and not isinstance(tool["annotations"], dict):
+        raise CatalogError(f"Check the annotations object for tool {position}.")  # noqa: TRY003
     return name
 
 
@@ -172,7 +174,8 @@ def main():
     except (ValueError, RecursionError):
         print("Check for valid UTF-8 JSON, finite numbers and reasonable nesting.", file=sys.stderr)
         return 2
-    print(json.dumps(result, ensure_ascii=False, indent=2) if args.json else "\n".join(text_report(result)))
+    report = json.dumps(result, ensure_ascii=False, indent=2) if args.json else "\n".join(text_report(result))
+    sys.stdout.buffer.write((report + "\n").encode("utf-8"))
     return 0
 
 
