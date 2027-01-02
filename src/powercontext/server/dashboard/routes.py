@@ -60,6 +60,7 @@ ROOT = Path(__file__).parent
 LABELS = CATALOGS["zh"]
 PARENTS = {
     "context-diagnostic-detail": "context-diagnostics",
+    "context-preview": "context-diagnostics",
     "handoff-detail": "handoff",
     "experience": "methods",
     "skill": "methods",
@@ -80,6 +81,7 @@ PAGES = {
     "runtime",
     "observability",
     "context-diagnostics",
+    "context-preview",
     "context-diagnostic-detail",
     "entry",
     *RECORDS,
@@ -806,6 +808,13 @@ async def method_dream_generation(request: Request) -> Response:
         return render(request, ctx)
     finally:
         await api.client.aclose()
+
+
+@router.post("/context-preview")
+async def context_preview(request: Request) -> Response:
+    from powercontext.server.dashboard.context_preview import preview
+
+    return await preview(request)
 
 
 @router.post("/processing/retry")

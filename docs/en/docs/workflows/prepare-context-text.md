@@ -10,6 +10,14 @@ approved Experience, committed Profile snapshots, and Topic Memory, arrange thei
 rank and confidence status.
 Use an existing Scope that you can read; reading referenced Scopes also requires permission.
 
+## Preview the response in Dashboard
+
+Open **Context diagnostics → Preview context** in the desired Scope. Enter a question, choose one or more sources and specify a budget of 512–32,768 UTF-8 bytes. Only **Prepare preview** submits a request. Each submission can run retrieval, use a model and create diagnostics. It leaves the defaults unchanged and does not generate an answer or deliver the result to a session.
+
+The preview requests up to two Atomic Memories (`memory` in the request) and one item each from Experience, Profile and Topic Memory, in that order. Clear a checkbox to omit that source. To compare budgets, save a short release reminder and a longer rollback note, search for `release` at 4,096 bytes and then at 512. The response can contain shortened items, fewer items or no text at all. Check the returned byte count and receipt for exact revisions, truncation and reported omissions. For example, `no_fitting_truncation` means the remaining budget could not fit even a shortened item.
+
+**Copy text** copies the original response even when a receipt is unavailable. Without a receipt, the preview leaves selection and omission details unknown. Editing a field discards the previous result. Changing Scope resets the form.
+
 ## Select and order sections
 
 Save this request as `prepare.json`, replacing `scope_id` with your Scope ID:

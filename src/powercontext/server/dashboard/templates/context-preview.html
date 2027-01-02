@@ -1,0 +1,86 @@
+<!--
+Copyright (c) 2026 OceanBase.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+-->
+{% from 'components/page-heading.html' import page_heading %}
+{% call page_heading(t['context-preview']) %}
+  <div class="d-flex justify-content-md-end"><a class="btn" href="{{ link('context-diagnostics', lang=language) }}">{{ t['context-diagnostics'] }}</a></div>
+{% endcall %}
+<div data-context-preview data-unit="{{ t.context_bytes }}" data-loading="{{ t.cp_loading }}" data-denied="{{ t.cp_denied }}"
+     data-failed="{{ t.cp_failed }}" data-entry-limit="{{ t.cp_entry_limit }}" data-copied="{{ t.cp_copied }}" data-copy-failed="{{ t.cp_copy_failed }}"
+     data-full="{{ t.context_full }}" data-truncated="{{ t.context_truncated }}"
+     data-revision="{{ t.context_revision }}" data-unavailable="{{ t.context_reference_unavailable }}">
+  <form class="card" action="/dashboard/context-preview" method="post" hx-boost="false" novalidate autocomplete="off">
+    <input type="hidden" name="scope" value="{{ scope }}">
+    <div class="card-body">
+      <div class="row g-3">
+        <div class="col-12 col-md">
+          <label for="preview-question" class="form-label">{{ t.cp_question }}</label>
+          <textarea class="form-control" id="preview-question" name="question" rows="2" maxlength="8192" required aria-describedby="preview-question-error"></textarea>
+          <p class="text-danger mb-0 mt-1" role="alert" id="preview-question-error" hidden>{{ t.cp_question_error }}</p>
+        </div>
+        <div class="col-12 col-md-auto">
+          <label class="form-label" for="preview-budget">{{ t.context_budget }} (512–32,768)</label>
+          <input class="form-control" type="number" id="preview-budget" name="budget" min="512" max="32768" step="1" value="4096" required aria-describedby="preview-budget-error">
+          <p class="text-danger mb-0 mt-1" role="alert" id="preview-budget-error" hidden>{{ t.cp_budget_error }}</p>
+        </div>
+      </div>
+      <fieldset class="mt-3" aria-describedby="preview-family-error">
+        <legend class="form-label">{{ t.cp_sources }}</legend>
+        <div class="row gy-2">
+          {% for value,label in [('memory', t.cp_memory),('experience', t.experience),('profile', t.profile),('topic-memory', t.topic_memory)] %}
+          <div class="col-6 col-md-auto">
+            <label class="form-check mb-0">
+              <input type="checkbox" name="family" value="{{ value }}" class="form-check-input" {% if loop.index <= 2 %}checked{% endif %}>
+              <span class="form-check-label">{{ label }}</span>
+            </label>
+          </div>
+          {% endfor %}
+        </div>
+        <p class="text-danger mb-0 mt-1" role="alert" id="preview-family-error" hidden>{{ t.cp_family_error }}</p>
+      </fieldset>
+    </div>
+    <div class="card-footer d-flex flex-wrap align-items-center gap-3">
+      <button type="submit" class="btn btn-primary" aria-describedby="preview-warning">{{ t.cp_prepare }}</button>
+      <span id="preview-warning" class="small text-secondary">{{ t.cp_warning }}</span>
+      <span class="small text-secondary" role="status" data-status></span>
+    </div>
+  </form>
+  <section class="card mt-3" data-result hidden>
+    <div class="card-header d-flex flex-wrap align-items-center gap-2">
+      <h2 class="card-title mb-0">{{ t.cp_output }}</h2>
+      <span class="badge bg-azure-lt" style="font-variant-numeric:tabular-nums" aria-live="polite" data-bytes></span>
+      <button type="button" class="btn btn-sm ms-auto" data-copy hidden>{{ t.cp_copy }}</button>
+    </div>
+    <div class="card-body">
+      <p class="text-secondary mb-0" data-empty hidden>{{ t.cp_empty }}</p>
+      <p class="text-secondary small mt-1 mb-0" data-fit hidden>{{ t.cp_fit }}</p>
+      <pre class="bg-body-tertiary text-body border rounded p-3 mb-0 small" style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:40vh" data-content tabindex="0"></pre>
+      <p class="text-secondary small mt-3 mb-0" data-no-receipt hidden>{{ t.cp_no_receipt }}</p>
+      <div data-selected-group hidden>
+        <h3 class="subheader mt-3 mb-2">{{ t.context_selected }}</h3>
+        <ul data-selected class="list-group list-group-flush border rounded text-break mb-0"></ul>
+      </div>
+      <div data-omitted-group hidden>
+        <h3 class="subheader mt-3 mb-2">{{ t.cp_omissions }}</h3>
+        <ul data-omitted class="list-group list-group-flush border rounded text-break mb-0"></ul>
+      </div>
+    </div>
+  </section>
+  <template data-reasons>
+    {% for reason in ['duplicate','blank','family_limit','entry_limit','below_min_bytes','no_fitting_truncation','rerank_not_selected','not_retrieved'] %}
+      <span data-reason="{{ reason }}">{{ t['context_omit_' ~ reason] }}</span>
+    {% endfor %}
+  </template>
+</div>

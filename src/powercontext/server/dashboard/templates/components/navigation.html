@@ -24,7 +24,7 @@ limitations under the License.
     <a class="navbar-brand" href="{{ link('home') }}">{% include 'components/brand.html' %}</a>
     <div class="collapse d-lg-flex flex-column flex-fill w-100" id="dashboard-navigation">
     <div class="navbar-collapse">
-    {% set form_path = plugin_page.path if plugin_page else '/dashboard/' ~ (parent_page or page) %}
+    {% set form_path = plugin_page.path if plugin_page else '/dashboard/' ~ (page if page == 'context-preview' else parent_page or page) %}
     <form action="{{ form_path }}" method="get" class="scope-form my-3 px-3 w-100"
           hx-get="{{ form_path }}" hx-trigger="change[target.id === 'scope'], submit" hx-push-url="true">
       <label for="scope" class="visually-hidden">{{ t.scope_label }}</label>
