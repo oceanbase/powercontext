@@ -1,0 +1,68 @@
+<!--
+Copyright (c) 2026 OceanBase.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+-->
+{% set anchor = 'note-startup-compact' if loop is defined else 'note-startup' %}
+{% set notice = startup_error or startup_notice %}
+{% set active = item.is_current and item.state == 'active' %}
+<details id="{{ anchor }}" class="card mb-3"{% if notice %} open{% endif %}>
+  <style>
+    me > summary { list-style: none; cursor: pointer; }
+    me > summary::-webkit-details-marker { display: none; }
+    me > summary:focus-visible { outline: 2px solid var(--tblr-primary); outline-offset: -2px; }
+    me > summary .startup-chevron { width: 1rem; height: 1rem; opacity: .65; transition: transform .15s ease; }
+    me[open] > summary .startup-chevron { transform: rotate(180deg); }
+    [data-bs-theme="dark"] me > summary .startup-chevron { filter: invert(1); }
+    me:not([open]) > summary { border-bottom: 0; }
+  </style>
+  <summary class="card-header d-flex align-items-center justify-content-between gap-2 py-2 px-3">
+    <span class="d-flex align-items-center flex-wrap gap-2">
+      <span class="card-title mb-0 fs-4">{{ t.note_startup_title }}</span>
+      {% if active and startup_selection %}
+        <span class="badge {{ 'bg-blue-lt' if startup_selection.selected else 'bg-secondary-lt' }}" data-startup-selected="{{ 'yes' if startup_selection.selected else 'no' }}">{{ t.note_startup_on if startup_selection.selected else t.note_startup_off }}</span>
+      {% endif %}
+    </span>
+    <img class="startup-chevron flex-shrink-0" src="/dashboard/static/vendor/icons/chevron-down.svg" alt="" aria-hidden="true">
+  </summary>
+  <div class="card-body py-3">
+    {% if notice %}
+      <div role="alert" class="alert alert-warning mb-0 py-2 px-3 d-flex flex-wrap align-items-center justify-content-between gap-2">
+        <span>{{ t['note_startup_' ~ notice] }}</span>
+        <a class="btn btn-sm" href="{{ link('notes', artifact=item.artifact_id, revision=item.revision, fragment=anchor) }}">{{ t.note_startup_reload }}</a>
+      </div>
+    {% elif not active %}
+      <p class="text-secondary small mb-0">{{ t.note_startup_changed }}</p>
+    {% elif startup_selection %}
+      {% set selection = startup_selection %}
+      {% set can_change = selection.writable and (not selection.excluded or selection.selected) %}
+      <p class="text-secondary small mb-0">{{ t.note_startup_excluded if selection.excluded else t.note_startup_explain }}</p>
+      {% if can_change %}
+      <form class="mt-3 pt-3 border-top" method="post" action="/dashboard/notes/startup?lang={{ language }}{% if loop is defined %}&amp;view=compact{% endif %}" hx-boost="false">
+        <p class="small mb-2">{{ t.note_startup_scope.format(scope=(scope_descriptor.title if scope_descriptor else none) or scope) }}</p>
+        <input type="hidden" name="scope" value="{{ scope }}">
+        <input type="hidden" name="artifact" value="{{ item.artifact_id }}">
+        <input type="hidden" name="revision" value="{{ item.revision }}">
+        <input type="hidden" name="etag" value="{{ selection.etag }}">
+        <input type="hidden" name="action" value="{{ 'remove' if selection.selected else 'add' }}">
+        <div class="btn-list">
+          <button type="submit" class="btn btn-sm {{ 'btn-outline-danger' if selection.selected else 'btn-primary' }}">{{ t.note_startup_remove if selection.selected else t.note_startup_add }}</button>
+          <button type="button" class="btn btn-sm" onclick="const box = this.closest('details'); box.open = false; box.querySelector('summary').focus()">{{ t.prompt_cancel }}</button>
+        </div>
+      </form>
+      {% elif not selection.writable %}
+        <p class="mt-2 mb-0 small text-secondary">{{ t.note_startup_readonly }}</p>
+      {% endif %}
+    {% endif %}
+  </div>
+</details>
