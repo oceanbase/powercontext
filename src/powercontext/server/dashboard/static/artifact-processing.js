@@ -16,6 +16,7 @@ limitations under the License.
 (() => {
   const instances = new Map();
   const closing = new WeakMap();
+  const selections = new WeakMap();
 
   function closeDrawer(root) {
     const drawer = root.querySelector('[data-processing-drawer]');
@@ -62,14 +63,14 @@ limitations under the License.
     return cursor <= head ? {cursor, head} : null;
   }
 
-  function batchTracker(root) {
+  function batchTracker(root, saved) {
     const panel = root.querySelector('[data-processing-batch]');
     if (!panel) return null;
     const track = root.querySelector('[data-track-batch]');
     const cancel = root.querySelector('[data-cancel-batch]');
     const message = panel.querySelector('[data-batch-state]');
-    let target = null;
-    let last = null;
+    let target = saved?.target ?? null;
+    let last = saved?.last ?? null;
     let fresh = false;
 
     function render() {
@@ -96,7 +97,11 @@ limitations under the License.
       render();
       (track.disabled ? root.querySelector('[data-processing-refresh]') : track).focus();
     });
+    render();
     return {
+      snapshot() {
+        return target === null ? null : {target, last};
+      },
       observe(snapshot) {
         const reading = sourcePositions(snapshot);
         fresh = reading !== null && (target === null || (reading.head >= last.head && reading.cursor >= last.cursor));
@@ -173,7 +178,7 @@ limitations under the License.
     }
   }
 
-  function mount() {
+  function mount(saved) {
     for (const [root, state] of instances) {
       if (!root.isConnected) {
         state.controller?.abort();
@@ -184,13 +189,31 @@ limitations under the License.
     }
     document.querySelectorAll('[data-artifact-processing]').forEach(root => {
       if (instances.has(root)) return;
-      const state = {controller: null, timer: null, suspended: false, batch: batchTracker(root)};
+      const same = saved && root.dataset.scope === saved.scope && root.dataset.family === saved.family;
+      const state = {controller: null, timer: null, suspended: false, batch: batchTracker(root, same ? saved.batch : null)};
       instances.set(root, state);
       root.querySelector('[data-processing-refresh]').addEventListener('click', () => load(root, state));
       expire(root, state);
       void load(root, state);
     });
   }
+
+  // 选择记忆会原地替换整个列表和处理面板。只把最后一次读数交给这次替换，不跨页面保存。
+  document.addEventListener('htmx:beforeSwap', event => {
+    const {target, xhr, shouldSwap} = event.detail;
+    if (target?.id !== 'notes-browser' || !shouldSwap || xhr.status !== 200) return;
+    for (const [root, state] of instances) {
+      if (state.suspended || !target.contains(root)) continue;
+      const batch = state.batch?.snapshot();
+      if (batch) selections.set(xhr, {scope: root.dataset.scope, family: root.dataset.family, batch});
+    }
+  });
+  document.addEventListener('htmx:afterSwap', event => {
+    const {xhr} = event.detail;
+    if (!selections.has(xhr)) return;
+    mount(selections.get(xhr));
+    selections.delete(xhr);
+  });
 
   document.addEventListener('htmx:beforeRequest', event => {
     const path = event.detail.pathInfo?.finalRequestPath || event.detail.pathInfo?.requestPath;
@@ -217,7 +240,12 @@ limitations under the License.
     }
   });
   document.addEventListener('htmx:afterRequest', event => {
-    const {xhr} = event.detail;
+    const {xhr, target} = event.detail;
+    if ([401, 403].includes(xhr.status)) {
+      for (const [root, state] of instances) {
+        if (target?.contains(root)) state.batch?.clear();
+      }
+    }
     // If navigation ended without replacing this component (error, disconnect, 204, or cancelled swap), resume reads.
     for (const [root, state] of instances) {
       if (!root.isConnected || !state.suspended || state.navigation !== xhr) continue;

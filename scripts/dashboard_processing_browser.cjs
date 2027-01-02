@@ -57,6 +57,20 @@ async function checkBatchTracking(page, fragment, root, refresh) {
   await show(at(50, 70));
   await positions('50', '60', '70');
   assert((await batch.innerText()).includes('Newer inputs'));
+  const note = page.locator('.note-selector:not(.active)').first();
+  if (await note.count()) {
+    // 同一页面选择另一条记忆时，整个处理面板会被替换。首轮读失败也要保留上次有效位置。
+    reading = 503;
+    const next = new URL(await note.getAttribute('href'), page.url());
+    const loaded = page.waitForResponse(fragment);
+    await note.click();
+    await page.waitForURL(next.href);
+    await loaded;
+    await page.waitForFunction(() => !document.querySelector('[data-processing-refresh]').disabled);
+    await positions('50', '60', '70');
+    assert((await batch.innerText()).includes('last known'));
+    assert(await reset.isDisabled());
+  }
   await show(at(50, 70).replace(/(data-processing-executor="">)[^<]*/g, '$1Waiting for retry backoff when observed.'));
   assert((await root.innerText()).includes('Waiting for retry backoff'));
   assert(!(await batch.innerText()).includes('blocked'));
