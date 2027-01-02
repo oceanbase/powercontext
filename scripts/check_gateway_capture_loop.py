@@ -66,7 +66,9 @@ EXIT_CODES: dict[Finding, int] = {
 TURN_HEADER_NAME = "X-PowerContext-Turn"
 _TURN_HEADER_KEY = "x-powercontext-turn"
 _MAX_HEADER_ID_BYTES = 256
-_OPENAI_PROVIDERS = frozenset({"openai", "openai-chat", "openai-responses", "azure", "azure-openai", "azure-openai-chat"})
+_OPENAI_PROVIDERS = frozenset({"openai", "openai-chat", "openai-responses"})
+_AZURE_PROVIDERS = frozenset({"azure", "azure-responses"})
+_CUSTOM_HEADER_PROVIDERS = _OPENAI_PROVIDERS | _AZURE_PROVIDERS
 _CLI_PROVIDERS = frozenset({"claude-cli", "gemini-cli", "grok", "openai-codex", "qwen", "kimi"})
 
 
@@ -236,7 +238,7 @@ def _effective_turn_headers(loaded: _LoadedConfig) -> Mapping[str, Any]:
     """
     inference = loaded.settings.inference
     provider = _provider_name(inference.generation_model)
-    if provider in _OPENAI_PROVIDERS:
+    if provider in _CUSTOM_HEADER_PROVIDERS:
         variable = "OPENAI_CUSTOM_HEADERS"
     elif provider == "anthropic":
         variable = "ANTHROPIC_CUSTOM_HEADERS"
@@ -293,8 +295,13 @@ def _matches_no_proxy_entry(hostname: str, port: int | None, entry: str, *, sche
         entry_host, entry_port = _split_no_proxy_entry(candidate)
     if entry_scheme is not None and entry_scheme != scheme:
         return False
-    if entry_port is not None and entry_port != port:
-        return False
+    if entry_port is not None:
+        default_port = 80 if (entry_scheme or scheme) == "http" else 443 if (entry_scheme or scheme) == "https" else None
+        normalized_entry_port = None if default_port is not None and entry_port == default_port else entry_port
+        if normalized_entry_port != port:
+            return False
+    if entry_scheme is not None:
+        return hostname == entry_host
     if entry_host.startswith("."):
         return hostname.endswith(entry_host) and len(hostname) > len(entry_host)
     if entry_host == "localhost":
@@ -531,7 +538,7 @@ def _resolve_fallback_endpoint(loaded: _LoadedConfig) -> _EndpointResolution:
         return _EndpointResolution(
             source="openai_base_url_env", endpoint=_parse_endpoint(loaded.effective_env["OPENAI_BASE_URL"])
         )
-    if provider in {"azure", "azure-openai", "azure-openai-chat"} and "AZURE_OPENAI_ENDPOINT" in loaded.effective_env:
+    if provider in _AZURE_PROVIDERS and "AZURE_OPENAI_ENDPOINT" in loaded.effective_env:
         return _EndpointResolution(
             source="azure_openai_endpoint_env",
             endpoint=_parse_endpoint(loaded.effective_env["AZURE_OPENAI_ENDPOINT"]),
