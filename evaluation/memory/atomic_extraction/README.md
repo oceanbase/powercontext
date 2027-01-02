@@ -83,7 +83,7 @@ new run is not evaluation evidence.
 
 ## Compare coding guidance
 
-See the [local comparison and reproduction steps](coding-comparison.md) for a run that left the defaults unchanged.
+See the [v4 and v5 results, remaining failures and reproduction steps](coding-comparison.md).
 
 Use [coding-pairs-v1.json](cases/coding-pairs-v1.json) alongside the default nine-case regression suite. The six
 synthetic coding transcripts mix observations to discard with facts to keep. The same rubric applies to the English
@@ -118,6 +118,8 @@ The two processing modes in the pytest command use controlled model replies. The
 publication. Only the separate real-provider runs measure extraction quality.
 
 ### 编码记忆的对照方法
+
+[实测对照和复现步骤](coding-comparison.md)记录了默认编码提示的版本变更和中文样本中仍会遗漏的条件。
 
 使用同一份清单、模型和配置，分别在基线和候选代码中运行上面的命令。两次运行需使用不同的运行标识和输出目录，
 并各自执行默认的九例回归。换机后，核对 Atlas 工作进程的版本范围和无头 CI 配置是否仍有准确的证据。

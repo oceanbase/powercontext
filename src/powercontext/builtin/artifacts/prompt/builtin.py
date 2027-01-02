@@ -21,6 +21,7 @@ from powercontext.builtin.artifacts.atomic_memory.extraction import (
     AtomicMemoryExtractionOutput,
     atomic_memory_extraction_instructions,
     atomic_memory_extraction_instructions_version,
+    atomic_memory_scope_instructions,
 )
 from powercontext.builtin.artifacts.atomic_memory.reconciliation import (
     ATOMIC_MEMORY_RECONCILIATION_INSTRUCTIONS,
@@ -126,7 +127,7 @@ def builtin_prompt_definitions(
             input_type=AtomicMemoryExtractionInput,
             output_type=AtomicMemoryExtractionOutput,
             builtin_version=atomic_memory_extraction_instructions_version(profile),
-            invariant_instructions=atomic_memory_extraction_instructions(profile),
+            invariant_instructions=atomic_memory_scope_instructions(profile),
             default_instructions=atomic_memory_extraction_instructions(profile),
             builtin_profile=profile.value,
             noop_field="candidates",

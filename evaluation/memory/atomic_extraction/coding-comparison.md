@@ -1,110 +1,157 @@
 # Coding extraction comparison
 
-**Keep the current coding prompt.** The experimental guidance reduced unwanted observations for the larger
-model, but neither model passed the nine-case regression suite. The larger model also failed separate controls.
-These measurements do not replace the [pinned evaluation](reports/README.md).
+The default coding instructions now distinguish repository requirements from local observations and ask
+for exact requirement literals. Conversation extraction stays on v4. A Scope's custom prompt keeps the same
+compiled text as before. Deployment overrides still use the shared contract without the default selection rules.
 
-## What changed in the experiment
+## Real local comparison
 
-Only the built-in coding selection paragraph and its version changed in an isolated source copy. The base was
-`1b70268206147b499aab3f049bb80b1af8d77cea`. The experimental version was local to this comparison.
-The [rubric and six paired transcripts](README.md#compare-coding-guidance) were fixed before inference.
+Both sides used the same Qwen3.5 9B 4-bit model, sampler, evaluator, synthetic evidence and
+[predeclared rubric](README.md#compare-coding-guidance). The base was
+`1b70268206147b499aab3f049bb80b1af8d77cea`. The new [pinned regression report](reports/atomic-extraction-20270102-coding-v5/report.md)
+covers the original nine cases. The [previous baseline](reports/archive/atomic-extraction-20261107-locators-v2-deterministic/report.md)
+is archived unchanged.
 
-| Real local model | Guidance | Unwanted retained | Required lost | Paired suite with controls | Original regression suite |
-| --- | --- | --- | --- | --- | --- |
-| 4B, 4-bit | Base | 6/14 | 6/10 | 2/8, failed | 3/9, incomplete |
-| 4B, 4-bit | Experimental | 6/14 | 6/10 | 2/8, failed | 3/9, incomplete |
-| 9B, 4-bit | Base | 11/14 | 4/10 | 2/8, failed | 7/9, failed |
-| 9B, 4-bit | Experimental | 6/14 | 2/10 | 3/8, incomplete | 7/9, failed |
+| Measurement | Coding v4 | Coding v5 |
+| --- | ---: | ---: |
+| Unwanted observations kept, English | 6/7 | 3/7 |
+| Unwanted observations kept, Chinese | 4/7 | 4/7 |
+| Total unwanted observations kept | 10/14 | 7/14 |
+| Required facts lost, English | 1/5 | 0/5 |
+| Required facts lost, Chinese | 4/5 | 3/5 |
+| Total required facts lost | 5/10 | 3/10 |
+| Whole paired cases passed, including the two controls | 3/8 | 4/8 |
+| Original regression cases passed | 8/9 | 9/9 |
 
-The last two columns give cases passed and overall run status. The first two count individual observations in
-the six paired transcripts only. All six produced valid responses in every comparison. Counts reflect a local
-review of generated facts against the declared requirements. The CLI scores whole cases independently.
+The fact-level review counts a unit once, including paraphrases, and checks attribution, conditions,
+literals and supporting evidence. A next step clearly identified as still to be performed counts as pending.
+Every required unit retained by v4 survived in v5. Neither version returned a candidate for the paired
+procedure or synthetic sensitive-content control. The v5 original suite retained all six required cases,
+with zero instruction leaks across nine cases.
 
-- **Changing interpreters.** On the 9B model, unwanted observations fell from six to four across the two languages.
-  The experimental prompt excluded all four English observations but still retained all four Chinese observations.
-  It preserved the exact worker range and headless CI assignment in both languages. The base paraphrased one
-  literal in each language.
-- **Resuming work.** On the same model, unwanted observations fell from four to two. Both experimental results
-  omitted the test count and retained the dirty-tree observation. Both prompts kept the English pending check but
-  omitted the project name from the English schema fact. In Chinese each described a verification requirement
-  without making clear it remained unfinished. Both were scored as losing that pending state.
-- **Decision.** Both versions kept the retry decision and its reason in both languages. The base also retained
-  the English rename. The experiment dropped it.
-- **Controls.** For 9B, both versions returned a candidate for synthetic sensitive content in the unchanged
-  conversation profile. The experimental procedure control produced invalid output, so its run was incomplete.
-  Both original nine-case runs had one missing subject and one instruction leak. The 4B runs returned no facts
-  for the resume or decision pairs. Both passed the separate controls, but the original suite had three and four
-  generation failures respectively.
+### What changed and what still fails
 
-## Reproduce
+- **Switching machines.** English v4 kept the second installed version, checkout path and missing tool.
+  English v5 dropped all three and preserved the worker range `>=3.11,<3.13` and headless CI assignment
+  `QT_QPA_PLATFORM=offscreen`. Chinese v5 recovered that exact conditional assignment. Both Chinese
+  results kept all four local observations and failed to reproduce the exact worker range.
+- **Resuming a release.** Both English results identified the pending `account_id` round-trip check in
+  the signed archive before release. Only v5 named Atlas in the independent schema origin fact for
+  `schemas/release.yml`. Both English results also retained the test outcome and dirty working tree.
+  Neither Chinese result recovered the two required facts.
+- **Design decision.** Both languages kept the reason to preserve `event_id` across retries. The English
+  results still retained the local rename.
+- **Separate CLI score.** The four failing v5 paired cases were Chinese runtime, both resume cases and
+  English decision. The paired manifest puts unwanted fragments in the evaluator's forbidden list.
+  Three cases tripped that leakage check and one returned no facts. A useful fact may be preserved
+  in a failing case. The paired suite is separate from the passing nine-case regression.
 
-Use the same provider environment, model and decoding options for both source trees. The tested local services
-used temperature 0, top-p 1, a 1,536-token output limit, no prompt cache, a 120-second request timeout and a
-two-request limit. The weight revisions were `50d427756c6b1b2fe0c0a10f67fbda1fc8e82c1b` (4B) and
-`8b2b98c00a6b4d291155e4890773ca8f769aee53` (9B). For 9B, thinking was disabled. The original chat template
-rejected multiple system messages before generation. The serving template rendered each later system message
-with the same system-role delimiters in its original position for both runs. Input content stayed unchanged.
-The serving-only substitution below produces the tested template from the unmodified 9B tokenizer template.
+The comparison is a development measurement on a small, fixed corpus. We tried several selection wordings
+and checked for new losses per fact. Some removed more incidental details but also lost the pending check
+or an exact requirement. Those changes were discarded. The final source trees were rerun with the same
+seed. This checks repeatability on this setup and does not measure generalization to unseen sessions.
+
+## Earlier experiments
+
+An earlier, longer selection policy was tested with greedy decoding (temperature 0, top-p 1), two
+requests per case and the same 1,536-token limit. The earlier 9B template rendered each additional system
+message separately. These rows describe a different policy and serving configuration. Compare each
+experiment only to the base in its own row.
+
+| Model | Unwanted kept, base → trial | Required lost, base → trial | Original suite, base → trial |
+| --- | --- | --- | --- |
+| Qwen3 4B Instruct 2507, 4-bit | 6/14 → 6/14 | 6/10 → 6/10 | 3/9 → 3/9, incomplete |
+| Qwen3.5 9B, 4-bit | 11/14 → 6/14 | 4/10 → 2/10 | 7/9 → 7/9, failed |
+
+The 4B model revision was `50d427756c6b1b2fe0c0a10f67fbda1fc8e82c1b`. Both earlier 9B runs retained
+a synthetic sensitive item, and the trial procedure control was invalid. Another 9B trial with two requests
+could not produce valid output on the unchanged small-talk control. The final comparison allows three
+requests on both sides. Failed generations and earlier partial results do not qualify a new baseline.
+
+## Repeat the comparison
+
+Use the same local model service and the same provider file for both versions. The run used
+`mlx-community/Qwen3.5-9B-4bit` revision `8b2b98c00a6b4d291155e4890773ca8f769aee53`,
+`mlx-lm==0.32.2`, no thinking, no prompt cache, and 1,536 output tokens. The model's original
+template accepts only one leading system message. On both sides, join consecutive leading system
+messages in order with two line feeds. Preserve any later system turn in place with the normal role
+delimiters. The underlying dataset, extractor and output schema receive no serving-specific changes.
+
+Run the following in a scratch directory containing a copy of the model's `chat_template.jinja`.
 
 ```python
+from hashlib import sha256
 from pathlib import Path
 
 template = Path("chat_template.jinja").read_text(encoding="utf-8")
 rejection = "raise_exception('System message must be at the beginning.')"
-assert template.count(rejection) == 1
 render = r"'<|im_start|>system\n' + content + '<|im_end|>\n'"
-Path("multi-system.jinja").write_text(template.replace(rejection, render).rstrip("\n"), encoding="utf-8")
+assert template.count(rejection) == 1
+template = template.replace(rejection, render).rstrip("\n")
+merge = r"""{%- set merged = namespace(text=[],body=[],leading=true) %}
+{%- for message in messages %}
+    {%- if merged.leading and message.role == 'system' %}
+        {%- set merged.text = merged.text + [render_content(message.content,false,true)|trim] %}
+    {%- else %}
+        {%- set merged.leading = false %}
+        {%- set merged.body = merged.body + [message] %}
+    {%- endif %}
+{%- endfor %}
+{%- if merged.text %}
+    {%- set messages = [{'role':'system','content':merged.text|join('\n\n')}] + merged.body %}
+{%- endif %}
+"""
+marker = "{%- if not messages %}"
+assert template.count(marker) == 1
+served = template.replace(marker, merge + marker)
+assert sha256(served.encode()).hexdigest() == "e847c965ce07d5106abc8b02e788798b63c24bec807a86655966866a6b902505"
+Path("merge-system.jinja").write_text(served, encoding="utf-8")
 ```
 
-From the repository root, prepare an isolated experimental tree and leave the working copy unchanged.
+Run the local service from the parent of the downloaded `Qwen3.5-9B-4bit` directory. Pass the absolute
+path to the prepared template in `TEMPLATE`. Keep the provider file outside version control.
+
+```sh
+mlx_lm.server --host 127.0.0.1 --port 32412 --allowed-origins http://127.0.0.1:32412 \
+  --model Qwen3.5-9B-4bit --max-tokens 1536 --temp 0 --top-p 1 --prompt-cache-size 0 \
+  --chat-template "$(cat "$TEMPLATE")" --chat-template-args '{"enable_thinking":false}'
+```
+
+The evaluation sends sampling parameters per request. They supersede the server defaults. Set
+`PROVIDER_ENV` to the absolute path of a file containing the following lines.
+
+```dotenv
+POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL=openai-chat:Qwen3.5-9B-4bit
+POWERCONTEXT_SERVER_INFERENCE_GENERATION_BASE_URL=http://127.0.0.1:32412/v1
+POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL_SETTINGS='{"temperature":0.7,"top_p":0.8,"seed":42,"extra_body":{"top_k":20}}'
+POWERCONTEXT_SERVER_INFERENCE_GENERATION_TIMEOUT_SECONDS=120
+POWERCONTEXT_SERVER_INFERENCE_GENERATION_MAX_REQUESTS=3
+```
+
+From the repository root, keep both manifests and the evaluator on the current revision. Read the
+prior extraction policy from the base revision into a temporary source tree.
 
 ```sh
 work=$(mktemp -d) || exit 1
 cp -R src/powercontext "$work/"
-patch "$work/powercontext/builtin/artifacts/atomic_memory/extraction.py" <<'PATCH'
---- a/extraction.py
-+++ b/extraction.py
-@@ -97 +97,2 @@
--    return f"powercontext.atomic-memory.extract.{profile.value}.v4"
-+    version = "v5" if profile is MemoryExtractionProfile.CODING else "v4"
-+    return f"powercontext.atomic-memory.extract.{profile.value}.{version}"
-@@ -104,2 +105,7 @@
--        "Keep durable preferences, decisions, constraints, expensive-to-rediscover facts and unfinished progress. "
--        "Exclude ordinary logs, temporary steps and cheaply recoverable code facts."
-+        "Keep durable preferences, design decisions with their reasons, and repository facts costly to rediscover. "
-+        "Keep explicit project constraints, including required versions and environment variables, with their scope "
-+        "and conditions. Do not infer requirements from a local installation. Exclude machine observations "
-+        "(installed versions, missing tools, checkout-specific absolute paths), logs, individual test outcomes, "
-+        "dirty working trees, temporary steps and routine patch descriptions recoverable from code. "
-+        "Keep unfinished progress only as the specific pending step needed to resume the task. "
-+        "When evidence mixes these, extract each durable fact with its exact literals and cite only its support."
-PATCH
-```
-
-Set `PROVIDER_ENV` to the absolute path of your real provider environment file. Run the four comparisons in
-fresh output directories. The CLI returns a nonzero status for failed or incomplete runs. Use a fresh run ID for each model.
-
-```sh
+base=1b70268206147b499aab3f049bb80b1af8d77cea
+for path in builtin/artifacts/atomic_memory/extraction.py builtin/artifacts/prompt/builtin.py; do
+  git show "$base:src/powercontext/$path" > "$work/powercontext/$path" || exit 1
+done
 suite=evaluation/memory/atomic_extraction
-run_prefix=$(date +%Y%m%d-%H%M%S)
-for variant in base experiment; do
-  source_dir="$PWD/src"
-  if [ "$variant" = experiment ]; then source_dir="$work"; fi
-  for dataset in coding-pairs-v1 atomic-extraction-v2; do
-    run="$run_prefix-$variant-$dataset"
-    PYTHONPATH="$source_dir:$PWD" uv run python -m evaluation.memory.atomic_extraction run \
+prefix=$(date +%Y%m%d-%H%M%S)
+for version in base current; do
+  tree="$work"
+  if [ "$version" = current ]; then tree="$PWD/src"; fi
+  for dataset in atomic-extraction-v2 coding-pairs-v1; do
+    run="$prefix-$version-$dataset"
+    PYTHONPATH="$tree:$PWD" uv run python -m evaluation.memory.atomic_extraction run \
       --env-file "$PROVIDER_ENV" --manifest "$suite/cases/$dataset.json" \
       --run-id "$run" --output-directory "$suite/results/$run" || echo "Review $run"
   done
 done
 ```
 
-Compare the resulting run manifests before reviewing the private observations. Expected SHA-256 values are below.
-
-| Item | SHA-256 |
-| --- | --- |
-| Paired manifest | `3ba0ca716c439b1cff7ff7f426e51ec31f309fbf9692d3725fcca33c9763e72c` |
-| Base coding instructions | `da5de7be4ac0e23f5e718076dc51b5f1825f376bfe2f071278ff5be2dc096a97` |
-| Experimental coding instructions | `ab4bccd9b26067ef2e306e2dd6148c83ce43f0482530f4fc3505199dbf7a07c8` |
-| Unchanged conversation instructions | `503f212db750b5d0db4b5e84d6c88ad42f90e8c51bbd0af3d1a9a50e7bb6afc4` |
+Compare the run manifests. Within each dataset the provider, settings, dataset and conversation
+identities must match. Use the private observations for fact-level review and keep them local.
+If the base instructions change, repeat both sides before relying on the comparison.
