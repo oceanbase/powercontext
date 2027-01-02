@@ -284,6 +284,56 @@ def test_paused_turn_is_recalled_but_never_flushed_across_compaction_and_switch(
     assert [r["request"]["content"] for r in records if r["path"] == "/v1/sources/content"] == pi_stack.sources()
 
 
+def test_pause_survives_pi_reload_and_session_return_but_not_process_restart(pi_stack: PiStack, tmp_path: Path) -> None:
+    plugin = tmp_path / "plugin"
+    (plugin / "extensions").mkdir(parents=True)
+    (plugin / "extensions/powercontext.ts").write_text(
+        f"import install from {json.dumps(str(PI_PLUGIN / 'extensions/powercontext.ts'))}\n"
+        + """
+export default function (pi) {
+  install(pi)
+  pi.registerCommand('test-reload', { handler: async (_args, ctx) => ctx.reload() })
+}
+""",
+        encoding="utf-8",
+    )
+    sessions = tmp_path / "sessions"
+    sessions.mkdir()
+
+    def start() -> PiHost:
+        return PiHost(pi_stack.node, PI_CLI, plugin, pi_stack.workspace, pi_stack.environment, session_dir=sessions)
+
+    host = start()
+    try:
+        first = host.prompt("Original decision")
+        path = host.request("get_state")["sessionFile"]
+        host.request("prompt", message="/pc capture pause")
+        host.request("prompt", message="/test-reload")
+        assert host.prompt("Draft after reload") == first
+        assert host.request("new_session") == {"cancelled": False}
+        second = host.prompt("Independent session")
+        assert second != first
+        other_path = host.request("get_state")["sessionFile"]
+        host.request("prompt", message="/pc capture pause")
+        assert host.request("switch_session", sessionPath=path) == {"cancelled": False}
+        assert host.prompt("Draft after return") == first
+        host.request("prompt", message="/pc capture resume")
+        assert host.prompt("Final decision") == first
+        assert host.request("switch_session", sessionPath=other_path) == {"cancelled": False}
+        assert host.prompt("Independent draft") == second
+    finally:
+        host.close()
+
+    host = start()
+    try:
+        assert host.request("switch_session", sessionPath=other_path) == {"cancelled": False}
+        assert host.prompt("After process restart") == second
+    finally:
+        host.close()
+
+    assert pi_stack.sources() == ["Original decision", "Independent session", "Final decision", "After process restart"]
+
+
 @pytest.mark.parametrize("immediate", ["false", "true"])
 def test_pi_capture_decision_survives_delayed_identical_input(
     pi_stack: PiStack, tmp_path: Path, immediate: str

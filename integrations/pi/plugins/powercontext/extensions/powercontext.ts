@@ -43,7 +43,16 @@ const GATEWAY_SCOPE_ID = /^[\x21-\x2b\x2d-\x7e]{1,256}$/
  */
 const GATEWAY_REQUEST_MARKER = 'x-powercontext-pi-gateway-request'
 
-function createRuntime(): PluginRuntime {
+// Pi can replace the extension instance on reload and on session switch.
+// Keep only paused IDs and one-use input decisions for the life of this host.
+// A new process starts empty, even when it reopens the same session file.
+const CAPTURE_STATE = Symbol.for('powercontext.pi.capture.v1')
+interface CaptureState {
+  paused: Set<string>
+  admitted?: WeakMap<readonly unknown[], string>
+}
+
+function createRuntime(capture: CaptureState): PluginRuntime {
   const config = resolveConfig()
   const client = new PowerContextClient({
     baseUrl: config.baseUrl,
@@ -67,7 +76,7 @@ function createRuntime(): PluginRuntime {
   return {
     client,
     config,
-    pausedCaptureSessions: new Set(),
+    pausedCaptureSessions: capture.paused,
     resolveScope(cwd) {
       return resolveScopeId(client, cwd, config.scopeId)
     },
@@ -79,9 +88,11 @@ function createRuntime(): PluginRuntime {
 }
 
 export default function powercontextPi(pi: ExtensionAPI): void {
+  const host = globalThis as typeof globalThis & { [CAPTURE_STATE]?: CaptureState }
+  const capture: CaptureState = host[CAPTURE_STATE] ??= { paused: new Set<string>() }
   let runtime: PluginRuntime | undefined
   try {
-    runtime = createRuntime()
+    runtime = createRuntime(capture)
   } catch (error) {
     // Invalid local configuration must not prevent Pi from starting. Pi's UI is not available yet while it loads
     // extensions, so the warning waits for the session to start.
@@ -113,14 +124,12 @@ export default function powercontextPi(pi: ExtensionAPI): void {
   // expansion and compaction to before_agent_start. A fresh shallow copy
   // gives even identical text-only inputs distinct identities. Never put
   // markers in the prompt, attachments, session history, or model request.
-  let admitted: WeakMap<readonly unknown[], string> | undefined
   if (runtime?.config.capturePrompts) {
-    const paused = runtime.pausedCaptureSessions
     pi.on('input', (event, ctx) => {
       const sessionId = ctx.sessionManager.getSessionId()
       const images = event.images?.slice() ?? []
-      admitted ??= new WeakMap()
-      if (!paused.has(sessionId)) admitted.set(images, sessionId)
+      capture.admitted ??= new WeakMap()
+      if (!capture.paused.has(sessionId)) capture.admitted.set(images, sessionId)
       return { action: 'transform', text: event.text, images }
     })
   }
@@ -132,6 +141,7 @@ export default function powercontextPi(pi: ExtensionAPI): void {
     const sessionId = ctx.sessionManager.getSessionId()
     // Hosts without input events use the turn-start state. Once input events
     // are observed, a later extension replacing the array loses permission.
+    const { admitted } = capture
     let captureAtInput: boolean | undefined
     if (admitted) {
       captureAtInput = !!event.images && admitted.get(event.images) === sessionId

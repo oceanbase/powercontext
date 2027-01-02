@@ -83,8 +83,9 @@ target and observed positions, lifecycle event, host, and stable failure class.
 To pause automatic capture of user input in this Pi session, run `/pc capture pause`.
 Use `/pc capture status` to check the local state or `/pc help` to list commands. Both work offline.
 Run `/pc capture resume` to capture future eligible prompts. Repeating either command is safe.
-Resuming cannot override `POWERCONTEXT_PI_CAPTURE_PROMPTS=false`. A new session or extension
-reload starts from configuration.
+Resuming cannot override `POWERCONTEXT_PI_CAPTURE_PROMPTS=false`. In the same Pi process, a
+paused session stays paused across an extension reload or a switch away and back. A new session
+starts from configuration. Restarting Pi resets the pause, even if you reopen a saved session.
 
 The plugin checks the setting when it receives each Pi input, before prompt expansion or compaction.
 Earlier writes and flushes may finish. Prompts sent
