@@ -1,0 +1,36 @@
+<!--
+Copyright (c) 2026 OceanBase.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+-->
+<div class="card mb-2" data-manifest data-size="{{ package.archive_size }}" data-digest="{{ package.archive_digest }}">
+  <div class="card-body d-flex flex-wrap align-items-center justify-content-between gap-3">
+    <div>
+      <strong>{{ t.skill_file_count }} {{ package.file_count }}</strong>
+      <div class="small text-secondary">{{ t.skill_archive }} {{ package.archive_size }} B · {{ t.skill_unpacked }} {{ package.uncompressed_size }} B</div>
+    </div>
+    <button type="button" class="btn btn-primary" data-download>{{ t.skill_download }} · {{ t.revision }} {{ revision }}</button>
+  </div>
+  <ul class="list-group list-group-flush">
+    {% for directory, entries in groups.items() %}
+      {% if directory %}<li class="list-group-item bg-surface-secondary fw-semibold">{{ directory }}/</li>{% endif %}
+      {% for entry in entries %}
+        <li class="list-group-item d-flex flex-wrap gap-2 align-items-center">
+          <span class="me-auto text-break font-monospace">{{ entry.path }}</span>
+          <span class="text-secondary small">{{ entry.size }} B</span>
+          <span class="badge {{ 'bg-orange-lt' if entry.executable else 'bg-secondary-lt' }}">{{ t.skill_executable if entry.executable else t.skill_nonexecutable }}</span>
+        </li>
+      {% endfor %}
+    {% endfor %}
+  </ul>
+</div>

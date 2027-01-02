@@ -263,6 +263,12 @@ Evidence bodies and candidate history remain explicit, deferred reads. Full prop
 
 After a decision, Review opens the same candidate under its saved status and preserves the language, Scope and reporting period. Approved content links to the exact recorded result revision, even after a later head change. Approved tag changes show the tags saved by that decision and the recorded content basis; they do not create a content revision or establish that those tags remain current.
 
+### Review a Skill package before downloading
+
+Open **Experiences & Skills**, select a Skill and review **Package files**. The list shows the selected revision, file count, ZIP and unpacked sizes in bytes. Check each relative path, size and executable flag. Reviewing metadata never runs or installs a file.
+
+Use **Revisions and changes** to open an earlier revision. **Download ZIP** retrieves that revision’s stored archive. The Dashboard verifies the byte count and SHA-256 digest against the manifest before sending it. On a verification failure no file is saved. Choose **Retry** to reload the manifest, then request the ZIP again. If access has expired, sign in again. An unavailable revision is never replaced with the latest version. Older instructions without a package remain readable.
+
 ### Source material supports checking in context
 
 Sources can be opened directly from a memory, experience, skill or handoff. They use Tabler's large modal, which fills the screen on smaller devices. A menu switches between sources. Closing the reader returns to the user's place in the record. The same actions are available from the keyboard.

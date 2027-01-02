@@ -26,6 +26,23 @@ limitations under the License.
 {% include 'components/operation-outcomes.html' %}
     <div class="reading-body">
       <section><h2>{{ t.skill_instructions }}</h2><div class="document-body">{{ (data.skill.instructions or t.skill_body_unavailable)|markdown }}</div></section>
+      <section id="skill-files">
+        <h2>{{ t.skill_files }} · {{ t.revision }} {{ data.skill.revision }}</h2>
+        {% if data.skill.get('package') %}
+        <div data-skill-package data-url="/dashboard/skill-package?{{ {'scope':scope,'artifact':data.skill.artifact_id,'revision':data.skill.revision,'digest':data.skill.package.archive_digest,'lang':language}|urlencode }}"
+             data-denied="{{ t.skill_denied }}" data-missing="{{ t.skill_missing }}" data-failed="{{ t.skill_transfer }}"
+             data-invalid="{{ t.skill_invalid }}" data-loading="{{ t.loading }}" data-saved="{{ t.skill_verified }}">
+          <div data-files></div>
+          <div class="d-flex gap-2 align-items-center flex-wrap">
+            <span role="status" data-status>{{ t.loading }}</span>
+            <button type="button" class="btn btn-sm" data-retry hidden>{{ t.retry }}</button>
+          </div>
+          <noscript>{{ t.skill_javascript }}</noscript>
+        </div>
+        {% else %}
+          <p class="text-secondary">{{ t.skill_no_package }}</p>
+        {% endif %}
+      </section>
       {% if data.skill.validation %}<section><h2>{{ t.validation }}</h2><ul>{% for check in data.skill.validation %}<li>{{ check }}</li>{% endfor %}</ul></section>{% endif %}
 <details class="supporting-details"><summary>{{ t.source_references }}</summary>      {% call record_references(data.skill, 'skill') %}
         {% include 'components/record-sources.html' %}

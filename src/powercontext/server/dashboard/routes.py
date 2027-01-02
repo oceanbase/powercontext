@@ -16,6 +16,8 @@
 
 from __future__ import annotations
 
+import base64
+import hashlib
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
@@ -28,6 +30,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from jinja2 import Environment, FileSystemLoader, StrictUndefined, select_autoescape
 from pydantic import ValidationError
 
+from powercontext.http._generated.models import SkillPackageDownload, SkillPackageManifest
 from powercontext.server.dashboard.api import DashboardAPI, ReadError, segment
 from powercontext.server.dashboard.content import RECORDS, load_content, load_profile, load_record, select_note
 from powercontext.server.dashboard.markdown import handoff_markdown, profile_html
@@ -581,6 +584,57 @@ def validate_download(request: Request, scope: str, artifact: str) -> None:
         or len(query) != len(query.multi_items())
     ):
         raise ReadError(422, "invalid_request")
+
+
+def verified_skill_zip(manifest: SkillPackageManifest, download: SkillPackageDownload) -> bytes:
+    # 以清单为准核对服务器保存的原始 ZIP, 不解压或重新打包。
+    archive = base64.b64decode(download.archive_base64, validate=True)
+    package = manifest.package
+    if (
+        download.package != package
+        or len(archive) != package.archive_size
+        or hashlib.sha256(archive).hexdigest() != package.archive_digest
+    ):
+        raise ReadError(409, "invalid_skill_archive")
+    return archive
+
+
+@router.get("/skill-package")
+async def skill_package(request: Request) -> Response:
+    query = request.query_params
+    scope, artifact = query.get("scope", ""), query.get("artifact", "")
+    headers = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
+    api = DashboardAPI(request)
+    try:
+        validate_download(request, scope, artifact)
+        revision = positive_revision(query.get("revision"))
+        payload = {"scope_id": scope, "artifact": {"family": "skill", "artifact_id": artifact, "revision": revision}}
+        manifest = SkillPackageManifest.model_validate(await api.read("/v1/skill/package/manifest", payload))
+        # 详情页携带当前修订的归档摘要, 下载时重新经同一会话确认清单和访问权限。
+        if query.get("digest") != manifest.package.archive_digest:
+            return Response(status_code=409, headers=headers)
+        if query.get("download") == "1":
+            download = SkillPackageDownload.model_validate(await api.read("/v1/skill/package/download", payload))
+            archive = verified_skill_zip(manifest, download)
+            headers["Content-Disposition"] = f'attachment; filename="skill-r{revision}.zip"'
+            return Response(archive, media_type="application/zip", headers=headers)
+
+        groups: dict[str, list[Any]] = {}
+        for entry in manifest.files:
+            directory, _, _ = entry.path.rpartition("/")
+            groups.setdefault(directory, []).append(entry)
+        return HTMLResponse(
+            ENV.get_template("components/skill-files.html").render(
+                **presentation(request), groups=groups, package=manifest.package, revision=revision
+            ),
+            headers=headers,
+        )
+    except ReadError as error:
+        return Response(status_code=error.status, headers=headers)
+    except ValueError:
+        return Response(status_code=502, headers=headers)
+    finally:
+        await api.client.aclose()
 
 
 @router.get("/handoff-download")
