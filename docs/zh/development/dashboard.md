@@ -350,7 +350,7 @@ Node 可加载 Playwright 时，可执行 `node scripts/dashboard_processing_bro
 | 页面能力 | 接口 | 需要保留的边界 |
 | --- | --- | --- |
 | 范围选择 | `GET /v1/scopes`、`GET /v1/scopes/default`、`GET /v1/scopes/{scope_id}` | 默认值、显式选择、父子关系和可读范围分别处理 |
-| 记忆目录与正文 | `POST /v1/atomic-memory/list`、`POST /v1/memory/search`、Atomic Memory 精确版本与状态读取 | 保留独立制品身份、生命周期筛选、搜索模式与命中依据；最多 50 条匹配结果 |
+| 记忆目录与正文 | `POST /v1/atomic-memory/list`、`POST /v1/memory/search`、Atomic Memory 精确版本、状态与 `GET` / `PUT /v1/scopes/{scope_id}/artifacts/atomic-memory/{artifact_id}/tags` | 保留独立制品身份、生命周期筛选、搜索模式与命中依据（最多 50 条匹配结果）；仅在当前在役版本上使用 `ETag`（`If-Match`）与当前写权限管理 `bootstrap-context` 启动选择 |
 | 交接目录与正文 | `GET /v1/scopes/{scope_id}/artifacts/handoff` 及精确版本读取 | 保留游标；列表顺序不解释为时间顺序 |
 | 经验目录与正文 | `GET /v1/scopes/{scope_id}/artifacts/experience`、`POST /v1/experience/get`、`POST /v1/scopes/{scope_id}/artifacts/experience/search` | Dashboard 提供分页浏览与 Family 相关性搜索；搜索只覆盖 approved 且 active 的当前版本，最多返回 200 条，达到上限时提示缩小查询 |
 | 技能目录与正文 | `POST /v1/skill/library`、`POST /v1/skill/get` | 库检索最多 200 项，达到上限时提示缩小查询；保留来源身份 |
@@ -366,6 +366,12 @@ Node 可加载 Playwright 时，可执行 `node scripts/dashboard_processing_bro
 经验与技能页面提供“生成经验”和“生成 Skill”入口。用户选择当前 Scope 的精确依据，提交当前页勾选项。经验支持资料、有效记忆版本和正式经验；Skill 支持资料或正式经验，按选择匹配来源类型。补充说明仅作为候选元数据保存。
 
 Dashboard 使用当前凭据调用已有 Generate 接口，并要求请求同源。生成后不会自动审核：待审核候选进入审核收件箱，未生成候选时明确提示。等待上限为 120 秒，不自动重试。直接 Generate 不会创建 Dream 执行记录。
+
+### 会话启动记忆选择
+
+记忆详情页基于现有 `bootstrap-context` 标签展示当前 Scope 中各条 Atomic Memory 的会话启动候选状态。只有当前在役版本支持编辑；历史版本以及非在役（`forgotten`、`merged`、`retired`）记忆仅作只读展示。写入前的确认面板说明适用 Scope、该标签会跟随同一记忆的后续修订版本而不创建新内容版本，以及加入后仅作为启动候选而不保证注入。取消操作仅关闭确认面板，不发送任何写请求。
+
+提交走 `/dashboard/notes/bootstrap-selection`，校验同源请求与当前 `artifact.write` 权限，并携带标签读取返回的 `ETag` 作为 `If-Match` 前置条件。添加或移除 `bootstrap-context` 均保留全部普通标签，并在写入后回读标签确认持久化结果。若其他窗口先修改了标签，Dashboard 返回 HTTP 412 并提示重新加载，同时保留其他窗口的更改。标签读取失败与未选中状态明确区分，只读用户不展示编辑控件，且操作从不自动开启宿主启动设置。
 
 ### 来源消费状态
 

@@ -7,7 +7,7 @@ description: 为 Scope 内的逻辑制品添加标签，通过精确标签过滤
 
 本指南面向需要按业务维度归类和筛选制品的开发者，说明如何通过 Python Client 与 HTTP API 为 Scope 内的 Artifact 读写标签、执行精确过滤，以及理解标签的权限与存储规则。
 
-标签绑定在制品的逻辑 ID 上，读写标签不会产生新正文 Revision，也不改动 lineage 或检索向量。标签通过 Python Client 或 HTTP API 管理（Dashboard 仅用于只读浏览）。
+标签绑定在制品的逻辑 ID 上，读写标签不会产生新正文 Revision，也不改动 lineage 或检索向量。一般标签管理与跨对象标签查询通过 Python Client 或 HTTP API 完成。在 Dashboard 的“记忆”详情页中，可查看当前在役 Atomic Memory 版本的会话启动候选状态，并在有权限时经确认后基于 `ETag`（`If-Match`）添加或移除 `bootstrap-context` 标签；该操作保留所有普通标签且不会创建新的内容版本。
 
 ### 支持的 Family 与权限映射
 

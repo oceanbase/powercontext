@@ -365,7 +365,7 @@ The HTTP API specification defines request fields and limits.
 | Page capability | API | Boundary to preserve |
 | --- | --- | --- |
 | Scope selection | `GET /v1/scopes`, `GET /v1/scopes/default`, `GET /v1/scopes/{scope_id}` | Treat defaults, explicit selection, hierarchy and readable scopes separately |
-| Memory collection and text | `POST /v1/atomic-memory/list`, `POST /v1/memory/search`, exact Atomic Memory revision and state reads | Preserve Atomic Memory identities, lifecycle filters, the selected search mode and hit evidence; return up to 50 matches |
+| Memory collection and text | `POST /v1/atomic-memory/list`, `POST /v1/memory/search`, exact Atomic Memory revision, state, and `GET` / `PUT /v1/scopes/{scope_id}/artifacts/atomic-memory/{artifact_id}/tags` | Preserve Atomic Memory identities, lifecycle filters, the selected search mode and hit evidence (up to 50 matches); manage `bootstrap-context` selection only on the current active revision with `ETag` (`If-Match`) preconditions and current write authority |
 | Handoff collection and text | `GET /v1/scopes/{scope_id}/artifacts/handoff` and exact revision reads | Retain cursors; list order does not imply chronological order |
 | Experience collection and text | `GET /v1/scopes/{scope_id}/artifacts/experience`, `POST /v1/experience/get`, `POST /v1/scopes/{scope_id}/artifacts/experience/search` | Dashboard provides paged browsing and Family relevance search; search covers approved active revisions only, returns up to 200 matches, and suggests a narrower query at that limit |
 | Skill collection and text | `POST /v1/skill/library`, `POST /v1/skill/get` | Library queries return up to 200 entries; suggest a narrower query at the limit and preserve source identities |
@@ -381,6 +381,12 @@ Home shows the selected Scope's memories, handoffs, experiences, skills, and usa
 Methods pages offer Generate experience and Generate Skill. Users choose exact evidence from the current Scope and submit the current page selection. Experience supports Sources, active Memory revisions, and approved Experiences. Skill supports Sources or approved Experiences with the matching provenance origin. Supplemental notes are candidate metadata.
 
 The Dashboard posts to the existing generation API using the current credentials and requires a same-origin request. It never approves the candidate. Pending candidates open in the review inbox; a semantic no-op is reported explicitly. Calls have a bounded 120-second wait with no automatic retries. Direct Generate calls do not create Dream execution records.
+
+### Session startup memory selection
+
+The Memories detail view displays session startup eligibility for each Atomic Memory in the current Scope using the existing `bootstrap-context` tag. Only the current active revision can be edited; historical revisions and inactive (`forgotten`, `merged`, `retired`) memories are read-only here. Before writing, the confirmation panel explains which Scope the selection applies to, that the tag follows later revisions without creating a new content revision, and that selection marks the memory as a candidate rather than guaranteeing injection. Canceling closes the confirmation panel without sending any write request.
+
+Updates post to `/dashboard/notes/bootstrap-selection` with same-origin protection, current `artifact.write` authorization, and the `ETag` returned by the tag read in `If-Match`. Adding or removing `bootstrap-context` preserves all ordinary tags and re-reads the tags after confirmation to verify persistence. If another window modifies the tags first, the Dashboard surfaces HTTP 412 with a reload prompt and preserves the other window's changes. A failed tag read is distinguished from an unselected memory, read-only users see no edit controls, and selection never enables host startup settings automatically.
 
 ### Source-consumption status
 
