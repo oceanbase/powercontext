@@ -264,6 +264,7 @@ fn sse_offset(text: &str, protocol: OutputProtocol) -> Option<usize> {
 pub struct SseContentLocator {
     protocol: OutputProtocol,
     pending: Vec<u8>,
+    pending_scanned: usize,
     consumed: usize,
     bom_checked: bool,
     invalid_utf8: bool,
@@ -277,6 +278,7 @@ impl SseContentLocator {
         Self {
             protocol,
             pending: Vec::new(),
+            pending_scanned: 0,
             consumed: 0,
             bom_checked: false,
             invalid_utf8: false,
@@ -305,15 +307,18 @@ impl SseContentLocator {
             }
         }
         let mut read_pos = 0;
+        let mut search_pos = self.pending_scanned;
         let mut found = None;
-        while let Some(rel_nl) = self.pending[read_pos..].iter().position(|&b| b == b'\n') {
-            let nl_pos = read_pos + rel_nl;
+        while let Some(rel_nl) = self.pending[search_pos..].iter().position(|&b| b == b'\n') {
+            let nl_pos = search_pos + rel_nl;
             let line_start = self.consumed.saturating_add(read_pos);
             let line_bytes = &self.pending[read_pos..=nl_pos];
             read_pos = nl_pos + 1;
+            search_pos = read_pos;
             let Ok(line_str) = std::str::from_utf8(line_bytes) else {
                 self.invalid_utf8 = true;
                 self.pending.clear();
+                self.pending_scanned = 0;
                 self.data.clear();
                 self.segments.clear();
                 self.event = None;
@@ -339,6 +344,7 @@ impl SseContentLocator {
                             if err.error_len().is_some() {
                                 self.invalid_utf8 = true;
                                 self.pending.clear();
+                                self.pending_scanned = 0;
                                 return None;
                             }
                         }
@@ -368,6 +374,11 @@ impl SseContentLocator {
             self.pending.drain(..read_pos);
             self.consumed = self.consumed.saturating_add(read_pos);
         }
+        self.pending_scanned = if found.is_some() {
+            0
+        } else {
+            self.pending.len()
+        };
         found
     }
 }
@@ -426,6 +437,35 @@ mod tests {
         let mut locator = SseContentLocator::new(OutputProtocol::OpenAiChat);
         for chunk in wire.chunks(5) {
             assert_eq!(locator.push(chunk), None);
+        }
+    }
+
+    #[test]
+    fn sse_content_locator_tracks_scan_cursor_across_fragmented_long_line() {
+        let reasoning_line = format!(
+            "data: {{\"choices\":[{{\"delta\":{{\"reasoning_content\":\"{}\"}}}}]}}",
+            "r".repeat(64 * 1024)
+        );
+        let wire = format!(
+            "{reasoning_line}\n\ndata: {{\"choices\":[{{\"delta\":{{\"content\":\"hello\"}}}}]}}\n\n"
+        );
+        let expected =
+            first_model_content_offset(wire.as_bytes(), OutputProtocol::OpenAiChat, true);
+        assert!(expected.is_some());
+
+        for chunk_size in [64, 256, 1024, 16 * 1024] {
+            let mut locator = SseContentLocator::new(OutputProtocol::OpenAiChat);
+            let mut found = None;
+            for chunk in wire.as_bytes().chunks(chunk_size) {
+                if let Some(offset) = locator.push(chunk) {
+                    found = Some(offset);
+                    break;
+                }
+                // Before the line completes, the scan cursor advances to the end of pending
+                // so subsequent fragments never re-scan already inspected bytes.
+                assert_eq!(locator.pending_scanned, locator.pending.len());
+            }
+            assert_eq!(found, expected, "chunk_size={chunk_size}");
         }
     }
 }

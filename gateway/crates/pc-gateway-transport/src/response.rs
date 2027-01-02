@@ -93,6 +93,14 @@ impl Budget {
         }
     }
 
+    fn has_headroom(&self) -> bool {
+        match (&self.pool, &self.permits) {
+            (None, _) => true,
+            (Some(_), Some(held)) => held.semaphore().available_permits() >= 64,
+            (Some(_), None) => false,
+        }
+    }
+
     fn release_excess(&mut self, bytes: usize) {
         if let Some(held) = self.permits.as_mut() {
             let extra = held.num_permits().saturating_sub(bytes.div_ceil(1024));
@@ -189,7 +197,7 @@ enum EventBuffer {
     OnDisk(std::fs::File),
 }
 
-const MAX_RETAINED_EVENT_CAPACITY: usize = 64 * 1024;
+const MAX_RETAINED_EVENT_CAPACITY: usize = 8 * 1024;
 const EVENT_STREAM_SLACK_KIB: usize = 8;
 
 impl EventBuffer {
@@ -199,6 +207,19 @@ impl EventBuffer {
 
     fn is_on_disk(&self) -> bool {
         matches!(self, Self::OnDisk(_))
+    }
+
+    fn retained_capacity(&self) -> usize {
+        match self {
+            Self::InMemory(buf) => buf.capacity(),
+            Self::OnDisk(_) => 0,
+        }
+    }
+
+    fn drop_idle(&mut self) {
+        if let Self::InMemory(buf) = self {
+            *buf = Vec::new();
+        }
     }
 
     fn spill(&mut self) -> std::io::Result<()> {
@@ -268,12 +289,22 @@ impl<'a> GrokEvents<'a> {
                             .projection
                             .retained_bytes()
                             .saturating_mul(4)
-                            .saturating_add(size.saturating_mul(8)),
+                            .saturating_add(
+                                size.saturating_mul(8).max(events.data.retained_capacity()),
+                            ),
                     )
             };
             if !reserve(events) {
                 events.projection.omit_body();
-                events.budget.release_excess(events.bytes.saturating_mul(8));
+                if !events.has_data {
+                    events.data.drop_idle();
+                }
+                events.budget.release_excess(
+                    events
+                        .bytes
+                        .saturating_mul(8)
+                        .max(events.data.retained_capacity()),
+                );
                 if !reserve(events) {
                     return Err(TransportFailure::Capacity);
                 }
@@ -352,7 +383,8 @@ pub(crate) struct EventStream {
     budget: Budget,
     data: EventBuffer,
     bytes: usize,
-    name: Vec<u8>,
+    name: [u8; 128],
+    name_len: u8,
     has_data: bool,
     first_line: bool,
     skip_lf: bool,
@@ -404,7 +436,8 @@ impl EventStream {
             budget,
             data: EventBuffer::new(),
             bytes: 0,
-            name: Vec::new(),
+            name: [0; 128],
+            name_len: 0,
             has_data: false,
             first_line: true,
             skip_lf: false,
@@ -450,7 +483,7 @@ impl EventStream {
                     };
                     self.line.field = match field {
                         b"event" if byte == b':' => {
-                            self.name.clear();
+                            self.name_len = 0;
                             Field::Name
                         }
                         b"data" if byte == b':' => {
@@ -473,9 +506,12 @@ impl EventStream {
         }
         match self.line.field {
             Field::Data if !part.is_empty() => self.append(part),
-            Field::Name if self.name.len() < 128 => self
-                .name
-                .extend_from_slice(&part[..part.len().min(128 - self.name.len())]),
+            Field::Name => {
+                let len = self.name_len as usize;
+                let take = part.len().min(self.name.len() - len);
+                self.name[len..len + take].copy_from_slice(&part[..take]);
+                self.name_len = (len + take) as u8;
+            }
             _ => {}
         }
         if end {
@@ -496,7 +532,11 @@ impl EventStream {
             .projection
             .retained_bytes()
             .saturating_mul(4)
-            .saturating_add(self.bytes.saturating_mul(8));
+            .saturating_add(
+                self.bytes
+                    .saturating_mul(8)
+                    .max(self.data.retained_capacity()),
+            );
         if (!self.data.is_on_disk()
             && !self.budget.reserve(required)
             && self.bytes > 128
@@ -512,7 +552,7 @@ impl EventStream {
     fn dispatch<T>(&mut self, on_event: impl FnOnce(&str, Option<&[u8]>) -> T) -> T {
         let result;
         if self.has_data {
-            let name = std::str::from_utf8(&self.name).unwrap_or("");
+            let name = std::str::from_utf8(&self.name[..self.name_len as usize]).unwrap_or("");
             match &mut self.data {
                 EventBuffer::InMemory(buf) => {
                     let bytes = buf.as_slice();
@@ -520,7 +560,7 @@ impl EventStream {
                         .projection
                         .retained_bytes()
                         .saturating_mul(4)
-                        .saturating_add(bytes.len().saturating_mul(8));
+                        .saturating_add(bytes.len().saturating_mul(8).max(buf.capacity()));
                     if bytes != b"[DONE]" && !self.budget.reserve(required) {
                         result = on_event(name, None);
                         // A stream of tiny deltas can also exceed the budget.
@@ -530,8 +570,19 @@ impl EventStream {
                         self.projection.event(name, bytes);
                     }
                     buf.clear();
-                    if buf.capacity() > MAX_RETAINED_EVENT_CAPACITY {
-                        buf.shrink_to(MAX_RETAINED_EVENT_CAPACITY);
+                    // Keep small buffers for reuse only while the pool has headroom and
+                    // permits cover the live retained capacity; drop oversized or unbudgeted
+                    // buffers immediately so idle streams cannot retain heap outside the pool.
+                    let retained_target = self
+                        .projection
+                        .retained_bytes()
+                        .saturating_mul(4)
+                        .saturating_add(buf.capacity());
+                    if buf.capacity() > MAX_RETAINED_EVENT_CAPACITY
+                        || !self.budget.has_headroom()
+                        || !self.budget.reserve(retained_target)
+                    {
+                        *buf = Vec::new();
                     }
                 }
                 EventBuffer::OnDisk(_) => {
@@ -551,13 +602,16 @@ impl EventStream {
             self.bytes = 0;
             self.has_data = false;
             self.budget.release_excess_slack(
-                self.projection.retained_bytes().saturating_mul(4),
+                self.projection
+                    .retained_bytes()
+                    .saturating_mul(4)
+                    .saturating_add(self.data.retained_capacity()),
                 EVENT_STREAM_SLACK_KIB,
             );
         } else {
             result = on_event("", Some(&[]));
         }
-        self.name.clear();
+        self.name_len = 0;
         result
     }
 
@@ -1004,5 +1058,79 @@ mod tests {
         assert_eq!(spilled.projection.usage().unwrap()["total_tokens"], 9);
         assert!(spilled.into_body().is_none());
         assert_eq!(tight.available_permits(), 64);
+    }
+
+    #[test]
+    fn event_stream_never_retains_unbudgeted_buffer_capacity_across_open_streams() {
+        let pool = Arc::new(Semaphore::new(1024));
+
+        // Large single event (48 KiB response.created) must free its oversized buffer
+        // on dispatch instead of leaving uncharged capacity behind.
+        let large_created = format!(
+            "event: response.created\ndata: {{\"type\":\"response.created\",\"response\":{{\"instructions\":\"{}\"}}}}\n",
+            "x".repeat(48 * 1024)
+        );
+        let mut single = EventStream::new(Budget::new(Some(pool.clone())));
+        single.push(large_created.as_bytes());
+        assert!(pool.available_permits() < 1024);
+        single.push(b"\n");
+        assert_eq!(single.data.retained_capacity(), 0);
+        assert_eq!(pool.available_permits(), 1024);
+        drop(single);
+
+        // 28 concurrent open Responses streams each dispatching a 40 KiB response.created
+        // event against a shared 1 MiB pool must not retain unbudgeted buffer capacity.
+        let medium_created = format!(
+            "event: response.created\ndata: {{\"type\":\"response.created\",\"response\":{{\"instructions\":\"{}\"}}}}\n\n",
+            "a".repeat(40 * 1024)
+        );
+        let mut large_streams: Vec<_> = (0..28)
+            .map(|_| EventStream::new(Budget::new(Some(pool.clone()))))
+            .collect();
+        for stream in &mut large_streams {
+            stream.push(medium_created.as_bytes());
+        }
+        let retained_large: usize = large_streams
+            .iter()
+            .map(|s| s.data.retained_capacity())
+            .sum();
+        let charged_large = (1024 - pool.available_permits()) * 1024;
+        assert_eq!(retained_large, 0);
+        assert!(retained_large <= charged_large);
+        drop(large_streams);
+        assert_eq!(pool.available_permits(), 1024);
+
+        // Small retained buffers (<= 8 KiB) remain charged in permits while open, and
+        // drop immediately once pool headroom tightens so aggregate live capacity never
+        // exceeds the charged permits or the 1 MiB shared pool.
+        let small_created = format!(
+            "event: response.created\ndata: {{\"type\":\"response.created\",\"response\":{{\"instructions\":\"{}\"}}}}\n\n",
+            "b".repeat(4 * 1024)
+        );
+        let mut small_streams: Vec<_> = (0..300)
+            .map(|_| EventStream::new(Budget::new(Some(pool.clone()))))
+            .collect();
+        for stream in &mut small_streams {
+            stream.push(small_created.as_bytes());
+        }
+        let retained_small: usize = small_streams
+            .iter()
+            .map(|s| s.data.retained_capacity())
+            .sum();
+        let charged_small = (1024 - pool.available_permits()) * 1024;
+        assert!(
+            retained_small > 0,
+            "small buffers should be reused while headroom exists"
+        );
+        assert!(
+            retained_small <= charged_small,
+            "retained buffer bytes ({retained_small}) exceeded charged permits ({charged_small})"
+        );
+        assert!(
+            retained_small <= 1024 * 1024,
+            "retained buffer bytes ({retained_small}) exceeded 1 MiB shared pool"
+        );
+        drop(small_streams);
+        assert_eq!(pool.available_permits(), 1024);
     }
 }
