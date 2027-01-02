@@ -23,16 +23,58 @@ import {
   unavailableResult,
   type ToolResult,
 } from './invoke.ts'
-import type { PluginRuntime } from './recall.ts'
+import { getSessionCaptureController, type PluginRuntime } from './recall.ts'
 
 type CommandContext = {
   cwd: string
   hasUI: boolean
   signal?: AbortSignal
+  sessionManager?: {
+    getSessionId: () => string
+  }
   ui: {
     confirm: (title: string, message: string) => Promise<boolean>
     notify: (message: string, level: 'info' | 'error') => void
   }
+}
+
+const CAPTURE_USAGE = 'Usage: /pc capture <pause|resume|status>'
+const CAPTURE_SCOPE_NOTE =
+  "Controls only the Pi plugin's automatic capture of user input in the current session. "
+  + 'Host history, model requests, and independent Gateway capture follow their own settings.'
+
+function captureStatus(runtime: PluginRuntime, sessionId: string): Record<string, unknown> {
+  const globalCaptureEnabled = runtime.config.capturePrompts
+  const paused = getSessionCaptureController(runtime).isPaused(sessionId)
+  const effectiveCaptureEnabled = globalCaptureEnabled && !paused
+  const reason = !globalCaptureEnabled ? 'disabled_globally' : paused ? 'paused_in_session' : 'enabled'
+  const message = !globalCaptureEnabled
+    ? 'Automatic prompt capture is disabled globally (POWERCONTEXT_PI_CAPTURE_PROMPTS=false). Resuming in this session does not enable automatic writes.'
+    : paused
+      ? 'Automatic prompt capture is paused for this Pi session. Prompts received while paused will not be captured or backfilled after resuming.'
+      : 'Automatic prompt capture is active for this Pi session.'
+  return {
+    ok: true,
+    paused,
+    global_capture_enabled: globalCaptureEnabled,
+    effective_capture_enabled: effectiveCaptureEnabled,
+    reason,
+    message,
+    scope_note: CAPTURE_SCOPE_NOTE,
+  }
+}
+
+function handleCaptureCommand(tokens: string[], runtime: PluginRuntime, context: CommandContext): void {
+  const subcommand = tokens[1]
+  if (tokens.length !== 2 || (subcommand !== 'pause' && subcommand !== 'resume' && subcommand !== 'status')) {
+    report(context, CAPTURE_USAGE, true)
+    return
+  }
+  const sid = context.sessionManager?.getSessionId() ?? 'unknown'
+  const controller = getSessionCaptureController(runtime)
+  if (subcommand === 'pause') controller.setPaused(sid, true)
+  if (subcommand === 'resume') controller.setPaused(sid, false)
+  report(context, format(captureStatus(runtime, sid)), false)
 }
 
 function format(result: ToolResult | Record<string, unknown>): string {
@@ -64,10 +106,18 @@ export async function handlePcCommand(
   if (!command) {
     try {
       const scopeId = await runtime.resolveScope(context.cwd)
-      report(context, `scope=${scopeId}\nbaseUrl=${runtime.config.baseUrl}\nUse /pc doctor to check Server readiness.`)
+      report(
+        context,
+        `scope=${scopeId}\nbaseUrl=${runtime.config.baseUrl}\n`
+        + 'Use /pc doctor to check Server readiness or /pc capture status for local capture state.',
+      )
     } catch {
       report(context, format(unavailableResult()), true)
     }
+    return
+  }
+  if (command === 'capture') {
+    handleCaptureCommand(tokens, runtime, context)
     return
   }
   if (command === 'doctor') {
@@ -113,14 +163,14 @@ export async function handlePcCommand(
   }
   report(
     context,
-    'Unknown /pc subcommand. Try doctor, search, remember, flush, or stats.',
+    'Unknown /pc subcommand. Try doctor, search, remember, flush, stats, or capture <pause|resume|status>.',
     true,
   )
 }
 
 export function registerCommands(pi: ExtensionAPI, runtime: PluginRuntime): void {
   pi.registerCommand('pc', {
-    description: 'PowerContext status, search, and diagnostics',
+    description: 'PowerContext status, search, capture control, and diagnostics',
     handler: async (args, context) => {
       await handlePcCommand(args, runtime, context)
     },

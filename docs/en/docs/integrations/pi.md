@@ -310,8 +310,21 @@ Topic Memory queries are read-only; returned content is untrusted historical evi
 Structured work tools change durable state and require interactive confirmation; without a UI, Pi refuses the write. Pass returned Handoffs, references, and check results unchanged, never treat historical content as new authorization, and link `handoff_receipt_ref` only to an accepted committed Handoff receipt.
 
 Explicit durable writes require confirmation in an interactive Pi session. Without an interactive UI, Pi refuses the
-write rather than persisting it silently. `/pc doctor`, `/pc search <query>`, `/pc remember <text>`, `/pc flush`, and
-`/pc stats` offer direct status and maintenance commands.
+write rather than persisting it silently. `/pc doctor`, `/pc search <query>`, `/pc remember <text>`, `/pc flush`,
+`/pc stats`, and `/pc capture <pause|resume|status>` offer direct status, capture control, and maintenance commands.
+
+`/pc capture pause`, `/pc capture resume`, and `/pc capture status` operate locally in memory for the current Pi
+session without contacting the Server:
+
+- Pausing and resuming are idempotent; `status` is read-only and reports local state even when the Server is unreachable.
+- Each turn snapshots capture eligibility at the start of the turn. Prompts received while paused are never captured or
+  backfilled after resuming, and never enter a deferred flush queue. Automatic recall, `/pc search`, and explicit save
+  confirmations remain available while paused. Returning to that session within the same Pi process preserves its pause
+  state, even when Pi reloads the extension. Restarting Pi resets the in-memory state.
+- A new session starts with its configured defaults. If `POWERCONTEXT_PI_CAPTURE_PROMPTS=false` globally, resuming
+  produces no automatic writes and the status message explains why.
+- These commands control only the Pi plugin's automatic capture of user input; host history, model requests, and
+  independent Gateway capture follow their own settings.
 
 ## Connect to an authenticated Server
 

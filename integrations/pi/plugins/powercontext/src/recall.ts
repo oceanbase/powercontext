@@ -23,6 +23,11 @@ import { validatePreparedContext } from './prepared-context.ts'
 import { scrubSecrets } from './prompt-privacy.ts'
 import { boundedRecallQuery } from './recall-query.ts'
 
+export interface SessionCaptureController {
+  isPaused: (sessionId: string) => boolean
+  setPaused: (sessionId: string, paused: boolean) => void
+}
+
 export interface PluginRuntime {
   client: PowerContextClient
   config: ResolvedConfig
@@ -31,6 +36,43 @@ export interface PluginRuntime {
   flushPending?: (lifecycleEvent: string, signal?: AbortSignal) => Promise<PendingFlushResult>
   diagnostic?: (event: string, error: unknown, extra?: Record<string, unknown>) => void
   observe?: (event: DiagnosticEvent) => void
+  captureControl?: SessionCaptureController
+}
+
+const fallbackCaptureControllers = new WeakMap<PluginRuntime, SessionCaptureController>()
+
+export function createSessionCaptureController(): SessionCaptureController {
+  const pausedSessions = new Set<string>()
+  return {
+    isPaused(value) {
+      return pausedSessions.has(sessionId(value))
+    },
+    setPaused(value, paused) {
+      const id = sessionId(value)
+      if (paused) pausedSessions.add(id)
+      else pausedSessions.delete(id)
+    },
+  }
+}
+
+/** Pi reloads extension modules on session changes with its module cache disabled. Keep only the
+ * per-session pause IDs in process memory, independent of the recreated runtime and configuration.
+ * A new Pi process necessarily starts with a fresh controller; nothing is stored in session files.
+ */
+export function processSessionCaptureController(): SessionCaptureController {
+  const key = Symbol.for('powercontext.pi.session-capture-controller.v1')
+  const state = process as NodeJS.Process & { [key: symbol]: SessionCaptureController | undefined }
+  return (state[key] ??= createSessionCaptureController())
+}
+
+export function getSessionCaptureController(runtime: PluginRuntime): SessionCaptureController {
+  if (runtime.captureControl) return runtime.captureControl
+  let controller = fallbackCaptureControllers.get(runtime)
+  if (!controller) {
+    controller = createSessionCaptureController()
+    fallbackCaptureControllers.set(runtime, controller)
+  }
+  return controller
 }
 
 export interface BeforeAgentStartInput {
@@ -39,6 +81,7 @@ export interface BeforeAgentStartInput {
   cwd: string
   sessionId: string
   branch: unknown
+  pausedAtInput?: boolean
   signal?: AbortSignal
   runtime: PluginRuntime
 }
@@ -63,8 +106,11 @@ export function formatUntrustedContext(content: string): string {
 
 export async function recallBeforeAgentStart(input: BeforeAgentStartInput): Promise<{ systemPrompt: string } | undefined> {
   const prompt = input.prompt.trim()
-  const { promptRecall, capturePrompts } = input.runtime.config
-  if (!prompt || (!promptRecall && !capturePrompts)) return undefined
+  const sid = sessionId(input.sessionId)
+  const { promptRecall } = input.runtime.config
+  const paused = input.pausedAtInput ?? getSessionCaptureController(input.runtime).isPaused(sid)
+  const captureEnabled = input.runtime.config.capturePrompts && !paused
+  if (!prompt || (!promptRecall && !captureEnabled)) return undefined
 
   let scopeId: string
   try {
@@ -115,20 +161,22 @@ export async function recallBeforeAgentStart(input: BeforeAgentStartInput): Prom
       }
     }
 
-    const position = await captureUserPrompt({
-      client: input.runtime.client,
-      config: input.runtime.config,
-      scopeId,
-      prompt,
-      cwd: input.cwd,
-      sessionId: sessionId(input.sessionId),
-      turnId: nextTurnId(input.branch),
-      signal,
-      onFlushFailure: (position) => input.runtime.recordCapture?.(scopeId, position),
-      onFailure: (event, error) => input.runtime.diagnostic?.(event, error),
-    })
-    if (position !== undefined && !input.runtime.config.flushOnCapture) {
-      input.runtime.recordCapture?.(scopeId, position)
+    if (captureEnabled) {
+      const position = await captureUserPrompt({
+        client: input.runtime.client,
+        config: input.runtime.config,
+        scopeId,
+        prompt,
+        cwd: input.cwd,
+        sessionId: sid,
+        turnId: nextTurnId(input.branch),
+        signal,
+        onFlushFailure: (position) => input.runtime.recordCapture?.(scopeId, position),
+        onFailure: (event, error) => input.runtime.diagnostic?.(event, error),
+      })
+      if (position !== undefined && !input.runtime.config.flushOnCapture) {
+        input.runtime.recordCapture?.(scopeId, position)
+      }
     }
 
     return content ? { systemPrompt: `${input.systemPrompt}\n\n${formatUntrustedContext(content)}` } : undefined

@@ -38,11 +38,14 @@ function bestEffortCase(id: string): { input: Record<string, any>; expected: Rec
 type ProviderHeaders = Map<string, Record<string, string>>
 
 /** Installs the extension; `providers` receives the headers it registers per Pi provider. */
-function installExtension(providers: ProviderHeaders = new Map()): Map<string, Handler> {
+function installExtension(
+  providers: ProviderHeaders = new Map(),
+  registerCommand = vi.fn(),
+): Map<string, Handler> {
   const handlers = new Map<string, Handler>()
   powercontextPi({
     on: (event: string, handler: Handler) => handlers.set(event, handler),
-    registerCommand: vi.fn(),
+    registerCommand,
     registerTool: vi.fn(),
     // Like Pi, a registration's headers replace those of an earlier registration of the same provider.
     registerProvider: (name: string, config: { headers?: Record<string, string> }) => {
@@ -93,6 +96,103 @@ afterEach(() => {
 })
 
 describe('PowerContext Pi extension', () => {
+  it('keeps the capture decision from input through automatic compaction and resume', async () => {
+    vi.stubEnv('POWERCONTEXT_PI_SCOPE_ID', 'project:demo')
+    const captured: string[] = []
+    const recalled: string[] = []
+    vi.stubGlobal('fetch', scopeAwareFetch(async (url, init) => {
+      const body = JSON.parse(String(init?.body))
+      if (url.endsWith('/v1/context/prepare')) {
+        recalled.push(body.query)
+        return Response.json({ schema: 'powercontext.prepared-context.v1', status: 'empty', content: null, content_bytes: 0 })
+      }
+      if (url.endsWith('/v1/sources/content')) {
+        captured.push(body.content)
+        return Response.json({ position: captured.length })
+      }
+      return Response.json(flushProgress(captured.length))
+    }))
+    const commands = vi.fn()
+    const handlers = installExtension(new Map(), commands)
+    const pc = commands.mock.calls.find(([name]) => name === 'pc')![1]
+    const ctx = {
+      cwd: '/workspace/repo',
+      hasUI: true,
+      ui: { notify: vi.fn() },
+      sessionManager: { getSessionId: () => 'compacting', getBranch: () => [] },
+    }
+    const input = (text: string) => handlers.get('input')?.({ type: 'input', source: 'rpc', text }, ctx)
+    const start = (prompt: string) => handlers.get('before_agent_start')!({ prompt, systemPrompt: 'Base' }, ctx)
+    await input('A')
+    await start('A')
+    await pc.handler('capture pause', ctx)
+    await input('B')
+    await handlers.get('session_before_compact')!({ signal: new AbortController().signal }, ctx)
+    await pc.handler('capture resume', ctx)
+    await handlers.get('session_compact')?.({}, ctx)
+    await start('B')
+    await input('C')
+    await start('C')
+    expect(recalled).toEqual(['A', 'B', 'C'])
+    expect(captured).toEqual(['A', 'C'])
+
+    // In the reverse direction, a pause during compaction applies to the next input.
+    await input('D')
+    await handlers.get('session_before_compact')!({ signal: new AbortController().signal }, ctx)
+    await pc.handler('capture pause', ctx)
+    await handlers.get('input')?.({ type: 'input', text: 'queued', streamingBehavior: 'steer' }, ctx)
+    await start('D')
+    await input('E')
+    await start('E')
+    await pc.handler('capture resume', ctx)
+    expect(captured).toEqual(['A', 'C', 'D'])
+  })
+
+  it('keeps each overlapping input decision until its matching callback is processed', async () => {
+    vi.stubEnv('POWERCONTEXT_PI_SCOPE_ID', 'project:demo')
+    const captured: string[] = []
+    vi.stubGlobal('fetch', scopeAwareFetch(async (url, init) => {
+      const body = JSON.parse(String(init?.body))
+      if (url.endsWith('/v1/context/prepare')) {
+        return Response.json({
+          schema: 'powercontext.prepared-context.v1',
+          status: 'empty',
+          content: null,
+          content_bytes: 0,
+        })
+      }
+      if (url.endsWith('/v1/sources/content')) {
+        captured.push(String(body.content))
+        return Response.json({ position: captured.length })
+      }
+      return Response.json(flushProgress(captured.length))
+    }))
+    const commands = vi.fn()
+    const handlers = installExtension(new Map(), commands)
+    const pc = commands.mock.calls.find(([name]) => name === 'pc')![1]
+    const ctx = {
+      cwd: '/workspace/repo',
+      hasUI: true,
+      ui: { notify: vi.fn() },
+      sessionManager: { getSessionId: () => 'overlap', getBranch: () => [] },
+    }
+    const input = (text: string) => handlers.get('input')?.({ type: 'input', source: 'rpc', text }, ctx)
+    const start = (prompt: string) => handlers.get('before_agent_start')!({ prompt, systemPrompt: 'Base' }, ctx)
+
+    // A is eligible, W arrives while paused, and P arrives after resuming. Pi may process
+    // P before the earlier callbacks return, so decisions must not be stored in one slot.
+    await input('A')
+    await pc.handler('capture pause', ctx)
+    await input('W')
+    await pc.handler('capture resume', ctx)
+    await input('P')
+    await start('P')
+    await start('W')
+    await start('A')
+
+    expect(captured).toEqual(['P', 'A'])
+  })
+
   it('injects prepared context and captures the submitted prompt in the current Scope', async () => {
     vi.stubEnv('POWERCONTEXT_PI_SCOPE_ID', 'project:demo')
     const fetch = scopeAwareFetch(async (url: string, _init?: RequestInit) => {

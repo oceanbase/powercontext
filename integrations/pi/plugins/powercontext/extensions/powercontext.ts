@@ -21,7 +21,12 @@ import { resolveConfig } from '../src/config.ts'
 import { configurationWarning, showConfigurationWarning } from '../src/config-notice.ts'
 import { createPendingSourceFlusher } from '../src/flush.ts'
 import { createDiagnosticEmitter, diagnosticWriter, failureEvent } from '../src/diagnostics.ts'
-import { recallBeforeAgentStart, type PluginRuntime } from '../src/recall.ts'
+import {
+  getSessionCaptureController,
+  processSessionCaptureController,
+  recallBeforeAgentStart,
+  type PluginRuntime,
+} from '../src/recall.ts'
 import { resolveScopeId } from '../src/scope.ts'
 import { registerTools } from '../src/tools.ts'
 import { GUIDANCE } from '../src/guidance.ts'
@@ -64,6 +69,7 @@ function createRuntime(): PluginRuntime {
     }
   }
   const flusher = createPendingSourceFlusher(client, config, diagnostic)
+  const captureControl = processSessionCaptureController()
   return {
     client,
     config,
@@ -74,6 +80,7 @@ function createRuntime(): PluginRuntime {
     flushPending: (lifecycleEvent, signal) => flusher.flush(lifecycleEvent, signal),
     diagnostic,
     observe: emitDiagnostic,
+    captureControl,
   }
 }
 
@@ -95,7 +102,20 @@ export default function powercontextPi(pi: ExtensionAPI): void {
     })
   }
 
+  // Pi can compact between input and before_agent_start. Slash commands run immediately
+  // during that wait. Retain only the decision, never the original text (Pi may expand it).
+  // Keep one capture decision per outstanding user input. Pi may deliver a later input before
+  // the earlier before_agent_start callback returns (for example around compaction); a single slot
+  // would let the later paused decision overwrite the earlier eligible turn.
+  const pendingCapture: Array<{ sessionId: string; paused: boolean }> = []
   if (runtime) {
+    const control = getSessionCaptureController(runtime)
+    pi.on('input', (event, ctx) => {
+      // Steers and follow-ups skip before_agent_start and must not replace a pending turn.
+      if (event.streamingBehavior) return
+      const sessionId = ctx.sessionManager.getSessionId()
+      pendingCapture.push({ sessionId, paused: control.isPaused(sessionId) })
+    })
     registerTools(pi, runtime)
     registerCommands(pi, runtime)
   }
@@ -111,12 +131,16 @@ export default function powercontextPi(pi: ExtensionAPI): void {
   pi.on('before_agent_start', async (event, ctx) => {
     summarizing = false
     if (!runtime) return undefined
+    const sessionId = ctx.sessionManager.getSessionId()
+    const pendingIndex = pendingCapture.findIndex((item) => item.sessionId === sessionId)
+    const pausedAtInput = pendingIndex >= 0 ? pendingCapture.splice(pendingIndex, 1)[0].paused : undefined
     const systemPrompt = `${event.systemPrompt}\n\n${GUIDANCE}`
     const recalled = await recallBeforeAgentStart({
       prompt: event.prompt,
       systemPrompt,
       cwd: ctx.cwd,
-      sessionId: ctx.sessionManager.getSessionId(),
+      sessionId,
+      pausedAtInput,
       branch: ctx.sessionManager.getBranch(),
       signal: ctx.signal,
       runtime,
@@ -224,6 +248,7 @@ export default function powercontextPi(pi: ExtensionAPI): void {
   })
 
   pi.on('session_shutdown', async (_event, ctx) => {
+    pendingCapture.length = 0
     await runtime?.flushPending?.('session_shutdown', ctx.signal)
   })
 }
