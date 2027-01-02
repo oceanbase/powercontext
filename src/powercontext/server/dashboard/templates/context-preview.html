@@ -1,0 +1,94 @@
+<!--
+Copyright (c) 2026 OceanBase.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+-->
+{% from 'components/page-heading.html' import page_heading %}
+{{ page_heading(t['context-preview'], t.preview_subtitle) }}
+{% if scope %}
+<section class="card" data-context-preview data-scope="{{ scope }}" data-default-budget="4096"
+         data-err-blank-query="{{ t.preview_err_blank_query }}"
+         data-err-no-family="{{ t.preview_err_no_family }}"
+         data-err-invalid-budget="{{ t.preview_err_invalid_budget }}"
+         data-err-denied="{{ t.preview_err_denied }}"
+         data-err-failed="{{ t.preview_err_failed }}"
+         data-err-scope-mismatch="{{ t.preview_err_scope_mismatch }}"
+         data-err-assembly-limit="{{ t.preview_err_assembly_limit }}"
+         data-empty-budget="{{ t.preview_empty_budget }}"
+         data-empty-no-matches="{{ t.preview_empty_no_matches }}"
+         data-empty-omitted="{{ t.preview_empty_omitted }}"
+         data-empty-unknown="{{ t.preview_empty_unknown }}"
+         data-copied="{{ t.preview_copied }}"
+         data-copy-failed="{{ t.preview_copy_failed }}"
+         data-yes="{{ t.preview_yes }}"
+         data-no="{{ t.preview_no }}">
+  <div class="card-body">
+    <p class="alert alert-info small mb-3" role="note">{{ t.preview_disclosure }}</p>
+    <form data-preview-form hx-boost="false" novalidate>
+      <div class="mb-3">
+        <label class="form-label" for="preview-query">{{ t.preview_question }}</label>
+        <textarea id="preview-query" class="form-control" rows="3" maxlength="8192" data-preview-query placeholder="{{ t.preview_question_placeholder }}"></textarea>
+      </div>
+      <fieldset class="mb-3">
+        <legend class="form-label">{{ t.preview_families }}</legend>
+        <div class="d-flex flex-wrap gap-3">
+          <label class="form-check"><input class="form-check-input" type="checkbox" checked data-preview-family="memory"><span class="form-check-label">{{ t.preview_family_memory }}</span></label>
+          <label class="form-check"><input class="form-check-input" type="checkbox" checked data-preview-family="experience"><span class="form-check-label">{{ t.preview_family_experience }}</span></label>
+          <label class="form-check"><input class="form-check-input" type="checkbox" checked data-preview-family="profile"><span class="form-check-label">{{ t.preview_family_profile }}</span></label>
+          <label class="form-check"><input class="form-check-input" type="checkbox" checked data-preview-family="topic-memory"><span class="form-check-label">{{ t.preview_family_topic }}</span></label>
+        </div>
+      </fieldset>
+      <div class="mb-3" style="max-width: 14rem;">
+        <label class="form-label" for="preview-budget">{{ t.preview_budget }}</label>
+        <input id="preview-budget" class="form-control" type="number" min="512" max="32768" step="1" value="4096" data-preview-budget>
+      </div>
+      <p class="text-danger small mb-2" data-preview-validation role="alert" hidden></p>
+      <button type="submit" class="btn btn-primary" data-preview-submit>{{ t.preview_submit }}</button>
+    </form>
+
+    <div class="alert alert-danger mt-3 mb-0" data-preview-error-box role="alert" hidden></div>
+
+    <div class="mt-4 pt-3 border-top" data-preview-result hidden>
+      <p class="alert alert-warning small py-2 px-3 mb-3" data-preview-stale role="status" hidden>{{ t.preview_stale }}</p>
+      <div class="d-flex align-items-center justify-content-between flex-wrap gap-2 mb-2">
+        <strong>{{ t.preview_bytes_label }}: <span data-preview-bytes></span></strong>
+        <div class="d-flex align-items-center gap-2">
+          <span class="small text-secondary" data-preview-copy-status role="status"></span>
+          <button type="button" class="btn btn-sm" data-preview-copy hidden>{{ t.preview_copy }}</button>
+        </div>
+      </div>
+      <p class="alert alert-secondary small" data-preview-empty role="status" hidden></p>
+      <pre class="border rounded p-3 bg-body-tertiary" style="white-space: pre-wrap; overflow-wrap: anywhere;" data-preview-content></pre>
+      <p class="alert alert-warning small mt-3" data-preview-no-receipt role="status" hidden>{{ t.preview_no_receipt }}</p>
+      <div class="mt-3" data-preview-receipt-panel hidden>
+        <h2 class="h4">{{ t.preview_selected_heading }}</h2>
+        <div class="table-responsive mb-3">
+          <table class="table table-sm">
+            <thead><tr><th>{{ t.preview_col_kind }}</th><th>{{ t.preview_col_scope }}</th><th>{{ t.preview_col_artifact }}</th><th>{{ t.preview_col_revision }}</th><th>{{ t.preview_col_bytes }}</th><th>{{ t.preview_col_truncated }}</th></tr></thead>
+            <tbody data-preview-selected-body></tbody>
+          </table>
+        </div>
+        <h2 class="h4">{{ t.preview_omitted_heading }}</h2>
+        <div class="table-responsive">
+          <table class="table table-sm">
+            <thead><tr><th>{{ t.preview_col_kind }}</th><th>{{ t.preview_col_reason }}</th><th>{{ t.preview_col_count }}</th></tr></thead>
+            <tbody data-preview-omitted-body></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+{% else %}
+<p class="text-secondary">{{ t.preview_no_scope }}</p>
+{% endif %}

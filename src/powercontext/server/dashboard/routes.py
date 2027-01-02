@@ -81,6 +81,7 @@ PAGES = {
     "observability",
     "context-diagnostics",
     "context-diagnostic-detail",
+    "context-preview",
     "entry",
     *RECORDS,
 }
@@ -612,6 +613,19 @@ async def download_handoff(request: Request) -> Response:
     finally:
         await api.client.aclose()
     return render(request, ctx)
+
+
+@router.post("/context-preview")
+async def context_preview_submit(request: Request) -> Response:
+    if not same_origin(request):
+        return JSONResponse({"outcome": "denied"}, status_code=403, headers={"Cache-Control": "no-store"})
+    from powercontext.server.dashboard.context_preview import run_context_preview
+
+    api = DashboardAPI(request)
+    try:
+        return await run_context_preview(api, request)
+    finally:
+        await api.client.aclose()
 
 
 @router.post("/rollback")
