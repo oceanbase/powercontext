@@ -1,0 +1,241 @@
+<!--
+Copyright (c) 2026 OceanBase.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+-->
+{% from 'components/page-heading.html' import page_heading %}
+{{ page_heading(t['context-preview'], t.context_preview_subtitle) }}
+<section class="context-preview" data-context-preview data-scope="{{ scope }}" data-run-url="/dashboard/context-preview/run?{{ {'lang': language, 'period': period}|urlencode }}">
+  <style>
+    me .context-preview-summary { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 1rem; margin: 0; }
+    me .context-preview-summary dt { color: var(--tblr-secondary-color); font-weight: normal; font-size: .85rem; margin-bottom: .35rem; }
+    me .context-preview-summary dd { margin: 0; font-weight: 500; font-variant-numeric: tabular-nums; }
+    me .context-preview-text { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 28rem; overflow-y: auto; font-family: var(--tblr-font-monospace); font-size: .85rem; line-height: 1.55; background: transparent; color: inherit; padding: 0; margin: 0; }
+    me .context-preview-families { display: grid; grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr)); gap: .75rem; }
+    me .context-preview-family-option { display: flex; align-items: flex-start; gap: .5rem; padding: .625rem .75rem; border: 1px solid var(--tblr-border-color); border-radius: var(--tblr-border-radius); background: var(--tblr-bg-surface); cursor: pointer; }
+    me .context-preview-family-option input { margin-top: .2rem; }
+    me .context-preview-results.is-stale .card { opacity: .65; }
+    me .context-reference { overflow-wrap: anywhere; }
+    @media (max-width: 767px) { me .context-preview-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  </style>
+
+  <div class="alert alert-info mb-3" role="note" data-preview-notice>
+    <strong>{{ t.context_preview_notice_title }}</strong> {{ t.context_preview_notice_body }}
+  </div>
+
+  <form class="card mb-4" id="context-preview-form" data-preview-form hx-boost="false" novalidate>
+    <div class="card-body">
+      <div class="mb-3">
+        <label class="form-label required" for="preview-query">{{ t.context_preview_question }}</label>
+        <textarea class="form-control" id="preview-query" name="query" rows="3" maxlength="8192" placeholder="{{ t.context_preview_question_placeholder }}" aria-describedby="preview-query-hint preview-query-error"></textarea>
+        <div class="form-hint" id="preview-query-hint">{{ t.context_preview_question_hint }}</div>
+        <div class="invalid-feedback" id="preview-query-error" data-error-for="query" role="alert" hidden></div>
+      </div>
+
+      <fieldset class="mb-3" id="preview-families" aria-describedby="preview-families-hint preview-families-error">
+        <legend class="form-label required">{{ t.context_preview_families }}</legend>
+        <div class="context-preview-families">
+          {% for family, limit in context_preview.family_specs %}
+          <label class="context-preview-family-option" for="preview-family-{{ family }}">
+            <input class="form-check-input" type="checkbox" id="preview-family-{{ family }}" name="families" value="{{ family }}" {% if family in context_preview.default_families %}checked{% endif %}>
+            <span>
+              <span class="d-block fw-medium">{{ t['context_preview_family_' ~ family] }}</span>
+              <span class="d-block small text-secondary"><code>{{ family }}</code> · ≤ {{ limit }}</span>
+            </span>
+          </label>
+          {% endfor %}
+        </div>
+        <div class="form-hint mt-2" id="preview-families-hint">{{ t.context_preview_families_hint }}{% if context_preview.max_entries < context_preview.default_total_entries %} {{ plural(t, 'context_preview_families_cap_hint', context_preview.max_entries) }}{% endif %}</div>
+        <div class="invalid-feedback" id="preview-families-error" data-error-for="families" role="alert" hidden></div>
+      </fieldset>
+
+      <div class="mb-3">
+        <label class="form-label required" for="preview-budget">{{ t.context_preview_budget }}</label>
+        <div class="d-flex flex-wrap align-items-center gap-2">
+          <input class="form-control" style="max-width: 14rem;" type="number" inputmode="numeric" id="preview-budget" name="max_bytes" min="{{ context_preview.min_budget }}" max="{{ context_preview.max_budget }}" step="1" value="{{ context_preview.default_budget }}" aria-describedby="preview-budget-hint preview-budget-error">
+          <div class="btn-group btn-group-sm" role="group" aria-label="{{ t.context_preview_budget_presets }}">
+            <button type="button" class="btn btn-outline-secondary" data-budget-preset="512">512 B</button>
+            <button type="button" class="btn btn-outline-secondary" data-budget-preset="4096">4,096 B</button>
+            <button type="button" class="btn btn-outline-secondary" data-budget-preset="8000">8,000 B</button>
+          </div>
+        </div>
+        <div class="form-hint" id="preview-budget-hint">{{ t.context_preview_budget_hint }} {{ t.context_budget_bytes_hint }}</div>
+        <div class="invalid-feedback" id="preview-budget-error" data-error-for="max_bytes" role="alert" hidden></div>
+      </div>
+
+      <div class="d-flex flex-wrap align-items-center gap-3">
+        <button type="submit" class="btn btn-primary" data-preview-submit>
+          <span class="spinner-border spinner-border-sm me-2" data-preview-spinner aria-hidden="true" hidden></span>
+          <span data-preview-submit-label>{{ t.context_preview_submit }}</span>
+        </button>
+        <span class="small text-secondary" data-preview-status-text role="status" aria-live="polite"></span>
+      </div>
+      <noscript><p class="text-secondary small mt-3 mb-0">{{ t.context_preview_no_script }}</p></noscript>
+    </div>
+  </form>
+
+  <section class="context-preview-results" id="context-preview-results" data-preview-results aria-live="polite" hidden>
+    <div class="alert alert-warning mb-3" data-preview-stale role="status" hidden>{{ t.context_preview_stale }}</div>
+
+    <div class="alert mb-3" data-preview-error role="alert" hidden>
+      <h2 class="alert-title" data-preview-error-title></h2>
+      <p class="mb-0" data-preview-error-body></p>
+      <div class="mt-2" data-preview-error-action hidden>
+        <a class="btn btn-sm" href="{{ link('context-preview') }}" hx-boost="false">{{ t.login }}</a>
+      </div>
+      <p class="small mt-2 mb-0" data-preview-error-request-id hidden></p>
+    </div>
+
+    <section class="card mb-3" data-preview-summary aria-label="{{ t.context_result }}" hidden>
+      <dl class="card-body context-preview-summary">
+        <div>
+          <dt>{{ t.context_result }}</dt>
+          <dd data-preview-result-status></dd>
+        </div>
+        <div>
+          <dt>{{ t.context_budget }}</dt>
+          <dd data-preview-bytes-summary></dd>
+        </div>
+        <div>
+          <dt>{{ t.context_selected }}</dt>
+          <dd data-preview-selected-count></dd>
+        </div>
+        <div>
+          <dt>{{ t.context_preview_receipt }}</dt>
+          <dd data-preview-receipt-status></dd>
+        </div>
+      </dl>
+    </section>
+
+    <div class="alert alert-info mb-3" data-preview-empty-explanation role="status" hidden></div>
+
+    <section class="card mb-3" data-preview-text-card hidden>
+      <div class="card-header d-flex flex-wrap align-items-center justify-content-between gap-2">
+        <h2 class="card-title mb-0">{{ t.context_preview_output }}</h2>
+        <div class="d-flex align-items-center gap-2">
+          <span class="small text-secondary" data-preview-copy-status role="status" aria-live="polite"></span>
+          <button type="button" class="btn btn-outline-primary btn-sm" data-preview-copy>{{ t.context_preview_copy }}</button>
+        </div>
+      </div>
+      <div class="card-body">
+        <pre class="context-preview-text" data-preview-content></pre>
+      </div>
+    </section>
+
+    <div class="alert alert-warning mb-3" data-preview-receipt-notice role="status" hidden></div>
+
+    <section class="card mb-3" data-preview-selected-card aria-labelledby="preview-selected-heading" hidden>
+      <div class="card-header"><h2 class="card-title" id="preview-selected-heading">{{ t.context_preview_selected_items }}</h2></div>
+      <div class="table-responsive">
+        <table class="table table-vcenter mb-0" data-preview-selected-table>
+          <thead>
+            <tr>
+              <th>{{ t.context_preview_source }}</th>
+              <th>{{ t.context_revision }}</th>
+              <th>{{ t.context_bytes }}</th>
+              <th>{{ t.context_preview_truncation }}</th>
+            </tr>
+          </thead>
+          <tbody data-preview-selected-body></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="card mb-3" data-preview-omitted-card aria-labelledby="preview-omitted-heading" hidden>
+      <div class="card-header"><h2 class="card-title" id="preview-omitted-heading">{{ t.context_omitted }}</h2></div>
+      <div class="table-responsive">
+        <table class="table table-vcenter mb-0" data-preview-omitted-table>
+          <thead>
+            <tr>
+              <th>{{ t.auto_family }}</th>
+              <th>{{ t.context_reason }}</th>
+              <th>{{ t.context_preview_count }}</th>
+            </tr>
+          </thead>
+          <tbody data-preview-omitted-body></tbody>
+        </table>
+      </div>
+      <div class="card-footer text-secondary small">{{ t.context_omitted_hint }}</div>
+    </section>
+
+    <p class="text-secondary small mt-3 mb-0" data-preview-boundary hidden>{{ t.context_boundary }}</p>
+  </section>
+
+  {% set preview_config = {
+    'scope': scope,
+    'minBudget': context_preview.min_budget,
+    'maxBudget': context_preview.max_budget,
+    'defaultBudget': context_preview.default_budget,
+    'defaultFamilies': context_preview.default_families,
+    'maxQueryChars': context_preview.max_query_chars,
+    'maxEntries': context_preview.max_entries,
+    'labels': {
+      'submit': t.context_preview_submit,
+      'running': t.context_preview_running,
+      'ready': t.context_ready,
+      'empty': t.context_empty,
+      'unknownValue': t.unknown_value,
+      'requestId': t.request_id,
+      'receiptAvailable': t.context_preview_receipt_available,
+      'receiptMissing': t.context_preview_receipt_missing,
+      'receiptInvalid': t.context_preview_receipt_invalid,
+      'noReceiptNotice': t.context_preview_no_receipt_notice,
+      'invalidReceiptNotice': t.context_preview_invalid_receipt_notice,
+      'copied': t.context_preview_copied,
+      'copyFailed': t.context_preview_copy_failed,
+      'truncated': t.context_truncated,
+      'full': t.context_full,
+      'noSelected': t.context_no_selected,
+      'noOmissions': t.context_no_omissions,
+      'emptyBudget': t.context_preview_empty_budget,
+      'emptyNoMatches': t.context_preview_empty_no_matches,
+      'emptyUnknown': t.context_preview_empty_unknown,
+      'validationQueryBlank': t.context_preview_validation_query_blank,
+      'validationQueryTooLong': t.context_preview_validation_query_too_long,
+      'validationFamiliesEmpty': t.context_preview_validation_families_empty,
+      'validationFamiliesLimit': t.context_preview_validation_families_limit,
+      'validationFamiliesLimitOne': t.context_preview_validation_families_limit_one,
+      'validationBudgetRange': t.context_preview_validation_budget_range,
+      'validationBudgetInvalid': t.context_preview_validation_budget_invalid,
+      'errorUnauthorizedTitle': t.context_preview_error_unauthorized_title,
+      'errorUnauthorizedBody': t.context_preview_error_unauthorized_body,
+      'errorForbiddenTitle': t.context_preview_error_forbidden_title,
+      'errorForbiddenBody': t.context_preview_error_forbidden_body,
+      'errorNotFoundTitle': t.context_preview_error_not_found_title,
+      'errorNotFoundBody': t.context_preview_error_not_found_body,
+      'errorInvalidTitle': t.context_preview_error_invalid_title,
+      'errorInvalidBody': t.context_preview_error_invalid_body,
+      'errorServiceTitle': t.context_preview_error_service_title,
+      'errorServiceBody': t.context_preview_error_service_body,
+      'families': {
+        'memory': t['context_preview_family_memory'],
+        'atomic-memory': t['context_preview_family_memory'],
+        'experience': t['context_preview_family_experience'],
+        'profile': t['context_preview_family_profile'],
+        'topic-memory': t['context_preview_family_topic-memory'],
+        'code': t.context_mode_code
+      },
+      'omissions': {
+        'duplicate': t.context_omit_duplicate,
+        'blank': t.context_omit_blank,
+        'family_limit': t.context_omit_family_limit,
+        'entry_limit': t.context_omit_entry_limit,
+        'below_min_bytes': t.context_omit_below_min_bytes,
+        'no_fitting_truncation': t.context_omit_no_fitting_truncation,
+        'rerank_not_selected': t.context_omit_rerank_not_selected,
+        'not_retrieved': t.context_omit_not_retrieved
+      }
+    }
+  } %}
+  <script type="application/json" data-preview-config>{{ preview_config|tojson }}</script>
+</section>

@@ -356,6 +356,7 @@ Node 可加载 Playwright 时，可执行 `node scripts/dashboard_processing_bro
 | 技能目录与正文 | `POST /v1/skill/library`、`POST /v1/skill/get` | 库检索最多 200 项，达到上限时提示缩小查询；保留来源身份 |
 | 原始材料 | `GET /v1/scopes/{scope_id}/sources/{source_type}/{source_id}` | 验证材料与记录的关联；当前可读取正文的来源类型为 `content` |
 | 用量 | `POST /v1/stats` | 以 `exact` 读取当前范围，使用服务端周期与统计口径 |
+| 上下文预览 | `POST /v1/context/prepare` | 仅在显式同源提交时调用并开启 `include_receipt: true`；不在页面脚本中暴露凭据，原样保留返回文本，并将错误与空响应分开展示 |
 
 首页显示当前范围的记忆、交接、经验、技能和用量摘要。目录显示可读条目及翻页入口，不推算未经报告的总数。记录和材料引用保留完整身份。
 

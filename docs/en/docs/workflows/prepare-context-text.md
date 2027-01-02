@@ -252,3 +252,27 @@ Hermes applies the configured assembly to automatic recall, the `powercontext_pr
 
 LangGraph and Hermes include assembly settings and the byte budget in cache identity. Changing the policy cannot
 reuse a prepared result from a different selection or budget. The feature adds no database table or HTTP endpoint.
+
+## Preview prepared context in the Dashboard
+
+When the Dashboard is enabled, open `/dashboard/context-preview` to inspect what `POST /v1/context/prepare` returns
+for a question in the current Scope under a chosen UTF-8 byte budget (`512–32,768` bytes).
+
+- **Explicit submission only**: Opening the page or editing the question, families, or byte budget sends no preparation
+  request. Submitting calls `POST /v1/context/prepare` once with `include_receipt: true`. Because preparation executes
+  the real endpoint, it may run retrieval, incur model usage, and create diagnostic records. It does not generate an
+  answer, deliver context to a session, or change default settings.
+- **Family mapping**: Choose any combination of Atomic Memory (`memory`), Experience (`experience`), Profile
+  (`profile`), and Topic Memory (`topic-memory`). Atomic Memory always maps to `memory` in `assembly.sections`, even
+  when receipt items report `atomic-memory`. Section limits fit automatically within the server's configured
+  `context_assembly_max_entries` limit; if selecting more families than that limit allows, the page explains the
+  constraint before submission.
+- **Exact text and receipts**: On success, the page displays the unmodified returned text, actual UTF-8 byte count,
+  and budget, and copies the exact returned string. When a receipt is returned, it lists each selected item's source,
+  exact revision, and truncation status, plus reported omission reasons and counts. When a receipt is absent, the
+  prepared text remains visible and no assumptions are made about omissions.
+- **Distinct failures and empty results**: Access denial and service errors are shown separately from empty responses.
+  An empty response explains reported budget omissions such as `no_fitting_truncation`, reports no matches only when
+  the receipt confirms completed searches with no matches, and otherwise states only that no context was returned.
+- **Session security**: With access control enabled, sign in through the Dashboard session; preview requests reuse the
+  same-origin Dashboard session without exposing credentials to page scripts.

@@ -371,6 +371,7 @@ The HTTP API specification defines request fields and limits.
 | Skill collection and text | `POST /v1/skill/library`, `POST /v1/skill/get` | Library queries return up to 200 entries; suggest a narrower query at the limit and preserve source identities |
 | Source material | `GET /v1/scopes/{scope_id}/sources/{source_type}/{source_id}` | Verify the source's relationship to the record; `content` is currently the source type with readable text |
 | Usage | `POST /v1/stats` | Read the current scope with `exact` and use Server reporting periods and statistical definitions |
+| Context preview | `POST /v1/context/prepare` | Run only on explicit same-origin submission with `include_receipt: true`; keep credentials out of page scripts, preserve exact returned text, and distinguish errors from empty responses |
 
 Home shows the selected Scope's memories, handoffs, experiences, skills, and usage summaries. Collections show readable entries and pagination without inferring an unreported total. Record and source references preserve their complete identities.
 

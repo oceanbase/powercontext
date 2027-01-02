@@ -79,6 +79,7 @@ PAGES = {
     "processing",
     "runtime",
     "observability",
+    "context-preview",
     "context-diagnostics",
     "context-diagnostic-detail",
     "entry",
@@ -379,6 +380,7 @@ def initial_context(request: Request, page: str) -> dict[str, Any]:
         "processing_show_topic_status": False,
         "automatic_status": [],
         "context_diagnostic": None,
+        "context_preview": None,
         "runtime_health": {},
         "runtime_configuration": None,
         "runtime_checked_at": None,
@@ -455,6 +457,13 @@ async def scope_context(api: DashboardAPI, ctx: dict[str, Any], descriptor: dict
             return
         raise
     set_scope(ctx, descriptor)
+
+
+@router.post("/context-preview/run")
+async def context_preview_run(request: Request) -> JSONResponse:
+    from powercontext.server.dashboard.context_preview import run_preview
+
+    return await run_preview(request)
 
 
 @router.get("/artifact-processing-status")
@@ -1016,6 +1025,10 @@ async def screen(request: Request, page: str) -> HTMLResponse:  # noqa: C901 -- 
                 await load_content(api, request, ctx)
             if ctx["errors"] and not ctx["scope_descriptor"] and not ctx["record_only"]:
                 raise next(iter(ctx["errors"].values()))
+        if page == "context-preview" and ctx["scope_descriptor"]:
+            from powercontext.server.dashboard.context_preview import page_context
+
+            ctx["context_preview"] = page_context(request)
         if page in {"context-diagnostics", "context-diagnostic-detail"} and ctx["scope_descriptor"]:
             from powercontext.server.dashboard.context_diagnostics import load_detail, load_history
 
