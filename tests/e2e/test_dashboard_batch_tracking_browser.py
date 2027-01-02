@@ -20,11 +20,14 @@ import asyncio
 import contextlib
 import os
 import re
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from fastapi.testclient import TestClient
 
+from powercontext.builtin.persistence.cursors import SourceCursorRepository
+from powercontext.builtin.runtime.family_processing import FAMILY_BINDINGS
+from powercontext.builtin.sources.journal import SourceCursor
 from tests.test_dashboard import create_scope
 from tests.test_dashboard import dashboard as dashboard
 from tests.test_dashboard_profile_prompts import _launch_playwright_browser, _route_dashboard_browser
@@ -673,6 +676,180 @@ def test_history_restore_access_loss_clears_tracker_and_invalidates_pending_read
                     await playwright.expect(tracker).to_be_hidden()
                     await playwright.expect(page.locator("[data-processing-snapshot]")).to_have_count(0)
                     await playwright.expect(page.locator("[data-batch-start]")).to_be_disabled()
+                    assert errors == []
+                finally:
+                    dashboard.headers["Authorization"] = auth_header
+                    await context.close()
+            finally:
+                await browser.close()
+
+    asyncio.run(scenario())
+
+
+def test_scope_discovery_401_clears_tracker_and_cached_reading_while_503_preserves_them(
+    dashboard: TestClient,
+) -> None:
+    playwright = pytest.importorskip("playwright.async_api")
+    scope = create_scope(dashboard, "Scope discovery session expiry")["scope_id"]
+    captured = dashboard.post(f"/v1/scopes/{scope}/sources", json={"content": "Completed batch source"})
+    assert captured.status_code == 201, captured.text
+
+    application = cast(Any, dashboard.app).state.application
+
+    async def mark_caught_up() -> None:
+        async with application.primary_database.transaction() as connection:
+            await SourceCursorRepository().save(
+                connection,
+                scope,
+                FAMILY_BINDINGS["memory"],
+                SourceCursor(sequence=1),
+                expected_generation=None,
+            )
+
+    assert dashboard.portal is not None
+    dashboard.portal.call(mark_caught_up)
+
+    auth_header = dashboard.headers["Authorization"]
+    token = auth_header.removeprefix("Bearer ")
+
+    async def scenario() -> None:
+        hold_pending_status = asyncio.Event()
+        release_pending_status = asyncio.Event()
+        delay_next_status = False
+        fail_next_scope_options_503 = False
+        scope_options_503_seen = asyncio.Event()
+        scope_options_401_seen = asyncio.Event()
+        scope_options_statuses: list[int] = []
+
+        async with playwright.async_playwright() as runtime:
+            browser = await _launch_playwright_browser_async(playwright, runtime)
+            try:
+                context = await browser.new_context(viewport={"width": 1440, "height": 1000})
+                cookie = {"name": "powercontext_dashboard_token", "value": token, "url": "http://testserver"}
+                await context.add_cookies([cookie])
+                page = await context.new_page()
+                errors: list[Any] = []
+                page.on("pageerror", lambda error: errors.append(error))
+
+                async def serve_with_browser_cookies(route: Any) -> None:
+                    nonlocal delay_next_status, fail_next_scope_options_503
+                    request = route.request
+                    is_status = "/dashboard/artifact-processing-status?" in request.url
+                    is_scope_options = "/dashboard/scope-options?" in request.url
+                    if is_scope_options and fail_next_scope_options_503:
+                        fail_next_scope_options_503 = False
+                        scope_options_statuses.append(503)
+                        scope_options_503_seen.set()
+                        with contextlib.suppress(playwright.Error):
+                            await route.fulfill(
+                                status=503,
+                                headers={"content-type": "application/json", "cache-control": "no-store"},
+                                body='{"error":{"code":"service_unavailable"}}',
+                            )
+                        return
+                    if is_status and delay_next_status:
+                        delay_next_status = False
+                        hold_pending_status.set()
+                        await asyncio.wait_for(release_pending_status.wait(), timeout=5)
+                    req_headers = {
+                        key: value
+                        for key, value in request.headers.items()
+                        if key.lower() not in {"host", "content-length", "cookie", "authorization"}
+                    }
+                    browser_cookies = await context.cookies(request.url)
+                    if browser_cookies:
+                        req_headers["cookie"] = "; ".join(f"{c['name']}={c['value']}" for c in browser_cookies)
+                    dashboard.cookies.clear()
+                    response = dashboard.request(
+                        request.method,
+                        request.url,
+                        content=request.post_data_buffer,
+                        headers=req_headers,
+                    )
+                    if is_scope_options:
+                        scope_options_statuses.append(response.status_code)
+                        if response.status_code == 401:
+                            scope_options_401_seen.set()
+                    headers = {
+                        key: value
+                        for key, value in response.headers.items()
+                        if key.lower() not in {"content-length", "content-encoding", "transfer-encoding"}
+                    }
+                    with contextlib.suppress(playwright.Error):
+                        await route.fulfill(status=response.status_code, headers=headers, body=response.content)
+
+                dashboard.headers.pop("Authorization", None)
+                try:
+                    await page.route("http://testserver/**", serve_with_browser_cookies)
+                    await page.goto(f"http://testserver/dashboard/notes?scope={scope}&lang=en")
+                    await _wait_settled_async(page)
+                    await page.wait_for_function("() => document.querySelector('#scope')?.tomselect?.loading === 0")
+
+                    # Start tracking the completed 1/1 batch.
+                    await page.locator("[data-batch-start]").click()
+                    tracker = page.locator("[data-batch-tracker]")
+                    await playwright.expect(tracker).to_be_visible()
+                    await playwright.expect(tracker).to_have_attribute("data-batch-state", "complete")
+                    await playwright.expect(tracker.locator("[data-batch-cursor]")).to_have_text("1")
+                    await playwright.expect(tracker.locator("[data-batch-target]")).to_have_text("1")
+                    await playwright.expect(tracker.locator("[data-batch-head]")).to_have_text("1")
+                    await playwright.expect(tracker.locator("[data-batch-status]")).to_contain_text(
+                        "Original batch complete"
+                    )
+
+                    # Temporary 503 during Scope discovery leaves the active tracker and cached reading intact.
+                    fail_next_scope_options_503 = True
+                    await page.locator(".scope-picker .ts-control").click()
+                    search = page.locator(".scope-picker .dropdown-input")
+                    await search.fill("Transient outage")
+                    await asyncio.wait_for(scope_options_503_seen.wait(), timeout=5)
+                    await playwright.expect(page.locator("[data-scope-error]")).to_be_visible()
+                    await playwright.expect(tracker).to_be_visible()
+                    await playwright.expect(tracker).to_have_attribute("data-batch-state", "complete")
+                    await playwright.expect(tracker.locator("[data-batch-target]")).to_have_text("1")
+                    await playwright.expect(page.locator("[data-processing-snapshot]")).to_have_count(1)
+                    # Cancel -> Track up to here still works from the intact authorized reading.
+                    await tracker.locator("[data-batch-cancel]").click()
+                    await playwright.expect(page.locator("[data-batch-start]")).to_be_enabled()
+                    await page.locator("[data-batch-start]").click()
+                    await playwright.expect(tracker).to_be_visible()
+                    await playwright.expect(tracker).to_have_attribute("data-batch-state", "complete")
+
+                    # Start a pending authorized status read, then expire the session cookie and search in Scope picker.
+                    delay_next_status = True
+                    await page.locator("[data-processing-refresh]").click()
+                    await asyncio.wait_for(hold_pending_status.wait(), timeout=5)
+                    await context.clear_cookies()
+                    await page.locator(".scope-picker .ts-control").click()
+                    await search.fill("Expired session")
+                    await asyncio.wait_for(scope_options_401_seen.wait(), timeout=5)
+
+                    # Real 401 from /dashboard/scope-options clears target, snapshot, and cached reading immediately.
+                    await playwright.expect(page.locator("[data-processing-feedback]")).to_contain_text("cannot read")
+                    await playwright.expect(tracker).to_be_hidden()
+                    await playwright.expect(tracker.locator("[data-batch-cursor]")).to_have_text("")
+                    await playwright.expect(tracker.locator("[data-batch-target]")).to_have_text("")
+                    await playwright.expect(tracker.locator("[data-batch-head]")).to_have_text("")
+                    await playwright.expect(tracker.locator("[data-batch-status]")).to_have_text("")
+                    await playwright.expect(page.locator("[data-processing-snapshot]")).to_have_count(0)
+                    await playwright.expect(page.locator("[data-batch-start]")).to_be_visible()
+                    await playwright.expect(page.locator("[data-batch-start]")).to_be_disabled()
+                    assert 503 in scope_options_statuses and 401 in scope_options_statuses
+
+                    # Releasing the pre-expiry pending status read must NOT restore progress or re-enable tracking.
+                    release_pending_status.set()
+                    await page.wait_for_timeout(200)
+                    await playwright.expect(tracker).to_be_hidden()
+                    await playwright.expect(page.locator("[data-processing-snapshot]")).to_have_count(0)
+                    await playwright.expect(page.locator("[data-batch-start]")).to_be_disabled()
+
+                    # A fresh authorized refresh re-enables tracking without reviving the cleared target.
+                    await context.add_cookies([cookie])
+                    await page.locator("[data-processing-refresh]").click()
+                    await _wait_settled_async(page)
+                    await playwright.expect(tracker).to_be_hidden()
+                    await playwright.expect(page.locator("[data-processing-snapshot]")).to_have_count(1)
+                    await playwright.expect(page.locator("[data-batch-start]")).to_be_enabled()
                     assert errors == []
                 finally:
                     dashboard.headers["Authorization"] = auth_header

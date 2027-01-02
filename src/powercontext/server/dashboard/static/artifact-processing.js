@@ -325,11 +325,11 @@ limitations under the License.
     }
   });
   function handleAccessLossEvent(event) {
-    const status = event.detail?.xhr?.status;
+    const status = event.detail?.status ?? event.detail?.xhr?.status;
     if (![401, 403, 404].includes(status)) return;
-    const historyError = event.type === 'htmx:historyCacheMissLoadError';
+    const globalLoss = event.type === 'htmx:historyCacheMissLoadError' || event.type === 'dashboard:session-expired';
     for (const [root, state] of instances) {
-      if (!historyError && !event.detail.target?.contains(root)) continue;
+      if (!globalLoss && !event.detail.target?.contains(root)) continue;
       state.controller?.abort();
       state.controller = null;
       clearTimeout(state.timer);
@@ -344,7 +344,7 @@ limitations under the License.
       root.removeAttribute('aria-busy');
       clearAccessLost(root, state);
     }
-    if (historyError) batchTracker = null;
+    if (globalLoss) batchTracker = null;
   }
 
   document.addEventListener('htmx:beforeCleanupElement', event => {
@@ -386,6 +386,7 @@ limitations under the License.
       void load(root, state);
     }
   });
+  document.addEventListener('dashboard:session-expired', handleAccessLossEvent);
   document.addEventListener('htmx:responseError', handleAccessLossEvent);
   document.addEventListener('htmx:load', mount);
   document.addEventListener('DOMContentLoaded', mount);
