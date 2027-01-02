@@ -445,5 +445,8 @@ def test_startup_selection_handles_dashboard_html_session_swap() -> None:
     ).read_text(encoding="utf-8")
     assert "htmx:beforeSwap" in script
     assert "X-Dashboard-HTML" in script
-    assert "detail.shouldSwap = false" in script
+    # The workspace template owns the dashboard login-page swap; this
+    # listener must only clear stale startup controls.
+    assert "detail.shouldSwap = false" not in script
+    assert "detail.isError = false" not in script
     assert "clearSelection()" in script
