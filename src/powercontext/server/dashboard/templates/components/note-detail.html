@@ -31,7 +31,7 @@ limitations under the License.
     <p class="small text-secondary mb-0">{{ t.note_sources_scope }}</p>
   </details>
   {% if startup_selection %}
-  <section aria-label="{{ t.startup_title }}" class="supporting-details mt-3" data-startup-selection data-startup-status="{{ startup_selection.status }}">
+  <section aria-label="{{ t.startup_title }}" class="supporting-details mt-3" data-startup-selection data-denied="{{ t.error_403 }}" data-startup-status="{{ startup_selection.status }}">
     <h3 class="h4 mb-2">{{ t.startup_title }}</h3>
     {% if startup_result in ['added', 'removed', 'conflict', 'forbidden', 'not_active_current', 'read_failed', 'verify_failed', 'failed'] %}
       <p class="alert {{ 'alert-success' if startup_result in ['added', 'removed'] else 'alert-warning' }} py-2 px-3 small mb-2" role="status" data-startup-result="{{ startup_result }}">{{ t['startup_result_' ~ startup_result] }}</p>

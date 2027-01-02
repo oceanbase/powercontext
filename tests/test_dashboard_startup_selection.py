@@ -24,10 +24,14 @@ from typing import Any
 
 import httpx
 import pytest
+from fastapi.testclient import TestClient
 
 from powercontext.server.dashboard.api import DashboardAPI
 from powercontext.server.dashboard.routes import router as dashboard_router
 from tests.e2e.test_access_control_regressions import _grant, _scope, _server
+from tests.test_dashboard import create_scope
+from tests.test_dashboard import dashboard as dashboard
+from tests.test_dashboard_profile_prompts import _launch_playwright_browser, _route_dashboard_browser
 
 _ORIGIN = "http://test"
 _ETAG_RE = re.compile(r'name="expected_etag" value="([^"]+)"')
@@ -389,3 +393,46 @@ def test_startup_selection_distinguishes_failed_tag_read(tmp_path: Path, monkeyp
                 assert "Add to session startup" not in page.text
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("source", ["picker", "processing", "history"])
+def test_startup_controls_cleared_after_session_expiry(dashboard: TestClient, source: str) -> None:
+    playwright = pytest.importorskip("playwright.sync_api")
+    scope = create_scope(dashboard, "Session expiry")["scope_id"]
+    response = dashboard.post(
+        "/v1/memory/remember",
+        json={"scope_id": scope, "kind": "constraint", "text": "This project requires Python 3.11."},
+    )
+    assert response.status_code == 200
+    artifact = response.json()["records"][0]["artifact"]["artifact_id"]
+    with playwright.sync_playwright() as runtime:
+        browser = _launch_playwright_browser(playwright, runtime)
+        try:
+            page = browser.new_page(viewport={"width": 1440, "height": 1000})
+            _route_dashboard_browser(page, dashboard)
+            url = f"http://testserver/dashboard/notes?scope={scope}&artifact={artifact}&revision=1&lang=en"
+            page.goto(url)
+            buttons = page.locator("[data-startup-submit]")
+            playwright.expect(buttons).to_have_count(2)
+            if source == "history":
+                page.locator('a.nav-link[href*="/dashboard/topics"]:visible').first.click()
+                page.wait_for_url("**/dashboard/topics?*")
+                page.locator('a.nav-link[href*="/dashboard/notes"]:visible').first.click()
+                page.wait_for_url("**/dashboard/notes?*")
+                playwright.expect(buttons).to_have_count(2)
+                page.route("**/dashboard/topics?*", lambda route: route.fulfill(status=401))
+                page.evaluate("history.back()")
+            elif source == "processing":
+                refresh = page.locator("[data-processing-refresh]")
+                playwright.expect(refresh).to_be_enabled()
+                page.route("**/dashboard/artifact-processing-status?*", lambda route: route.fulfill(status=401))
+                refresh.click()
+            else:
+                page.route("**/dashboard/scope-options?*query=expired*", lambda route: route.fulfill(status=401))
+                page.locator(".scope-picker .ts-control").click()
+                page.locator(".scope-picker .dropdown-input").fill("expired")
+            playwright.expect(buttons).to_have_count(0)
+            playwright.expect(page.locator("[data-startup-selection] [name=expected_etag]")).to_have_count(0)
+            playwright.expect(page.locator("[data-startup-selection] code")).to_have_count(0)
+        finally:
+            browser.close()
