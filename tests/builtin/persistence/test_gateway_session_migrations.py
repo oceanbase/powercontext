@@ -20,6 +20,7 @@ import sqlite3
 from contextlib import closing
 
 import pytest
+from pydantic import SecretStr
 from sqlalchemy import create_engine
 from sqlalchemy.ext.asyncio import create_async_engine
 
@@ -29,7 +30,8 @@ from powercontext.builtin.persistence.gateway_sessions import (
 )
 from powercontext.builtin.persistence.migrations.deployment import deployment_runner
 from powercontext.builtin.persistence.migrations.models import MigrationError
-from powercontext.builtin.persistence.migrations.server_readiness import check_server_layout
+from powercontext.builtin.persistence.migrations.server_readiness import check_server_layout, prepare_server_storage
+from powercontext.server.settings import BearerAuthConfig, HttpConfig, ServerSettings
 from tests.builtin.persistence.test_release140_server_migrations import _apply, _source
 
 
@@ -78,8 +80,8 @@ def test_opt_in_replay_upgrade(tmp_path, release, vectors):
         engine.dispose()
 
 
-def test_provision_replay_preserves_released_gateway_sessions(tmp_path):
-    settings, _, ordinary = _source(tmp_path)
+def test_provision_replay_preserves_released_gateway_sessions(short_tmp_path):
+    settings, _, ordinary = _source(short_tmp_path)
     _apply(ordinary)
     source = ordinary.bundle.snapshot_directory / "schemas/sqlite-v1_6_5.json"
     with closing(sqlite3.connect(ordinary.database)) as connection:
@@ -92,6 +94,16 @@ def test_provision_replay_preserves_released_gateway_sessions(tmp_path):
             "'active',2000,1000,'idle','process',4)"
         )
         connection.commit()
+
+    prepare_server_storage(settings)
+    enabled = ServerSettings(
+        database=settings.database,
+        http=HttpConfig(uds=short_tmp_path / "gateway.sock"),
+        auth=BearerAuthConfig(enabled=True, token=SecretStr("core-token")),
+        gateway_state_token=SecretStr("state-token"),
+    )
+    with pytest.raises(MigrationError, match=r"replay storage.*apply --bundle gateway-state"):
+        prepare_server_storage(enabled)
 
     runner = deployment_runner(settings, bundle="gateway-state")
     assert _apply(runner).changed

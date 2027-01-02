@@ -30,6 +30,7 @@ import socket
 import subprocess
 import time
 from contextlib import ExitStack, closing, contextmanager
+from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Event, Lock, Thread
@@ -378,11 +379,15 @@ def _lifecycle_core(
         yield core, scope
 
 
+def _epoch_session(core, scope, epochs, headers):
+    generation = core.get(f"{epochs}/process", headers=headers).raise_for_status().json()["generation"]
+    return {"scope_id": scope, "conversation_id": "powercontext:session", "generation": generation}
+
+
 def _open_session_epoch(core, scope, protocol, epoch_key):
     epochs = "/_powercontext/private/gateway-epochs"
     headers = {"X-PowerContext-Gateway-State": epoch_key}
-    generation = core.get(f"{epochs}/process", headers=headers).raise_for_status().json()["generation"]
-    session = {"scope_id": scope, "conversation_id": "powercontext:session", "generation": generation}
+    session = _epoch_session(core, scope, epochs, headers)
     opened = core.post(
         f"{epochs}/open",
         headers=headers,
@@ -959,6 +964,7 @@ def test_durable_recall_survives_gateway_restart(
             worker = Thread(target=provider.serve_forever)
             worker.start()
             try:
+                wait_for_delivery = partial(_wait_for_delivery, core, scope, epoch_key)
                 # Identical requests can have different provider usage after a restart.
                 for turn, cached_tokens in enumerate((0, 1024)):
                     provider.usage = _replay_usage(protocol, cached_tokens)
@@ -968,6 +974,7 @@ def test_durable_recall_survives_gateway_restart(
                         response = client.post(path, headers=headers, json=body)
                         assert response.status_code == success, response.text
                         assert response.json()["usage"] == provider.usage
+                        wait_for_delivery()
                         content = requests[turn][items][0]["content"]
                         if items == "input":
                             assert content[:-1] == body[items][0]["content"]
@@ -1000,6 +1007,7 @@ def test_durable_recall_survives_gateway_restart(
                             body[items].append({"role": "user", "content": "Alpha port again"})
                             followup = client.post(path, headers=headers, json=body)
                             assert followup.status_code == success, followup.text
+                            wait_for_delivery()
                             assert requests[2][items][0] == requests[0][items][0]
                             assert requests[2][items][1:-1] == body[items][1:-1]
                             latest = requests[2][items][-1]["content"]
@@ -1011,13 +1019,29 @@ def test_durable_recall_survives_gateway_restart(
                     # A third process must recover both anchors, including the
                     # tool pair between them, before extending the same Epoch.
                     with _gateway(gateway_binary, tmp_path, uds, endpoint, scope, extra_env=settings) as (_, client, _):
-                        _exercise_responses_history(client, path, headers, body, requests)
+                        _exercise_responses_history(client, path, headers, body, requests, wait_for_delivery)
             finally:
                 provider.shutdown()
                 worker.join()
 
 
-def _exercise_responses_history(client, path, headers, body, requests):
+def _wait_for_delivery(core, scope, epoch_key):
+    # HTTP receipt can precede asynchronous completion. Each Gateway restart changes the generation.
+    epochs = "/_powercontext/private/gateway-epochs"
+    headers = {"X-PowerContext-Gateway-State": epoch_key}
+    session = _epoch_session(core, scope, epochs, headers)
+    deadline = time.monotonic() + 5
+    while True:
+        resolved = core.post(f"{epochs}/resolve", headers=headers, json=session).raise_for_status()
+        state = resolved.json()["execution_state"]
+        if state == "completed":
+            return
+        assert state == "release_authorized"
+        assert time.monotonic() < deadline, "Gateway did not complete delivery"
+        time.sleep(0.01)
+
+
+def _exercise_responses_history(client, path, headers, body, requests, wait_for_delivery):
     history = body["input"]
     # Two anchors are already durable. Fill the documented 16-block limit.
     for turn in range(2, 16):
@@ -1029,6 +1053,7 @@ def _exercise_responses_history(client, path, headers, body, requests):
         ])
         response = client.post(path, headers=headers, json=body)
         assert response.status_code == 200, response.text
+        wait_for_delivery()
         current = requests[-1]["input"]
         assert current[:-3] == previous
         assert current[-3:-1] == history[-3:-1]
@@ -1041,6 +1066,7 @@ def _exercise_responses_history(client, path, headers, body, requests):
     # The previous snapshot remains usable after refusing a new anchor.
     history.pop()
     assert client.post(path, headers=headers, json=body).status_code == 200
+    wait_for_delivery()
     assert requests[-1] == requests[-2]
 
 

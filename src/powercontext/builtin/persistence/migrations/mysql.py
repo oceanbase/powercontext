@@ -39,7 +39,7 @@ from powercontext.builtin.persistence.seekdb import SeekDBConfig
 from .backup import BackupContext, BackupProvider, BackupRef, ForkBackupProvider
 from .bundle import ALEMBIC_CONTEXT_LOCK, MigrationBundle
 from .connections import BackendIdentity, MaintenanceConnections
-from .models import MigrationError, MigrationPlan, MigrationResult, digest
+from .models import GATEWAY_REPLAY_REQUIRED, MigrationError, MigrationPlan, MigrationResult, digest
 from .mysql_schema import MySQLSchema, mysql_inventory, read_revision
 from .server_baselines import recognize_mysql_server_baseline
 from .sources import MigrationSources
@@ -841,9 +841,7 @@ class MySQLMigrationRunner:
             and not active
             and not self.configuration.get("gateway_explicit_provision")
         ):
-            raise MigrationError(
-                "incompatible_schema", "missing table pc_gateway_conversations: apply --bundle gateway-state"
-            )
+            raise MigrationError("incompatible_schema", GATEWAY_REPLAY_REQUIRED)
         state = (
             "migration_required"
             if self.bundle.pending(current) or adopt or replay or self._vector_target is not None

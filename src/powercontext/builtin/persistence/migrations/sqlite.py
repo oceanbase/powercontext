@@ -39,7 +39,14 @@ from sqlalchemy.exc import DatabaseError, OperationalError
 from .backup import BackupContext, BackupProvider, BackupRef, SQLiteBackupProvider
 from .bundle import ALEMBIC_CONTEXT_LOCK, MigrationBundle, sqlite_inventory
 from .locking import local_migration_lock
-from .models import MigrationError, MigrationPlan, MigrationResult, digest, migration_storage_error
+from .models import (
+    GATEWAY_REPLAY_REQUIRED,
+    MigrationError,
+    MigrationPlan,
+    MigrationResult,
+    digest,
+    migration_storage_error,
+)
 from .server_baselines import recognize_sqlite_server_baseline
 from .sources import MigrationSources
 from .vector_enablement import EmbeddingEnablement
@@ -537,9 +544,7 @@ class SQLiteMigrationRunner:
         adopt = not initialized and revision is not None
         replay = self._replay_statements(inventory or [])
         if replay and revision == self.bundle.head and not self.configuration.get("gateway_explicit_provision"):
-            raise MigrationError(
-                "incompatible_schema", "missing table pc_gateway_conversations: apply --bundle gateway-state"
-            )
+            raise MigrationError("incompatible_schema", GATEWAY_REPLAY_REQUIRED)
         state = "migration_required" if pending or adopt or replay or self._vector_target is not None else "ready"
         if not initialized and revision is None:
             state = "uninitialized"

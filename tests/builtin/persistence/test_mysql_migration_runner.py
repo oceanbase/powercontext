@@ -371,7 +371,7 @@ def test_resume_released_gateway_upgrade(backend: _BackendTarget) -> None:
     recovered = resume(retry)
     assert _apply(recovered, policy="manual").changed
     assert recovered.verify().state == "ready"
-    assert not _apply(recovered, policy="manual").changed
+    assert not _apply(runner(), policy="manual").changed
 
     def verify_session(connection: Connection | None, _identity: BackendIdentity, _guard: Callable[[], None]) -> None:
         assert connection is not None
@@ -380,6 +380,22 @@ def test_resume_released_gateway_upgrade(backend: _BackendTarget) -> None:
         ).one() == ("session", 4, 0)
 
     backend.connections().run(verify_session, writable=False)
+
+
+def test_gateway_startup_requires_replay_storage(backend: _BackendTarget, short_tmp_path: Path) -> None:
+    from powercontext.builtin.persistence.migrations.server_readiness import prepare_server_storage
+
+    _load_full_server_baseline(backend)
+    _apply(_full_server_runner(backend), policy="manual")
+    prepare_server_storage(ServerSettings(database=backend.config))
+    enabled = ServerSettings(
+        database=backend.config,
+        http=HttpConfig(uds=short_tmp_path / "gateway.sock"),
+        auth=BearerAuthConfig(enabled=True, token=SecretStr("core-token")),
+        gateway_state_token=SecretStr("state-token"),
+    )
+    with pytest.raises(MigrationError, match="apply --bundle gateway-state"):
+        prepare_server_storage(enabled)
 
 
 def test_mysql_gateway_replay_upgrade(backend: _BackendTarget) -> None:

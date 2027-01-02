@@ -20,7 +20,7 @@ The full Server framework uses two normalization checkpoints before its shared m
 - **1.3.0:** `s1300 → s1400 → s1401 → s1402 → v1_4_1_004 → v1_4_1_005 → v1_4_1_006 → v1_5_0_001 → v1_5_0_002 → v1_5_0_003 → v1_5_0_004 → v1_5_0_005 → v1_5_0_006 → v1_6_0 → v1_6_3 → v1_6_4 → v1_6_5 → 000`.
 - **1.4.0:** `r1400 → s1400 → s1401 → s1402 → v1_4_1_004 → v1_4_1_005 → v1_4_1_006 → v1_5_0_001 → v1_5_0_002 → v1_5_0_003 → v1_5_0_004 → v1_5_0_005 → v1_5_0_006 → v1_6_0 → v1_6_3 → v1_6_4 → v1_6_5 → 000` through a separate frozen source bridge.
 
-The shared revision `000` follows `v1_6_5` on both paths. The Server migration creates all three Gateway tables when upgrading to `000` with `POWERCONTEXT_SERVER_GATEWAY_STATE_TOKEN` configured. Without the token, the default migration skips all three tables. If the database already reached `000` without them, explicitly provision them before enabling the token. To provision replay storage, use `--bundle gateway-state` for every step, including verification. This runs the full Server migration and can also add the component to a database already at the Server head. Stop writers and follow the same backup and coordination requirements as for Server maintenance. Existing 1.6.5 Gateway sessions are preserved. Their snapshot revision starts at zero.
+The shared revision `000` follows `v1_6_5` on both paths. The Server migration provisions Gateway session and replay storage when upgrading to `000` with `POWERCONTEXT_SERVER_GATEWAY_STATE_TOKEN` configured. Without the token, the default migration leaves Gateway storage unchanged. If the database already reached `000` without replay storage, explicitly provision it before enabling the token. To provision replay storage, use `--bundle gateway-state` for every step, including verification. This runs the full Server migration and can also add the component to a database already at the Server head. Stop writers and follow the same backup and coordination requirements as for Server maintenance. Existing 1.6.5 Gateway sessions are preserved. Their snapshot revision starts at zero.
 
 ```bash
 powercontext server db-migrate plan --bundle gateway-state --env-file .env
@@ -216,8 +216,13 @@ Revision `v1_6_5` adds three indexes to all managed databases and preserves exis
   `pc_access_relationships` support authorization checks and listing bindings by Scope.
 
 With vector storage enabled, the migration also creates `pc_vector_backfill_state` to track historical vector backfill.
-With Gateway session state enabled, it creates `pc_gateway_conversations` and its `ix_pc_gateway_expiry` index.
-MySQL-compatible backends also create `pc_gateway_epoch_admission` in this configuration.
+
+Release 1.6.5 could provision Gateway sessions without replay storage. When upgrading from 1.6.4 with Gateway
+session state enabled, revision `000` creates `pc_gateway_conversations` and its `ix_pc_gateway_expiry` index.
+MySQL-compatible backends also create `pc_gateway_epoch_admission`. If the 1.6.5 session table already exists,
+`000` preserves its rows and adds `snapshot_revision` with a default of zero. In both cases, `000` creates
+`pc_gateway_replay_blocks` with its `ix_pc_gateway_replay_blocks_order` index and
+`pc_gateway_tool_calls` with its `ix_pc_gateway_tool_expiry` index.
 Disabling Gateway session state leaves existing tables in place.
 
 Existing managed databases require the full offline Server migration even when both vectors and Gateway session state are disabled.
