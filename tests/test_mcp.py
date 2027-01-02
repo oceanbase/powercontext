@@ -23,16 +23,28 @@ from types import SimpleNamespace
 from typing import Any, Self, TypeVar
 
 import httpx
+import pytest
 from fastapi import Request
 from fastmcp import Client
 from fastmcp.client.transports import StreamableHttpTransport
+from fastmcp.exceptions import ToolError
 from jsonschema import Draft202012Validator
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from opentelemetry.trace import StatusCode
 
+from powercontext._logging import error_category
+from powercontext.builtin.persistence.sqlite import SQLiteConfig
 from powercontext.builtin.runtime.atomic_memory import AtomicMemoryPage
-from powercontext.server.access import HttpAccessLogMiddleware
+from powercontext.server.access import HttpAccessLogMiddleware, _mcp_http_failure
 from powercontext.server.app import create_app
 from powercontext.server.context import is_internal_bridge
+from powercontext.server.factory import create_server_app
+from powercontext.server.logging import OperationalContextFilter
 from powercontext.server.mcp import create_mcp_server, mount_mcp
+from powercontext.server.settings import MetricsConfig, ServerLoggingConfig, ServerSettings
+from powercontext.server.tracing import ServerTracing
 
 ResultT = TypeVar("ResultT")
 
@@ -461,3 +473,76 @@ def test_mcp_access_log_counts_the_logical_tool_call_without_the_bridge(caplog) 
     assert len(tool_calls) == 1
     assert tool_calls[0].transport == "mcp"
     assert not any(record.transport == "http" and record.operation == "list_memory_entries" for record in records)
+
+
+def test_mcp_http_failure_classification_keeps_status_and_bounded_code() -> None:
+    request = httpx.Request("POST", "http://testserver/v1/work/outcomes/record")
+    response = httpx.Response(
+        503,
+        json={"error": {"code": "code_disabled", "message": "private response marker"}},
+        request=request,
+    )
+    http_error = httpx.HTTPStatusError("upstream HTTP failure", request=request, response=response)
+    wrapped = ValueError("HTTP error 503: Service Unavailable - private response marker")
+    wrapped.__cause__ = http_error
+    tool_error = ToolError("Error calling tool 'query_code': private response marker")
+    tool_error.__cause__ = wrapped
+
+    assert _mcp_http_failure(tool_error) == (503, "code_disabled")
+    assert error_category("code_disabled", status_code=503, outcome="failure") == "configuration"
+    assert _mcp_http_failure(RuntimeError("not an HTTP failure")) == (None, None)
+    assert error_category(None, outcome="failure") == "internal"
+
+
+def test_mcp_tool_failure_records_downstream_status_in_access_log_and_span(caplog, tmp_path) -> None:
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider(shutdown_on_exit=False)
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    tracing = ServerTracing(provider)
+    app = create_server_app(
+        settings=ServerSettings(
+            database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'mcp-failure.db'}"),
+            metrics=MetricsConfig(enabled=False),
+            logging=ServerLoggingConfig(access=False),
+        ),
+        tracing=tracing,
+    )
+    server = create_mcp_server(app, access_log=True, tracing=tracing)
+    context_filter = OperationalContextFilter()
+    caplog.handler.addFilter(context_filter)
+    try:
+
+        async def scenario() -> None:
+            async with app.router.lifespan_context(app), Client(server) as client:
+                with pytest.raises(ToolError):
+                    await client.call_tool(
+                        "record_task_outcome",
+                        {"outcome": {"observations": ["private-request-marker"]}},
+                    )
+
+        with caplog.at_level(logging.INFO, logger="powercontext.server.access"):
+            run_async(scenario)
+    finally:
+        caplog.handler.removeFilter(context_filter)
+
+    access_records = [
+        record
+        for record in caplog.records
+        if getattr(record, "event", None) == "transport.request.completed" and record.operation == "mcp.tools.call"
+    ]
+    assert len(access_records) == 1
+    record = access_records[0]
+    assert record.outcome == "failure"
+    assert record.status_code == 422
+    assert record.error_code == "invalid_request"
+    assert record.error_category == "invalid_request"
+    assert "private-request-marker" not in repr(vars(record))
+
+    span = next(span for span in exporter.get_finished_spans() if span.name == "MCP mcp.tools.call")
+    attributes = span.attributes or {}
+    assert span.status.status_code is StatusCode.ERROR
+    assert attributes["http.response.status_code"] == 422
+    assert attributes["powercontext.error.code"] == "invalid_request"
+    assert attributes["powercontext.error.category"] == "invalid_request"
+    assert "private-request-marker" not in repr(dict(attributes))
+    tracing.shutdown()
