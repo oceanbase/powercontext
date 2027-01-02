@@ -138,6 +138,8 @@ uv run --locked pytest -q tests/e2e/test_dashboard_topic_processing.py
 
 记忆搜索默认遵循部署能力，也允许用户选择检索模式。展示实际模式、每条结果的命中通道与检索得分，帮助用户核对召回依据；得分不解释为相似度百分比。
 
+在具备 Scope 读取权限的有效原子记忆详情中，页面还提供显式、只读的**查找相似记忆**操作。点击后仅发起一次有界的文本模式 `POST /v1/atomic-memory/search` 请求（`mode="text"`、`limit=6`，不依赖向量模型），以当前选中版本的正文在当前 Scope 内检索；当正文超过接口 8,192 字符上限时明确提示已截短；结果排除起始 `artifact_id` 的全部版本，仅保留当前 Scope 内的有效条目并按 `artifact_id` 去重，按返回顺序最多展示 5 条建议及精确版本链接。点击候选条目时通过精确版本读取并排对比两份记忆正文（不静默替换为更新版本，也不跨 Scope 暴露内容），使用非纯颜色的增删标记、保留精确制品 ID 大小写、版本号、标点、换行与 Unicode 文本，并清晰标示完全一致的正文。空结果与检索失败保持区分并提供重试；一旦发生权限失效（`401`/`403`）或浏览器历史前进/后退，立即取消进行中的请求并清空全部已挂载布局中的建议与对比正文。
+
 ## 资料处理
 
 资料处理页读取现有 Source 表中的 Content Source，并通过现有 Artifact lineage 关系核对引用。已有关联的精确 Artifact 版本引用该 Source 时，页面按类型显示 Memory、Topic Memory、Experience、Skill 等英文类型标签；同一类型只显示一次。点击标签进入资料详情中对应的类型分组，分组先显示类型标题，再显示具体产物的标题和正文，并保留精确版本详情入口。产物按精确版本分页，每页最多 20 项，保留上一页和下一页；选择类型后从该类型第一页开始。原文区保留完整资料，包括结构化 JSON 的全部字段；没有关联行的 Source 显示 None，无法读取关联信息时显示 Unknown；这不能证明处理失败。入库时间来自 Source envelope 保存的首次服务器 UTC 写入时间。旧记录没有该元数据时显示“未知”，不做回填。旧版读取器不能读取新写入的 envelope；写入后不要回滚到该读取器。该页面不新增表、不新增公开 JSON 接口，也不写入执行记录或反馈。
@@ -350,7 +352,7 @@ Node 可加载 Playwright 时，可执行 `node scripts/dashboard_processing_bro
 | 页面能力 | 接口 | 需要保留的边界 |
 | --- | --- | --- |
 | 范围选择 | `GET /v1/scopes`、`GET /v1/scopes/default`、`GET /v1/scopes/{scope_id}` | 默认值、显式选择、父子关系和可读范围分别处理 |
-| 记忆目录与正文 | `POST /v1/atomic-memory/list`、`POST /v1/memory/search`、Atomic Memory 精确版本与状态读取 | 保留独立制品身份、生命周期筛选、搜索模式与命中依据；最多 50 条匹配结果 |
+| 记忆目录与正文 | `POST /v1/atomic-memory/list`、`POST /v1/memory/search`、`POST /v1/atomic-memory/search`、Atomic Memory 精确版本与状态读取 | 保留独立制品身份、生命周期筛选、搜索模式与命中依据；目录搜索最多 50 条匹配结果，详情页相似记忆建议仅执行一次显式文本模式检索（`limit=6`，最多 5 条去重有效候选）并支持精确版本并排对比 |
 | 交接目录与正文 | `GET /v1/scopes/{scope_id}/artifacts/handoff` 及精确版本读取 | 保留游标；列表顺序不解释为时间顺序 |
 | 经验目录与正文 | `GET /v1/scopes/{scope_id}/artifacts/experience`、`POST /v1/experience/get`、`POST /v1/scopes/{scope_id}/artifacts/experience/search` | Dashboard 提供分页浏览与 Family 相关性搜索；搜索只覆盖 approved 且 active 的当前版本，最多返回 200 条，达到上限时提示缩小查询 |
 | 技能目录与正文 | `POST /v1/skill/library`、`POST /v1/skill/get` | 库检索最多 200 项，达到上限时提示缩小查询；保留来源身份 |

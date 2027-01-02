@@ -290,3 +290,25 @@ limitations under the License.
 .artifact-processing { border: 1px solid var(--tblr-border-color); border-radius: .5rem; padding: 1rem 1.25rem; }
 .artifact-processing-drawer { --tblr-offcanvas-width: 30rem; max-width: 100%; }
 .artifact-processing-drawer .offcanvas-body { overflow-wrap: anywhere; }
+
+/* Read-only similar-memory suggestions and non-color-only side-by-side comparison. */
+.memory-compare-id { text-transform: none !important; font-family: var(--tblr-font-monospace); font-size: .8125rem; letter-spacing: normal; white-space: normal; overflow-wrap: anywhere; }
+.memory-compare-badge { display: inline-flex; align-items: center; gap: .25rem; padding: .15rem .5rem; border: 1px solid var(--tblr-border-color); border-radius: .25rem; font-size: .75rem; font-weight: 600; }
+.memory-compare-badge-identical { border-style: solid; background: var(--tblr-bg-surface-secondary); }
+.memory-compare-badge-diff { border-style: dashed; background: var(--tblr-bg-surface-secondary); }
+.memory-compare-table { table-layout: fixed; min-width: 34rem; font-size: .875rem; }
+.memory-compare-table thead th { text-transform: none; letter-spacing: normal; white-space: normal; font-size: .8125rem; font-weight: 400; vertical-align: top; width: 50%; }
+.memory-diff-cell { padding: .375rem .5rem !important; vertical-align: top; width: 50%; }
+.memory-diff-empty { background: var(--tblr-bg-surface-secondary) !important; }
+.memory-diff-row { display: grid; grid-template-columns: 2rem 1.125rem minmax(0, 1fr); gap: .375rem; align-items: baseline; }
+.memory-diff-line { color: var(--tblr-secondary-color); font-family: var(--tblr-font-monospace); font-size: .75rem; text-align: end; user-select: none; font-variant-numeric: tabular-nums; }
+.memory-diff-marker { font-family: var(--tblr-font-monospace); font-weight: 700; text-align: center; user-select: none; }
+.memory-diff-text { white-space: pre-wrap; overflow-wrap: anywhere; min-height: 1.25em; }
+.memory-diff-remove, .memory-diff-change:first-child { background: rgba(214, 57, 57, 0.08) !important; }
+.memory-diff-add, .memory-diff-change:last-child { background: rgba(47, 179, 68, 0.08) !important; }
+.memory-diff-del { text-decoration: line-through; border-bottom: 1px dashed currentColor; background: rgba(214, 57, 57, 0.16); padding: 0 .125rem; border-radius: 2px; }
+.memory-diff-ins { text-decoration: underline; font-weight: 600; border-bottom: 1px solid currentColor; background: rgba(47, 179, 68, 0.16); padding: 0 .125rem; border-radius: 2px; }
+[data-bs-theme="dark"] .memory-diff-remove, [data-bs-theme="dark"] .memory-diff-change:first-child { background: rgba(230, 136, 136, 0.12) !important; }
+[data-bs-theme="dark"] .memory-diff-add, [data-bs-theme="dark"] .memory-diff-change:last-child { background: rgba(130, 209, 142, 0.12) !important; }
+[data-bs-theme="dark"] .memory-diff-del { background: rgba(230, 136, 136, 0.24); }
+[data-bs-theme="dark"] .memory-diff-ins { background: rgba(130, 209, 142, 0.24); }

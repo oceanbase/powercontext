@@ -68,6 +68,11 @@ limitations under the License.
         credentials: 'same-origin', cache: 'no-store', signal: controller.signal,
       });
       if ([401, 403, 404].includes(response.status)) {
+        if (response.status === 401 || response.status === 403) {
+          document.dispatchEvent(new CustomEvent('powercontext:access-denied', {
+            detail: { scope: root.dataset.scope || '', status: response.status },
+          }));
+        }
         await closeDrawer(root);
         if (!root.isConnected || state.controller !== controller || state.suspended) return;
         result.replaceChildren();
