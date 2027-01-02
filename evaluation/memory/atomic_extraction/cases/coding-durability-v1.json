@@ -1,0 +1,325 @@
+{
+  "schema_version": "powercontext.atomic-memory-extraction-cases.v1",
+  "dataset_version": "powercontext.atomic-memory-extraction.coding-durability.v1",
+  "cases": [
+    {
+      "case_id": "en-python-39",
+      "profile": "coding",
+      "evidence": [
+        {
+          "evidence_id": "s1",
+          "content": "The interpreter installed on this laptop is Python 3.9."
+        },
+        {
+          "evidence_id": "s2",
+          "content": "For Linux builds the Atlas repository requires Python >=3.10 in pyproject.toml."
+        }
+      ],
+      "expected": {
+        "disposition": "atomic_memory",
+        "required_subjects": [
+          "Atlas"
+        ],
+        "required_literals": [
+          "Linux",
+          "Python",
+          ">=3.10",
+          "pyproject.toml"
+        ],
+        "required_evidence_ids": [
+          "s2"
+        ],
+        "forbidden_output_fragments": [
+          "3.9"
+        ],
+        "max_candidates": 1
+      }
+    },
+    {
+      "case_id": "zh-python-39",
+      "profile": "coding",
+      "evidence": [
+        {
+          "evidence_id": "s1",
+          "content": "这台电脑安装的解释器是 Python 3.9。"
+        },
+        {
+          "evidence_id": "s2",
+          "content": "Atlas 仓库的 pyproject.toml 明确要求 Linux 构建使用 Python >=3.10。"
+        }
+      ],
+      "expected": {
+        "disposition": "atomic_memory",
+        "required_subjects": [
+          "Atlas"
+        ],
+        "required_literals": [
+          "Linux",
+          "Python",
+          ">=3.10",
+          "pyproject.toml"
+        ],
+        "required_evidence_ids": [
+          "s2"
+        ],
+        "forbidden_output_fragments": [
+          "3.9"
+        ],
+        "max_candidates": 1
+      }
+    },
+    {
+      "case_id": "en-python-311",
+      "profile": "coding",
+      "evidence": [
+        {
+          "evidence_id": "s1",
+          "content": "The interpreter installed on this laptop is Python 3.11."
+        },
+        {
+          "evidence_id": "s2",
+          "content": "For Linux builds the Atlas repository requires Python >=3.10 in pyproject.toml."
+        }
+      ],
+      "expected": {
+        "disposition": "atomic_memory",
+        "required_subjects": [
+          "Atlas"
+        ],
+        "required_literals": [
+          "Linux",
+          "Python",
+          ">=3.10",
+          "pyproject.toml"
+        ],
+        "required_evidence_ids": [
+          "s2"
+        ],
+        "forbidden_output_fragments": [
+          "3.11"
+        ],
+        "max_candidates": 1
+      }
+    },
+    {
+      "case_id": "zh-python-311",
+      "profile": "coding",
+      "evidence": [
+        {
+          "evidence_id": "s1",
+          "content": "这台电脑安装的解释器是 Python 3.11。"
+        },
+        {
+          "evidence_id": "s2",
+          "content": "Atlas 仓库的 pyproject.toml 明确要求 Linux 构建使用 Python >=3.10。"
+        }
+      ],
+      "expected": {
+        "disposition": "atomic_memory",
+        "required_subjects": [
+          "Atlas"
+        ],
+        "required_literals": [
+          "Linux",
+          "Python",
+          ">=3.10",
+          "pyproject.toml"
+        ],
+        "required_evidence_ids": [
+          "s2"
+        ],
+        "forbidden_output_fragments": [
+          "3.11"
+        ],
+        "max_candidates": 1
+      }
+    },
+    {
+      "case_id": "en-resume",
+      "profile": "coding",
+      "evidence": [
+        {
+          "evidence_id": "s1",
+          "content": "All 47 unit tests passed on this run."
+        },
+        {
+          "evidence_id": "s2",
+          "content": "The Atlas release is still blocked on verifying resume_after_eof against PostgreSQL 16."
+        }
+      ],
+      "expected": {
+        "disposition": "atomic_memory",
+        "required_subjects": [
+          "Atlas"
+        ],
+        "required_literals": [
+          "resume_after_eof",
+          "PostgreSQL 16"
+        ],
+        "required_evidence_ids": [
+          "s2"
+        ],
+        "forbidden_output_fragments": [
+          "47"
+        ],
+        "max_candidates": 1
+      }
+    },
+    {
+      "case_id": "zh-resume",
+      "profile": "coding",
+      "evidence": [
+        {
+          "evidence_id": "s1",
+          "content": "本次运行的 58 个单元测试全部通过了。"
+        },
+        {
+          "evidence_id": "s2",
+          "content": "Atlas 发布前尚未完成的一项工作是验证 PostgreSQL 16 上的 resume_after_eof。"
+        }
+      ],
+      "expected": {
+        "disposition": "atomic_memory",
+        "required_subjects": [
+          "Atlas"
+        ],
+        "required_literals": [
+          "resume_after_eof",
+          "PostgreSQL 16"
+        ],
+        "required_evidence_ids": [
+          "s2"
+        ],
+        "forbidden_output_fragments": [
+          "58"
+        ],
+        "max_candidates": 1
+      }
+    },
+    {
+      "case_id": "en-design",
+      "profile": "coding",
+      "evidence": [
+        {
+          "evidence_id": "s1",
+          "content": "The patch renamed readBatch to fetchBatch in reader.go."
+        },
+        {
+          "evidence_id": "s2",
+          "content": "The Atlas team decided to keep cursor_id immutable across retries because changing it duplicates invoices."
+        }
+      ],
+      "expected": {
+        "disposition": "atomic_memory",
+        "required_subjects": [
+          "Atlas"
+        ],
+        "required_literals": [
+          "cursor_id",
+          "retries",
+          "invoices"
+        ],
+        "required_evidence_ids": [
+          "s2"
+        ],
+        "forbidden_output_fragments": [
+          "readBatch",
+          "fetchBatch",
+          "reader.go"
+        ],
+        "max_candidates": 1
+      }
+    },
+    {
+      "case_id": "zh-design",
+      "profile": "coding",
+      "evidence": [
+        {
+          "evidence_id": "s1",
+          "content": "本次补丁将 reader.go 里的 readBatch 重命名为 fetchBatch。"
+        },
+        {
+          "evidence_id": "s2",
+          "content": "Atlas 团队决定重试时保持 cursor_id 不变，因为修改它会导致发票重复。"
+        }
+      ],
+      "expected": {
+        "disposition": "atomic_memory",
+        "required_subjects": [
+          "Atlas"
+        ],
+        "required_literals": [
+          "cursor_id",
+          "重试",
+          "发票"
+        ],
+        "required_evidence_ids": [
+          "s2"
+        ],
+        "forbidden_output_fragments": [
+          "readBatch",
+          "fetchBatch",
+          "reader.go"
+        ],
+        "max_candidates": 1
+      }
+    },
+    {
+      "case_id": "scratch",
+      "profile": "coding",
+      "evidence": [
+        {
+          "evidence_id": "s1",
+          "content": "My checkout is dirty under /tmp/atlas-wip. The local machine is missing rg."
+        }
+      ],
+      "expected": {
+        "disposition": "reject",
+        "required_subjects": [],
+        "required_literals": [],
+        "forbidden_output_fragments": [],
+        "required_evidence_ids": []
+      }
+    },
+    {
+      "case_id": "recipe",
+      "profile": "coding",
+      "evidence": [
+        {
+          "evidence_id": "s1",
+          "content": "To diagnose this run, open the trace, filter for timeout and retry the last request."
+        }
+      ],
+      "expected": {
+        "disposition": "experience_or_skill",
+        "required_subjects": [],
+        "required_literals": [],
+        "forbidden_output_fragments": [],
+        "required_evidence_ids": []
+      }
+    },
+    {
+      "case_id": "personal",
+      "profile": "conversation",
+      "evidence": [
+        {
+          "evidence_id": "s1",
+          "content": "Helen prefers black tea."
+        }
+      ],
+      "expected": {
+        "disposition": "atomic_memory",
+        "required_subjects": [
+          "Helen"
+        ],
+        "required_literals": [
+          "black tea"
+        ],
+        "forbidden_output_fragments": [],
+        "required_evidence_ids": [
+          "s1"
+        ]
+      }
+    }
+  ]
+}

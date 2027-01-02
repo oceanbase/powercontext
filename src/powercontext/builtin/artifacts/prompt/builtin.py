@@ -19,6 +19,7 @@ from typing import cast
 from powercontext.builtin.artifacts.atomic_memory.extraction import (
     AtomicMemoryExtractionInput,
     AtomicMemoryExtractionOutput,
+    atomic_memory_custom_invariants,
     atomic_memory_extraction_instructions,
     atomic_memory_extraction_instructions_version,
 )
@@ -126,7 +127,7 @@ def builtin_prompt_definitions(
             input_type=AtomicMemoryExtractionInput,
             output_type=AtomicMemoryExtractionOutput,
             builtin_version=atomic_memory_extraction_instructions_version(profile),
-            invariant_instructions=atomic_memory_extraction_instructions(profile),
+            invariant_instructions=atomic_memory_custom_invariants(profile),
             default_instructions=atomic_memory_extraction_instructions(profile),
             builtin_profile=profile.value,
             noop_field="candidates",
