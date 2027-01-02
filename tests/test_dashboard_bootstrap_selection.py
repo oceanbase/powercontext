@@ -24,6 +24,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 from secrets import token_urlsafe
 from typing import Any, cast
+from urllib.parse import parse_qs, urlsplit
 
 import httpx
 import pytest
@@ -93,6 +94,41 @@ def _extract_bootstrap_forms(html: str) -> list[_BootstrapForm]:
     parser.feed(html)
     parser.close()
     return parser.forms
+
+
+class _AnchorParser(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.links: list[tuple[str, str]] = []
+        self._href: str | None = None
+        self._text: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag == "a":
+            href = dict(attrs).get("href")
+            if href is not None:
+                self._href = href
+                self._text = []
+
+    def handle_data(self, data: str) -> None:
+        if self._href is not None:
+            self._text.append(data)
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "a" and self._href is not None:
+            self.links.append((self._href, " ".join("".join(self._text).split())))
+            self._href = None
+            self._text = []
+
+
+def _find_link_href(html: str, label: str) -> str:
+    parser = _AnchorParser()
+    parser.feed(html)
+    parser.close()
+    for href, text in parser.links:
+        if label in text:
+            return href
+    pytest.fail(f"Expected anchor containing {label!r}; found {parser.links!r}")
 
 
 def _reading_section(html: str) -> str:
@@ -819,3 +855,123 @@ def test_bilingual_labels_casefolded_startup_tag_and_tag_limit_handling(dashboar
     assert 'data-bootstrap-feedback="tag_limit"' in at_limit_reading
     assert CATALOGS["en"]["bootstrap_error_tag_limit"] in unescape(at_limit_reading)
     assert len(_get_tags(dashboard, scope_id, artifact_id)[0]) == 32
+
+
+def test_search_pagination_and_reload_preserved_after_tag_conflict(dashboard: TestClient) -> None:
+    scope_id = create_scope(dashboard, "Release Search Conflict Navigation")["scope_id"]
+    for index in range(1, 9):
+        _create_memory(dashboard, scope_id, f"Release checklist item {index}: verify changelog and tags.")
+    _create_memory(dashboard, scope_id, "Unrelated lunch menu note for Friday.")
+
+    labels = CATALOGS["en"]
+
+    # Search for "Release" with >= 7 matches (PAGE_SIZE=6 -> 2 pages).
+    search_page_1 = dashboard.get(
+        "/dashboard/notes",
+        params={"scope": scope_id, "q": "Release", "mode": "auto", "lang": "en"},
+    )
+    assert search_page_1.status_code == 200, search_page_1.text
+    assert "Unrelated lunch menu note" not in search_page_1.text
+    form_p1 = _extract_bootstrap_forms(_reading_section(search_page_1.text))[0]
+    assert form_p1.inputs["q"] == "Release"
+    assert form_p1.inputs["mode"] == "auto"
+    selected_p1 = form_p1.inputs["artifact_id"]
+
+    # Concurrently modify the selected memory's tags in another tab.
+    _, updated_etag_p1 = _set_tags(dashboard, scope_id, selected_p1, ["release-ops", "tab-b-edit"])
+
+    # Confirm the stale selection -> 412 conflict, preserving the other tab's tags AND search state.
+    conflict_p1 = dashboard.post(
+        form_p1.action,
+        data=form_p1.inputs,
+        headers={"Origin": ORIGIN},
+    )
+    assert conflict_p1.status_code == 412, conflict_p1.text
+    assert "Unrelated lunch menu note" not in conflict_p1.text
+    conflict_p1_reading = _reading_section(conflict_p1.text)
+    assert 'data-bootstrap-feedback="conflict"' in conflict_p1_reading
+    assert "tab-b-edit" in conflict_p1_reading
+    assert set(_get_tags(dashboard, scope_id, selected_p1)[0]) == {"release-ops", "tab-b-edit"}
+
+    # Following Next from the 412 HTML must keep q=Release and return 200 (not 422).
+    next_href = _find_link_href(conflict_p1.text, labels["next_page"])
+    next_query = parse_qs(urlsplit(next_href).query)
+    assert next_query.get("q") == ["Release"]
+    assert next_query.get("mode") == ["auto"]
+    assert next_query.get("notes_page") == ["2"]
+
+    search_page_2 = dashboard.get(next_href)
+    assert search_page_2.status_code == 200, search_page_2.text
+    assert "Unrelated lunch menu note" not in search_page_2.text
+    assert 'value="Release"' in search_page_2.text
+
+    # Following Reload from the 412 HTML must also preserve the search query and refresh tags/ETag.
+    reload_p1_href = _find_link_href(conflict_p1_reading, labels["bootstrap_reload"])
+    reload_p1_query = parse_qs(urlsplit(reload_p1_href).query)
+    assert reload_p1_query.get("q") == ["Release"]
+    assert reload_p1_query.get("mode") == ["auto"]
+    assert reload_p1_query.get("artifact") == [selected_p1]
+
+    reloaded_p1 = dashboard.get(reload_p1_href)
+    assert reloaded_p1.status_code == 200, reloaded_p1.text
+    assert "Unrelated lunch menu note" not in reloaded_p1.text
+    reloaded_p1_reading = _reading_section(reloaded_p1.text)
+    assert "tab-b-edit" in reloaded_p1_reading
+    assert _extract_bootstrap_forms(reloaded_p1_reading)[0].inputs["expected_etag"] == updated_etag_p1
+
+    # Also verify conflict while already on page 2 keeps Previous and Reload working cleanly.
+    form_p2 = _extract_bootstrap_forms(_reading_section(search_page_2.text))[0]
+    assert form_p2.inputs["q"] == "Release"
+    assert form_p2.inputs["notes_page"] == "2"
+    selected_p2 = form_p2.inputs["artifact_id"]
+    _, updated_etag_p2 = _set_tags(dashboard, scope_id, selected_p2, ["page2-tab-b"])
+
+    conflict_p2 = dashboard.post(
+        form_p2.action,
+        data=form_p2.inputs,
+        headers={"Origin": ORIGIN},
+    )
+    assert conflict_p2.status_code == 412, conflict_p2.text
+    conflict_p2_reading = _reading_section(conflict_p2.text)
+    assert "page2-tab-b" in conflict_p2_reading
+
+    prev_href = _find_link_href(conflict_p2.text, labels["previous_page"])
+    prev_query = parse_qs(urlsplit(prev_href).query)
+    assert prev_query.get("q") == ["Release"]
+    assert prev_query.get("notes_page") == ["1"]
+    assert dashboard.get(prev_href).status_code == 200
+
+    reload_p2_href = _find_link_href(conflict_p2_reading, labels["bootstrap_reload"])
+    reload_p2_query = parse_qs(urlsplit(reload_p2_href).query)
+    assert reload_p2_query.get("q") == ["Release"]
+    assert reload_p2_query.get("notes_page") == ["2"]
+    reloaded_p2 = dashboard.get(reload_p2_href)
+    assert reloaded_p2.status_code == 200, reloaded_p2.text
+    assert _extract_bootstrap_forms(_reading_section(reloaded_p2.text))[0].inputs["expected_etag"] == updated_etag_p2
+
+    # Also verify cursor-based browse pagination (without q) survives a 412 conflict on page 2.
+    browse_page_1 = dashboard.get("/dashboard/notes", params={"scope": scope_id, "lang": "en"})
+    assert browse_page_1.status_code == 200
+    browse_next = _find_link_href(browse_page_1.text, labels["next_page"])
+    browse_page_2 = dashboard.get(browse_next)
+    assert browse_page_2.status_code == 200, browse_page_2.text
+
+    browse_form_p2 = _extract_bootstrap_forms(_reading_section(browse_page_2.text))[0]
+    assert browse_form_p2.inputs.get("notes_cursor")
+    assert browse_form_p2.inputs.get("notes_history")
+    browse_selected_p2 = browse_form_p2.inputs["artifact_id"]
+    _set_tags(dashboard, scope_id, browse_selected_p2, ["browse-tab-b"])
+
+    browse_conflict_p2 = dashboard.post(
+        browse_form_p2.action,
+        data=browse_form_p2.inputs,
+        headers={"Origin": ORIGIN},
+    )
+    assert browse_conflict_p2.status_code == 412, browse_conflict_p2.text
+    browse_prev_href = _find_link_href(browse_conflict_p2.text, labels["previous_page"])
+    assert dashboard.get(browse_prev_href).status_code == 200
+    browse_reload_href = _find_link_href(_reading_section(browse_conflict_p2.text), labels["bootstrap_reload"])
+    browse_reload_query = parse_qs(urlsplit(browse_reload_href).query)
+    assert browse_reload_query.get("notes_cursor") == [browse_form_p2.inputs["notes_cursor"]]
+    assert browse_reload_query.get("notes_history") == [browse_form_p2.inputs["notes_history"]]
+    assert dashboard.get(browse_reload_href).status_code == 200

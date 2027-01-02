@@ -20,6 +20,7 @@ preconditions without creating new content revisions or enabling host opt-in set
 
 from __future__ import annotations
 
+import json
 import unicodedata
 from contextlib import suppress
 from dataclasses import dataclass
@@ -53,6 +54,19 @@ _PRESERVED_QUERY_KEYS = (
     "notes_history",
     "notes_page",
 )
+_SEARCH_MODES = frozenset({"auto", "fts", "vector", "hybrid"})
+
+
+def _valid_positive_page(raw: str) -> bool:
+    return raw.isascii() and raw.isdecimal() and len(raw) <= 18 and int(raw) >= 1
+
+
+def _valid_cursor_history(raw: str) -> bool:
+    try:
+        parsed = json.loads(raw)
+    except ValueError:
+        return False
+    return isinstance(parsed, list) and all(item is None or isinstance(item, str) for item in parsed)
 
 
 def _tag_key(tag: str) -> str:
@@ -91,6 +105,32 @@ class BootstrapSelectionOutcome:
     login: bool = False
 
 
+def _preserved_query_params(form: Any) -> dict[str, str]:
+    preserved = {
+        key: str(raw) for key in _PRESERVED_QUERY_KEYS if (raw := form.get(key)) is not None and str(raw) != ""
+    }
+    if preserved.get("period") not in {None, "today", "7d", "30d"}:
+        preserved.pop("period", None)
+    if preserved.get("note_state") not in {None, "active", "forgotten", "merged", "retired"}:
+        preserved.pop("note_state", None)
+    cleaned_query = preserved.get("q", "").strip()
+    if not cleaned_query or len(cleaned_query) > 8192:
+        preserved.pop("q", None)
+        preserved.pop("mode", None)
+        preserved.pop("notes_page", None)
+        if "notes_history" in preserved and not _valid_cursor_history(preserved["notes_history"]):
+            preserved.pop("notes_history", None)
+        return preserved
+    preserved["q"] = cleaned_query
+    if preserved.get("mode") not in {None, *_SEARCH_MODES}:
+        preserved.pop("mode", None)
+    if "notes_page" in preserved and not _valid_positive_page(preserved["notes_page"]):
+        preserved.pop("notes_page", None)
+    preserved.pop("notes_cursor", None)
+    preserved.pop("notes_history", None)
+    return preserved
+
+
 def parse_submission(form: Any) -> BootstrapSelectionSubmission:
     """Parse and bound the submitted form fields before any Server call."""
 
@@ -101,24 +141,13 @@ def parse_submission(form: Any) -> BootstrapSelectionSubmission:
     revision = positive_revision(str(form.get("revision") or ""))
     action = str(form.get("action") or "").strip()
     expected_etag = str(form.get("expected_etag") or "").strip()
-    preserved: dict[str, str] = {}
-    for key in _PRESERVED_QUERY_KEYS:
-        raw = form.get(key)
-        if raw is not None and str(raw) != "":
-            preserved[key] = str(raw)
-    if preserved.get("period") not in {None, "today", "7d", "30d"}:
-        preserved.pop("period", None)
-    if preserved.get("note_state") not in {None, "active", "forgotten", "merged", "retired"}:
-        preserved.pop("note_state", None)
-    if len(preserved.get("q", "")) > 8192:
-        preserved.pop("q", None)
     return BootstrapSelectionSubmission(
         scope=scope,
         artifact_id=artifact_id,
         revision=revision,
         action=action,
         expected_etag=expected_etag,
-        preserved_params=preserved,
+        preserved_params=_preserved_query_params(form),
     )
 
 
@@ -388,14 +417,14 @@ async def submit_bootstrap_selection(
     return await _verify_tags_after_write(api, submission)
 
 
-def bootstrap_note_url(
+def bootstrap_note_params(
     request: Request,
     ctx: dict[str, Any],
     submission: BootstrapSelectionSubmission,
     *,
     bootstrap_status: str | None = None,
-) -> str:
-    """Build the canonical /dashboard/notes URL for redirecting or pushing history."""
+) -> dict[str, Any]:
+    """Build the canonical /dashboard/notes query parameters for this submission."""
 
     params: dict[str, Any] = {
         "scope": submission.scope,
@@ -410,4 +439,36 @@ def bootstrap_note_url(
         params["bootstrap_status"] = bootstrap_status
     if ctx["language"] != "zh" or request.query_params.get("lang"):
         params["lang"] = ctx["language"]
-    return "/dashboard/notes?" + urlencode(params)
+    return params
+
+
+def bootstrap_note_url(
+    request: Request,
+    ctx: dict[str, Any],
+    submission: BootstrapSelectionSubmission,
+    *,
+    bootstrap_status: str | None = None,
+) -> str:
+    """Build the canonical /dashboard/notes URL for redirecting or pushing history."""
+
+    return "/dashboard/notes?" + urlencode(
+        bootstrap_note_params(request, ctx, submission, bootstrap_status=bootstrap_status)
+    )
+
+
+def bootstrap_notes_request(
+    request: Request,
+    ctx: dict[str, Any],
+    submission: BootstrapSelectionSubmission,
+) -> Request:
+    """Build a GET /dashboard/notes request carrying the submission's preserved query."""
+
+    params = bootstrap_note_params(request, ctx, submission)
+    scope = {
+        **request.scope,
+        "method": "GET",
+        "path": "/dashboard/notes",
+        "raw_path": b"/dashboard/notes",
+        "query_string": urlencode(params).encode("utf-8"),
+    }
+    return Request(scope)

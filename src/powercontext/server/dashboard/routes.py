@@ -1004,6 +1004,7 @@ async def note_bootstrap_selection(request: Request) -> Response:
     )
     from powercontext.server.dashboard.bootstrap_selection import (
         bootstrap_note_url,
+        bootstrap_notes_request,
         load_bootstrap_selection,
         submit_bootstrap_selection,
     )
@@ -1030,13 +1031,15 @@ async def note_bootstrap_selection(request: Request) -> Response:
     ctx["note_state"] = submission.preserved_params.get("note_state") or ctx["note_state"]
     ctx["search_query"] = submission.preserved_params.get("q") or None
     ctx["search_mode"] = submission.preserved_params.get("mode") or ctx["search_mode"]
+    notes_request = bootstrap_notes_request(request, ctx, submission)
+    note_url = bootstrap_note_url(request, ctx, submission)
 
     api = DashboardAPI(request)
     try:
         await scope_context(api, ctx)
         outcome = await submit_bootstrap_selection(request, api, submission)
         if outcome.login:
-            return login_response(request=request, next_url=bootstrap_note_url(request, ctx, submission))
+            return login_response(request=request, next_url=note_url)
         if outcome.action is not None:
             return RedirectResponse(
                 bootstrap_note_url(request, ctx, submission, bootstrap_status=outcome.action),
@@ -1049,11 +1052,16 @@ async def note_bootstrap_selection(request: Request) -> Response:
             submission,
             outcome,
             load_bootstrap_selection=load_bootstrap_selection,
-            note_url=bootstrap_note_url(request, ctx, submission),
+            notes_request=notes_request,
+            note_url=note_url,
         )
     except ReadError as error:
         if error.status == 401:
-            return login_response(request=request, next_url=bootstrap_note_url(request, ctx, submission))
+            return login_response(request=request, next_url=note_url)
+        ctx["request"] = notes_request
+        ctx["link"] = links(notes_request, ctx)
+        base_params = dict(notes_request.query_params)
+        ctx["preference_url"] = lambda **values: "/dashboard/notes?" + urlencode({**base_params, **values})
         ctx.update(page_error=error, status=error.status)
         return render(request, ctx)
     finally:
@@ -1068,35 +1076,38 @@ async def _render_bootstrap_rejection(
     outcome: Any,
     *,
     load_bootstrap_selection: Any,
+    notes_request: Request,
     note_url: str,
 ) -> Response:
     from powercontext.server.dashboard.content import load_note_history, load_notes
 
+    ctx["request"] = notes_request
+    ctx["link"] = links(notes_request, ctx)
     ctx["status"] = outcome.status
     ctx["bootstrap_feedback"] = {"status": None, "conflict": outcome.conflict, "error": outcome.error}
     try:
         if not ctx["record_only"]:
-            await load_notes(api, request, ctx)
+            try:
+                await load_notes(api, notes_request, ctx)
+            except ReadError as error:
+                if error.status == 401:
+                    raise
+                ctx["errors"]["notes"] = error
         ctx["note_selection"] = {"artifact_id": submission.artifact_id, "revision": submission.revision}
         await select_note(api, ctx)
-        await load_note_history(api, request, ctx)
-        await load_bootstrap_selection(api, request, ctx)
+        await load_note_history(api, notes_request, ctx)
+        await load_bootstrap_selection(api, notes_request, ctx)
         from powercontext.server.dashboard.processing import load_source_consumption
 
         await load_source_consumption(api, ctx)
         if ctx["scope_descriptor"] or ctx["record_only"]:
             from powercontext.server.dashboard.operation_outcomes import load_operation_outcomes
 
-            await load_operation_outcomes(api, request, ctx)
+            await load_operation_outcomes(api, notes_request, ctx)
     except ReadError as error:
         if error.status == 401:
             return login_response(request=request, next_url=note_url)
-    base_params: dict[str, Any] = {
-        "scope": submission.scope,
-        "period": ctx["period"],
-        "artifact": submission.artifact_id,
-        "revision": submission.revision,
-    }
+    base_params = dict(notes_request.query_params)
     ctx["preference_url"] = lambda **values: "/dashboard/notes?" + urlencode({**base_params, **values})
     response = render(request, ctx)
     response.headers["HX-Push-Url"] = note_url
