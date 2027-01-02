@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Linux installer source acceptance with real uv and a loopback package index."""
+"""Installer source acceptance with real uv and a loopback package index."""
 
 from __future__ import annotations
 
@@ -39,7 +39,10 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 BASH = shutil.which("bash")
 UV = os.environ.get("POWERCONTEXT_INSTALL_UV") or shutil.which("uv")
-pytestmark = pytest.mark.skipif(sys.platform != "linux" or not UV, reason="requires Linux and real uv")
+pytestmark = pytest.mark.skipif(
+    sys.platform not in {"darwin", "linux"} or not UV or not BASH,
+    reason="requires Linux or macOS, Bash, and real uv",
+)
 
 
 @functools.cache
@@ -367,19 +370,29 @@ def test_unrelated_config_preserved_and_region_does_not_override_index(installat
     assert not any(path.startswith("/cn/") for path in index.requests)
 
 
-GATEWAY_TARGET = f"{'aarch64' if platform.machine() in {'aarch64', 'arm64'} else 'x86_64'}-unknown-linux-gnu"
+GATEWAY_ARCH = "aarch64" if platform.machine() in {"aarch64", "arm64"} else "x86_64"
+GATEWAY_TARGET = f"{GATEWAY_ARCH}-{'apple-darwin' if sys.platform == 'darwin' else 'unknown-linux-gnu'}"
 
 
-def publish_gateway(index, directory: str, version: str, *, reported: str | None = None, corrupt: bool = False) -> None:
+def publish_gateway(
+    index,
+    directory: str,
+    version: str,
+    *,
+    reported: str | None = None,
+    corrupt: bool = False,
+    script: str | None = None,
+) -> None:
     """Serve a release-shaped Gateway archive whose executable reports its identity."""
     line = reported or f"pc-gateway {version} ({'0' * 40}; {GATEWAY_TARGET})"
+    executable = script or f"#!/bin/sh\nprintf '%s\\n' '{line}'\n"
     archive = io.BytesIO()
     with tarfile.open(fileobj=archive, mode="w:gz") as packaged:
         for name, content, mode in (
             ("LICENSE", b"license\n", 0o644),
             ("README.md", b"readme\n", 0o644),
             ("manifest.json", b"{}\n", 0o644),
-            ("pc-gateway", f"#!/bin/sh\nprintf '%s\\n' '{line}'\n".encode(), 0o755),
+            ("pc-gateway", executable.encode(), 0o755),
         ):
             member = tarfile.TarInfo(name)
             member.size, member.mode = len(content), mode
@@ -411,6 +424,41 @@ def test_gateway_matches_the_installed_release(installation, directory, extra):
 
 
 @pytest.mark.parametrize(
+    ("script", "diagnostic"),
+    [
+        (
+            "#!/bin/sh\nprintf '%s\\n' 'gateway-secret=do-not-print' >&2\nexit 42\n",
+            "Downloaded Gateway does not run on this system (exit status 42).",
+        ),
+        (
+            "#!/bin/sh\nprintf '%s\\n' 'gateway-secret=do-not-print' >&2\nkill -TERM $$\n",
+            "Downloaded Gateway does not run on this system "
+            "(exit status 143; possible signal 15: TERM via 128+signal convention).",
+        ),
+        (
+            "#!/bin/sh\nprintf '%s\\n' 'gateway-secret=do-not-print' >&2\nexit 143\n",
+            "Downloaded Gateway does not run on this system "
+            "(exit status 143; possible signal 15: TERM via 128+signal convention).",
+        ),
+        (
+            "#!/bin/sh\nprintf '%s\\n' 'gateway-secret=do-not-print'\nexit 0\n",
+            "Downloaded Gateway reports a different release.",
+        ),
+    ],
+)
+def test_gateway_version_failure_reports_safe_diagnostics(installation, script, diagnostic):
+    install, version, index, env = installation
+    publish_gateway(index, "github/powercontext-v1.1.0", "1.1.0", script=script)
+
+    output = install("--region", "global", "--version", "1.1.0", "--gateway", success=False)
+
+    assert diagnostic in output
+    assert "gateway-secret=do-not-print" not in output
+    assert version() == "1.1.0"
+    assert not (Path(env["UV_TOOL_BIN_DIR"]) / "pc-gateway").exists()
+
+
+@pytest.mark.parametrize(
     ("published", "message"),
     [
         ({"corrupt": True}, "checksum verification failed"),
@@ -431,6 +479,7 @@ def test_unverified_gateway_is_not_installed(installation, published, message):
     assert not (Path(env["UV_TOOL_BIN_DIR"]) / "pc-gateway").exists()
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="glibc diagnostics are Linux-specific")
 @pytest.mark.parametrize(
     ("arguments", "libc", "message"),
     [
