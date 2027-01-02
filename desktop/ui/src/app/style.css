@@ -521,6 +521,97 @@ main {
 .menu-separator {
   margin: var(--pc-space-1-5) var(--pc-space-1);
 }
+.scope-menu-container {
+  display: grid;
+  gap: 2px;
+}
+.scope-search-box {
+  position: relative;
+  display: flex;
+  align-items: center;
+  padding: var(--pc-space-1) var(--pc-space-1) var(--pc-space-1-5);
+}
+.scope-search-icon {
+  position: absolute;
+  left: calc(var(--pc-space-1) + var(--pc-space-2));
+  width: var(--pc-controls-icon-sm);
+  height: var(--pc-controls-icon-sm);
+  color: var(--muted);
+  pointer-events: none;
+  stroke-width: var(--pc-controls-icon-stroke);
+}
+.scope-search-input {
+  width: 100%;
+  height: var(--pc-controls-height-field);
+  padding: 0 var(--pc-space-6) 0 calc(var(--pc-space-6) + var(--pc-space-1));
+  border: 1px solid var(--border);
+  border-radius: var(--pc-radius-md);
+  background: var(--surface);
+  color: var(--text);
+  font-size: var(--pc-text-base);
+  line-height: var(--pc-leading-action);
+  outline: none;
+}
+.scope-search-input::placeholder {
+  color: var(--muted);
+}
+.scope-search-input::-webkit-search-cancel-button {
+  -webkit-appearance: none;
+  appearance: none;
+}
+.scope-search-input:focus {
+  border-color: var(--accent);
+}
+.scope-search-clear {
+  position: absolute;
+  right: calc(var(--pc-space-1) + var(--pc-space-1));
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: var(--pc-radius-sm);
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+.scope-search-clear:hover {
+  background: var(--selected);
+  color: var(--text);
+}
+.scope-search-clear > svg {
+  width: var(--pc-controls-icon-sm);
+  height: var(--pc-controls-icon-sm);
+  stroke-width: var(--pc-controls-icon-stroke);
+}
+.scope-menu-section-label {
+  padding: var(--pc-space-1) var(--pc-space-3) var(--pc-space-0);
+  color: var(--muted);
+  font-size: var(--pc-text-sm);
+  font-weight: 500;
+  line-height: var(--pc-leading-caption);
+}
+.scope-menu-item:focus-visible {
+  background: var(--selected);
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.scope-option-title {
+  display: block;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  line-height: 1.35;
+}
+.scope-option-id {
+  display: block;
+  font-family: var(--pc-font-mono);
+  font-size: var(--pc-text-sm);
+  color: var(--muted);
+  overflow-wrap: anywhere;
+  word-break: break-all;
+  line-height: 1.4;
+}
 
 /* ---------- Scheme A dashboard ---------- */
 .usage-dashboard {

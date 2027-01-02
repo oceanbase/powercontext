@@ -1039,6 +1039,12 @@ test.each(["forbidden", "unavailable", "unqualified"] as const)(
       name: "Select space by ID",
     });
     await user.tab();
+    if (listing === "unavailable") {
+      expect(document.activeElement).toBe(
+        screen.getByRole("menuitem", { name: "Retry search" }),
+      );
+      await user.tab();
+    }
     expect(document.activeElement).toBe(exactAction);
     await user.keyboard("{Enter}");
     const dialog = await screen.findByRole("dialog", {
