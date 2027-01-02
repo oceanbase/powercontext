@@ -66,7 +66,7 @@ def _scope_path(path: str, scope: str | None) -> str:
     if not scope:
         return path
     separator = "&" if "?" in path else "?"
-    return f"{path}{separator}scope={quote(scope, safe=\"\")}"
+    return f"{path}{separator}scope={quote(scope, safe='')}"
 
 def plugin_pages(request: Request, language: str) -> list[dict[str, str]]:
     """Navigation entries for every loaded plugin that declares pages."""
