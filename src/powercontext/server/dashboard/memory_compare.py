@@ -42,6 +42,12 @@ SIMILAR_PREVIEW_CHARS = 240
 # Keep dotted version numbers (e.g. 3.11, 1.20.4) intact as single tokens while splitting
 # non-ASCII characters (including Chinese) individually so small edits stand out cleanly.
 _TOKEN_RE = re.compile(r"\d+(?:\.\d+)+|[A-Za-z0-9_]+|[ \t]+|.", re.DOTALL)
+_LINE_BREAK_RE = re.compile(r"\r\n|\n|\r")
+_LINE_ENDING_LABELS = {
+    "\r\n": "CRLF",
+    "\n": "LF",
+    "\r": "CR",
+}
 _HEADERS = {"Cache-Control": "no-store", "X-Dashboard-HTML": "1"}
 
 
@@ -62,6 +68,7 @@ class DiffSegment:
 
     kind: Literal["same", "remove", "add"]
     text: str
+    is_line_ending: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -177,8 +184,27 @@ def select_similar_hits(
     return selected
 
 
-def _split_lines(text: str) -> list[str]:
-    return text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+def _split_lines_with_endings(text: str) -> list[tuple[str, str]]:
+    if not text:
+        return [("", "")]
+    lines: list[tuple[str, str]] = []
+    index = 0
+    length = len(text)
+    while index < length:
+        match = _LINE_BREAK_RE.search(text, index)
+        if match is None:
+            lines.append((text[index:], ""))
+            break
+        lines.append((text[index : match.start()], match.group(0)))
+        index = match.end()
+    return lines
+
+
+def _line_ending_segment(kind: Literal["remove", "add"], ending: str) -> DiffSegment | None:
+    label = _LINE_ENDING_LABELS.get(ending)
+    if label is None:
+        return None
+    return DiffSegment(kind, label, is_line_ending=True)
 
 
 def _merge_segments(raw: list[DiffSegment]) -> tuple[DiffSegment, ...]:
@@ -186,7 +212,12 @@ def _merge_segments(raw: list[DiffSegment]) -> tuple[DiffSegment, ...]:
     for segment_item in raw:
         if not segment_item.text:
             continue
-        if merged and merged[-1].kind == segment_item.kind:
+        if (
+            merged
+            and merged[-1].kind == segment_item.kind
+            and not merged[-1].is_line_ending
+            and not segment_item.is_line_ending
+        ):
             merged[-1] = DiffSegment(segment_item.kind, merged[-1].text + segment_item.text)
         else:
             merged.append(segment_item)
@@ -214,28 +245,91 @@ def _inline_diff(left_line: str, right_line: str) -> tuple[tuple[DiffSegment, ..
     return _merge_segments(left_parts), _merge_segments(right_parts)
 
 
-def _removed_row(line_number: int, text: str) -> DiffRow:
-    removed = (DiffSegment("remove", text),) if text else ()
+def _diff_line_pair(
+    left_line: tuple[str, str],
+    right_line: tuple[str, str],
+) -> tuple[tuple[DiffSegment, ...], tuple[DiffSegment, ...]]:
+    left_content, left_eol = left_line
+    right_content, right_eol = right_line
+    if left_content == right_content:
+        left_parts = [DiffSegment("same", left_content)] if left_content else []
+        right_parts = [DiffSegment("same", right_content)] if right_content else []
+    else:
+        left_inline, right_inline = _inline_diff(left_content, right_content)
+        left_parts = list(left_inline)
+        right_parts = list(right_inline)
+    if left_eol != right_eol:
+        left_eol_seg = _line_ending_segment("remove", left_eol)
+        if left_eol_seg is not None:
+            left_parts.append(left_eol_seg)
+        right_eol_seg = _line_ending_segment("add", right_eol)
+        if right_eol_seg is not None:
+            right_parts.append(right_eol_seg)
+    return _merge_segments(left_parts), _merge_segments(right_parts)
+
+
+def _removed_row(line_number: int, line: tuple[str, str]) -> DiffRow:
+    text, ending = line
+    parts: list[DiffSegment] = []
+    if text:
+        parts.append(DiffSegment("remove", text))
+    elif ending:
+        eol_seg = _line_ending_segment("remove", ending)
+        if eol_seg is not None:
+            parts.append(eol_seg)
     return DiffRow(
-        left=DiffSide(line_number, "-", "remove", removed),
+        left=DiffSide(line_number, "-", "remove", tuple(parts)),
         right=DiffSide(None, "", "empty", ()),
         changed=True,
     )
 
 
-def _added_row(line_number: int, text: str) -> DiffRow:
-    added = (DiffSegment("add", text),) if text else ()
+def _added_row(line_number: int, line: tuple[str, str]) -> DiffRow:
+    text, ending = line
+    parts: list[DiffSegment] = []
+    if text:
+        parts.append(DiffSegment("add", text))
+    elif ending:
+        eol_seg = _line_ending_segment("add", ending)
+        if eol_seg is not None:
+            parts.append(eol_seg)
     return DiffRow(
         left=DiffSide(None, "", "empty", ()),
-        right=DiffSide(line_number, "+", "add", added),
+        right=DiffSide(line_number, "+", "add", tuple(parts)),
+        changed=True,
+    )
+
+
+def _changed_pair_row(
+    left_line_number: int,
+    left_line: tuple[str, str],
+    right_line_number: int,
+    right_line: tuple[str, str],
+) -> DiffRow:
+    left_segs, right_segs = _diff_line_pair(left_line, right_line)
+    left_has_remove = any(seg.kind == "remove" for seg in left_segs)
+    right_has_add = any(seg.kind == "add" for seg in right_segs)
+    return DiffRow(
+        left=DiffSide(
+            left_line_number,
+            "-" if left_has_remove else "=",
+            "remove" if left_has_remove else "same",
+            left_segs,
+        ),
+        right=DiffSide(
+            right_line_number,
+            "+" if right_has_add else "=",
+            "add" if right_has_add else "same",
+            right_segs,
+        ),
         changed=True,
     )
 
 
 def _replace_rows(
-    left_slice: Sequence[str],
+    left_slice: Sequence[tuple[str, str]],
     left_start: int,
-    right_slice: Sequence[str],
+    right_slice: Sequence[tuple[str, str]],
     right_start: int,
 ) -> tuple[list[DiffRow], int, int, int]:
     rows: list[DiffRow] = []
@@ -245,21 +339,10 @@ def _replace_rows(
         enumerate(right_slice, start=right_start),
     ):
         if left_pair is not None and right_pair is not None:
-            lno, ltext = left_pair
-            rno, rtext = right_pair
-            left_segs, right_segs = _inline_diff(ltext, rtext)
-            left_has_remove = any(seg.kind == "remove" for seg in left_segs)
-            right_has_add = any(seg.kind == "add" for seg in right_segs)
+            lno, lline = left_pair
+            rno, rline = right_pair
             changed += 1
-            rows.append(
-                DiffRow(
-                    left=DiffSide(
-                        lno, "-" if left_has_remove else "=", "remove" if left_has_remove else "same", left_segs
-                    ),
-                    right=DiffSide(rno, "+" if right_has_add else "=", "add" if right_has_add else "same", right_segs),
-                    changed=True,
-                )
-            )
+            rows.append(_changed_pair_row(lno, lline, rno, rline))
         elif left_pair is not None:
             removed += 1
             rows.append(_removed_row(*left_pair))
@@ -272,31 +355,40 @@ def _replace_rows(
 def diff_memory_texts(left_text: str, right_text: str) -> TextComparison:
     """Compute a line-aligned side-by-side diff with inline removal/addition spans."""
     identical = left_text == right_text
-    left_lines = _split_lines(left_text)
-    right_lines = _split_lines(right_text)
-    matcher = difflib.SequenceMatcher(None, left_lines, right_lines, autojunk=False)
+    left_lines = _split_lines_with_endings(left_text)
+    right_lines = _split_lines_with_endings(right_text)
+    left_contents = [content for content, _ in left_lines]
+    right_contents = [content for content, _ in right_lines]
+    matcher = difflib.SequenceMatcher(None, left_contents, right_contents, autojunk=False)
     rows: list[DiffRow] = []
     changed_lines = added_lines = removed_lines = 0
 
     for tag, i1, i2, j1, j2 in matcher.get_opcodes():
         if tag == "equal":
-            for offset, text in enumerate(left_lines[i1:i2]):
-                same = (DiffSegment("same", text),) if text else ()
-                rows.append(
-                    DiffRow(
-                        left=DiffSide(i1 + offset + 1, "=", "same", same),
-                        right=DiffSide(j1 + offset + 1, "=", "same", same),
-                        changed=False,
+            for offset in range(i2 - i1):
+                left_line = left_lines[i1 + offset]
+                right_line = right_lines[j1 + offset]
+                if left_line[1] == right_line[1]:
+                    text = left_line[0]
+                    same = (DiffSegment("same", text),) if text else ()
+                    rows.append(
+                        DiffRow(
+                            left=DiffSide(i1 + offset + 1, "=", "same", same),
+                            right=DiffSide(j1 + offset + 1, "=", "same", same),
+                            changed=False,
+                        )
                     )
-                )
+                else:
+                    changed_lines += 1
+                    rows.append(_changed_pair_row(i1 + offset + 1, left_line, j1 + offset + 1, right_line))
         elif tag == "delete":
-            for offset, text in enumerate(left_lines[i1:i2]):
+            for offset, line in enumerate(left_lines[i1:i2]):
                 removed_lines += 1
-                rows.append(_removed_row(i1 + offset + 1, text))
+                rows.append(_removed_row(i1 + offset + 1, line))
         elif tag == "insert":
-            for offset, text in enumerate(right_lines[j1:j2]):
+            for offset, line in enumerate(right_lines[j1:j2]):
                 added_lines += 1
-                rows.append(_added_row(j1 + offset + 1, text))
+                rows.append(_added_row(j1 + offset + 1, line))
         elif tag == "replace":
             block_rows, changed, added, removed = _replace_rows(left_lines[i1:i2], i1 + 1, right_lines[j1:j2], j1 + 1)
             rows.extend(block_rows)

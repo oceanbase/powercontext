@@ -87,7 +87,7 @@ limitations under the License.
             <div class="small text-secondary">{{ t.memory_compare_left }}</div>
             <div class="document-meta mt-1">
               <span class="badge bg-secondary-lt">{{ t.get(left.kind, left.kind) }}</span>
-              <code>{{ left.artifact_id }}</code>
+              <code class="memory-compare-artifact-id">{{ left.artifact_id }}</code>
               <span>{{ t.revision }} {{ left.revision }}</span>
               <a href="{{ left.detail_url }}">{{ t.memory_similar_open_revision }}</a>
             </div>
@@ -96,7 +96,7 @@ limitations under the License.
             <div class="small text-secondary">{{ t.memory_compare_right }}</div>
             <div class="document-meta mt-1">
               <span class="badge bg-secondary-lt">{{ t.get(right.kind, right.kind) }}</span>
-              <code>{{ right.artifact_id }}</code>
+              <code class="memory-compare-artifact-id">{{ right.artifact_id }}</code>
               <span>{{ t.revision }} {{ right.revision }}</span>
               <a href="{{ right.detail_url }}">{{ t.memory_similar_open_revision }}</a>
             </div>
@@ -110,12 +110,12 @@ limitations under the License.
             {%- if row.left.marker -%}<span class="memory-compare-sign" aria-hidden="true">{{ row.left.marker }}</span><span class="visually-hidden">{{ t.memory_compare_removed if row.left.marker == '-' else t.memory_compare_unchanged }}</span>{%- endif -%}
             {%- if row.left.line_number is not none -%}<span class="memory-compare-lineno">{{ row.left.line_number }}</span>{%- endif -%}
           </th>
-          <td class="memory-compare-cell is-{{ row.left.kind }}">{%- for seg in row.left.segments -%}{%- if seg.kind == 'remove' -%}<del class="memory-compare-del">{{ seg.text }}</del>{%- else -%}{{ seg.text }}{%- endif -%}{%- endfor -%}</td>
+          <td class="memory-compare-cell is-{{ row.left.kind }}">{%- for seg in row.left.segments -%}{%- if seg.kind == 'remove' -%}<del class="memory-compare-del{% if seg.is_line_ending %} memory-compare-eol{% endif %}"{% if seg.is_line_ending %} data-line-ending="{{ seg.text }}"{% endif %}>{{ seg.text }}</del>{%- else -%}{{ seg.text }}{%- endif -%}{%- endfor -%}</td>
           <th scope="row" class="memory-compare-gutter is-{{ row.right.kind }}">
             {%- if row.right.marker -%}<span class="memory-compare-sign" aria-hidden="true">{{ row.right.marker }}</span><span class="visually-hidden">{{ t.memory_compare_added if row.right.marker == '+' else t.memory_compare_unchanged }}</span>{%- endif -%}
             {%- if row.right.line_number is not none -%}<span class="memory-compare-lineno">{{ row.right.line_number }}</span>{%- endif -%}
           </th>
-          <td class="memory-compare-cell is-{{ row.right.kind }}">{%- for seg in row.right.segments -%}{%- if seg.kind == 'add' -%}<ins class="memory-compare-ins">{{ seg.text }}</ins>{%- else -%}{{ seg.text }}{%- endif -%}{%- endfor -%}</td>
+          <td class="memory-compare-cell is-{{ row.right.kind }}">{%- for seg in row.right.segments -%}{%- if seg.kind == 'add' -%}<ins class="memory-compare-ins{% if seg.is_line_ending %} memory-compare-eol{% endif %}"{% if seg.is_line_ending %} data-line-ending="{{ seg.text }}"{% endif %}>{{ seg.text }}</ins>{%- else -%}{{ seg.text }}{%- endif -%}{%- endfor -%}</td>
         </tr>
         {% endfor %}
       </tbody>

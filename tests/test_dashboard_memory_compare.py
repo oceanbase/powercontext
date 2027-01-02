@@ -17,7 +17,11 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import shutil
+import subprocess
 from html import unescape
+from pathlib import Path
 from typing import Any, cast
 from urllib.parse import parse_qs, urlsplit
 
@@ -29,6 +33,7 @@ from fastapi.testclient import TestClient
 from powercontext.builtin.runtime.atomic_memory import ScopedAtomicMemory
 from powercontext.server.dashboard.memory_compare import (
     MAX_SIMILAR_QUERY_LENGTH,
+    DiffSegment,
     diff_memory_texts,
     prepare_similar_query,
     select_similar_hits,
@@ -312,8 +317,8 @@ def test_python_version_scenario_exact_revisions_identical_and_scope_isolation(d
     )
     assert compared_diff.status_code == 200, compared_diff.text
     assert compared_diff.headers["cache-control"] == "no-store"
-    assert f"<code>{m_py311['artifact_id']}</code>" in compared_diff.text
-    assert f"<code>{m_py312['artifact_id']}</code>" in compared_diff.text
+    assert f'<code class="memory-compare-artifact-id">{m_py311["artifact_id"]}</code>' in compared_diff.text
+    assert f'<code class="memory-compare-artifact-id">{m_py312["artifact_id"]}</code>' in compared_diff.text
     assert "Revision 1" in compared_diff.text
     assert "Fact" in compared_diff.text or "fact" in compared_diff.text
     assert "Decision" in compared_diff.text or "decision" in compared_diff.text
@@ -339,8 +344,8 @@ def test_python_version_scenario_exact_revisions_identical_and_scope_isolation(d
     assert compared_same.status_code == 200, compared_same.text
     assert 'data-compare-identical="1"' in compared_same.text
     assert "Identical text" in compared_same.text
-    assert f"<code>{m_py311['artifact_id']}</code>" in compared_same.text
-    assert f"<code>{m_identical['artifact_id']}</code>" in compared_same.text
+    assert f'<code class="memory-compare-artifact-id">{m_py311["artifact_id"]}</code>' in compared_same.text
+    assert f'<code class="memory-compare-artifact-id">{m_identical["artifact_id"]}</code>' in compared_same.text
 
     # Updating m_py312 to revision 2 MUST NOT cause comparison of revision 1 to substitute revision 2.
     m_py312_v2 = _replace_memory(
@@ -828,3 +833,516 @@ def test_invalid_compare_and_same_artifact_requests_return_422(
     )
     assert same_artifact.status_code == 422
     assert "two different memory revisions" in same_artifact.text
+
+
+def test_compare_header_preserves_artifact_id_case_against_tabler_uppercase(dashboard: TestClient) -> None:
+    scope = "scope-case"
+    left_id = "art_Ab12cD"
+    right_id = "art_Xy98zW"
+    memories = {
+        (scope, left_id, 1): {"kind": "fact", "text": "Use Python 3.11."},
+        (scope, right_id, 1): {"kind": "decision", "text": "Use Python 3.12."},
+    }
+    app, _ = _mock_dashboard_app(
+        memories=memories,
+        states={},
+        search_handler=lambda _body: JSONResponse({"mode": "text", "hits": []}),
+    )
+    with TestClient(app) as client:
+        response = client.get(
+            "/dashboard/notes/compare",
+            params={
+                "scope": scope,
+                "left_artifact": left_id,
+                "left_revision": 1,
+                "right_artifact": right_id,
+                "right_revision": 1,
+                "lang": "en",
+            },
+        )
+        assert response.status_code == 200, response.text
+        assert f'<code class="memory-compare-artifact-id">{left_id}</code>' in response.text
+        assert f'<code class="memory-compare-artifact-id">{right_id}</code>' in response.text
+
+    css_res = dashboard.get("/dashboard/static/layout.css")
+    assert css_res.status_code == 200
+    assert ".memory-compare-table thead th.memory-compare-col-head" in css_res.text
+    assert ".memory-compare-artifact-id { text-transform: none;" in css_res.text
+
+
+def test_diff_and_panel_visibly_represent_line_ending_changes(dashboard: TestClient) -> None:
+    crlf_vs_lf = diff_memory_texts("alpha\r\nbeta", "alpha\nbeta")
+    assert crlf_vs_lf.identical is False
+    assert crlf_vs_lf.changed_lines == 1
+    assert len(crlf_vs_lf.rows) == 2
+    assert crlf_vs_lf.rows[0].changed is True
+    assert crlf_vs_lf.rows[0].left.marker == "-"
+    assert crlf_vs_lf.rows[0].right.marker == "+"
+    assert crlf_vs_lf.rows[0].left.segments == (
+        DiffSegment("same", "alpha"),
+        DiffSegment("remove", "CRLF", is_line_ending=True),
+    )
+    assert crlf_vs_lf.rows[0].right.segments == (
+        DiffSegment("same", "alpha"),
+        DiffSegment("add", "LF", is_line_ending=True),
+    )
+    assert crlf_vs_lf.rows[1].changed is False
+
+    trailing_eol = diff_memory_texts("alpha\n", "alpha")
+    assert trailing_eol.identical is False
+    assert trailing_eol.changed_lines == 1
+    assert trailing_eol.rows[0].left.segments == (
+        DiffSegment("same", "alpha"),
+        DiffSegment("remove", "LF", is_line_ending=True),
+    )
+    assert trailing_eol.rows[0].right.segments == (DiffSegment("same", "alpha"),)
+
+    cr_vs_lf = diff_memory_texts("alpha\rbeta", "alpha\nbeta")
+    assert cr_vs_lf.identical is False
+    assert cr_vs_lf.rows[0].left.segments[-1] == DiffSegment("remove", "CR", is_line_ending=True)
+    assert cr_vs_lf.rows[0].right.segments[-1] == DiffSegment("add", "LF", is_line_ending=True)
+
+    identical_crlf = diff_memory_texts("alpha\r\nbeta", "alpha\r\nbeta")
+    assert identical_crlf.identical is True
+    assert identical_crlf.changed_lines == 0
+    assert all(not row.changed for row in identical_crlf.rows)
+    assert all(not seg.is_line_ending for row in identical_crlf.rows for seg in row.left.segments + row.right.segments)
+
+    aligned = diff_memory_texts("alpha\r\nINSERTED\r\nbeta\r\ngamma", "alpha\nbeta\ngamma")
+    assert aligned.identical is False
+    assert aligned.removed_lines == 1
+    assert aligned.changed_lines == 2
+    assert len(aligned.rows) == 4
+    assert aligned.rows[1].left.segments == (DiffSegment("remove", "INSERTED"),)
+    assert aligned.rows[1].right.kind == "empty"
+    assert aligned.rows[2].left.segments[0] == DiffSegment("same", "beta")
+    assert aligned.rows[2].right.segments[0] == DiffSegment("same", "beta")
+    assert aligned.rows[3].changed is False
+
+    scope = create_scope(dashboard, "Line ending diff scope")["scope_id"]
+    m_crlf = _create_memory(dashboard, scope, "Line one\r\nLine two")
+    m_lf = _create_memory(dashboard, scope, "Line one\nLine two")
+    response = dashboard.get(
+        "/dashboard/notes/compare",
+        params={
+            "scope": scope,
+            "left_artifact": m_crlf["artifact_id"],
+            "left_revision": 1,
+            "right_artifact": m_lf["artifact_id"],
+            "right_revision": 1,
+            "lang": "en",
+        },
+    )
+    assert response.status_code == 200, response.text
+    assert 'data-compare-changed="1"' in response.text
+    assert '<tr class="memory-compare-row is-changed">' in response.text
+    assert '<del class="memory-compare-del memory-compare-eol" data-line-ending="CRLF">CRLF</del>' in response.text
+    assert '<ins class="memory-compare-ins memory-compare-eol" data-line-ending="LF">LF</ins>' in response.text
+
+
+def test_memory_compare_script_clears_all_layouts_on_access_loss_and_clears_feedback_on_close() -> None:
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node is required to execute memory-compare.js")
+    script_path = Path(__file__).resolve().parents[1] / "src/powercontext/server/dashboard/static/memory-compare.js"
+    harness = r"""
+const fs = require('node:fs');
+const assert = require('node:assert/strict');
+
+function attrToDatasetKey(name) {
+  return name.slice(5).replace(/-([a-z])/g, (_, ch) => ch.toUpperCase());
+}
+
+function selectorAttr(selector) {
+  const match = selector.match(/^\[([a-z0-9-]+)\]$/i);
+  if (!match) throw new Error(`Unsupported selector: ${selector}`);
+  return match[1];
+}
+
+class FakeElement {
+  constructor(tagName, attrs = {}) {
+    this.tagName = tagName.toUpperCase();
+    this.attrs = {};
+    this.dataset = {};
+    this.children = [];
+    this.parentNode = null;
+    this.textContent = '';
+    this.hidden = false;
+    this.disabled = false;
+    this.isConnected = true;
+    this.listeners = new Map();
+    for (const [key, value] of Object.entries(attrs)) {
+      this.setAttribute(key, value);
+    }
+  }
+
+  setAttribute(name, value) {
+    const str = String(value);
+    this.attrs[name] = str;
+    if (name.startsWith('data-')) {
+      this.dataset[attrToDatasetKey(name)] = str;
+    }
+  }
+
+  removeAttribute(name) {
+    delete this.attrs[name];
+    if (name.startsWith('data-')) {
+      delete this.dataset[attrToDatasetKey(name)];
+    }
+  }
+
+  getAttribute(name) {
+    return Object.prototype.hasOwnProperty.call(this.attrs, name) ? this.attrs[name] : null;
+  }
+
+  appendChild(child) {
+    if (child && child.isFragment) {
+      for (const item of child.children) this.appendChild(item);
+      return child;
+    }
+    child.parentNode = this;
+    child.isConnected = this.isConnected;
+    this.children.push(child);
+    return child;
+  }
+
+  replaceChildren(...nodes) {
+    for (const child of this.children) child.parentNode = null;
+    this.children = [];
+    for (const node of nodes) this.appendChild(node);
+  }
+
+  contains(target) {
+    let cur = target;
+    while (cur) {
+      if (cur === this) return true;
+      cur = cur.parentNode;
+    }
+    return false;
+  }
+
+  matches(selector) {
+    return selector.split(',').some(part => {
+      const attr = selectorAttr(part.trim());
+      return Object.prototype.hasOwnProperty.call(this.attrs, attr);
+    });
+  }
+
+  closest(selector) {
+    let cur = this;
+    while (cur) {
+      if (cur.matches(selector)) return cur;
+      cur = cur.parentNode;
+    }
+    return null;
+  }
+
+  querySelectorAll(selector) {
+    const found = [];
+    const walk = node => {
+      for (const child of node.children) {
+        if (child.matches(selector)) found.push(child);
+        walk(child);
+      }
+    };
+    walk(this);
+    return found;
+  }
+
+  querySelector(selector) {
+    return this.querySelectorAll(selector)[0] || null;
+  }
+
+  addEventListener(type, fn) {
+    if (!this.listeners.has(type)) this.listeners.set(type, []);
+    this.listeners.get(type).push(fn);
+  }
+
+  click() {
+    let cur = this;
+    const event = { target: this, preventDefault() {} };
+    while (cur) {
+      for (const fn of cur.listeners.get('click') || []) fn(event);
+      cur = cur.parentNode;
+    }
+  }
+}
+
+function parseMiniFragment(html) {
+  const fragment = { isFragment: true, children: [] };
+  const root = new FakeElement('div');
+  const dataAttrs = [...html.matchAll(/data-([a-z0-9-]+)="([^"]*)"/gi)];
+  for (const [, name, value] of dataAttrs) {
+    root.setAttribute(`data-${name}`, value);
+  }
+  if (html.includes('data-similar-fragment')) {
+    root.setAttribute('data-similar-fragment', '');
+    const btnA = new FakeElement('button', {
+      'data-compare-trigger': '',
+      'data-compare-url': '/dashboard/notes/compare?right=A',
+      'aria-pressed': 'false',
+    });
+    const btnB = new FakeElement('button', {
+      'data-compare-trigger': '',
+      'data-compare-url': '/dashboard/notes/compare?right=B',
+      'aria-pressed': 'false',
+    });
+    root.appendChild(btnA);
+    root.appendChild(btnB);
+  }
+  if (html.includes('data-compare-fragment')) {
+    root.setAttribute('data-compare-fragment', '');
+    const closeBtn = new FakeElement('button', { 'data-compare-close': '' });
+    root.appendChild(closeBtn);
+  }
+  fragment.children.push(root);
+  fragment.querySelector = sel => (root.matches(sel) ? root : root.querySelector(sel));
+  return fragment;
+}
+
+function makeCompareRoot(scope) {
+  const root = new FakeElement('section', {
+    'data-memory-compare': '',
+    'data-scope': scope,
+    'data-artifact': 'art_1',
+    'data-revision': '1',
+    'data-similar-url': `/dashboard/notes/similar?scope=${scope}`,
+    'data-loading': 'Searching similar...',
+    'data-error': 'Search failed',
+    'data-denied': 'Access lost',
+    'data-retry': 'Retry',
+    'data-compare-loading': 'Loading comparison...',
+    'data-compare-error': 'Compare failed',
+  });
+  const searchBtn = new FakeElement('button', { 'data-similar-search': '' });
+  const feedback = new FakeElement('p', { 'data-similar-feedback': '' });
+  feedback.hidden = true;
+  const results = new FakeElement('div', { 'data-similar-results': '' });
+  const panel = new FakeElement('div', { 'data-compare-panel': '' });
+  root.appendChild(searchBtn);
+  root.appendChild(feedback);
+  root.appendChild(results);
+  root.appendChild(panel);
+  return { root, searchBtn, feedback, results, panel };
+}
+
+function deferred() {
+  let resolve, reject;
+  const promise = new Promise((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+const flush = () => new Promise(resolve => setTimeout(resolve, 0));
+
+const wide = makeCompareRoot('scope-1');
+const narrow = makeCompareRoot('scope-1');
+const otherScope = makeCompareRoot('scope-2');
+const allRoots = [wide.root, narrow.root, otherScope.root];
+const docListeners = new Map();
+
+global.location = { href: 'http://testserver/dashboard/notes', pathname: '/dashboard/notes' };
+global.document = {
+  querySelectorAll(selector) {
+    if (selector === '[data-memory-compare]') return allRoots;
+    return [];
+  },
+  createElement(tag) {
+    if (tag === 'template') {
+      const tpl = { content: null };
+      Object.defineProperty(tpl, 'innerHTML', {
+        set(html) {
+          tpl.content = parseMiniFragment(html);
+        },
+      });
+      return tpl;
+    }
+    return new FakeElement(tag);
+  },
+  addEventListener(type, fn) {
+    if (!docListeners.has(type)) docListeners.set(type, []);
+    docListeners.get(type).push(fn);
+  },
+};
+
+const fetchQueue = [];
+global.fetch = (url, opts) => {
+  const next = fetchQueue.shift();
+  assert.ok(next, `Unexpected fetch: ${url}`);
+  return next(url, opts);
+};
+
+eval(fs.readFileSync(process.argv[1], 'utf8'));
+for (const fn of docListeners.get('DOMContentLoaded') || []) fn();
+
+const similarHtml = scope =>
+  `<div data-similar-fragment data-scope="${scope}" data-artifact="art_1" data-revision="1"></div>`;
+const compareHtml = scope =>
+  `<section data-compare-fragment data-scope="${scope}" data-left-artifact="art_1" data-left-revision="1"></section>`;
+const compareAccessLostHtml = scope =>
+  `<section data-compare-fragment data-scope="${scope}" data-left-artifact="art_1" data-left-revision="1" data-compare-access-lost="1"></section>`;
+
+(async () => {
+  // Scenario 1: Open suggestions & comparison in wide layout, start a pending compare in wide,
+  // then get a 401 from narrow search. Both layouts (and other scopes on 401) must clear and abort pending reads.
+  fetchQueue.push(async () => ({ status: 200, text: async () => similarHtml('scope-1') }));
+  wide.searchBtn.click();
+  await flush();
+  assert.equal(wide.results.children.length, 1);
+
+  fetchQueue.push(async () => ({ status: 200, text: async () => compareHtml('scope-1') }));
+  const wideCompareBtns = wide.results.querySelectorAll('[data-compare-trigger]');
+  wideCompareBtns[0].click();
+  await flush();
+  assert.equal(wide.panel.children.length, 1);
+
+  const pendingWideCompare = deferred();
+  let wideCompareAborted = false;
+  fetchQueue.push((_url, opts) => {
+    opts.signal.addEventListener('abort', () => {
+      wideCompareAborted = true;
+    });
+    return pendingWideCompare.promise;
+  });
+  wideCompareBtns[1].click();
+
+  fetchQueue.push(async () => ({ status: 200, text: async () => similarHtml('scope-2') }));
+  otherScope.searchBtn.click();
+  await flush();
+  assert.equal(otherScope.results.children.length, 1);
+
+  fetchQueue.push(async () => ({ status: 401, text: async () => 'unauthorized' }));
+  narrow.searchBtn.click();
+  await flush();
+
+  assert.equal(wideCompareAborted, true);
+  assert.equal(narrow.results.children.length, 0);
+  assert.equal(narrow.panel.children.length, 0);
+  assert.equal(narrow.feedback.textContent, 'Access lost');
+  assert.equal(wide.results.children.length, 0);
+  assert.equal(wide.panel.children.length, 0);
+  assert.equal(wide.feedback.textContent, 'Access lost');
+  assert.equal(otherScope.results.children.length, 0);
+
+  // Even if wide's late response resolves after abort, it must not repopulate the cleared panel.
+  pendingWideCompare.resolve({ status: 200, text: async () => compareHtml('scope-1') });
+  await flush();
+  assert.equal(wide.panel.children.length, 0);
+
+  // Scenario 2: 403 / access-lost fragment from narrow compare clears wide for same scope,
+  // aborts wide's pending search, and leaves otherScope intact.
+  fetchQueue.push(async () => ({ status: 200, text: async () => similarHtml('scope-1') }));
+  wide.searchBtn.click();
+  fetchQueue.push(async () => ({ status: 200, text: async () => similarHtml('scope-1') }));
+  narrow.searchBtn.click();
+  fetchQueue.push(async () => ({ status: 200, text: async () => similarHtml('scope-2') }));
+  otherScope.searchBtn.click();
+  await flush();
+
+  fetchQueue.push(async () => ({ status: 200, text: async () => compareHtml('scope-1') }));
+  wide.results.querySelectorAll('[data-compare-trigger]')[0].click();
+  await flush();
+  assert.equal(wide.panel.children.length, 1);
+
+  const pendingWideSearch = deferred();
+  let wideSearchAborted = false;
+  fetchQueue.push((_url, opts) => {
+    opts.signal.addEventListener('abort', () => {
+      wideSearchAborted = true;
+    });
+    return pendingWideSearch.promise;
+  });
+  wide.searchBtn.click();
+
+  fetchQueue.push(async () => ({ status: 404, text: async () => compareAccessLostHtml('scope-1') }));
+  narrow.results.querySelectorAll('[data-compare-trigger]')[0].click();
+  await flush();
+
+  assert.equal(wideSearchAborted, true);
+  assert.equal(wide.results.children.length, 0);
+  assert.equal(wide.panel.children.length, 0);
+  assert.equal(wide.feedback.textContent, 'Access lost');
+  assert.equal(narrow.results.children.length, 0);
+  assert.equal(narrow.panel.children.length, 0);
+  assert.equal(narrow.feedback.textContent, 'Access lost');
+  assert.equal(otherScope.results.children.length, 1);
+
+  pendingWideSearch.resolve({ status: 200, text: async () => similarHtml('scope-1') });
+  await flush();
+  assert.equal(wide.results.children.length, 0);
+
+  // Scenario 3: Load comparison A, start pending comparison B, close panel A before B finishes.
+  // Loading feedback must clear immediately and stay cleared after B settles.
+  fetchQueue.push(async () => ({ status: 200, text: async () => similarHtml('scope-1') }));
+  wide.searchBtn.click();
+  await flush();
+
+  fetchQueue.push(async () => ({ status: 200, text: async () => compareHtml('scope-1') }));
+  const buttons = wide.results.querySelectorAll('[data-compare-trigger]');
+  buttons[0].click();
+  await flush();
+  assert.equal(wide.panel.children.length, 1);
+  assert.equal(wide.feedback.hidden, true);
+
+  const pendingCompareB = deferred();
+  let compareBAborted = false;
+  fetchQueue.push((_url, opts) => {
+    opts.signal.addEventListener('abort', () => {
+      compareBAborted = true;
+    });
+    return pendingCompareB.promise;
+  });
+  buttons[1].click();
+  assert.equal(wide.feedback.textContent, 'Loading comparison...');
+  assert.equal(wide.feedback.hidden, false);
+
+  const closeBtn = wide.panel.querySelector('[data-compare-close]');
+  assert.ok(closeBtn);
+  closeBtn.click();
+
+  assert.equal(compareBAborted, true);
+  assert.equal(wide.panel.children.length, 0);
+  assert.equal(buttons[0].getAttribute('aria-pressed'), 'false');
+  assert.equal(buttons[1].getAttribute('aria-pressed'), 'false');
+  assert.equal(wide.feedback.textContent, '');
+  assert.equal(wide.feedback.hidden, true);
+
+  pendingCompareB.reject(new Error('aborted'));
+  await flush();
+  assert.equal(wide.panel.children.length, 0);
+  assert.equal(wide.feedback.textContent, '');
+  assert.equal(wide.feedback.hidden, true);
+
+  // Scenario 4: Closing a panel while a search is still in-flight preserves the search loading status.
+  fetchQueue.push(async () => ({ status: 200, text: async () => compareHtml('scope-1') }));
+  buttons[0].click();
+  await flush();
+  const pendingSearch = deferred();
+  fetchQueue.push(() => pendingSearch.promise);
+  wide.searchBtn.click();
+  assert.equal(wide.feedback.textContent, 'Searching similar...');
+  wide.panel.querySelector('[data-compare-close]').click();
+  assert.equal(wide.panel.children.length, 0);
+  assert.equal(wide.feedback.textContent, 'Searching similar...');
+  assert.equal(wide.feedback.hidden, false);
+  pendingSearch.resolve({ status: 200, text: async () => similarHtml('scope-1') });
+  await flush();
+  assert.equal(wide.feedback.textContent, '');
+  assert.equal(wide.feedback.hidden, true);
+
+  console.log(JSON.stringify({ ok: true }));
+})().catch(error => {
+  console.error(error);
+  process.exit(1);
+});
+"""
+    result = subprocess.run(
+        [node, "-e", harness, str(script_path)],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, f"stdout={result.stdout}\nstderr={result.stderr}"
+    assert json.loads(result.stdout.strip()) == {"ok": True}

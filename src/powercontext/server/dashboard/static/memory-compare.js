@@ -38,6 +38,20 @@ limitations under the License.
     setFeedback(root, message);
   }
 
+  function clearAccessLost(sourceRoot, allScopes = false) {
+    const scope = sourceRoot.dataset.scope;
+    const fallbackMessage = sourceRoot.dataset.denied || '';
+    for (const [instanceRoot, instanceState] of instances) {
+      if (!instanceRoot.isConnected) {
+        clearAll(instanceRoot, instanceState);
+        instances.delete(instanceRoot);
+        continue;
+      }
+      if (!allScopes && instanceRoot.dataset.scope !== scope) continue;
+      clearAll(instanceRoot, instanceState, instanceRoot.dataset.denied || fallbackMessage);
+    }
+  }
+
   function resetPressed(root, activeButton = null) {
     root.querySelectorAll('[data-compare-trigger]').forEach(button => {
       button.setAttribute('aria-pressed', button === activeButton ? 'true' : 'false');
@@ -85,7 +99,7 @@ limitations under the License.
         return;
       }
       if (response.status === 401 || response.status === 403) {
-        clearAll(root, state, root.dataset.denied);
+        clearAccessLost(root, response.status === 401);
         return;
       }
       const html = await response.text();
@@ -104,22 +118,25 @@ limitations under the License.
         throw new Error('foreign_fragment');
       }
       if (fragment.dataset.similarAccessLost === '1') {
-        clearAll(root, state, root.dataset.denied);
+        clearAccessLost(root, false);
         return;
       }
       results.replaceChildren(template.content);
-      setFeedback(root, '');
+      setFeedback(root, state.compareController ? root.dataset.compareLoading : '');
     } catch {
       if (!root.isConnected || state.suspended || state.searchToken !== token || state.searchController !== controller) {
         return;
       }
-      setFeedback(root, '');
+      setFeedback(root, state.compareController ? root.dataset.compareLoading : '');
       renderClientRetry(results, root.dataset.error, 'data-similar-retry', root.dataset.retry);
     } finally {
       clearTimeout(deadline);
-      if (root.isConnected && state.searchController === controller && !state.suspended) {
-        if (trigger) trigger.disabled = false;
-        root.removeAttribute('aria-busy');
+      if (state.searchController === controller) {
+        state.searchController = null;
+        if (root.isConnected && !state.suspended) {
+          if (trigger) trigger.disabled = false;
+          root.removeAttribute('aria-busy');
+        }
       }
     }
   }
@@ -144,7 +161,7 @@ limitations under the License.
         return;
       }
       if (response.status === 401 || response.status === 403) {
-        clearAll(root, state, root.dataset.denied);
+        clearAccessLost(root, response.status === 401);
         return;
       }
       const html = await response.text();
@@ -163,19 +180,22 @@ limitations under the License.
         throw new Error('foreign_fragment');
       }
       if (fragment.dataset.compareAccessLost === '1') {
-        clearAll(root, state, root.dataset.denied);
+        clearAccessLost(root, false);
         return;
       }
       panel.replaceChildren(template.content);
-      setFeedback(root, '');
+      setFeedback(root, state.searchController ? root.dataset.loading : '');
     } catch {
       if (!root.isConnected || state.suspended || state.compareToken !== token || state.compareController !== controller) {
         return;
       }
-      setFeedback(root, '');
+      setFeedback(root, state.searchController ? root.dataset.loading : '');
       renderClientRetry(panel, root.dataset.compareError, 'data-compare-retry', root.dataset.retry, url);
     } finally {
       clearTimeout(deadline);
+      if (state.compareController === controller) {
+        state.compareController = null;
+      }
     }
   }
 
@@ -219,6 +239,7 @@ limitations under the License.
           state.compareController = null;
           root.querySelector('[data-compare-panel]')?.replaceChildren();
           resetPressed(root, null);
+          setFeedback(root, state.searchController ? root.dataset.loading : '');
         }
       });
     });
