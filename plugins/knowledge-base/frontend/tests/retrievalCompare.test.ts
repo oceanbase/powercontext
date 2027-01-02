@@ -348,6 +348,50 @@ test("createCompareRunner clears all results and aborts siblings on 401 or 403 a
   }
 });
 
+test("createCompareRunner clears all columns when single-mode retryMode rejects with 401 or 403", async () => {
+  for (const status of [401, 403] as const) {
+    let vectorAttempts = 0;
+    const hitA = makeHit({ chunk_id: "c-a" });
+    const hitB = makeHit({ chunk_id: "c-b" });
+
+    const retrieve: RetrieveFn = async (_space, _scopes, _query, mode) => {
+      if (mode === "fts") return { hits: [hitA] };
+      if (mode === "hybrid") return { hits: [hitB] };
+      vectorAttempts += 1;
+      if (vectorAttempts === 1) throw new ApiError(504, "504：vector timeout");
+      throw new ApiError(status, `${status}：denied on retry`);
+    };
+
+    let latest: CompareControllerState | undefined;
+    const runner = createCompareRunner(retrieve, (next) => {
+      latest = next;
+    });
+
+    runner.runCompare("space-1", ["kb-1"], "backup");
+    await flushMicrotasks();
+
+    assert.equal(latest?.active, true);
+    assert.equal(latest?.modes.fts.status, "success");
+    assert.equal(latest?.modes.fts.hits.length, 1);
+    assert.equal(latest?.modes.hybrid.status, "success");
+    assert.equal(latest?.modes.hybrid.hits.length, 1);
+    assert.equal(latest?.modes.vector.status, "error");
+
+    assert.equal(runner.retryMode("vector"), true);
+    await flushMicrotasks();
+
+    assert.equal(latest?.active, false);
+    assert.equal(latest?.snapshot, null);
+    assert.ok(latest?.accessDeniedError instanceof ApiError);
+    assert.equal((latest?.accessDeniedError as ApiError).status, status);
+    for (const mode of ["fts", "vector", "hybrid"] as const) {
+      assert.equal(latest?.modes[mode].status, "idle");
+      assert.equal(latest?.modes[mode].hits.length, 0);
+      assert.equal(latest?.modes[mode].error, null);
+    }
+  }
+});
+
 test("createCompareRunner ignores late responses from earlier runs and after scope clearing", async () => {
   const run1Fts = deferred<{ hits: Hit[] }>();
   const run1Vec = deferred<{ hits: Hit[] }>();

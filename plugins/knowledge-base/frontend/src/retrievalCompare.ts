@@ -43,7 +43,6 @@ export type HitComparison = {
   rank: number;
   ranks: Partial<Record<CompareMode, number>>;
   matchedModes: CompareMode[];
-  otherModes: CompareMode[];
   kind: CompareMatchKind;
 };
 
@@ -56,7 +55,6 @@ export type CompareSummary = {
 
 export type CompareAnalysis = {
   allSucceeded: boolean;
-  hasAnySettled: boolean;
   isLoadingAny: boolean;
   columns: Record<CompareMode, HitComparison[]>;
   summary: CompareSummary;
@@ -104,9 +102,6 @@ export function createLoadingCompareState(): CompareModesState {
  */
 export function analyzeCompareModes(state: CompareModesState): CompareAnalysis {
   const allSucceeded = COMPARE_MODES.every((mode) => state[mode].status === "success");
-  const hasAnySettled = COMPARE_MODES.some(
-    (mode) => state[mode].status === "success" || state[mode].status === "error",
-  );
   const isLoadingAny = COMPARE_MODES.some((mode) => state[mode].status === "loading");
 
   const ranksByKey = new Map<string, Partial<Record<CompareMode, number>>>();
@@ -137,7 +132,6 @@ export function analyzeCompareModes(state: CompareModesState): CompareAnalysis {
       const key = hitIdentityKey(hit);
       const ranks = ranksByKey.get(key) ?? { [mode]: index + 1 };
       const matchedModes = COMPARE_MODES.filter((candidate) => ranks[candidate] !== undefined);
-      const otherModes = matchedModes.filter((candidate) => candidate !== mode);
       let kind: CompareMatchKind;
       if (matchedModes.length === COMPARE_MODES.length) {
         kind = "all";
@@ -152,7 +146,6 @@ export function analyzeCompareModes(state: CompareModesState): CompareAnalysis {
         rank: index + 1,
         ranks,
         matchedModes,
-        otherModes,
         kind,
       };
     });
@@ -175,7 +168,6 @@ export function analyzeCompareModes(state: CompareModesState): CompareAnalysis {
 
   return {
     allSucceeded,
-    hasAnySettled,
     isLoadingAny,
     columns,
     summary: {

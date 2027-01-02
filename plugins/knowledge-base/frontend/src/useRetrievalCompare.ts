@@ -64,10 +64,9 @@ export function createInitialControllerState(): CompareControllerState {
 }
 
 export type CompareRunner = {
-  getState(): CompareControllerState;
   runCompare(space: string, scopes: readonly string[], query: string): boolean;
   retryMode(mode: CompareMode): boolean;
-  clear(options?: { showStaleNotice?: boolean; preserveValidation?: boolean }): void;
+  clear(options?: { showStaleNotice?: boolean }): void;
   dispose(): void;
 };
 
@@ -147,7 +146,7 @@ export function createCompareRunner(
     );
   };
 
-  const clear = (options?: { showStaleNotice?: boolean; preserveValidation?: boolean }) => {
+  const clear = (options?: { showStaleNotice?: boolean }) => {
     const hadRun = state.active || state.snapshot !== null;
     abortAll();
     runGen += 1;
@@ -155,7 +154,7 @@ export function createCompareRunner(
       active: false,
       snapshot: null,
       modes: createIdleCompareState(),
-      validationError: options?.preserveValidation ? state.validationError : null,
+      validationError: null,
       accessDeniedError: null,
       staleNotice: options?.showStaleNotice ? state.staleNotice || hadRun : false,
     });
@@ -222,7 +221,6 @@ export function createCompareRunner(
   };
 
   return {
-    getState: () => state,
     runCompare,
     retryMode,
     clear,
@@ -235,18 +233,16 @@ export function useRetrievalCompare({
   scopes,
   query,
   documentChangeSignature,
-  retrieveFn = service.retrieve,
 }: {
   space: string;
   scopes: string[];
   query: string;
   documentChangeSignature: string;
-  retrieveFn?: RetrieveFn;
 }) {
   const [state, setState] = useState<CompareControllerState>(createInitialControllerState);
   const runnerRef = useRef<CompareRunner | null>(null);
   if (!runnerRef.current) {
-    runnerRef.current = createCompareRunner(retrieveFn, setState);
+    runnerRef.current = createCompareRunner(service.retrieve, setState);
   }
 
   useEffect(() => {
@@ -279,7 +275,7 @@ export function useRetrievalCompare({
   const retryMode = useCallback((mode: CompareMode) => runnerRef.current?.retryMode(mode) ?? false, []);
 
   const clear = useCallback(
-    (options?: { showStaleNotice?: boolean; preserveValidation?: boolean }) => runnerRef.current?.clear(options),
+    (options?: { showStaleNotice?: boolean }) => runnerRef.current?.clear(options),
     [],
   );
 

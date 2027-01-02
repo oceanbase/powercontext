@@ -13,7 +13,7 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 */
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import { Alert, Button, Card, Empty, Flex, Input, Select, Typography } from "@oceanbase/design";
 import { SearchOutlined, SwapOutlined } from "@oceanbase/icons";
 import { useDocumentChanges, useHostContext, useRetrieve } from "../hooks";
@@ -60,17 +60,6 @@ export function Retrieval({
     documentChangeSignature,
   });
 
-  const prevSpaceRef = useRef(space);
-  useEffect(() => {
-    if (prevSpaceRef.current !== space) {
-      prevSpaceRef.current = space;
-      setScopes(initialScope ? [initialScope] : libraries.map((k) => k.scope_id));
-      setSubmitted("");
-      setGeneration((value) => value + 1);
-      mutation.reset();
-    }
-  }, [space, initialScope, libraries, mutation]);
-
   const invalidateSingle = () => {
     setGeneration((value) => value + 1);
     mutation.reset();
@@ -97,6 +86,7 @@ export function Retrieval({
   };
 
   const singleError = view === "single" && submitted === signature ? mutation.error : null;
+  const accessDeniedError = singleError || compare.accessDeniedError;
   const accessDenied = isAccessDenied(singleError) || isAccessDenied(compare.accessDeniedError);
   const scopeLimitWarning =
     scopes.length > MAX_COMPARE_SCOPES
@@ -175,11 +165,7 @@ export function Retrieval({
           type="error"
           showIcon
           message={copy.accessDeniedNotice}
-          description={
-            (singleError || compare.accessDeniedError) instanceof Error
-              ? (singleError || compare.accessDeniedError as Error).message
-              : String(singleError || compare.accessDeniedError)
-          }
+          description={accessDeniedError instanceof Error ? accessDeniedError.message : String(accessDeniedError)}
         />
       ) : (
         <Failure error={singleError} />

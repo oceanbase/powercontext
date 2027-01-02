@@ -230,19 +230,8 @@ export function useRetry(scope: string) {
 }
 export const useRetrieve = () =>
   useMutation({
-    mutationFn: ({
-      space,
-      scopes,
-      query,
-      mode,
-      limit = 10,
-    }: {
-      space: string;
-      scopes: string[];
-      query: string;
-      mode: string;
-      limit?: number;
-    }) => service.retrieve(space, scopes, query, mode, limit),
+    mutationFn: ({ space, scopes, query, mode }: { space: string; scopes: string[]; query: string; mode: string }) =>
+      service.retrieve(space, scopes, query, mode),
   });
 
 export type ProcessingTarget = { scope: string; document: string; request: string };

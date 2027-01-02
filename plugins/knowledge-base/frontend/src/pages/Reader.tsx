@@ -86,11 +86,11 @@ export function Reader({
   }
   const requestedExactRevision = location.revision !== undefined && revision === location.revision;
   const revisionUnavailable =
-    requestedExactRevision &&
-    (isNotFound(directory.error) || isNotFound(head.error) || (isNotFound(body.error) && !directory.data));
+    requestedExactRevision && (isNotFound(directory.error) || isNotFound(head.error));
   const chunkUnavailable =
     requestedExactRevision &&
     !revisionUnavailable &&
+    !!directory.data &&
     !!location.chunk &&
     selectedId === location.chunk &&
     isNotFound(body.error);
@@ -229,6 +229,8 @@ export function Reader({
                   />
                 </Space>
                 {location.chunk &&
+                  !revisionUnavailable &&
+                  !!directory.data &&
                   !chunks.some((c) => c.chunk_id === location.chunk) &&
                   location.revision === revision && (
                     <Button
@@ -328,7 +330,7 @@ export function Reader({
                 description={copy.reader.chunkUnavailableDescription}
               />
             ) : (
-              !revisionUnavailable && <Failure error={body.error} />
+              !revisionUnavailable && !(requestedExactRevision && directory.isPending) && <Failure error={body.error} />
             )}
             {body.isFetching && <Spin />}
             {body.data && (
