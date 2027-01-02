@@ -180,6 +180,29 @@ test("retries a timed-out search without editing query, deduplicates rapid click
   ).toBeTruthy();
 });
 
+test("keeps Retry after a temporary authentication outage", async () => {
+  vi.useFakeTimers();
+  const search = vi
+    .spyOn(desktopApi, "search")
+    .mockRejectedValueOnce({ code: "timeout" })
+    .mockRejectedValueOnce({ code: "authentication_unavailable" });
+
+  render(
+    <TooltipProvider>
+      <MemoryWorkspace state={makeState(1)} language="en" />
+    </TooltipProvider>,
+  );
+
+  const input = screen.getByRole("textbox", { name: "Search memories" });
+  fireEvent.change(input, { target: { value: "release" } });
+  await act(() => vi.advanceTimersByTimeAsync(250));
+
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+  await waitFor(() => expect(search).toHaveBeenCalledTimes(2));
+  const retryAgain = screen.getByRole("button", { name: "Retry" });
+  expect((retryAgain as HTMLButtonElement).disabled).toBe(false);
+});
+
 test("replaces a search error with an empty state when retry returns zero hits", async () => {
   vi.useFakeTimers();
   const search = vi
