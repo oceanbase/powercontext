@@ -25,6 +25,11 @@ from sqlalchemy.exc import DBAPIError
 
 from powercontext.builtin.persistence.database import storage_error_code
 
+GATEWAY_REPLAY_REQUIRED = (
+    "missing table pc_gateway_conversations or replay storage: "
+    "run powercontext server db-migrate apply --bundle gateway-state"
+)
+
 
 def digest(value: Any) -> str:
     """Hash a canonical JSON value without including it in diagnostics."""

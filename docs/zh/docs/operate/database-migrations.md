@@ -18,7 +18,7 @@ PowerContext 使用 Alembic 管理受管数据库版本，仅在目标库中新�
 - **1.3.0**：`s1300 → s1400 → s1401 → s1402 → v1_4_1_004 → v1_4_1_005 → v1_4_1_006 → v1_5_0_001 → v1_5_0_002 → v1_5_0_003 → v1_5_0_004 → v1_5_0_005 → v1_5_0_006 → v1_6_0 → v1_6_3 → v1_6_4 → v1_6_5 → 000`
 - **1.4.0**：通过独立冻结的来源桥接接入，`r1400 → s1400 → s1401 → s1402 → v1_4_1_004 → v1_4_1_005 → v1_4_1_006 → v1_5_0_001 → v1_5_0_002 → v1_5_0_003 → v1_5_0_004 → v1_5_0_005 → v1_5_0_006 → v1_6_0 → v1_6_3 → v1_6_4 → v1_6_5 → 000`
 
-两条路径都在 `v1_6_5` 之后接入共享修订 `000`。配置 `POWERCONTEXT_SERVER_GATEWAY_STATE_TOKEN` 后，Server 升级至 `000` 时会创建两张 Gateway 表。未配置时默认迁移跳过这两张表。若数据库已到达 `000` 且缺少这两张表，请在启用令牌前显式补装。需要重放存储时，在每一步（包括验证）都指定 `--bundle gateway-state`。该操作执行完整 Server 迁移，也能为已到达 Server 最新修订的数据库补装组件。请先停止写入，并遵循 Server 维护的备份与协调要求。已有的 1.6.5 Gateway 会话会保留，快照修订号从零开始。
+两条路径都在 `v1_6_5` 之后接入共享修订 `000`。配置 `POWERCONTEXT_SERVER_GATEWAY_STATE_TOKEN` 后，Server 升级至 `000` 时会配置 Gateway 会话和重放存储。未配置令牌时，默认迁移保持 Gateway 存储不变。若数据库已到达 `000` 且缺少重放存储，请在启用令牌前显式补装。需要重放存储时，在每一步（包括验证）都指定 `--bundle gateway-state`。该操作执行完整 Server 迁移，也能为已到达 Server 最新修订的数据库补装组件。请先停止写入，并遵循 Server 维护的备份与协调要求。已有的 1.6.5 Gateway 会话会保留，快照修订号从零开始。
 
 ```bash
 powercontext server db-migrate plan --bundle gateway-state --env-file .env
@@ -142,7 +142,9 @@ SQLite、嵌入式 seekDB（自 `0.1.0` 起引入）与 OceanBase 共用同一�
 - `pc_dream_runs` 上的 `ix_pc_dream_operation_list` 支持按操作分页读取 Dream 运行历史。
 - `pc_access_relationships` 上的 `ix_pc_access_relationships_subject_resource` 和 `ix_pc_access_relationships_scope_binding` 支持权限查询和按 Scope 分页列出绑定。
 
-启用向量存储时，迁移还会创建 `pc_vector_backfill_state`，用于记录历史向量的补算进度。启用 Gateway 会话状态时，迁移会创建 `pc_gateway_conversations` 和索引 `ix_pc_gateway_expiry`，MySQL 兼容后端还会创建 `pc_gateway_epoch_admission`。关闭 Gateway 会话状态会保留已有表。
+启用向量存储时，迁移还会创建 `pc_vector_backfill_state`，用于记录历史向量的补算进度。
+
+1.6.5 版本可单独创建 Gateway 会话存储，不含重放存储。启用 Gateway 会话状态并从 1.6.4 升级时，修订 `000` 会创建 `pc_gateway_conversations` 和索引 `ix_pc_gateway_expiry`，MySQL 兼容后端还会创建 `pc_gateway_epoch_admission`。如果已有 1.6.5 的会话表，`000` 会保留原有记录，并新增默认值为零的 `snapshot_revision` 列。两种情况下，`000` 都会创建 `pc_gateway_replay_blocks` 和索引 `ix_pc_gateway_replay_blocks_order`。关闭 Gateway 会话状态会保留已有表。
 
 即使未启用向量和 Gateway 会话状态，已有受管数据库也需要离线完成整库迁移。迁移前停止所有旧版 Server、Worker 及其他写入者，并暂停自动重启。新旧节点不能混用，旧版节点可能无法及时识别按 Scope 撤销的权限。请[备份数据库及其维护证据](#备份选择)，再依次执行 `powercontext server db-migrate` 的 `plan`、`apply` 和 `verify` 子命令。验证通过后再启动服务。
 
