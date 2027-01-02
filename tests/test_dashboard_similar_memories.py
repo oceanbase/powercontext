@@ -449,6 +449,8 @@ def test_scope_revocation_blocks_comparison_even_for_artifact_owner(dashboard: T
     for response in (_similar(dashboard, scope, ids["S"]), _compare(dashboard, scope, ids["S"], ids["P"])):
         assert response.status_code == 403
         assert "Python" not in response.text
+    status = dashboard.get("/dashboard/artifact-processing-status", params={"scope": scope, "family": "atomic-memory"})
+    assert status.status_code == 403
 
 
 def test_flow_completes_with_dashboard_session_only(dashboard: TestClient) -> None:

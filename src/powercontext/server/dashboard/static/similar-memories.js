@@ -54,18 +54,19 @@ limitations under the License.
     root.querySelector('[data-similar-feedback]').textContent = '';
   }
 
-  function revoke(status) {
+  function revoke(status, scope) {
     for (const [root, state] of instances) {
+      if (scope !== undefined && root.dataset.scope !== scope) continue;
       clear(root, state);
       root.querySelector('[data-similar-feedback]').textContent = status === 401 ? root.dataset.signIn : root.dataset.denied;
     }
   }
 
-  function sameOrigin(input) {
+  function resolve(input) {
     try {
-      return new URL(input instanceof Request ? input.url : String(input), location.href).origin === location.origin;
+      return new URL(input instanceof Request ? input.url : String(input), location.href);
     } catch {
-      return false;
+      return null;
     }
   }
 
@@ -73,9 +74,14 @@ limitations under the License.
   const nativeFetch = window.fetch;
   window.fetch = function (...args) {
     const pending = nativeFetch.apply(this, args);
-    if (!sameOrigin(args[0])) return pending;
+    const url = resolve(args[0]);
+    if (url?.origin !== location.origin) return pending;
     return pending.then(response => {
       if (response.status === 401 && instances.size) revoke(401);
+      // Processing status requires scope.read for the Scope it names.
+      if (response.status === 403 && url.pathname === '/dashboard/artifact-processing-status') {
+        revoke(403, url.searchParams.get('scope'));
+      }
       return response;
     });
   };

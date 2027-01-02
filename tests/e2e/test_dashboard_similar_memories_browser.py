@@ -25,6 +25,7 @@ from powercontext.server.dashboard.preferences import CATALOGS
 from tests.test_dashboard import create_scope
 from tests.test_dashboard import dashboard as dashboard
 from tests.test_dashboard_profile_prompts import _launch_playwright_browser
+from tests.test_dashboard_scope_selection import _bindings, _revoke, _revoke_observer
 from tests.test_dashboard_similar_memories import _memory, _revise
 
 S = "This project requires Python 3.11."
@@ -81,6 +82,12 @@ def _fulfillment(client: TestClient, request: Any) -> dict[str, Any]:
         },
         "body": response.content,
     }
+
+
+def _revoke_scope(client: TestClient, scope: str) -> None:
+    for binding in _bindings(client, {"type": "scope", "scope_id": scope}):
+        if binding["resource"]["type"] == "scope":
+            _revoke(client, binding)
 
 
 def _open(page: Any, client: TestClient, ids: dict[str, str], lang: str = "en") -> Any:
@@ -271,7 +278,8 @@ def test_access_loss_clears_comparison(dashboard: TestClient, action: str) -> No
             browser.close()
 
 
-def test_session_loss_from_processing_clears_both_layouts(dashboard: TestClient) -> None:
+@pytest.mark.parametrize(("loss", "width"), [("session", 1400), ("scope", 1400), ("scope", 390)])
+def test_access_loss_from_processing_clears_both_layouts(dashboard: TestClient, loss: str, width: int) -> None:
     playwright = pytest.importorskip("playwright.sync_api")
     ids = _seed(dashboard)
     holding: list[bool] = []
@@ -308,12 +316,17 @@ def test_session_loss_from_processing_clears_both_layouts(dashboard: TestClient)
             playwright.expect(desktop.locator("[data-similar-comparison] ins")).to_have_text("3.12")
             playwright.expect(mobile.locator("[data-similar-compare]")).to_have_count(2)
 
-            page.set_viewport_size({"width": 1400, "height": 900})
-            page.context.clear_cookies()
+            page.set_viewport_size({"width": width, "height": 900})
+            if loss == "session":
+                page.context.clear_cookies()
+            else:
+                _revoke_scope(dashboard, ids["A"])
             with page.expect_response("**/dashboard/artifact-processing-status?**") as status:
                 page.locator("[data-artifact-processing] [data-processing-refresh]").click()
-            assert status.value.status == 401
-            message = CATALOGS["en"]["similar_memories_sign_in_required"]
+            assert status.value.status == (401 if loss == "session" else 403)
+            message = CATALOGS["en"][
+                "similar_memories_sign_in_required" if loss == "session" else "similar_memories_access_denied"
+            ]
 
             def assert_cleared() -> None:
                 for root in (desktop, mobile):
@@ -326,6 +339,40 @@ def test_session_loss_from_processing_clears_both_layouts(dashboard: TestClient)
             route.fulfill(**response)
             page.wait_for_timeout(500)
             assert_cleared()
+            assert errors == []
+        finally:
+            browser.close()
+
+
+@pytest.mark.parametrize("denial", ["scope_options", "other_scope_processing"])
+def test_unrelated_denial_keeps_comparison(dashboard: TestClient, denial: str) -> None:
+    playwright = pytest.importorskip("playwright.sync_api")
+    ids = _seed(dashboard)
+    with playwright.sync_playwright() as runtime:
+        browser = _launch_playwright_browser(playwright, runtime)
+        try:
+            page = browser.new_page(viewport={"width": 1400, "height": 900})
+            errors: list[Any] = []
+            page.on("pageerror", lambda error: errors.append(error))
+            _route(page, dashboard)
+            root = _open(page, dashboard, ids)
+            root.locator("[data-similar-search]").click()
+            root.locator(f'[data-similar-compare][data-right-artifact="{ids["P"]}"]').click()
+            playwright.expect(root.locator("[data-similar-comparison] ins")).to_have_text("3.12")
+            if denial == "scope_options":
+                _revoke_observer(dashboard)
+                with page.expect_response("**/dashboard/scope-options?**") as denied:
+                    page.locator(".scope-picker .ts-control").click()
+            else:
+                _revoke_scope(dashboard, ids["B"])
+                url = f"/dashboard/artifact-processing-status?scope={ids['B']}&family=atomic-memory&lang=en"
+                with page.expect_response("**/dashboard/artifact-processing-status?**") as denied:
+                    page.evaluate("url => fetch(url)", url)
+            assert denied.value.status == 403
+            page.wait_for_timeout(500)
+            playwright.expect(root.locator("[data-similar-compare]")).to_have_count(2)
+            playwright.expect(root.locator("[data-similar-comparison] ins")).to_have_text("3.12")
+            playwright.expect(root.locator("[data-similar-feedback]")).to_have_text("")
             assert errors == []
         finally:
             browser.close()
