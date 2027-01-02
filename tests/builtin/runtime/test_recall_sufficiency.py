@@ -1749,6 +1749,9 @@ def test_topic_embedding_timeout_is_paid_once_per_prepare(tmp_path, monkeypatch)
         attempts = 0
 
         async def embed(self, texts: tuple[str, ...], /) -> EmbeddingResult:
+            return EmbeddingResult(vectors=tuple((1.0, 0.0) for _ in texts))
+
+        async def embed_query(self, texts: tuple[str, ...], /) -> EmbeddingResult:
             self.attempts += 1
             await asyncio.sleep(20)
             return EmbeddingResult(vectors=((1.0, 0.0),))
@@ -1761,19 +1764,20 @@ def test_topic_embedding_timeout_is_paid_once_per_prepare(tmp_path, monkeypatch)
     async def scenario() -> None:
         async with _runtime(
             tmp_path / "topic-timeout.db",
-            RuntimeConfig(recall_gate_enabled=True, recall_gate_max_rounds=2, recall_gate_min_candidates=100),
+            RuntimeConfig(
+                recall_gate_enabled=True,
+                recall_gate_max_rounds=2,
+                recall_gate_min_candidates=100,
+                recall_embedding_timeout_seconds=0.05,
+            ),
+            embedding_model=embedding,
         ) as runtime:
             scope_id = await _create_scope(runtime, "topic-timeout")
-            await _seed_topic_memories(runtime, scope_id, 1)
-            assert runtime._topic_memory_search is not None
-            runtime._topic_memory_searcher = TopicMemorySearcher(
-                search=runtime._topic_memory_search,
-                embedding_model=embedding,
-                observer=runtime._topic_memory_search_observer,
-            )
+            await _seed_topic_memories(runtime, scope_id, 1, embedding_model=embedding)
             request = _memory_request(assembly=_TOPIC_MEMORY_ONLY)
             for attempt in (1, 2):
-                build, effort = await _prepare_build(runtime, scope_id, request)
+                async with asyncio.timeout(2):
+                    build, effort = await _prepare_build(runtime, scope_id, request)
                 assert effort.rounds == 3
                 assert effort.expansion_actions == ("admission", "policy-floor")
                 assert effort.added_embeddings == 0
@@ -1995,8 +1999,6 @@ def test_empty_scope_is_no_content_and_does_not_expand(tmp_path, monkeypatch) ->
         database = tmp_path / "e4.db"
         async with _runtime(database, RuntimeConfig(recall_gate_enabled=True)) as runtime:
             scope_id = await _create_scope(runtime, "e4")
-            monkeypatch.setattr(runtime, "_experience_recall", None)
-            monkeypatch.setattr(runtime, "_topic_memory_search", None)
             build, effort = await _prepare_build(runtime, scope_id, PrepareContextRequest(query=_QUERY))
 
         assert effort is not None
@@ -2012,31 +2014,33 @@ def test_configured_experience_with_no_retrieved_rows_does_not_expand(tmp_path, 
     log = _RecallRoundLog()
     log.install(monkeypatch)
 
-    async def no_experience(scope_id: str, _query: str, _limit: int, **_kwargs: Any) -> ExperienceSearchOutcome:
-        return ExperienceSearchOutcome(
-            admission=AdmissionCounts(family="experience", scope_id=scope_id, retrieved=0, admitted=0)
-        )
-
     async def scenario() -> None:
         database = tmp_path / "empty-experience.db"
         async with _runtime(database, RuntimeConfig(recall_gate_enabled=True)) as runtime:
             scope_id = await _create_scope(runtime, "empty-experience")
-            monkeypatch.setattr(runtime, "_experience_recall", no_experience)
-            monkeypatch.setattr(runtime, "_topic_memory_search", None)
-            build, effort = await _prepare_build(
-                runtime,
-                scope_id,
-                PrepareContextRequest.model_validate({
-                    "query": _QUERY,
-                    "assembly": {"sections": [{"family": "experience", "limit": 2}]},
-                }),
-            )
+            request = PrepareContextRequest.model_validate({
+                "query": _QUERY,
+                "assembly": {"sections": [{"family": "experience", "limit": 2}]},
+                "include_receipt": True,
+            })
+            build, effort = await _prepare_build(runtime, scope_id, request)
+            assert len(log.calls) == 1
+            prepared = await runtime.context.for_scope(scope_id).prepare(request)
 
         assert effort is not None
         assert effort.assessment == REASON_NO_CONTENT
         assert effort.rounds == 1
-        assert len(log.calls) == 1
         assert build.context.status == "empty"
+        assert isinstance(prepared, PreparedContext)
+        assert prepared.status == "empty"
+        assert prepared.receipt is not None
+        assert len(prepared.receipt.retrieval.rounds) == 1
+        experience_searches = [
+            search for search in prepared.receipt.retrieval.searches if search.family == "experience"
+        ]
+        assert len(experience_searches) == 1
+        assert experience_searches[0].outcome == "completed"
+        assert experience_searches[0].mode == "fts"
 
     asyncio.run(scenario())
 
