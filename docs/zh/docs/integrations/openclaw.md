@@ -56,6 +56,10 @@ openclaw
 
 ### 捕获边界与隐私策略
 
+每轮对话成功结束和压缩前，插件先选取最后一条用户消息并检查全文是否包含凭据，再去掉能识别的宿主通知、时间行、带代码围栏的元数据和注入的记忆块，最后应用长度限制。字符串和文本块遵循相同规则，工具块和助手回复不会写入 Source。清理后若没有用户文本，本次捕获就会停止，不会重新保存之前的问题。
+
+例如，单独一行 `HEARTBEAT_OK` 或 `NO_REPLY` 不产生 Source。如果下一行是“I only drink unsweetened coffee.”，写入的内容就是 `User: I only drink unsweetened coffee.`。提问“Why does it return HEARTBEAT_OK?”会完整保留。引用中的标记、带代码围栏的示例和无法确认的格式也会保留。过滤只作用于自动捕获，召回仍使用原有隐私规则和长度限制。
+
 - **会话与长度上限**：自动捕获排除 group、channel 和 incognito 会话。`captureMaxChars` 默认 `4000`（范围 `128`–`20000`）；加 `User: ` 前缀后的最新用户文本超限时按 JS 字符串长度截断，不上传完整 transcript。
 - **凭据脱敏与跳过**：遵循[自动 prompt 隐私策略](index.md#自动-prompt-隐私策略)，覆盖常见凭据赋值、`Authorization`/`Cookie` 请求头、Bearer 与服务商 token、私钥及 `tokenEnv` 凭据。召回查询截断前替换为 `[REDACTED]`；自动捕获截断前检查全文，命中即整条跳过。
 - **完全静默**：如需阻止自动路径发送任何 prompt 文本，请同时关闭 `autoCapture=false` 与 `autoRecall=false`（显式工具仍独立可用）。
