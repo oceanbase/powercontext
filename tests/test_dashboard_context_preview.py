@@ -26,7 +26,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from powercontext.server.dashboard.api import DashboardAPI
-from powercontext.server.dashboard.context_preview import _build_preview_result
+from powercontext.server.dashboard.context_preview import (\n    _build_preview_result,\n    _is_context_assembly_entry_limit,\n)
 from powercontext.server.dashboard.routes import router as dashboard_router
 from tests.e2e.test_access_control_regressions import _scope, _server
 from tests.test_dashboard import create_scope
@@ -602,3 +602,16 @@ def test_preview_clears_content_and_copy_on_picker_session_expiry(dashboard: Tes
             playwright.expect(page.locator("[data-preview-error-box]")).to_be_visible()
         finally:
             browser.close()
+
+
+def test_context_assembly_entry_limit_accepts_core_error_envelope() -> None:
+    assert _is_context_assembly_entry_limit(
+        {"error": {"details": {"reason": "context-assembly-entry-limit"}}}
+    )
+    assert _is_context_assembly_entry_limit(
+        {"details": {"reason": "context-assembly-entry-limit"}}
+    )
+    assert _is_context_assembly_entry_limit({"reason": "context-assembly-entry-limit"})
+    assert not _is_context_assembly_entry_limit(
+        {"error": {"details": {"reason": "other"}}}
+    )
