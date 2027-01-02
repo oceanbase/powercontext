@@ -34,7 +34,7 @@
   "topic_inventory": "Topic Memory inventory",
   "select_topic": "Select a topic to inspect its exact revision",
   "select_topic_hint": "Full detail, publication state and source references appear here.",
-  "current_revision": "Current revision",
+  "current_revision": "Selected revision",
   "historical_revision": "Historical revision",
   "view_current_revision": "View current revision",
   "full_detail": "Full detail",
