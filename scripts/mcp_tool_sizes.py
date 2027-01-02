@@ -57,14 +57,33 @@ def _name(value):
     return value
 
 
-def _schema(value):
-    return (
-        isinstance(value, dict)
-        and value.get("type") == "object"
-        and isinstance(value.get("properties", {}), dict)
-        and isinstance(value.get("required", []), list)
-        and all(isinstance(key, str) for key in value.get("required", []))
-    )
+def _check_object_fields(value, location):
+    # 只沿对象结构中的子模式递归。跳过示例和扩展字段里的同名键。
+    if isinstance(value, bool):
+        return
+    if not isinstance(value, dict):
+        raise CatalogError(f"{location} must be a schema object or boolean.")  # noqa: TRY003
+    required = value.get("required", [])
+    if (
+        not isinstance(required, list)
+        or not all(isinstance(key, str) for key in required)
+        or len(set(required)) != len(required)
+    ):
+        raise CatalogError(f"{location}.required must list unique strings.")  # noqa: TRY003
+    properties = value.get("properties", {})
+    if not isinstance(properties, dict):
+        raise CatalogError(f"{location}.properties must be an object.")  # noqa: TRY003
+    for child in properties.values():
+        _check_object_fields(child, f"{location}.properties")
+    if "additionalProperties" in value:
+        _check_object_fields(value["additionalProperties"], f"{location}.additionalProperties")
+
+
+def _check_schema(tool, position, field):
+    value = tool.get(field)
+    if not isinstance(value, dict) or value.get("type") != "object":
+        raise CatalogError(f"Check the object schema for tool {position} ({field}).")  # noqa: TRY003
+    _check_object_fields(value, f"Check tool {position} {field}")
 
 
 def _annotations(value):
@@ -79,8 +98,9 @@ def _validate(tool, position):
     if not isinstance(tool, dict):
         raise CatalogError(f"Tool {position} must be an object.")  # noqa: TRY003
     name = _name(tool.get("name"))
-    if not _schema(tool.get("inputSchema")) or ("outputSchema" in tool and not _schema(tool["outputSchema"])):
-        raise CatalogError(f"Check the object schema for tool {position}. An inputSchema is required.")  # noqa: TRY003
+    _check_schema(tool, position, "inputSchema")
+    if "outputSchema" in tool:
+        _check_schema(tool, position, "outputSchema")
     if any(key in tool and not isinstance(tool[key], str) for key in ("description", "title")):
         raise CatalogError(f"Check the title and description strings for tool {position}.")  # noqa: TRY003
     if "annotations" in tool and not _annotations(tool["annotations"]):

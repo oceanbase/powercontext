@@ -305,6 +305,8 @@ python3 -S scripts/mcp_tool_sizes.py "$catalog"
 python3 -S scripts/mcp_tool_sizes.py "$catalog" --exclude revise_candidate --exclude get_handoff_report --json
 ```
 
+工具的输入和可选输出都应使用对象模式。分析器沿 `properties` 和 `additionalProperties` 检查嵌套结构，拒绝 `required` 中的重复项和非字符串。诊断只指出工具序号和模式关键字，隐藏属性名。此检查不解析引用，也不覆盖 JSON Schema 的全部规则。
+
 分析器先校验所有工具，再执行排除操作。`annotations` 对象中，非空值（非 `null`）的 `title` 必须是字符串。`readOnlyHint`、`destructiveHint`、`idempotentHint` 和 `openWorldHint` 只能是 JSON 布尔值或 `null`。扩展字段按原样计入字节数，报告不展示其内容。
 
 文本和 JSON 两种格式均显示原数组、排除指定工具后的副本大小及原目录中最大的十个定义。所有字段都计入字节数。序列化使用紧凑的 UTF-8 JSON，不添加空白，不转义非 ASCII 字符。方括号和逗号计入大小，空数组占两字节。重复指定的 `--exclude` 名称只计一次，未知名称单列。

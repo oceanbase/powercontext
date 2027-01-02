@@ -167,3 +167,35 @@ def test_measure_valid_annotation_extensions_without_normalizing_or_printing_the
     result = json.loads(invoke(export(tools), "--json"))
     expected = json.dumps(tools, ensure_ascii=False, separators=(",", ":")).encode()
     assert result["original"]["bytes"] == len(expected)
+
+
+@pytest.mark.parametrize("field", ["inputSchema", "outputSchema"])
+@pytest.mark.parametrize(
+    ("fragment", "location"),
+    [
+        ({"required": ["private", "private"]}, "required"),
+        ({"properties": {"private": 3}}, "properties"),
+        ({"properties": {"private": {"required": [False]}}}, "required"),
+        ({"properties": {"private": {"properties": []}}}, "properties"),
+        ({"additionalProperties": "private"}, "additionalProperties"),
+    ],
+)
+def test_schema_diagnostics_do_not_leak_user_keys_or_skip_exclusions(field, fragment, location):
+    valid = {"name": "ok", "inputSchema": SCHEMA}
+    bad = dict(valid, name="bad")
+    bad[field] = {**SCHEMA, **fragment}
+    error = invoke(export([valid, bad]), "--exclude", "bad", "--json", fails=True)
+    assert "tool 2" in error and field in error and location in error
+
+
+def test_allow_boolean_subschemas_refs_and_arbitrary_data_inside_examples():
+    schema = {
+        "type": "object",
+        "properties": {"enabled": True, "legacy": False, "child": {"$ref": "#/$defs/item"}},
+        "$defs": {"item": {"type": "number"}},
+        "additionalProperties": False,
+        "examples": [{"required": "private", "properties": 3}],
+    }
+    tools = [{"name": "hello", "inputSchema": schema, "outputSchema": schema}]
+    report = json.loads(invoke(export(tools), "--json"))
+    assert report["original"]["bytes"] == len(json.dumps(tools, separators=(",", ":")).encode())

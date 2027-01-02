@@ -378,6 +378,8 @@ python3 -S scripts/mcp_tool_sizes.py "$catalog"
 python3 -S scripts/mcp_tool_sizes.py "$catalog" --exclude revise_candidate --exclude get_handoff_report --json
 ```
 
+For the input and optional output object schemas, it checks nested `properties` and `additionalProperties` and rejects duplicate or non-string `required` entries. Diagnostics identify the tool position and schema keywords without printing property names. This check does not resolve references or validate the entire JSON Schema vocabulary.
+
 The analyzer checks every tool before filtering. Within an `annotations` object, a non-null `title` must be a string and non-null `readOnlyHint`, `destructiveHint`, `idempotentHint` and `openWorldHint` values must be JSON booleans. Extension fields count toward the size without appearing in the report.
 
 Both formats report compact JSON sizes for the full array and a filtered copy, plus the ten largest original definitions. Every field counts. The tool uses UTF-8 with no ASCII escaping or extra whitespace and counts brackets and commas. The empty array takes two bytes. Each repeated `--exclude` name counts once. Unknown names appear separately.
