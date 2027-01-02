@@ -426,6 +426,47 @@ test("selecting the only match with Enter closes the menu and clears search on r
   ).toBe("");
 });
 
+test("keeps the menu open for WebKit IME completion Enter", async () => {
+  const target = makeScope("scope-target", "项目发布助手");
+  vi.mocked(desktopApi.scopes).mockResolvedValue({
+    items: [target],
+    next_cursor: null,
+  });
+  const onSelectScope = vi.fn(async () => undefined);
+  const user = userEvent.setup();
+  render(
+    <TopBar
+      state={makeState()}
+      language="zh"
+      onManageConnections={() => undefined}
+      onSelectScope={onSelectScope}
+    />,
+  );
+  await user.click(screen.getByRole("button", { name: /Current memory space/ }));
+  const input = await screen.findByRole("searchbox");
+  await user.type(input, "发布");
+  await screen.findByText(target.scope_id);
+
+  fireEvent.keyDown(input, {
+    key: "Enter",
+    code: "Enter",
+    keyCode: 229,
+    which: 229,
+    isComposing: false,
+  });
+  expect(onSelectScope).not.toHaveBeenCalled();
+  expect(screen.getByRole("menu")).toBeTruthy();
+
+  fireEvent.keyDown(input, {
+    key: "Enter",
+    code: "Enter",
+    keyCode: 13,
+    which: 13,
+    isComposing: false,
+  });
+  expect(onSelectScope).toHaveBeenCalledWith(1, target.scope_id);
+});
+
 test("keeps keyboard focus on the first new match when the last page replaces Load more", async () => {
   const matches = Array.from({ length: 51 }, (_, index) =>
     makeScope(`scope-${index + 1}`, "Release Assistant"),
