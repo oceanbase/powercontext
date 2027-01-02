@@ -30,5 +30,59 @@ limitations under the License.
     {% for source in item.sources %}<div class="mb-3"><div class="document-meta mb-2">{{ t.source_label }} {{ loop.index }}</div>{% if source.source_type == 'content' %}{% set chosen=namespace(index=0) %}{% for readable in related_sources %}{% if readable.source_type == source.source_type and readable.source_id == source.source_id %}{% set chosen.index=loop.index0 %}{% endif %}{% endfor %}{{ evidence_link(chosen.index,t.source_original) }}{% if not record_only %}<a class="ms-3" href="{{ link('processing',record_type='sources',source_id=source.source_id) }}">{{ t.note_processing_link }} →</a>{% endif %}{% else %}<p class="small text-secondary">{{ t.note_source_reference_only }}</p>{% endif %}<details class="mt-2 small"><summary>{{ t.note_record_identity }}</summary><code>{{ source.source_type }}/{{ source.source_id }}</code></details></div>{% else %}<p class="text-secondary">{{ t.note_sources_empty }}</p>{% endfor %}
     <p class="small text-secondary mb-0">{{ t.note_sources_scope }}</p>
   </details>
+  {% if startup_selection %}
+  <section aria-label="{{ t.startup_title }}" class="supporting-details mt-3" data-startup-selection data-denied="{{ t.error_403 }}" data-startup-status="{{ startup_selection.status }}">
+    <h3 class="h4 mb-2">{{ t.startup_title }}</h3>
+    {% if startup_result in ['added', 'removed', 'conflict', 'forbidden', 'not_active_current', 'read_failed', 'verify_failed', 'failed'] %}
+      <p class="alert {{ 'alert-success' if startup_result in ['added', 'removed'] else 'alert-warning' }} py-2 px-3 small mb-2" role="status" data-startup-result="{{ startup_result }}">{{ t['startup_result_' ~ startup_result] }}</p>
+    {% endif %}
+    {% if startup_selection.status == 'read_failed' %}
+      <p class="text-warning small mb-0">{{ t.startup_read_failed }}</p>
+    {% elif startup_selection.status == 'not_eligible' %}
+      <p class="text-secondary small mb-0">{{ t.startup_not_eligible }}</p>
+    {% else %}
+      <p class="mb-2">
+        <span class="badge {{ 'bg-green-lt' if startup_selection.selected else 'bg-secondary-lt' }}">{{ t.startup_selected if startup_selection.selected else t.startup_unselected }}</span>
+      </p>
+      {% if startup_selection.ordinary_tags %}
+      <p class="small text-secondary mb-2">{{ t.startup_ordinary_tags }}: {% for tag in startup_selection.ordinary_tags %}<code>{{ tag }}</code>{% if not loop.last %}, {% endif %}{% endfor %}</p>
+      {% endif %}
+      <p class="small text-secondary mb-2">{{ t.startup_candidate_note }}</p>
+      {% if startup_selection.can_write %}
+      <details data-startup-confirm>
+        <summary class="btn btn-sm">{{ t.startup_remove_action if startup_selection.selected else t.startup_add_action }}</summary>
+        <div class="border rounded p-3 mt-2">
+          <p class="small mb-2">{{ t.startup_confirm_remove if startup_selection.selected else t.startup_confirm_add }}</p>
+          <p class="small text-secondary mb-3">{{ t.startup_confirm_revisions }}</p>
+          <form method="post" action="/dashboard/notes/startup-selection" class="d-flex gap-2 flex-wrap">
+            <input type="hidden" name="scope" value="{{ scope }}">
+            <input type="hidden" name="artifact_id" value="{{ item.artifact_id }}">
+            <input type="hidden" name="revision" value="{{ item.revision }}">
+            <input type="hidden" name="expected_etag" value="{{ startup_selection.etag }}">
+            <input type="hidden" name="action" value="{{ 'remove' if startup_selection.selected else 'add' }}">
+            <input type="hidden" name="lang" value="{{ language }}">
+            <input type="hidden" name="note_state" value="{{ note_state }}">
+            <button type="submit" class="btn btn-sm btn-primary" data-startup-submit>{{ t.startup_confirm_button }}</button>
+            <a class="btn btn-sm" href="{{ link('notes', artifact=item.artifact_id, revision=item.revision, state=note_state) }}" data-startup-cancel>{{ t.startup_cancel_button }}</a>
+          </form>
+        </div>
+      </details>
+      {% else %}
+      <p class="small text-secondary mb-0">{{ t.startup_read_only }}</p>
+      {% endif %}
+    {% endif %}
+  </section>
+  {% endif %}
   <details class="supporting-details"><summary>{{ t.note_record_identity }}</summary>{% if meta.value and meta.value.created_at %}<p class="small">{{ t.note_saved_at }}: {{ meta.value.created_at }}</p>{% endif %}{{ record_references(item,item.family) }}</details>
 </article>
+{% if startup_result %}
+<script>
+(() => {
+  const url = new URL(window.location.href);
+  if (url.searchParams.has("startup_result")) {
+    url.searchParams.delete("startup_result");
+    window.history.replaceState(window.history.state, "", url);
+  }
+})();
+</script>
+{% endif %}
