@@ -85,6 +85,63 @@ async function main() {
       assert.equal(await matches.count(), 0);
       assert.equal(await diff.count(), 0);
     };
+    const holdComparison = async () => {
+      let release;
+      const held = new Promise(resolve => { release = resolve; });
+      let received;
+      const ready = new Promise(resolve => { received = resolve; });
+      await page.route(endpoint, async route => {
+        const response = await route.fetch();
+        received();
+        await held;
+        await route.fulfill({response}).catch(() => {});
+      }, {times: 1});
+      await compare(candidate).click();
+      await ready;
+      return release;
+    };
+    // 仅搜索范围，不选择选项，也不触发 HTMX 导航。
+    const cookies = await page.context().cookies();
+    const searchScope = async (status, query = 'picker-' + status) => {
+      if (status === 401) await page.context().clearCookies();
+      else await page.route('**/dashboard/scope-options?query=' + query + '&*',
+        route => route.fulfill({status}), {times: 1});
+      await page.locator('.scope-picker .ts-control').click();
+      const input = page.locator('.scope-picker .dropdown-input');
+      const response = page.waitForResponse(item => new URL(item.url()).searchParams.get('query') === query);
+      await input.fill(query);
+      assert.equal((await response).status(), status);
+      await page.locator('.scope-picker .ts-wrapper.loading').waitFor({state: 'hidden'});
+      await page.locator('[data-scope-error]').waitFor();
+      await input.press('Escape');
+      assert.equal(new URL(page.url()).searchParams.get('scope'), scope);
+    };
+    for (const status of [503, 403]) {
+      await searchScope(status);
+      assert(await diff.isVisible());
+      assert.equal(await matches.count(), 1);
+    }
+    await searchScope(401);
+    await denied();
+    await page.context().addCookies(cookies);
+    await find.click();
+    // 401 到达时尚未返回的对比请求也必须失效。
+    const resume = await holdComparison();
+    const aborted = page.waitForEvent('requestfailed',
+      request => new URL(request.url()).pathname === '/dashboard/memory-comparison');
+    await searchScope(401, 'pending-comparison');
+    await denied();
+    resume();
+    await aborted;
+    await denied();
+    await page.context().addCookies(cookies);
+    await page.goto(detail('en'));
+    // 先等选择器预载完毕，再让处理面板独立遇到会话失效。
+    await page.waitForFunction(id => Boolean(document.querySelector('#scope')?.tomselect?.options[id]), other);
+    await find.click();
+    await compare(candidate).click();
+    await diff.waitFor();
+
     // 临时服务错误不等同于撤权。处理面板确认拒绝后必须同时清理两个视图。
     for (const status of [503, 403]) {
       await page.route(processing, route => route.fulfill({status}), {times: 1});
@@ -96,7 +153,6 @@ async function main() {
     await find.click();
     await compare(candidate).click();
     await diff.waitFor();
-    const cookies = await page.context().cookies();
     await page.context().clearCookies();
     await refresh.click();
     await denied();
@@ -121,19 +177,8 @@ async function main() {
     await feedback.getByText(/unavailable/).waitFor();
     assert.equal(await diff.count(), 0);
 
-    // 保留旧范围的实际响应, 直到切换成功再交付。
-    let release;
-    const held = new Promise(resolve => { release = resolve; });
-    let received;
-    const ready = new Promise(resolve => { received = resolve; });
-    await page.route(endpoint, async route => {
-      const response = await route.fetch();
-      received();
-      await held;
-      await route.fulfill({response}).catch(() => {});
-    }, {times: 1});
-    await compare(candidate).click();
-    await ready;
+    // 切换成功后再交付旧范围的响应。
+    const release = await holdComparison();
     await page.locator('.scope-picker .ts-control').click();
     await page.locator('.scope-picker [data-value="' + other + '"]').first().click();
     await page.waitForURL(url => url.searchParams.get('scope') === other);
@@ -182,7 +227,7 @@ async function main() {
     assert.equal(await matches.count(), 0);
     assert.equal(await diff.count(), 0);
     assert.deepEqual(errors, []);
-    console.log('Passed: search, retry, exact links, changes, identical text, missing revision, Scope switch and sign-out');
+    console.log('Passed: search, retry, exact links, changes, identical text, missing revision, Scope picker denial and cancellation, Scope switch and sign-out');
   } finally {
     await browser.close();
   }

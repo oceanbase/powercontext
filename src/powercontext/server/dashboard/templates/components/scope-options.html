@@ -58,7 +58,16 @@ limitations under the License.
         const url = this.getUrl(query);
         if (!url) { callback(); return; }
         fetch(url, {credentials: 'same-origin', signal: controller.signal})
-          .then(response => { if (!response.ok) throw new Error('scope discovery failed'); return response.json(); })
+          .then(response => {
+            // 列表权限不足不代表当前记忆不可读。只有活动选择器收到会话失效才通知其他面板。
+            if (response.status === 401 && component.isConnected && !controller.signal.aborted) {
+              component.dispatchEvent(new CustomEvent('dashboard:readDenied', {
+                bubbles: true, detail: {scope: currentScope, status: response.status},
+              }));
+            }
+            if (!response.ok) throw new Error('scope discovery failed');
+            return response.json();
+          })
           .then(result => {
             const failure = component.closest('form').querySelector('[data-scope-error]');
             if (failure) failure.hidden = true;
