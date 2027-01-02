@@ -147,9 +147,9 @@ Server 环境变量统一使用 `POWERCONTEXT_SERVER_` 前缀。
 | `POWERCONTEXT_SERVER_RUNTIME_RECALL_GATE_ROUND1_MIN_SEMANTIC_SIMILARITY` | `0.15` | 第 1 轮追加搜索语义相似度下限（不高于首轮 `0.3`） |
 | `POWERCONTEXT_SERVER_RUNTIME_RECALL_GATE_ROUND2_MIN_SEMANTIC_SIMILARITY` | `0.10` | 第 2 轮追加搜索语义相似度下限（不高于第 1 轮） |
 | `POWERCONTEXT_SERVER_RUNTIME_RECALL_GATE_ALLOW_WITH_RERANK` | `false` | 启用 rerank 后是否仍允许追加搜索 |
-| `POWERCONTEXT_SERVER_RUNTIME_RECALL_FTS_WEIGHT` | `1.0` | hybrid Atomic/Topic RRF 中 FTS 权重（`0` 排除仅 FTS 命中） |
-| `POWERCONTEXT_SERVER_RUNTIME_RECALL_VECTOR_WEIGHT` | `1.0` | hybrid Atomic/Topic RRF 中 vector 权重（`0` 排除仅 vector 命中） |
-| `POWERCONTEXT_SERVER_RUNTIME_RECALL_EMBEDDING_TIMEOUT_SECONDS` | `0.5` | 单次上下文准备等待查询 embedding 的共享总预算（上限 `60` 秒）；超时记 `embedding_fallback` 并改用词法匹配，应小于宿主 prepare 超时 |
+| `POWERCONTEXT_SERVER_RUNTIME_RECALL_FTS_WEIGHT` | `1.0` | Atomic、Topic 和 Experience 混合检索 RRF 中 FTS 权重（`0` 排除仅 FTS 命中） |
+| `POWERCONTEXT_SERVER_RUNTIME_RECALL_VECTOR_WEIGHT` | `1.0` | Atomic、Topic 和 Experience 混合检索 RRF 中 vector 权重（`0` 排除仅 vector 命中） |
+| `POWERCONTEXT_SERVER_RUNTIME_RECALL_EMBEDDING_TIMEOUT_SECONDS` | `0.5` | 单次上下文准备等待查询 embedding 的共享总预算，单位为秒，上限为 `60`。预算耗尽后，后续检索复用兼容向量或改用词法匹配。请将预算设为小于宿主的准备超时。 |
 | `POWERCONTEXT_SERVER_RUNTIME_MEMORY_SCHEDULE_SECONDS` | 未设置 | Memory 自动准入间隔（兼容别名 `POWERCONTEXT_SERVER_RUNTIME_SCHEDULE_SECONDS`） |
 | `POWERCONTEXT_SERVER_RUNTIME_TOPIC_MEMORY_SCHEDULE_SECONDS` | 未设置 | Topic Memory 自动准入间隔 |
 | `POWERCONTEXT_SERVER_RUNTIME_TOPIC_MEMORY_SOURCE_WINDOW_LIMIT` | `10` | 单 Topic Window 的 Source 数量上限（硬上限 `100`） |
@@ -215,8 +215,8 @@ Server 环境变量统一使用 `POWERCONTEXT_SERVER_` 前缀。
 | `POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_NORMALIZATION` | `unit` | 向量归一化：`unit` 或 `none` |
 | `POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_TIMEOUT_SECONDS` | `30` | 单次 embedding 请求超时秒数 |
 | `POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_BATCH_SIZE` | `10` | 单次 embedding 最多发送文本条数 |
-| `POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_INPUT_TOKENS_PER_TEXT_LIMIT` | 未设置 | 单条文本的估算 token 上限（超限在发出任何请求前拒绝）。查询超限时，上下文准备和默认检索改用文本检索 |
-| `POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_INPUT_TOKENS_PER_BATCH_LIMIT` | 未设置 | 单次 embedding 请求整批文本的估算 token 上限（adapter 按该上限切分连续输入，单条超限在发出任何请求前拒绝） |
+| `POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_INPUT_TOKENS_PER_TEXT_LIMIT` | 未设置 | 单条文本的估算 token 上限。Experience 在发送前切分超长文档输入，其他超长文本由适配器拒绝。查询超限时，上下文准备和默认检索改用文本检索 |
+| `POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_INPUT_TOKENS_PER_BATCH_LIMIT` | 未设置 | 单次 embedding 请求整批文本的估算 token 上限。适配器按该上限将连续输入分批。Experience 也会切分单独发送就超过此上限的文档输入 |
 | `POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_ESTIMATOR` | `character:weighted` | embedding 预算使用的估算器身份（未知身份在启动期拒绝） |
 | `POWERCONTEXT_SERVER_INFERENCE_RERANK_MODEL` | generation model | LLM rerank 可选独立模型 |
 | `POWERCONTEXT_SERVER_INFERENCE_RERANK_BASE_URL` | 继承或默认 | 自定义 reranker base URL |
@@ -240,9 +240,9 @@ Server 环境变量统一使用 `POWERCONTEXT_SERVER_` 前缀。
 
 ### 召回权重、充分性门控与 Embedding 超时
 
-- **召回通道权重**：仅作用于 hybrid 融合（单通道搜索不变，请求显式传入 `fusion` 时覆盖部署权重）。同比例缩放不改结果，设为 `0` 从融合中排除该通道（不关闭底层检索与 embedding 计算）；非零归一化权重不得低于 IEEE 754 binary64 最小正规数（`2.2250738585072014e-308`）。调高 FTS 权重可能影响 `POWERCONTEXT_SERVER_RUNTIME_TOPIC_MEMORY_HISTORY_RRF_THRESHOLD`（默认 `70`）选出的历史 Topic 集合。
+- **召回通道权重**。权重仅作用于 hybrid 融合，单通道搜索不变。请求显式传入 `fusion` 时覆盖部署权重。同比例缩放不改结果，设为 `0` 会从融合中排除该通道，底层检索与 embedding 计算仍会执行。Atomic Memory 的 `matched_by` 排除零权重通道。对 Atomic Memory 和 Experience，零权重的向量通道不向召回充分性门控提供语义相关度。非零归一化权重不得低于 IEEE 754 binary64 最小正规数（`2.2250738585072014e-308`）。调高 FTS 权重可能影响 `POWERCONTEXT_SERVER_RUNTIME_TOPIC_MEMORY_HISTORY_RRF_THRESHOLD`（默认 `70`）选出的历史 Topic 集合。
 - **召回充分性门控**：默认关闭。开启后在 `prepare_context` 评估首轮候选数、来源覆盖、最优分与词法覆盖，不足时最多追加两轮并放宽语义相似度下限（第 1、2 轮须严格递减，复用已生成查询向量）。关系型 Runtime 将观测累计至内部表 `pc_recall_effort_daily`（主键 `(scope_id, usage_date, policy_id, assessment)`，UTC 日期，不含查询或正文），在 `POWERCONTEXT_SERVER_RUNTIME_MODEL_USAGE_WRITE_TIMEOUT_SECONDS` 内尝试写入一次，失败不影响返回结果。
-- **查询 Embedding 共享预算**：`POWERCONTEXT_SERVER_RUNTIME_RECALL_EMBEDDING_TIMEOUT_SECONDS`（默认 `0.5` 秒）由同一上下文准备内所有 Scope/reference 的 Atomic 与 Topic 检索共享，仅计算等待 embedding 的耗时；预算耗尽时记 `memory.search.embedding_fallback` 或 `topic_memory.search.embedding_fallback`，后续检索复用已有向量或改用词法匹配。请将其设为小于宿主超时（Cindy hook 1.3s / OpenClaw 2.5s / Kimi Code·ZCode·DSH 单次 3s、总预算 4s）。
+- **查询 Embedding 共享预算**。同一次上下文准备中，当前 Scope 及其引用的 Scope 下的 Atomic Memory、Topic Memory 和 Experience 共享 `POWERCONTEXT_SERVER_RUNTIME_RECALL_EMBEDDING_TIMEOUT_SECONDS`（默认 `0.5` 秒）。只计入等待 embedding 的时间。预算耗尽后，后续检索不再请求模型，复用兼容向量或改用词法匹配。查询超过向量模型的输入上限、模型超时或暂时不可用时，同一次准备中使用相同模型和查询文本的后续检索改用文本，回执标记为 `reused_fts_fallback`。下次准备上下文时可以重新请求模型。触发降级的检索会记录 `memory.search.embedding_fallback`、`topic_memory.search.embedding_fallback` 或 `experience.search.embedding_fallback`。查询过长时，日志标记为 `failure_reason=context_overflow`，回执标记为 `fallback_reason=inference_unavailable`。预算应小于宿主超时。默认情况下，Cindy 的钩子总预算为 1.8 秒，其中准备阶段最多 1.3 秒，OpenClaw 单次请求为 2.5 秒，Kimi Code、ZCode 和 DSH 单次请求为 3 秒、总预算为 4 秒。
 
 ### 模型用量记账与锁超时
 
@@ -516,11 +516,16 @@ export POWERCONTEXT_SERVER_DATABASE_POOL_TIMEOUT=0.25
 
 如需采用 SQLAlchemy 的默认连接池设置，设置 `pool_size=5`、`max_overflow=10` 和 `pool_timeout=30`。
 
-### Embedding 与 SQLite 向量检索
+### Embedding 与向量检索
 
 向量检索须同时配置三个 embedding identity 变量：`POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_MODEL`、`POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_PROFILE_ID` 与正整数 `POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_DIMENSION`（`POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_NORMALIZATION` 默认 `unit`）。
 
 SQLite 向量与混合检索依赖内置 `sqlite-vec` 扩展，启动时自动探测兼容性；未配置 embedding profile 时全文检索仍正常工作。详见[配置向量检索](../workflows/configure-vector-search.md)。
+
+三个后端上的 Experience 检索使用相同的向量模型配置。托管 Server [在线补齐历史向量](vector-backfill.md)期间，
+Prepare 对 Experience 使用文本检索。所有有效经验的两路向量都就绪后，Prepare 自动切换为混合召回。
+非托管数据库启用向量模型后，启动时必须通过全库向量校验。写入和归档恢复同步生成向量。
+检索模式、默认召回行为和纯文本库的迁移方式见[检索 Artifact](../workflows/search-artifacts.md)。
 
 ## CLI Server 连接
 

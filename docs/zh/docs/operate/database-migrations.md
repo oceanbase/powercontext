@@ -117,6 +117,7 @@ SQLite、嵌入式 seekDB（自 `0.1.0` 起引入）与 OceanBase 共用同一�
 | `v1_6_3` | 1.6.3 | — | `v1_6_3` | Processing 待处理标记及索引 |
 | `v1_6_4` | 1.6.4 | — | `v1_6_4` | Processing 任务认领、处理报告和数据库队列 |
 | `v1_6_5` | 1.6.5 | — | `v1_6_5` | Dream 和访问关系索引，按配置创建向量补算和 Gateway 状态表 |
+| `000` | — | — | `000` | 可选的 Experience 向量存储及补算表的制品类型约束扩展 |
 
 迁移 `v1_6_3` 为 `pc_artifact_processing_intents` 新增 `is_requested` 和 `is_dirty` 两列，分别与 `binding_name`、`pending_sequence` 组成索引。迁移根据已有的代次计数器回填标记，保留计数器原值。
 
@@ -131,13 +132,17 @@ SQLite、嵌入式 seekDB（自 `0.1.0` 起引入）与 OceanBase 共用同一�
 
 即使未启用向量和 Gateway 会话状态，已有受管数据库也需要离线完成整库迁移。迁移前停止所有旧版 Server、Worker 及其他写入者，并暂停自动重启。新旧节点不能混用，旧版节点可能无法及时识别按 Scope 撤销的权限。请[备份数据库及其维护证据](#备份选择)，再依次执行 `powercontext server db-migrate` 的 `plan`、`apply` 和 `verify` 子命令。验证通过后再启动服务。
 
-两条已登记来源路径都在 `v1_6_4` 之后到达 `v1_6_5`。CI 升级验收选择 1.3.0 基线。
+启用向量时，草案 `000` 创建 Experience 向量表和索引，并允许在 `pc_vector_backfill_state` 中记录 `experience`。
+迁移保留 Atomic Memory 和 Topic Memory 的补算进度，包括续算游标和失败信息。重启 Server 后，
+[在线向量补算](vector-backfill.md)会补齐缺失的 Experience 向量。仅使用文本检索的数据库升级到相同版本，不创建向量存储。
+
+两条已登记来源路径都从 `v1_6_5` 继续升级到草案 `000`。CI 升级验收选择 1.3.0 基线。
 
 ```mermaid
 flowchart LR
   V13["1.3.0: v1_3_0_000"] --> M1["v1_4_1_001 -> v1_4_1_006"]
   V14["1.4.0: v1_4_0_000"] --> M1
-  M1 --> M2["v1_5_0_001 -> v1_5_0_002 -> v1_5_0_003 -> v1_5_0_004 -> v1_5_0_005 -> v1_5_0_006"] --> V16["v1_6_0"] --> V163["v1_6_3"] --> V164["v1_6_4"] --> V165["v1_6_5"]
+  M1 --> M2["v1_5_0_001 -> v1_5_0_002 -> v1_5_0_003 -> v1_5_0_004 -> v1_5_0_005 -> v1_5_0_006"] --> V16["v1_6_0"] --> V163["v1_6_3"] --> V164["v1_6_4"] --> V165["v1_6_5"] --> Draft["000"]
 ```
 
 `status` 与 `plan` 在机器字段前输出 `source_migration`、`target_migration` 与 `pending_migrations`；`apply` 与 `verify` 输出 `migration`。

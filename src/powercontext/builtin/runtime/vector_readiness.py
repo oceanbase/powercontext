@@ -49,14 +49,21 @@ class FamilyVectorReadiness:
 class VectorReadinessSnapshot:
     atomic_memory: FamilyVectorReadiness
     topic_memory: FamilyVectorReadiness
+    experience: FamilyVectorReadiness
 
     def family(self, family: VectorFamily) -> FamilyVectorReadiness:
+        if family == "experience":
+            return self.experience
         return self.atomic_memory if family == "atomic-memory" else self.topic_memory
 
     def as_dict(self) -> dict[str, dict[str, str | None]]:
         return {
             family: {"status": state.status, "last_error_code": state.last_error_code}
-            for family, state in (("atomic-memory", self.atomic_memory), ("topic-memory", self.topic_memory))
+            for family, state in (
+                ("atomic-memory", self.atomic_memory),
+                ("topic-memory", self.topic_memory),
+                ("experience", self.experience),
+            )
         }
 
 
@@ -65,7 +72,7 @@ class VectorReadiness:
 
     def __init__(self, *, enabled: bool) -> None:
         initial = FamilyVectorReadiness("ready" if enabled else "absent")
-        self._snapshot = VectorReadinessSnapshot(initial, initial)
+        self._snapshot = VectorReadinessSnapshot(initial, initial, initial)
         self._captured: ContextVar[VectorReadinessSnapshot | None] = ContextVar("vector_readiness", default=None)
 
     @property
@@ -90,4 +97,5 @@ class VectorReadiness:
         self._snapshot = VectorReadinessSnapshot(
             value if state.family == "atomic-memory" else previous.atomic_memory,
             value if state.family == "topic-memory" else previous.topic_memory,
+            value if state.family == "experience" else previous.experience,
         )

@@ -188,6 +188,8 @@
   "generation": "Text generation",
   "memory_indexing": "Memory indexing",
   "memory_recall": "Memory search",
+  "experience_indexing": "Experience indexing",
+  "experience_recall": "Experience search",
   "skill_generation": "Skill generation",
   "handoff_generation": "Handoff generation",
   "profile_generation": "Profile generation",

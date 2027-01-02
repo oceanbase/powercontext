@@ -122,6 +122,7 @@ def previous_bundle(directory: Path) -> MigrationBundle:
         (directory / "mysql" / "versions" / f"{revision}.py").unlink()
         del manifest["sqlite_fingerprints"][revision]
         del manifest["domain_readiness"][revision]
+        manifest.get("vector_profile_extensions", {}).get("revisions", {}).pop(revision, None)
     manifest["domain_steps"] = [step for step in manifest["domain_steps"] if step["revision"] not in appended]
     manifest["mysql_state_layouts"] = [name for name in manifest["mysql_state_layouts"] if (directory / name).exists()]
     manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
@@ -160,7 +161,7 @@ def test_upgrade_refuses_retained_plugin_data_and_drops_only_empty_storage(tmp_p
         connection.execute("DELETE FROM pc_artifact_family_schemas")
     plan = upgraded.plan()
     assert old.bundle.revisions + plan.revisions == upgraded.bundle.revisions
-    assert plan.domain_steps == ("plugin_artifacts", "source_collection", "vector_backfill")
+    assert plan.domain_steps == ("plugin_artifacts", "source_collection", "vector_backfill", "experience_vectors")
     assert apply(upgraded).revision == upgraded.bundle.head
     assert upgraded.verify().state == "ready"
     with closing(sqlite3.connect(database)) as connection:

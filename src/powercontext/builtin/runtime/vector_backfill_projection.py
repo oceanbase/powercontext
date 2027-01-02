@@ -33,6 +33,12 @@ from sqlalchemy.types import NullType
 
 from powercontext.artifacts import ArtifactRef
 from powercontext.builtin.artifacts.atomic_memory import AtomicMemory
+from powercontext.builtin.artifacts.experience import (
+    EXPERIENCE_VECTOR_CHANNELS,
+    Experience,
+    ExperienceContent,
+    experience_embedding_texts,
+)
 from powercontext.builtin.artifacts.memory.canonical import canonical_json
 from powercontext.builtin.artifacts.search import analyze_text
 from powercontext.builtin.artifacts.topic_memory import (
@@ -49,9 +55,14 @@ from powercontext.builtin.persistence.atomic_memory_index import (
     RelationalAtomicMemoryIndex,
     atomic_memory_embedding_input,
     atomic_memory_embedding_input_hash,
-    atomic_memory_profile_fingerprint,
     load_atomic_memory_tags_many,
     load_verification_tags,
+)
+from powercontext.builtin.persistence.codec import load_model, stored_bytes
+from powercontext.builtin.persistence.experience_vectors import (
+    ORPHAN_EXPERIENCE_VECTORS_SQL,
+    ExperienceVectorEntry,
+    ExperienceVectorIndex,
 )
 from powercontext.builtin.persistence.tables import (
     ARTIFACT_HEADS_TABLE as HEADS,
@@ -67,7 +78,6 @@ from powercontext.builtin.persistence.tables import (
 )
 from powercontext.builtin.persistence.topic_memory_index import (
     TopicMemoryIndex,
-    topic_memory_embedding_profile_fingerprint,
 )
 from powercontext.builtin.persistence.vector_backfill import (
     BackfillCursor,
@@ -75,6 +85,7 @@ from powercontext.builtin.persistence.vector_backfill import (
     VectorBackfillError,
     VectorFamily,
 )
+from powercontext.builtin.persistence.vector_backfill_admission import vector_fingerprints
 from powercontext.builtin.persistence.vector_backfill_lineage import BackfillArtifactRepository
 from powercontext.builtin.runtime.atomic_memory_rebuild import _decode_record, _projection_differences
 
@@ -93,6 +104,16 @@ class BackfillInput:
     def cursor(self) -> BackfillCursor:
         return self.scope_id, self.ref.artifact_id
 
+    def skip_reason(self, current: BackfillInput | None) -> SkipReason | None:
+        """Compare the model input with the current locked revision before publishing."""
+        if current is None:
+            return "ineligible"
+        if current.ref != self.ref or current.generation != self.generation:
+            return "changed"
+        if current.input_hash != self.input_hash:
+            raise VectorBackfillError("backfill_input_changed")
+        return "complete" if current.complete else None
+
 
 @dataclass(frozen=True)
 class BackfillPage:
@@ -107,6 +128,7 @@ _ATOMIC_MIRROR_FIELDS = ("scope_id", "artifact_id", "revision", "state_version",
 _ATOMIC_HELPER = table(
     "pc_atomic_memory_current_vec", *(column(name) for name in ("identity", *_ATOMIC_MIRROR_FIELDS, "embedding"))
 )
+_EXPERIENCE_HELPER = table("pc_experience_vec", column("rowid"), column("scope_id"), column("embedding"))
 _TOPIC_HELPERS = (
     table("pc_topic_memory_topic_vec", column("rowid"), column("scope_id"), column("embedding")),
     table("pc_topic_memory_chunk_vec", column("rowid"), column("scope_id"), column("embedding")),
@@ -211,20 +233,25 @@ def validate_stored_vector(value, profile) -> tuple[float, ...]:
 
 
 class BackfillProjections:
-    def __init__(self, atomic: AtomicMemoryIndex, topic_vector: TopicMemoryIndex) -> None:
+    def __init__(
+        self, atomic: AtomicMemoryIndex, topic_vector: TopicMemoryIndex, experience: ExperienceVectorIndex | None
+    ) -> None:
         if not isinstance(atomic, RelationalAtomicMemoryIndex):
             raise VectorBackfillError("unsupported_atomic_index")
         self.atomic = atomic
         self.topic = topic_vector
-        self.artifacts = BackfillArtifactRepository((AtomicMemory, TopicMemory))
+        self.artifacts = BackfillArtifactRepository((AtomicMemory, TopicMemory, Experience))
         profile = atomic.capabilities.embedding_profile
-        if profile is None or topic_vector.capabilities.embedding_profile != profile:
+        if (
+            profile is None
+            or topic_vector.capabilities.embedding_profile != profile
+            or experience is None
+            or experience.profile != profile
+        ):
             raise VectorBackfillError("embedding_profile_mismatch")
         self.profile = profile
-        self.fingerprints = {
-            "atomic-memory": atomic_memory_profile_fingerprint(self.profile),
-            "topic-memory": topic_memory_embedding_profile_fingerprint(self.profile),
-        }
+        self.experience = experience
+        self.fingerprints = vector_fingerprints(profile)
 
     @property
     def _topic_vector_tables(self) -> tuple[FromClause, FromClause]:
@@ -289,11 +316,12 @@ class BackfillProjections:
         active, keys = self._active(heads)
         if not active:
             return BackfillPage(identities, (), frozenset(identities))
-        items = (
-            self._atomic_page(connection, active, keys, for_update=False)
-            if family == "atomic-memory"
-            else self._topic_page(connection, active, keys, for_update=False, verify_lineage=phase != "scan")
-        )
+        if family == "topic-memory":
+            items = self._topic_page(connection, active, keys, for_update=False, verify_lineage=phase != "scan")
+        elif family == "experience":
+            items = self._experience_page(connection, active, keys, for_update=False)
+        else:
+            items = self._atomic_page(connection, active, keys, for_update=False)
         pending = []
         async with aclosing(items) as inputs:
             async for item in inputs:
@@ -313,7 +341,11 @@ class BackfillProjections:
     ) -> dict[BackfillCursor, BackfillInput]:
         """Revalidate only the locked slice using current reads, never the scan snapshot."""
         query = self._head_query(family, for_update=True).where(HEADS.c.scope_id == scope_id)
-        items = self._atomic_page if family == "atomic-memory" else self._topic_page
+        items = {
+            "atomic-memory": self._atomic_page,
+            "topic-memory": self._topic_page,
+            "experience": self._experience_page,
+        }[family]
         current = {}
         for offset in range(0, len(artifact_ids), _SQL_WINDOW):
             statement = query.where(HEADS.c.artifact_id.in_(artifact_ids[offset : offset + _SQL_WINDOW]))
@@ -369,6 +401,58 @@ class BackfillProjections:
                 mirrors=mirrors,
                 decode=decode,
             )
+
+    async def _experience_page(
+        self,
+        connection: AsyncConnection,
+        heads: Sequence[RowMapping],
+        keys: Sequence[BackfillCursor],
+        *,
+        for_update: bool,
+    ) -> AsyncGenerator[BackfillInput, None]:
+        rows = await _projection_rows(connection, self.experience.table, keys, for_update=for_update)
+        decode = _vector_decoder(connection, self.experience.table)
+        mirrors = None
+        if connection.dialect.name == "sqlite":
+            ids = tuple(row["vector_id"] for group in rows.values() for row in group)
+            mirrors = await _sqlite_vectors(connection, _EXPERIENCE_HELPER, ids)
+        for head, key in zip(heads, keys, strict=True):
+            content = load_model(
+                ExperienceContent, stored_bytes(head["content"], column="content"), kind="artifact", name="experience"
+            )
+            yield self._experience_input(head, content, rows.get(key, ()), decode=decode, mirrors=mirrors)
+
+    def _experience_input(self, head, content, rows, *, decode=None, mirrors=None) -> BackfillInput:
+        ref = _head_ref(head)
+        inputs = experience_embedding_texts(content)
+        for row in rows:
+            channel = row["channel"]
+            if (
+                channel not in inputs
+                or row["revision"] != ref.revision
+                or row["profile_fingerprint"] != self.fingerprints["experience"]
+                or row["embedding_input_hash"] != sha256(inputs[channel].encode()).hexdigest()
+            ):
+                raise VectorBackfillError("experience_projection_mismatch")
+            raw = row["embedding"]
+            values = validate_stored_vector(raw if decode is None else decode(raw), self.profile)
+            if mirrors is not None:
+                mirror = mirrors.get(row["vector_id"])
+                if (
+                    mirror is None
+                    or mirror["scope_id"] != head["scope_id"]
+                    or validate_stored_vector(mirror["embedding"], self.profile) != values
+                ):
+                    raise VectorBackfillError("experience_vector_helper_mismatch")
+        # A partial pair is a single job. Both vectors publish with one cursor advance.
+        return BackfillInput(
+            head["scope_id"],
+            ref,
+            head["governance_generation"],
+            sha256(canonical_json(inputs)).hexdigest(),
+            tuple(inputs[channel] for channel in EXPERIENCE_VECTOR_CHANNELS),
+            len(rows) == len(EXPERIENCE_VECTOR_CHANNELS),
+        )
 
     async def _topic_page(
         self,
@@ -531,6 +615,9 @@ class BackfillProjections:
         if family == "atomic-memory":
             await self._verify_atomic_membership(connection)
             return
+        if family == "experience":
+            await self._verify_experience_membership(connection)
+            return
         for mapping in self.topic.tables:
             if mapping.name not in {"pc_topic_memory_vector_topics", "pc_topic_memory_vector_chunks"}:
                 continue
@@ -549,6 +636,18 @@ class BackfillProjections:
                 )
                 if (await connection.execute(extra.limit(1))).first() is not None:
                     raise VectorBackfillError("orphan_topic_vector_helper")
+
+    async def _verify_experience_membership(self, connection) -> None:
+        if await connection.scalar(text(ORPHAN_EXPERIENCE_VECTORS_SQL + " LIMIT 1")) is not None:
+            raise VectorBackfillError("orphan_experience_vector")
+        if connection.dialect.name != "sqlite":
+            return
+        mapping = self.experience.table.c
+        expected = select(mapping.vector_id, mapping.scope_id)
+        helper = _EXPERIENCE_HELPER.c
+        extra = select(helper.rowid, helper.scope_id).except_(expected)
+        if (await connection.execute(extra.limit(1))).first() is not None:
+            raise VectorBackfillError("orphan_experience_vector_helper")
 
     async def _verify_atomic_membership(self, connection) -> None:
         from sqlalchemy import text
@@ -587,18 +686,21 @@ class BackfillProjections:
         skipped: dict[BackfillCursor, SkipReason] = {}
         atomic = []
         topics = []
+        experiences = []
         for original, vectors in results:
-            item = current.get(original.cursor)
-            if item is None:
-                skipped[original.cursor] = "ineligible"
-            elif item.ref != original.ref or item.generation != original.generation:
-                skipped[original.cursor] = "changed"
-            elif item.input_hash != original.input_hash:
-                raise VectorBackfillError("backfill_input_changed")
-            elif item.complete:
-                skipped[original.cursor] = "complete"
-            elif family == "atomic-memory":
+            reason = original.skip_reason(current.get(original.cursor))
+            if reason is not None:
+                skipped[original.cursor] = reason
+                continue
+            item = current[original.cursor]
+            if family == "atomic-memory":
                 atomic.append((item.ref, vectors[0], item.input_hash))
+            elif family == "experience":
+                for channel, value, vector in zip(EXPERIENCE_VECTOR_CHANNELS, item.texts, vectors, strict=True):
+                    entry = ExperienceVectorEntry(
+                        channel=channel, vector=vector, input_hash=sha256(value.encode()).hexdigest()
+                    )
+                    experiences.append((item.ref, entry))
             else:
                 if item.topic_projection is None:
                     raise VectorBackfillError("missing_topic_projection")
@@ -612,6 +714,8 @@ class BackfillProjections:
                 topics.append((item.ref, projection))
         if atomic:
             await self.atomic.backfill_vectors(connection, scope_id, atomic)
+        if experiences:
+            await self.experience.replace_many(connection, scope_id, experiences)
         if topics:
             await self.topic.replace_many(connection, scope_id, topics)
         return skipped

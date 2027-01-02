@@ -158,15 +158,22 @@ class NativeVectorEnablement:
         self.statements.append(f"CREATE VECTOR INDEX {match[1]} ON {atomic} {match[2]} WITH {match[3]}")
         state["tables"][atomic]["indexes"] = copy.deepcopy(destination["tables"][atomic]["indexes"])
         self.prefixes.append(copy.deepcopy(state))
-        definitions.update(self.target_schema.vector_tables)
-        for name in (
-            "pc_topic_memory_vector_topics",
-            "pc_topic_memory_vector_chunks",
-            *self.target_schema.vector_tables,
-        ):
+        for name in ("pc_topic_memory_vector_topics", "pc_topic_memory_vector_chunks"):
             self.statements.append(definitions[name])
             state["tables"][name] = copy.deepcopy(destination["tables"][name])
             self.prefixes.append(copy.deepcopy(state))
+        # A later revision may alter an earlier vector table. Keep each DDL
+        # and its own recovery checkpoint, including the initial CREATE.
+        for statement, change in self.target_schema.vector_operations:
+            self.statements.append(statement)
+            state["tables"].update(copy.deepcopy(change))
+            self.prefixes.append(copy.deepcopy(state))
+        for extension in profile.revision_layouts.values():
+            for statement in extension.get("mysql", ()):
+                name, _ = _parse_table(statement)
+                self.statements.append(statement)
+                state["tables"][name] = copy.deepcopy(destination["tables"][name])
+                self.prefixes.append(copy.deepcopy(state))
         declaration = profile.layout["mysql_profile_table"]
         name, layout = _parse_table(declaration)
         self.statements.append(declaration)

@@ -31,6 +31,7 @@ from powercontext._logging import log_safely
 from powercontext.builtin.artifacts.memory.canonical import canonical_embedding
 from powercontext.builtin.inference import EmbeddingModel
 from powercontext.builtin.inference.budget import EmbeddingBudget, plan_embedding_batches
+from powercontext.builtin.inference.documents import embed_long_documents
 from powercontext.builtin.inference.errors import (
     InferenceBudgetExceededError,
     InferenceConfigurationError,
@@ -58,7 +59,7 @@ from powercontext.builtin.statistics import ModelUsagePurpose
 
 logger = logging.getLogger(__name__)
 
-_VERIFY_PAGE_SIZE = {"atomic-memory": 200, "topic-memory": 20}
+_VERIFY_PAGE_SIZE = {"atomic-memory": 200, "topic-memory": 20, "experience": 100}
 _SQLITE_LOCK_BACKOFF = (0.05, 0.10)
 
 
@@ -194,7 +195,7 @@ class VectorBackfillManager:
 
     @asynccontextmanager
     async def _write_transaction(self):
-        # The two families share SQLite's one writer. Acquire this before
+        # All families share SQLite's one writer. Acquire this before
         # borrowing a connection; model calls and write pauses never hold it.
         async with (
             self._write_lock if self._write_lock is not None else nullcontext(),
@@ -504,9 +505,19 @@ class VectorBackfillManager:
         # Plan before rate limiting so every request, including parts of a large
         # Topic, acquires its own slot. Publish the complete revision together.
         texts = tuple(value for item in items for value in item.texts)
-        vectors = []
-        for batch in plan_embedding_batches(self.embedding_budget, texts, self.embedding_batch_size):
-            vectors.extend(await self._request(items[0], batch))
+        if not items:
+            return []
+        if items[0].ref.family == "experience":
+            vectors = await embed_long_documents(
+                texts,
+                budget=self.embedding_budget,
+                batch_size=self.embedding_batch_size,
+                request=lambda batch: self._request(items[0], batch),
+            )
+        else:
+            vectors = []
+            for batch in plan_embedding_batches(self.embedding_budget, texts, self.embedding_batch_size):
+                vectors.extend(await self._request(items[0], batch))
         results = []
         offset = 0
         for item in items:
@@ -516,11 +527,11 @@ class VectorBackfillManager:
         return results
 
     async def _request(self, item, texts):
-        purpose = (
-            ModelUsagePurpose.MEMORY_INDEXING
-            if item.ref.family == "atomic-memory"
-            else ModelUsagePurpose.TOPIC_MEMORY_INDEXING
-        )
+        purpose = {
+            "atomic-memory": ModelUsagePurpose.MEMORY_INDEXING,
+            "topic-memory": ModelUsagePurpose.TOPIC_MEMORY_INDEXING,
+            "experience": ModelUsagePurpose.EXPERIENCE_INDEXING,
+        }[item.ref.family]
         attempt = 0
         while True:
             try:

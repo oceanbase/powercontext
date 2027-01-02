@@ -94,6 +94,13 @@ from tests.e2e.atomic_memory_migration_fixture import SCOPE as MIGRATED_SCOPE
 from tests.e2e.atomic_memory_migration_fixture import _seed_and_migrate
 
 
+class _ArchiveEmbedding:
+    profile = EmbeddingProfile(profile_id="archive-test", model="archive-test", dimension=3)
+
+    async def embed(self, texts: tuple[str, ...], /) -> EmbeddingResult:
+        return EmbeddingResult(vectors=tuple((1.0, 0.0, 0.0) for _ in texts))
+
+
 def test_archive_preserves_accepted_native_evidence(tmp_path: Path) -> None:
     declaration = MemoryEvidenceDeclaration(authority="repository_attested", verification="verified")
     registry = SourceDefinitionRegistry((AdapterSourceDefinition(NoteAdapter(), memory_evidence=declaration),))
@@ -498,6 +505,7 @@ def test_interrupted_archive_restore_blocks_contexts_runtime_and_workers(
 
     async def scenario() -> None:
         archive = tmp_path / "interrupted.pcb"
+        embedding = _ArchiveEmbedding() if family == "experience" else None
         content: dict[str, JsonValue] = (
             {"kind": "rule", "text": "Retain recovery evidence."}
             if family == "atomic-memory"
@@ -509,7 +517,7 @@ def test_interrupted_archive_restore_blocks_contexts_runtime_and_workers(
             )
             artifact = await source.records.create_artifact(scope.scope_id, family, ArtifactWrite(content=content))
             await source.portability.export([scope.scope_id], archive, authorize=authorize)
-        async with open_builtin_contexts(target_config) as target:
+        async with open_builtin_contexts(target_config, embedding_model=embedding) as target:
             with pytest.raises(RuntimeError, match="interrupted projection rebuild"):
                 await PortableBundleService(
                     target.database,
@@ -518,15 +526,17 @@ def test_interrupted_archive_restore_blocks_contexts_runtime_and_workers(
                 ).restore(archive)
         for opener in (open_builtin_contexts, open_builtin_runtime):
             with pytest.raises(RuntimeError, match="portable restore projections are incomplete"):
-                async with opener(target_config):
+                async with opener(target_config, embedding_model=embedding):
                     pass
         for recovery in (False, True):
             with pytest.raises(BundleRecoveryRequiredError):
-                async with open_builtin_contexts(target_config, _topic_memory_worker=True, _archive_recovery=recovery):
+                async with open_builtin_contexts(
+                    target_config, embedding_model=embedding, _topic_memory_worker=True, _archive_recovery=recovery
+                ):
                     pass
-        async with open_builtin_contexts(target_config, _archive_recovery=True) as target:
+        async with open_builtin_contexts(target_config, embedding_model=embedding, _archive_recovery=True) as target:
             assert (await target.portability.restore(archive)).projections_ready
-        async with open_builtin_runtime(target_config) as target:
+        async with open_builtin_runtime(target_config, embedding_model=embedding) as target:
             restored = await target.records.for_scope(scope.scope_id).get_artifact(family, artifact.artifact_id)
             assert restored.artifact_id == artifact.artifact_id
             if family == "atomic-memory":
@@ -605,16 +615,10 @@ def test_archive_rejects_unreadable_native_sources_before_writing(tmp_path: Path
 def test_archive_restores_tagged_memory_vector_search_and_survives_restart(
     tmp_path: Path, target_config: BuiltinConfig
 ) -> None:
-    class Embedding:
-        profile = EmbeddingProfile(profile_id="archive-test", model="archive-test", dimension=3)
-
-        async def embed(self, texts: tuple[str, ...], /) -> EmbeddingResult:
-            return EmbeddingResult(vectors=tuple((1.0, 0.0, 0.0) for _ in texts))
-
     async def scenario() -> None:
         archive = tmp_path / "tagged.pcb"
         source_config = BuiltinConfig(database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'source.db'}"))
-        async with open_builtin_contexts(source_config, embedding_model=Embedding()) as source:
+        async with open_builtin_contexts(source_config, embedding_model=_ArchiveEmbedding()) as source:
             scope = await source.scopes.create(
                 ScopeDraft(title="Archive", summary="Vector recovery", idempotency_key="archive-vector")
             )
@@ -633,11 +637,11 @@ def test_archive_restores_tagged_memory_vector_search_and_survives_restart(
                 pass
 
             await source.portability.export([scope.scope_id], archive, authorize=authorize)
-        async with open_builtin_contexts(target_config, embedding_model=Embedding()) as target:
+        async with open_builtin_contexts(target_config, embedding_model=_ArchiveEmbedding()) as target:
             receipt = await target.portability.restore(archive)
             assert receipt.projections_ready
             assert await target.records.get_tags(scope.scope_id, tag_target) == tagged
-        async with open_builtin_contexts(target_config, embedding_model=Embedding()) as target:
+        async with open_builtin_contexts(target_config, embedding_model=_ArchiveEmbedding()) as target:
             service = target.atomic_memory.for_scope(scope.scope_id)
             for mode in ("text", "vector", "hybrid"):
                 result = await service.search(

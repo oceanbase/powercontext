@@ -33,7 +33,6 @@ def test_lexical_search_request_defaults_and_json_numbers(module, name: str) -> 
     assert request.query == "contract client"
     assert request.limit == 10
     assert request.include_scores is False
-    assert request.mode is None
     assert request.min_score is None
     assert request.admission.lexical_coverage == 0.25
     assert request.admission.lexical_min_matched_terms == 2
@@ -41,8 +40,19 @@ def test_lexical_search_request_defaults_and_json_numbers(module, name: str) -> 
     configured = request_type.model_validate_json(
         '{"query":"client","mode":"text","admission":{"lexical_coverage":0,"lexical_min_matched_terms":1},"min_score":1}'
     )
+    assert configured.mode == "text"
     assert configured.admission.lexical_coverage == 0
     assert configured.min_score == 1
+
+
+def test_search_modes_by_family() -> None:
+    assert experience_search.ExperienceSearchRequest(query="client").mode == "text"
+    assert skill_search.SkillSearchRequest(query="client").mode is None
+    for mode in ("vector", "hybrid"):
+        payload = {"query": "client", "mode": mode}
+        assert experience_search.ExperienceSearchRequest.model_validate(payload).mode == mode
+        with pytest.raises(ValidationError):
+            skill_search.SkillSearchRequest.model_validate(payload)
 
 
 @pytest.mark.parametrize(
@@ -64,7 +74,7 @@ def test_lexical_search_request_defaults_and_json_numbers(module, name: str) -> 
         {"admission": {"lexical_coverage": math.inf}},
         {"admission": {"lexical_min_matched_terms": True}},
         {"admission": {"lexical_min_matched_terms": 0}},
-        {"mode": "vector"},
+        {"mode": "unknown"},
         {"fusion": {}},
         {"rerank": {}},
         {"min_score": True},

@@ -39,6 +39,7 @@ from powercontext.builtin.artifacts.topic_memory import (
     prepare_topic_memory_projection,
 )
 from powercontext.builtin.persistence.oceanbase import OceanBaseConfig, OceanBaseProfile
+from powercontext.builtin.persistence.oceanbase.experience_vectors import OceanBaseExperienceVectorIndex
 from powercontext.builtin.persistence.oceanbase.topic_memory_index import (
     OceanBaseTopicMemoryFTSIndex,
     OceanBaseTopicMemoryIndex,
@@ -186,7 +187,10 @@ def test_oceanbase_fts_startup_preserves_other_errors_and_cancellation(failure) 
     asyncio.run(scenario())
 
 
-def test_oceanbase_vector_startup_recovers_from_ddl_lock_conflict() -> None:
+@pytest.mark.parametrize("index_type", [OceanBaseTopicMemoryVectorIndex, OceanBaseExperienceVectorIndex])
+def test_oceanbase_vector_startup_recovers_from_ddl_lock_conflict(index_type, monkeypatch) -> None:
+    monkeypatch.setattr("powercontext.builtin.persistence.oceanbase.experience_vectors.create_tables", AsyncMock())
+
     async def scenario() -> None:
         connection = AsyncMock(spec=AsyncConnection)
         connection.dialect = mysql.dialect()
@@ -198,7 +202,7 @@ def test_oceanbase_vector_startup_recovers_from_ddl_lock_conflict() -> None:
         profile = EmbeddingProfile(
             profile_id="topic-test", model="test", dimension=3, distance="l2", normalization="unit"
         )
-        await OceanBaseTopicMemoryVectorIndex(profile).initialize(cast(AsyncConnection, connection))
+        await index_type(profile).initialize(cast(AsyncConnection, connection))
         connection.commit.assert_not_awaited()
         connection.rollback.assert_not_awaited()
 
@@ -206,7 +210,10 @@ def test_oceanbase_vector_startup_recovers_from_ddl_lock_conflict() -> None:
 
 
 @pytest.mark.parametrize("failure", [1142, 1213, "cancelled", "persistent-lock"])
-def test_oceanbase_vector_startup_preserves_failures_and_bounds_lock_retries(failure) -> None:
+@pytest.mark.parametrize("index_type", [OceanBaseTopicMemoryVectorIndex, OceanBaseExperienceVectorIndex])
+def test_oceanbase_vector_startup_preserves_failures_and_bounds_lock_retries(failure, index_type, monkeypatch) -> None:
+    monkeypatch.setattr("powercontext.builtin.persistence.oceanbase.experience_vectors.create_tables", AsyncMock())
+
     async def scenario() -> None:
         connection = AsyncMock(spec=AsyncConnection)
         connection.dialect = mysql.dialect()
@@ -225,9 +232,7 @@ def test_oceanbase_vector_startup_preserves_failures_and_bounds_lock_retries(fai
             profile_id="topic-test", model="test", dimension=3, distance="l2", normalization="unit"
         )
         with pytest.raises(type(error)) as raised:
-            await asyncio.wait_for(
-                OceanBaseTopicMemoryVectorIndex(profile).initialize(cast(AsyncConnection, connection)), timeout=5
-            )
+            await asyncio.wait_for(index_type(profile).initialize(cast(AsyncConnection, connection)), timeout=5)
         assert raised.value is error
 
     asyncio.run(scenario())

@@ -49,6 +49,8 @@ class ModelUsagePurpose(StrEnum):
     MEMORY_INDEXING = "memory_indexing"
     MEMORY_RECALL = "memory_recall"
     EXPERIENCE_GENERATION = "experience_generation"
+    EXPERIENCE_INDEXING = "experience_indexing"
+    EXPERIENCE_RECALL = "experience_recall"
     SKILL_GENERATION = "skill_generation"
     HANDOFF_GENERATION = "handoff_generation"
     PROFILE_GENERATION = "profile_generation"

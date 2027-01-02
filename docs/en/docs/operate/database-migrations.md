@@ -184,6 +184,7 @@ literal mutable draft ID `000`. The registered revisions are:
 | `v1_6_3` | 1.6.3 | — | `v1_6_3` | Indexed pending markers for Processing intents |
 | `v1_6_4` | 1.6.4 | — | `v1_6_4` | Processing claims, reports and database queue |
 | `v1_6_5` | 1.6.5 | — | `v1_6_5` | Dream and access relationship indexes, optional vector backfill and Gateway state tables |
+| `000` | — | — | `000` | Optional Experience vector storage and extension of the backfill family constraint |
 
 Revision `v1_6_3` adds `is_requested` and `is_dirty` to `pc_artifact_processing_intents` and indexes each
 marker with `binding_name` and `pending_sequence`. The migration derives the markers from the existing
@@ -211,11 +212,16 @@ Do not mix node versions because older nodes can miss Scope-level revocations.
 [Back up the database and its maintenance evidence](#backup-choices), then run
 `powercontext server db-migrate` with `plan`, `apply` and `verify` in order. Restart only after verification succeeds.
 
-Both registered source paths reach `v1_6_5` after `v1_6_4`. CI selects the 1.3.0 baseline for upgrade acceptance.
+With embeddings enabled, draft `000` creates the Experience vector table and index and allows `experience` in
+`pc_vector_backfill_state`. It preserves Atomic Memory and Topic Memory progress, including resume cursors and
+failure details. After restart, [online vector backfill](vector-backfill.md) computes missing Experience vectors.
+Text-only databases advance to the same revision without creating vector storage.
+
+Both registered source paths continue from `v1_6_5` to draft `000`. CI selects the 1.3.0 baseline for upgrade acceptance.
 
 ```text
-1.3.0: v1_3_0_000 -> v1_4_1_001 -> v1_4_1_002 -> v1_4_1_003 -> v1_4_1_004 -> v1_4_1_005 -> v1_4_1_006 -> v1_5_0_001 -> v1_5_0_002 -> v1_5_0_003 -> v1_5_0_004 -> v1_5_0_005 -> v1_5_0_006 -> v1_6_0 -> v1_6_3 -> v1_6_4 -> v1_6_5
-1.4.0: v1_4_0_000 -> v1_4_1_001 -> v1_4_1_002 -> v1_4_1_003 -> v1_4_1_004 -> v1_4_1_005 -> v1_4_1_006 -> v1_5_0_001 -> v1_5_0_002 -> v1_5_0_003 -> v1_5_0_004 -> v1_5_0_005 -> v1_5_0_006 -> v1_6_0 -> v1_6_3 -> v1_6_4 -> v1_6_5
+1.3.0: v1_3_0_000 -> v1_4_1_001 -> v1_4_1_002 -> v1_4_1_003 -> v1_4_1_004 -> v1_4_1_005 -> v1_4_1_006 -> v1_5_0_001 -> v1_5_0_002 -> v1_5_0_003 -> v1_5_0_004 -> v1_5_0_005 -> v1_5_0_006 -> v1_6_0 -> v1_6_3 -> v1_6_4 -> v1_6_5 -> 000
+1.4.0: v1_4_0_000 -> v1_4_1_001 -> v1_4_1_002 -> v1_4_1_003 -> v1_4_1_004 -> v1_4_1_005 -> v1_4_1_006 -> v1_5_0_001 -> v1_5_0_002 -> v1_5_0_003 -> v1_5_0_004 -> v1_5_0_005 -> v1_5_0_006 -> v1_6_0 -> v1_6_3 -> v1_6_4 -> v1_6_5 -> 000
 ```
 
 `status` and `plan` show `source_migration`, `target_migration` and `pending_migrations`

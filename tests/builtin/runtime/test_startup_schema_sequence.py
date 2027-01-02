@@ -54,6 +54,7 @@ _TOPICS = "_initialize_archive_aware_topics"
 def connection(monkeypatch):
     connection = AsyncMock()
     connection.run_sync.return_value = False
+    connection.scalar.return_value = None
     profile = Mock()
     profile.database.transaction.return_value = nullcontext(connection)
     for backend in (SQLiteProfile, OceanBaseProfile):
@@ -108,7 +109,7 @@ def test_unmanaged_startup_sequence(monkeypatch, connection, backend, worker, re
 
     expected = _SCHEMA if worker else _SCHEMA + _PROJECTIONS
     assert steps == [*expected, _TOPICS]
-    spies[_TOPICS].assert_awaited_once_with(connection, contexts.topic_memory_index, worker=worker, recovery=recovery)
+    spies[_TOPICS].assert_awaited_once_with(connection, contexts.topic_memory_index, worker=worker, pending=False)
     spies["ensure_portable_timestamp_precision"].assert_awaited_once_with(connection, composition.BUILTIN_TABLES)
     if not worker:
         spies["refresh_lexical_projections"].assert_awaited_once_with(connection, contexts.atomic_memory_index.table)

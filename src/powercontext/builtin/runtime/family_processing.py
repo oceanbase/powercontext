@@ -156,19 +156,21 @@ async def _run_family_worker(  # noqa: C901 - assign resources to one child life
         decision_model = None
         memory_write_gate = None
         embedding = None
-        if family == "memory":
-            if config.runtime.memory_write_gate_enabled:
-                # The gate validates the decision backend's privacy boundary at
-                # setup, even if this assignment never reaches extraction.
-                _, memory, _, _, _, _, _, decision, *_ = await build_pipelines()
-                decision_model = _fail_open_decision_model(
-                    None,
-                    decision,
-                    tracing,
-                    timeout_seconds=config.inference.decision_timeout_seconds
-                    or config.inference.generation_timeout_seconds,
-                )
-                memory_write_gate = _configured_memory_write_gate(None, decision_model, config.runtime)
+        if family == "memory" and config.runtime.memory_write_gate_enabled:
+            # The gate validates the decision backend's privacy boundary at
+            # setup, even if this assignment never reaches extraction.
+            _, memory, _, _, _, _, _, decision, *_ = await build_pipelines()
+            decision_model = _fail_open_decision_model(
+                None,
+                decision,
+                tracing,
+                timeout_seconds=config.inference.decision_timeout_seconds
+                or config.inference.generation_timeout_seconds,
+            )
+            memory_write_gate = _configured_memory_write_gate(None, decision_model, config.runtime)
+        if family == "memory" or (
+            family == "experience" and assignment.scope_id in config.runtime.experience_auto_approve_scopes
+        ):
             embedding, _ = await _embedding_models(config.inference, resources, instrumentation)
         components = {
             "memory": (

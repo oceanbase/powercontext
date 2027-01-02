@@ -1556,7 +1556,7 @@ VECTOR_BACKFILL_STATE_TABLE = Table(
     Column("last_error_code", identity_string(64)),
     Column("verified_at", DateTime(timezone=True).with_variant(DATETIME(fsp=6), "mysql")),
     Column("updated_at", DateTime(timezone=True).with_variant(DATETIME(fsp=6), "mysql"), nullable=False),
-    CheckConstraint("family IN ('atomic-memory', 'topic-memory')", name="ck_pc_vector_backfill_family"),
+    CheckConstraint("family IN ('atomic-memory', 'topic-memory', 'experience')", name="ck_pc_vector_backfill_family"),
     CheckConstraint("status IN ('running', 'verifying', 'failed', 'completed')", name="ck_pc_vector_backfill_status"),
     CheckConstraint(
         "(status = 'completed' AND verified_at IS NOT NULL) OR (status <> 'completed' AND verified_at IS NULL)",

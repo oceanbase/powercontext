@@ -26,6 +26,7 @@ from fastapi.testclient import TestClient
 
 from powercontext.builtin.artifacts.memory import EmbeddingProfile
 from powercontext.builtin.inference.models import EmbeddingResult
+from powercontext.builtin.persistence.atomic_memory_index import atomic_memory_profile_fingerprint
 from powercontext.builtin.persistence.migrations.deployment import server_bundle
 from powercontext.builtin.persistence.migrations.sqlite import SQLiteMigrationRunner
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
@@ -153,6 +154,63 @@ def test_standalone_runtime_does_not_start_backfill_during_export_or_maintenance
     assert not model.calls
     with sqlite3.connect(path) as connection:
         assert connection.execute("SELECT count(*) FROM pc_vector_backfill_state").fetchone() == (0,)
+
+
+def test_experience_first_enable_serves_text_until_both_vectors_are_ready(tmp_path):
+    from powercontext.builtin.runtime import open_builtin_runtime
+    from tests.builtin.runtime.test_artifact_search import _approve, _scope
+
+    path = tmp_path / "experience.db"
+    migrate(path)
+
+    async def seed():
+        async with open_builtin_runtime(BuiltinConfig(database=settings(path).database)) as runtime:
+            scope = await _scope(runtime)
+            ref, _ = await _approve(runtime, scope, "experience", "Historical rollback")
+            return scope, ref
+
+    scope, ref = asyncio.run(seed())
+    runner, _ = migrate(path, PROFILE)
+    model = BlockingEmbedding()
+    endpoint = f"/v1/scopes/{scope}/artifacts/experience/search"
+
+    def prepare_mode(client):
+        response = client.post(
+            "/v1/context/prepare",
+            json={
+                "scope_id": scope,
+                "query": "rollback",
+                "include_receipt": True,
+                "assembly": {"sections": [{"family": "experience", "limit": 1}]},
+            },
+        )
+        assert response.status_code == 200, response.text
+        groups = response.json()["receipt"]["retrieval"]["searches"]
+        return next(group["mode"] for group in groups if group["family"] == "experience")
+
+    with TestClient(create_server_app(settings=settings(path), embedding_model=model)) as client:
+        assert model.started.wait(5)
+        states = client.get(BACKFILL_CAPABILITIES).json()["vector_backfill"]
+        assert states["experience"]["status"] == "running"
+        assert prepare_mode(client) == "fts"
+        assert states["atomic-memory"]["status"] == states["topic-memory"]["status"] == "ready"
+        assert client.post(endpoint, json={"query": "rollback"}).json()["results"][0]["artifact_id"] == ref.artifact_id
+        for mode in ("vector", "hybrid"):
+            response = client.post(endpoint, json={"query": "rollback", "mode": mode})
+            assert response.status_code == 503, response.text
+            assert response.json()["error"]["code"] == "vector_not_ready"
+        model.release.set()
+        wait_ready(client, "experience")
+        assert prepare_mode(client) == "hybrid"
+        response = client.post(endpoint, json={"query": "rollback", "mode": "hybrid"})
+        assert response.status_code == 200, response.text
+        assert response.json()["results"][0]["artifact_id"] == ref.artifact_id
+    assert runner.verify().state == "ready"
+    with sqlite3.connect(path) as connection:
+        assert set(connection.execute("SELECT channel FROM pc_experience_embeddings")) == {
+            ("trigger",),
+            ("resolution",),
+        }
 
 
 def test_first_enable_at_current_head_serves_fts_then_publishes_ready(tmp_path):
@@ -518,22 +576,42 @@ def test_lost_commit_reply_does_not_erase_committed_cursor(tmp_path, monkeypatch
         assert not resumed.started.is_set()
 
 
+COMPLETED_BACKFILL = """
+    INSERT INTO pc_vector_backfill_state
+        (family, profile_fingerprint, status, progress_json, verified_at, updated_at)
+    VALUES ('atomic-memory', :profile, 'completed', :progress, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+"""
+BACKFILL_VALUES = {"profile": atomic_memory_profile_fingerprint(PROFILE), "progress": '{"processed":7,"written":7}'}
+
+
+@pytest.mark.parametrize("through", ["v1_6_4", "v1_6_5"])
 @pytest.mark.parametrize("existing_profile", [False, True])
-def test_released_schema_upgrade_prepares_runtime_state_without_model_work(tmp_path, existing_profile):
+def test_released_schema_upgrade_prepares_runtime_state_without_model_work(tmp_path, existing_profile, through):
     from tests.builtin.persistence.test_portable_storage_migration import previous_bundle
 
     path = tmp_path / "released.db"
     profile = PROFILE if existing_profile else None
-    old = previous_bundle(tmp_path / "released-bundle", profile, through="v1_6_4")
+    old = previous_bundle(tmp_path / "released-bundle", profile, through=through)
     configuration = {"processing_manifest": canonical_processing_manifest(BuiltinConfig())}
     if profile is not None:
         configuration.update(embedding_enabled=True, embedding_profile=profile.model_dump(mode="json"))
     previous = SQLiteMigrationRunner(path, old, configuration=configuration)
     previous.apply(plan_id=previous.plan().plan_id, accepted=True, maintenance_confirmed=True)
+    saved = []
+    if existing_profile and through == "v1_6_5":
+        with sqlite3.connect(path) as connection:
+            connection.execute(COMPLETED_BACKFILL, BACKFILL_VALUES)
+            connection.execute("ALTER TABLE pc_vector_backfill_state ADD COLUMN note TEXT")
+            connection.execute("UPDATE pc_vector_backfill_state SET note='preserved'")
+            connection.execute("CREATE INDEX backfill_note ON pc_vector_backfill_state(note)")
+            connection.execute("CREATE VIEW backfill_notes AS SELECT note FROM pc_vector_backfill_state")
+            connection.row_factory = sqlite3.Row
+            saved = [dict(row) for row in connection.execute("SELECT * FROM pc_vector_backfill_state")]
     original = json.loads(previous.evidence_path.read_text())["release_checksums"]
     runner, plan = migrate(path, PROFILE)
     assert previous.bundle.revisions + plan.revisions == runner.bundle.revisions
-    assert "vector_backfill" in plan.domain_steps
+    assert "experience_vectors" in plan.domain_steps
+    assert ("vector_backfill" in plan.domain_steps) is (through == "v1_6_4")
     assert ("embedding_enablement" in plan.domain_steps) is not existing_profile
     evidence = json.loads(runner.evidence_path.read_text())
     history = (
@@ -543,7 +621,11 @@ def test_released_schema_upgrade_prepares_runtime_state_without_model_work(tmp_p
     )
     assert all(history[revision] == checksum for revision, checksum in original.items())
     with sqlite3.connect(path) as connection:
-        assert connection.execute("SELECT count(*) FROM pc_vector_backfill_state").fetchone() == (0,)
+        if saved:
+            assert connection.execute("SELECT note FROM backfill_notes").fetchone() == ("preserved",)
+            assert connection.execute("SELECT 1 FROM sqlite_schema WHERE name='backfill_note'").fetchone()
+        connection.row_factory = sqlite3.Row
+        assert [dict(row) for row in connection.execute("SELECT * FROM pc_vector_backfill_state")] == saved
     model = BlockingEmbedding()
     with TestClient(create_server_app(settings=settings(path), embedding_model=model)) as client:
         state = client.get(BACKFILL_CAPABILITIES).json()["vector_backfill"]

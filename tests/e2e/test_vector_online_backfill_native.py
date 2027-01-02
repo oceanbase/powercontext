@@ -19,7 +19,9 @@ import json
 import threading
 import time
 
+import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import text
 
 from powercontext.builtin.artifacts.topic_memory import TopicMemoryContent, TopicMemoryDraft
 from powercontext.builtin.artifacts.topic_memory.chunking import prepare_topic_memory_projection
@@ -40,6 +42,8 @@ from tests.builtin.persistence.test_mysql_migration_runner import (
 from tests.builtin.persistence.test_portable_storage_migration import configuration, previous_bundle
 from tests.builtin.runtime.test_vector_online_backfill import (
     BACKFILL_CAPABILITIES,
+    BACKFILL_VALUES,
+    COMPLETED_BACKFILL,
     PROFILE,
     AsyncThreadEvent,
     BlockingEmbedding,
@@ -213,14 +217,27 @@ def test_native_backfill_preserves_concurrent_changes_and_resumes_per_family(bac
     assert not complete.started.is_set() and not complete.topic_started.is_set()
 
 
-def test_native_released_profile_upgrade_prepares_state_without_model_work(backend, tmp_path):
+@pytest.mark.parametrize("through", ["v1_6_4", "v1_6_5"])
+def test_native_released_profile_upgrade_prepares_state_without_model_work(backend, tmp_path, through):
     previous = MySQLMigrationRunner(
         backend.connections(),
-        previous_bundle(tmp_path / "released-bundle", PROFILE, through="v1_6_4"),
+        previous_bundle(tmp_path / "released-bundle", PROFILE, through=through),
         evidence_directory=backend.evidence_directory,
         configuration=configuration(PROFILE),
     )
-    assert _apply(previous, policy="skip").revision == "v1_6_4"
+    assert _apply(previous, policy="skip").revision == through
+
+    def seed(connection, _identity, _guard):
+        connection.execute(text(COMPLETED_BACKFILL), BACKFILL_VALUES)
+        connection.commit()
+
+    def tasks(connection, _identity, _guard):
+        return connection.exec_driver_sql("SELECT * FROM pc_vector_backfill_state").all()
+
+    saved = []
+    if through == "v1_6_5":
+        backend.connections().run(seed)
+        saved = backend.connections().run(tasks)
     target = MySQLMigrationRunner(
         backend.connections(),
         server_bundle(embedding_profile=PROFILE),
@@ -229,20 +246,19 @@ def test_native_released_profile_upgrade_prepares_state_without_model_work(backe
     )
     plan = target.plan(backup_policy="skip")
     assert previous.bundle.revisions + plan.revisions == target.bundle.revisions
-    assert "vector_backfill" in plan.domain_steps
+    assert "experience_vectors" in plan.domain_steps
+    assert ("vector_backfill" in plan.domain_steps) is (through == "v1_6_4")
     assert "embedding_enablement" not in plan.domain_steps
     assert _apply(target, policy="skip").revision == target.bundle.head
     assert target.verify().state == "ready"
     assert not _apply(target, policy="skip").changed
 
-    def tasks(connection, _identity, _guard):
-        return connection.exec_driver_sql("SELECT count(*) FROM pc_vector_backfill_state").scalar_one()
-
-    assert backend.connections().run(tasks) == 0
+    assert backend.connections().run(tasks) == saved
     model = BlockingEmbedding()
     settings = ServerSettings(database=backend.config, mcp=McpConfig(enabled=False))
     with TestClient(create_server_app(settings=settings, embedding_model=model)) as client:
         states = client.get(BACKFILL_CAPABILITIES).json()["vector_backfill"]
+        assert set(states) == {"atomic-memory", "topic-memory", "experience"}
         assert all(state["status"] == "ready" for state in states.values())
     assert not model.started.is_set()
-    assert backend.connections().run(tasks) == 2
+    assert len(backend.connections().run(tasks)) == len(states)

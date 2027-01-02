@@ -188,7 +188,7 @@ powercontext external-skill import --scope-id "$POWERCONTEXT_SCOPE_ID" --fingerp
 - **记忆读写与版本**：写入响应的 `records` 返回真实 `ArtifactRef`、正文和当前状态；后续正文编辑使用内容 ETag，生命周期操作使用接口要求的内容与状态版本，精确历史通过 Atomic Memory 的 Artifact revision 读取。
 - **Experience、Skill 与审核**：Client 提供 `generate_experience`、`propose_experience`、`get_experience`、`generate_skill`、`propose_skill`、`get_skill`、`scan_external_skills`、`list_external_skills`、`resolve_external_skill`、`import_external_skill` 和 Candidate Review 方法。所有 Review 写操作均要求 `expected_version`；批准后返回精确的 `result_artifact`。
 
-`generate_experience` 和 `generate_skill` 接收显式选择的精确 Source 与 Artifact 引用，返回 pending Candidate 或 `no_op`。
+`generate_experience` 和 `generate_skill` 接收显式选择的精确 Source 与 Artifact 引用，返回一个 Candidate 或 `no_op`。
 
 替换已有制品时，须将精确 target 同时放入 `artifact_refs` 并设置 `target`。生成 managed Skill 还需声明 provenance 形态：
 
@@ -197,11 +197,13 @@ powercontext external-skill import --scope-id "$POWERCONTEXT_SCOPE_ID" --fingerp
 - **`usage`**：引用精确 target Skill 和有界 usage Source。
 
 > [!NOTE]
-> Generation 操作需要配置 `POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL`。已有完整类型化内容与精确证据时，可直接调用低阶 `propose_*` 操作。两条路径均生成 pending Candidate，需单独审核批准。
+> Generation 操作需要配置 `POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL`。已有完整类型化内容与精确证据时，可直接调用低阶 `propose_*` 操作。默认情况下，两条路径均生成 pending Candidate，需单独审核批准。
 
-Experience 获批后，确定性的 `searchable_text` 会写入通用 Artifact head 并进入可重建 FTS 索引，从而在同 scope 内被 `PreparedContext` 召回。
+Experience 的[主动检索](../workflows/search-artifacts.md)支持 `text`（默认）、`vector` 和 `hybrid` 三种模式。
+`prepare_context` 在 Experience 向量就绪时自动使用混合召回，否则使用全文检索。
 
-pending/rejected Candidate、所有 managed Skill 及历史 Experience Revision 不参与召回，详见[Experience 与 Skill 生命周期](../workflows/experience-and-skill-lifecycle.md)。
+两种入口都只召回当前有效且已批准的 Experience 版本。待审核或已拒绝的 Candidate、历史版本及 managed Skill
+均不参与 Experience 召回。详见[Experience 与 Skill 生命周期](../workflows/experience-and-skill-lifecycle.md)。
 
 ## 后台 Atomic Memory 处理
 
@@ -218,7 +220,7 @@ pending/rejected Candidate、所有 managed Skill 及历史 Experience Revision 
 启用 Experience schedule 后，Supervisor 扫描有上限的 Source window，经 schema-bound pipeline 生成 situation、action、outcome 与 lesson，作为 pending Candidate 进入 Review Inbox。
 
 - **独立游标与事务**：Experience 孵化使用独立于 Memory extraction 的持久化 Source cursor。Candidate 写入与 cursor 推进在同一事务提交；失败时保留该 window 供下次重试。普通 Prompt Source 不会进入此任务。
-- **审核边界**：后台流程止于 Review Inbox，不会自动批准 Experience、将 pending 内容放入 `PreparedContext`、派生或导出 managed Skill，或执行 instructions。只有 Experience 获批后，才继续显式的 Skill 编写与导出。
+- **审核边界**：后台流程默认止于 Review Inbox。为 Scope 启用自动审批后，新生成的 Experience 也须通过审批才能进入 `PreparedContext`。后台流程不会派生或导出 managed Skill，也不会执行 instructions。只有 Experience 获批后，才继续显式的 Skill 编写与导出。
 
 配置与验证步骤见[创建并审核 Experience](../workflows/create-and-review-experience.md)。
 
@@ -251,7 +253,7 @@ Proposal 包含名称、发现描述、instructions、validation 及精确 Sourc
 | Surface | 正式内容源 | 模型门禁 | Review 门禁 | 当前可用方式 |
 | --- | --- | --- | --- | --- |
 | 外部 Agent-native Skill | 原始 package | scan/list/resolve/import 不需要；fork 需要 | discovery 不需要；import/fork 的 Candidate 需要 | host-local Registry 和 exact resolve |
-| Experience | 精确 approved Artifact Revision | generate/evolve 需要；类型化 `propose` 不需要 | 需要 | exact read 与 PreparedContext approved-head FTS recall |
+| Experience | 精确 approved Artifact Revision | generate/evolve 需要；类型化 `propose` 不需要 | 需要 | 精确读取、主动检索（`text`、`vector`、`hybrid`）及 `PreparedContext` 混合或全文召回 |
 | managed Skill | 精确 approved Artifact Revision | generate/evolve/fork 需要；import 与类型化 `propose` 不需要 | 需要 | exact read 与显式 Agent 本地副本 |
 | Agent 本地副本 | 对应的 managed Skill Revision | 不需要 | 不增加额外 Review | 可重建的 Codex 或 Claude Code 本地副本 |
 

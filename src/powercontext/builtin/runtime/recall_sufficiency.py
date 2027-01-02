@@ -62,7 +62,7 @@ ACTION_POLICY_FLOOR = "policy-floor"
 MEMORY_FAMILY = "memory"
 TOPIC_MEMORY_FAMILY = "topic-memory"
 EXPERIENCE_FAMILY = "experience"
-_SCORING_FAMILIES: tuple[str, ...] = (MEMORY_FAMILY, TOPIC_MEMORY_FAMILY)
+_SCORING_FAMILIES: tuple[str, ...] = (MEMORY_FAMILY, TOPIC_MEMORY_FAMILY, EXPERIENCE_FAMILY)
 
 # The byte budget floor declared by the request contract; a thin result at the floor is a
 # budget property rather than a recall property.
@@ -84,9 +84,8 @@ class RecallCandidate:
     consumers of ``assessments.candidates[].score``. ``relevance`` is the cosine similarity of the best admitted vector
     channel, when one exists. Only relevance enters the gate's score thresholds.
 
-    ``scope_id`` identifies the Scope an independent fusion run belongs to. Memory searches
-    once per participating Scope, so each Scope's hits form their own fused ranking; the
-    gate's "first fused hit" rule is applied per Scope, never across Scope boundaries.
+    ``scope_id`` identifies the independent fusion run for each participating Scope.
+    The gate applies its first-hit rule separately to each Scope for both Memory and Experience.
     """
 
     family: str
@@ -196,6 +195,13 @@ class RecallSufficiencyPolicy:
     min_lexical_overlap: float = 0.5
     rerank_enabled: bool = False
     allow_expansion_with_rerank: bool = False
+
+    @property
+    def recovery_admission(self) -> AdmissionFloor | None:
+        """Lowest admission floor reachable within the configured expansion budget."""
+        if self.max_rounds == 0:
+            return None
+        return self.round1_admission if self.max_rounds == 1 else self.round2_admission
 
     @classmethod
     def from_runtime_config(cls, runtime_config: RuntimeConfig) -> RecallSufficiencyPolicy | None:
@@ -401,12 +407,12 @@ def build_recall_candidates(
     topic_memory_hits: Sequence[TopicMemorySearchHit],
     experience_hits: Sequence[ExperienceSearchHit],
     memory_scope_ids: Sequence[str | None] | None = None,
+    experience_scope_ids: Sequence[str | None] | None = None,
 ) -> tuple[RecallCandidate, ...]:
     """Project the participating families' hits into a flat, ordered candidate tuple.
 
-    ``memory_scope_ids``, when given, must parallel ``memory_hits`` and records which Scope's
-    independent fusion run produced each hit; the gate scores each Scope's fused ranking
-    separately. Omitting it treats all Memory hits as one fusion run.
+    Each optional sequence of Scope IDs must parallel its Family's hits. Omitting it
+    treats that Family's hits as one fusion run.
     """
 
     candidates: list[RecallCandidate] = []
@@ -437,7 +443,7 @@ def build_recall_candidates(
                 relevance=topic_hit.relevance,
             )
         )
-    for experience_hit in experience_hits:
+    for index, experience_hit in enumerate(experience_hits):
         candidates.append(
             RecallCandidate(
                 family=EXPERIENCE_FAMILY,
@@ -445,8 +451,10 @@ def build_recall_candidates(
                 revision=experience_hit.artifact_ref.revision,
                 entry_id=None,
                 entry_version_id=None,
-                score=0.0,
+                score=experience_hit.retrieval_score or 0.0,
                 text=experience_search_text(experience_hit.content),
+                relevance=experience_hit.relevance,
+                scope_id=None if experience_scope_ids is None else experience_scope_ids[index],
             )
         )
     return tuple(candidates)

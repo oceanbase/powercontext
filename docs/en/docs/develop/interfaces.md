@@ -224,7 +224,7 @@ The Client also exposes `generate_experience`, `propose_experience`, `get_experi
 the exact Experience or managed Skill `result_artifact`; pending and rejected Candidates are not Artifact revisions.
 
 `generate_experience` and `generate_skill` accept caller-selected exact Source and Artifact references. They return
-either one pending Candidate or an explicit `no_op`. A replacement includes its exact target in `artifact_refs` and
+either one Candidate or an explicit `no_op`. A replacement includes its exact target in `artifact_refs` and
 sets `target`. Managed Skill generation also declares its provenance shape:
 
 - `experience`: at least one approved Experience reference, with optional exact Sources;
@@ -233,10 +233,13 @@ sets `target`. Managed Skill generation also declares its provenance shape:
 
 These generation operations require `POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL`. The lower-level `propose_*`
 operations remain available for a human or integration that already has complete typed content and exact evidence.
-Both paths return pending content; approval is a separate operation. After Review approval, deterministic
-`searchable_text` is stored on the existing generic Artifact head and enters the backend's rebuildable FTS index, making the Experience eligible for
-`PreparedContext` recall in the same scope. Pending and rejected Candidates, all managed Skills, and historical
-Experience revisions remain excluded.
+By default, both paths return pending content for separate approval.
+
+[Artifact Search](../workflows/search-artifacts.md) supports `text` (default), `vector`, and `hybrid` for Experience.
+`prepare_context` automatically uses hybrid retrieval when Experience vectors are ready and full-text search otherwise.
+
+Both paths retrieve only the current active, approved Experience revision. Pending or rejected Candidates, historical
+revisions, and managed Skills are excluded from Experience retrieval.
 
 For the relationship between evidence, Candidate versions, approved Revisions, recall, and export, see
 [Experience and Skill lifecycle](../workflows/experience-and-skill-lifecycle.md).
@@ -263,9 +266,9 @@ Experience incubation has its own persisted Source cursor, independent from Memo
 cursor advancement commit together; a generation or write failure leaves the window available for retry. Ordinary
 prompt Sources are not Task Outcomes and are ignored by this job.
 
-Scheduling stops at the review boundary. It never approves an Experience, includes pending content in
-PreparedContext, derives a managed Skill, exports a Skill for an Agent target, or executes instructions. Skill authoring and
-export remain explicit steps after the supporting Experience is approved.
+Scheduled incubation stops at the Review Inbox by default. Even when automatic approval is enabled for a Scope,
+a new Experience must pass approval to enter `PreparedContext`. The job never derives or exports a managed Skill
+or executes instructions. Skill authoring and export remain explicit steps after the supporting Experience is approved.
 Setup and verification steps are in
 [Create and review an Experience](../workflows/create-and-review-experience.md).
 
@@ -311,7 +314,7 @@ fingerprint unavailable for resolution or import; they do not replace an already
 | Surface | Content authority | Model gate | Review gate | Current availability |
 | --- | --- | --- | --- | --- |
 | External Agent-native Skill | Original package | No for scan/list/resolve/import; yes for fork | No for discovery; yes for import/fork Candidates | Host-local Registry and exact resolve |
-| Experience | Exact approved Artifact Revision | Yes for generate/evolve; no for typed `propose` | Yes | Exact read and approved-head FTS recall in PreparedContext |
+| Experience | Exact approved Artifact Revision | Yes for generate/evolve; no for typed `propose` | Yes | Exact read, Artifact Search (`text`, `vector`, `hybrid`), and hybrid or full-text recall in `PreparedContext` |
 | Managed Skill | Exact approved Artifact Revision | Yes for generate/evolve/fork; no for import or typed `propose` | Yes | Exact read and explicit Agent projection |
 | Agent projection | Its source managed Skill Revision | No | No additional review | Rebuildable Codex or Claude Code host-local copy |
 

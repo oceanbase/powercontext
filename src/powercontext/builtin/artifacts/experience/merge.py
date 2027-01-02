@@ -23,9 +23,10 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from powercontext.artifacts import ArtifactLineage, ArtifactRef
 from powercontext.builtin.artifacts.experience.models import Experience, ExperienceContent, ExperienceDraft
-from powercontext.builtin.artifacts.experience.search import experience_searchable_text
+from powercontext.builtin.artifacts.experience.search import experience_search_text
 from powercontext.builtin.artifacts.merge_models import ArtifactMergeRecord, ArtifactMergeRelationError
 from powercontext.builtin.persistence.experience_index import ExperienceIndex
+from powercontext.builtin.persistence.experience_projection import ExperienceProjection, ExperienceProjectionPublisher
 
 
 class ExperienceMergeAdapter:
@@ -38,8 +39,9 @@ class ExperienceMergeAdapter:
 
     family = Experience.family
 
-    def __init__(self, index: ExperienceIndex) -> None:
+    def __init__(self, index: ExperienceIndex, publisher: ExperienceProjectionPublisher | None = None) -> None:
         self.index = index
+        self.publisher = publisher or ExperienceProjectionPublisher(index)
 
     def draft(
         self,
@@ -55,11 +57,11 @@ class ExperienceMergeAdapter:
             content=ExperienceContent.model_validate(content), sources=lineage.sources, artifacts=lineage.artifacts
         )
 
-    async def prepare(self, content: Any) -> str:
-        return experience_searchable_text(ExperienceContent.model_validate(content))
+    async def prepare(self, content: Any) -> ExperienceProjection:
+        return await self.publisher.prepare(ExperienceContent.model_validate(content))
 
     def validate_prepared(self, prepared: Any) -> None:
-        if not isinstance(prepared, str) or not prepared:
+        if not isinstance(prepared, ExperienceProjection):
             raise ArtifactMergeRelationError("Experience publication requires prepared searchable text")  # noqa: TRY003
 
     async def publish(
@@ -71,9 +73,9 @@ class ExperienceMergeAdapter:
         execution_context: Any,
     ) -> None:
         experience = cast(Experience, record.artifact)
-        if type(experience) is not Experience or prepared != experience_searchable_text(experience.content):
+        if type(experience) is not Experience or prepared.input_text != experience_search_text(experience.content):
             raise ArtifactMergeRelationError("Experience projection does not match its exact content")  # noqa: TRY003
-        await self.index.replace(connection, scope_id, experience)
+        await self.publisher.publish(connection, scope_id, experience, prepared)
 
     async def publish_many(
         self,
@@ -86,4 +88,4 @@ class ExperienceMergeAdapter:
             await self.publish(connection, scope_id, record, prepared, execution_context)
 
     async def remove(self, connection: AsyncConnection, scope_id: str, artifact_id: str) -> None:
-        await self.index.remove(connection, scope_id, artifact_id)
+        await self.publisher.remove(connection, scope_id, artifact_id)

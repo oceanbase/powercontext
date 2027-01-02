@@ -43,6 +43,7 @@ from powercontext.builtin.artifacts.topic_memory.search import bounded_topic_mem
 from powercontext.builtin.inference import EmbeddingResult
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
 from powercontext.builtin.persistence.tables import RECALL_EFFORT_DAILY_TABLE
+from powercontext.builtin.persistence.vector_backfill import BackfillState
 from powercontext.builtin.records import ArtifactWrite
 from powercontext.builtin.runtime import (
     BuiltinConfig,
@@ -219,6 +220,8 @@ def test_prepare_overlaps_experience_with_one_shared_query_embedding(tmp_path) -
             await _seed(runtime, root, ["alpha beta gamma primary"])
             await _seed(runtime, shared, ["alpha beta gamma secondary"])
             await _seed_topic_memories(runtime, root, 1, embedding_model=embedding)
+            # The lexical reader can run before the shared query vector is available.
+            runtime._experience_hybrid_searcher = None
             runtime._experience_recall = experience
             request = PrepareContextRequest(query=_QUERY, max_bytes=8000, include_receipt=True)
             async with asyncio.timeout(10):
@@ -439,6 +442,7 @@ def test_prepare_shares_one_query_embedding_across_overlapping_family_reads(migr
                 assert prepared.receipt is not None
                 assert {s.family for s in prepared.receipt.retrieval.searches if s.mode == "hybrid"} == {
                     "atomic-memory",
+                    "experience",
                     "topic-memory",
                 }
                 if pooled:
@@ -486,6 +490,11 @@ def test_prepare_overlaps_experience_and_scope_reads_in_authorized_order(migrati
         async with open_builtin_runtime(config, embedding_model=model) as runtime:
             reference = await _seed_recall_scope(runtime, "shared")
             primary = await _seed_recall_scope(runtime, "local", references=(reference,))
+            # During backfill the lexical Experience read can overlap the initial query embedding.
+            assert runtime.vector_readiness is not None
+            runtime.vector_readiness.publish(
+                BackfillState(family="experience", profile_fingerprint="fixture", status="running")
+            )
             provider = cast(Any, runtime._provider)
             search_experience = provider.experience_index.search
             search_atomic = provider.atomic_memory.index.search
@@ -522,6 +531,7 @@ def test_prepare_overlaps_experience_and_scope_reads_in_authorized_order(migrati
                     prepared = await prepare(request, authorize_scopes=authorize)
             assert model.queries == 1
             assert isinstance(prepared, PreparedContext) and prepared.content and prepared.receipt
+            assert {s.mode for s in prepared.receipt.retrieval.searches if s.family == "experience"} == {"fts"}
             assert prepared.content.index("local memory") < prepared.content.index("shared memory")
             assert prepared.content.index("local evidence") < prepared.content.index("shared evidence")
             assert [(s.kind, s.artifact_address.scope_id) for s in prepared.receipt.selected if s.artifact_address] == [

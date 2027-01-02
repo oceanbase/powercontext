@@ -345,6 +345,43 @@ def preserve_rebuild_views(connection: Connection) -> Iterator[None]:
         connection.exec_driver_sql(f"PRAGMA legacy_alter_table={int(previous)}")
 
 
+def rebuild_table(
+    connection: Connection, name: str, ddl: str, actual_contract: dict[str, Any], target_contract: dict[str, Any]
+) -> None:
+    """Copy writable columns and preserve independent extensions during a registered table replacement."""
+    extras = set(actual_contract["columns"]) - set(target_contract["columns"])
+    actual_table = Table(name, MetaData(), autoload_with=connection)
+    extra_definitions = [
+        extension_column_ddl(
+            connection, actual_table.c[column], collation=actual_contract["columns"][column]["collation"]
+        )
+        for column in sorted(extras)
+    ]
+    if extra_definitions:
+        position = ddl.index("(") + 1
+        ddl = ddl[:position] + ", ".join(extra_definitions) + ", " + ddl[position:]
+    temporary = "pc_historical_" + name
+    if inspect(connection).has_table(temporary):
+        raise MigrationError("recovery_required", f"Unexpected migration staging table: {temporary}")
+    create = re.sub(r'(?i)^CREATE TABLE\s+(?:"[^"]+"|\w+)', "CREATE TABLE " + quote(temporary), ddl, count=1)
+    objects = list(
+        connection.exec_driver_sql(
+            "SELECT type,name,sql FROM sqlite_schema WHERE tbl_name=? AND type IN ('index','trigger') AND sql IS NOT NULL",
+            (name,),
+        )
+    )
+    connection.exec_driver_sql(create)
+    fields = ",".join(
+        quote(column) for column, definition in actual_contract["columns"].items() if definition["computed"] is None
+    )
+    connection.exec_driver_sql(f"INSERT INTO {quote(temporary)} ({fields}) SELECT {fields} FROM {quote(name)}")  # noqa: S608 -- all identifiers quoted
+    with preserve_rebuild_views(connection):
+        connection.exec_driver_sql(f"DROP TABLE {quote(name)}")
+        connection.exec_driver_sql(f"ALTER TABLE {quote(temporary)} RENAME TO {quote(name)}")
+    for _, _, sql in objects:
+        connection.exec_driver_sql(sql)
+
+
 @contextmanager
 def adopt_existing_tables(connection: Connection, bundle: MigrationBundle, revision: str) -> Iterator[None]:  # noqa: C901 -- Adapt declared creation and preserve independent extensions.
     """Satisfy additive schema operations already completed by a released tool.

@@ -1,0 +1,21 @@
+{
+  "sqlite": [
+    "CREATE TABLE IF NOT EXISTS pc_experience_embeddings (vector_id INTEGER PRIMARY KEY, scope_id TEXT NOT NULL, artifact_id TEXT NOT NULL, channel TEXT NOT NULL, revision INTEGER NOT NULL, profile_fingerprint TEXT NOT NULL, embedding_input_hash TEXT NOT NULL, embedding BLOB NOT NULL, UNIQUE (scope_id, artifact_id, channel))",
+    "CREATE TRIGGER IF NOT EXISTS pc_experience_embeddings_head_delete AFTER DELETE ON pc_artifact_heads WHEN old.family = 'experience' BEGIN DELETE FROM pc_experience_embeddings WHERE scope_id = old.scope_id AND artifact_id = old.artifact_id; END",
+    "CREATE VIRTUAL TABLE pc_experience_vec USING vec0(scope_id TEXT PARTITION KEY, embedding float[__DIMENSION__], chunk_size=128 /* __EXPERIENCE_FINGERPRINT__ */)",
+    "CREATE TRIGGER pc_experience_vec_insert AFTER INSERT ON pc_experience_embeddings BEGIN INSERT INTO pc_experience_vec(rowid, scope_id, embedding) SELECT p.rowid, p.scope_id, p.embedding FROM pc_experience_embeddings p JOIN pc_artifact_heads h ON h.scope_id=p.scope_id AND h.family='experience' AND h.artifact_id=p.artifact_id AND h.revision=p.revision WHERE h.lifecycle_state='active' AND p.channel IN ('trigger', 'resolution') AND p.profile_fingerprint='__EXPERIENCE_FINGERPRINT__' AND p.rowid=new.rowid; END",
+    "CREATE TRIGGER pc_experience_vec_update AFTER UPDATE ON pc_experience_embeddings BEGIN DELETE FROM pc_experience_vec WHERE rowid=old.rowid; INSERT INTO pc_experience_vec(rowid, scope_id, embedding) SELECT p.rowid, p.scope_id, p.embedding FROM pc_experience_embeddings p JOIN pc_artifact_heads h ON h.scope_id=p.scope_id AND h.family='experience' AND h.artifact_id=p.artifact_id AND h.revision=p.revision WHERE h.lifecycle_state='active' AND p.channel IN ('trigger', 'resolution') AND p.profile_fingerprint='__EXPERIENCE_FINGERPRINT__' AND p.rowid=new.rowid; END",
+    "CREATE TRIGGER pc_experience_vec_delete AFTER DELETE ON pc_experience_embeddings BEGIN DELETE FROM pc_experience_vec WHERE rowid=old.rowid; END",
+    "CREATE TRIGGER pc_experience_vec_head_update AFTER UPDATE OF revision, lifecycle_state ON pc_artifact_heads WHEN new.family='experience' BEGIN DELETE FROM pc_experience_vec WHERE rowid IN (SELECT rowid FROM pc_experience_embeddings WHERE scope_id=new.scope_id AND artifact_id=new.artifact_id); INSERT INTO pc_experience_vec(rowid, scope_id, embedding) SELECT p.rowid, p.scope_id, p.embedding FROM pc_experience_embeddings p JOIN pc_artifact_heads h ON h.scope_id=p.scope_id AND h.family='experience' AND h.artifact_id=p.artifact_id AND h.revision=p.revision WHERE h.lifecycle_state='active' AND p.channel IN ('trigger', 'resolution') AND p.profile_fingerprint='__EXPERIENCE_FINGERPRINT__' AND p.scope_id=new.scope_id AND p.artifact_id=new.artifact_id; END"
+  ],
+  "mysql": [
+    "CREATE TABLE `pc_experience_embeddings` (\n  `vector_id` bigint(20) NOT NULL AUTO_INCREMENT,\n  `scope_id` varchar(256) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,\n  `artifact_id` varchar(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,\n  `channel` varchar(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,\n  `revision` bigint(20) NOT NULL,\n  `profile_fingerprint` varchar(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,\n  `embedding_input_hash` varchar(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,\n  `embedding` VECTOR(__DIMENSION__) NOT NULL,\n  PRIMARY KEY (`vector_id`),\n  UNIQUE KEY `uq_pc_experience_embeddings_identity` (`scope_id`, `artifact_id`, `channel`) BLOCK_SIZE 16384 LOCAL,\n  VECTOR KEY `ix_pc_experience_embeddings_embedding` (`embedding`) WITH (DISTANCE=L2,TYPE=HNSW, LIB=VSAG, M=16, EF_CONSTRUCTION=200, EF_SEARCH=64) BLOCK_SIZE 16384\n) DEFAULT CHARSET=utf8mb4"
+  ],
+  "mysql_optional_table_options": {
+    "pc_experience_embeddings": {
+      "auto_increment_mode": [
+        "order"
+      ]
+    }
+  }
+}

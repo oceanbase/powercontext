@@ -599,7 +599,26 @@ def test_policy_carries_no_pool_size_knob_and_no_base_admission() -> None:
 # ── Score honesty and normalization ─────────────────────────────────────────────────────────
 
 
-def test_experience_only_candidates_never_expose_a_fabricated_score() -> None:
+def test_experience_relevance_uses_the_first_hit_in_each_scope() -> None:
+    candidates = build_recall_candidates(
+        memory_hits=(),
+        topic_memory_hits=(),
+        experience_hits=(
+            _experience_hit("a-text"),
+            _experience_hit("a-vector").model_copy(update={"relevance": 0.9}),
+            _experience_hit("b-vector").model_copy(update={"relevance": 0.31, "retrieval_score": 1.0}),
+        ),
+        experience_scope_ids=("a", "a", "b"),
+    )
+    assessment = RecallSufficiencyGate().assess(
+        candidates, "Situation", RecallSufficiencyPolicy(), scope_has_content=True, families_expected=1
+    )
+    assert candidates[-1].score == 1.0
+    assert assessment.signals.top_score == pytest.approx(0.31)
+    assert assessment.reason == REASON_WEAK_TOP_ONE
+
+
+def test_text_only_experience_candidates_never_expose_a_fabricated_score() -> None:
     policy = RecallSufficiencyPolicy()
     candidates = build_recall_candidates(
         memory_hits=(),

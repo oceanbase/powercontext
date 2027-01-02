@@ -38,6 +38,8 @@ _PURPOSE_FAMILY = {
     ModelUsagePurpose.MEMORY_INDEXING: "memory",
     ModelUsagePurpose.MEMORY_RECALL: "memory",
     ModelUsagePurpose.EXPERIENCE_GENERATION: "experience",
+    ModelUsagePurpose.EXPERIENCE_INDEXING: "experience",
+    ModelUsagePurpose.EXPERIENCE_RECALL: "experience",
     ModelUsagePurpose.SKILL_GENERATION: "skill",
     ModelUsagePurpose.HANDOFF_GENERATION: "handoff",
     ModelUsagePurpose.PROFILE_GENERATION: "profile",

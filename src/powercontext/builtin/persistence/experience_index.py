@@ -352,6 +352,30 @@ async def replace_skill_projection(
     )
 
 
+def _qualify_native_probe(
+    rows: Iterable[Mapping[Any, Any]],
+    requirements: tuple[tuple[str, ...], int],
+    family: str,
+    metric: str,
+) -> tuple[list[Mapping[Any, Any]], tuple[Mapping[Any, Any], ...]]:
+    qualified = []
+    witness: tuple[Mapping[Any, Any], ...] = ()
+    for row in rows:
+        if matches_fts_requirements(str(row["searchable_text"]), requirements):
+            qualified.append(row)
+        elif family == Experience.family and not witness:
+            # A lexical rejection may be the same revision admitted by the vector channel.
+            witness = (
+                {
+                    "artifact_id": row["artifact_id"],
+                    "revision": row["revision"],
+                    "is_rejected": 1,
+                    "score_metric": metric,
+                },
+            )
+    return qualified, witness
+
+
 async def search_approved_artifact_rows(
     connection: AsyncConnection,
     scope_id: str,
@@ -433,14 +457,7 @@ async def search_approved_artifact_rows(
             "ORDER BY raw_score DESC, artifact_id, revision"
         )
         observed = tuple((await connection.execute(probe, parameters)).mappings())
-        qualified = tuple(
-            row for row in observed if admits_fts_projection(query, str(row["searchable_text"]), floor=admission)
-        )
-        witness = (
-            ({"is_rejected": 1, "score_metric": metric},)
-            if family == Experience.family and len(qualified) < len(observed)
-            else ()
-        )
+        qualified, witness = _qualify_native_probe(observed, (terms, required), family, metric)
         if len(qualified) >= limit or len(observed) < parameters["probe_limit"]:
             return witness + tuple(
                 {**row, "family": family, "score_metric": metric, "projection_admitted": family == Experience.family}
@@ -478,9 +495,10 @@ async def search_approved_artifact_rows(
         )
     rejected = (
         (
-            " UNION ALL SELECT NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 0, 1 FROM "
-            "(SELECT 1 WHERE (SELECT COUNT(*) FROM raw_probe) > "
-            "(SELECT COUNT(*) FROM qualified_probe)) AS rejected"
+            " UNION ALL SELECT rejected.artifact_id, rejected.revision, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 0, 1 "
+            "FROM (SELECT r.artifact_id, r.revision FROM raw_probe AS r "
+            "LEFT JOIN qualified_probe AS q ON q.projection_id=r.projection_id "
+            "WHERE q.projection_id IS NULL LIMIT 1) AS rejected"
         )
         if family == Experience.family and prefix
         else ""

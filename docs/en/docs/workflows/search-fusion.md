@@ -1,12 +1,12 @@
 ---
 title: Fusion algorithms and parameters
-description: Configure Topic and Atomic Memory RRF ranks, weights, and normalized retrieval scores.
+description: Configure Experience, Topic, and Atomic Memory RRF ranks, weights, and normalized retrieval scores.
 ---
 
 # Fusion algorithms and parameters
 
-The implemented fusion method is `rrf` (Reciprocal Rank Fusion). Unified Topic and Atomic Memory search expose it through
-`fusion`; Experience and Skill expose one text channel and do not accept fusion parameters. See
+The implemented fusion method is `rrf` (Reciprocal Rank Fusion). Unified Experience, Topic, and Atomic Memory search
+expose it through `fusion`; Skill exposes one text channel and does not accept fusion parameters. See
 [Search Artifacts](search-artifacts.md) for Family support, admission, modes, and request limits.
 
 ## RRF calculation
@@ -57,6 +57,9 @@ Each Family permits only the channel names enabled by the chosen mode:
 
 | Family | Mode | Legal weight keys |
 | --- | --- | --- |
+| Experience | `text` | `text` |
+| Experience | `vector` | `trigger_vector`, `resolution_vector` |
+| Experience | `hybrid` | `text`, `trigger_vector`, `resolution_vector` |
 | Topic | `text` | `topic_fts`, `detail_fts` |
 | Topic | `vector` | `topic_vector`, `detail_vector` |
 | Topic | `hybrid` | `topic_fts`, `topic_vector`, `detail_fts`, `detail_vector` |
@@ -65,9 +68,13 @@ Each Family permits only the channel names enabled by the chosen mode:
 | Atomic | `hybrid` | `text`, `vector` |
 
 An inactive or unknown key is rejected even if its weight is `0`. Topic with omitted mode requires vector capability
-and prevents default text fallback when any vector weight key is supplied. Atomic with omitted mode selects text,
-so a `vector` weight key is invalid unless vector or hybrid mode is selected. Admission and deployment checks still
-apply; changing a weight cannot enable an unavailable retrieval channel.
+and prevents default text fallback when any vector weight key is supplied. Experience and Atomic with omitted mode
+select text, so vector weights require explicit vector or hybrid mode. Admission and deployment
+checks still apply; changing a weight cannot enable an unavailable retrieval channel.
+
+Experience hybrid search splits the deployment's vector weight equally between the two vector rankings. With
+default settings and no `fusion`, the ratio is `2:1:1` for text, trigger and resolution. Explicit `rrf` with no
+weight overrides gives each channel weight `1`.
 
 ## Example: text channels with different weights
 

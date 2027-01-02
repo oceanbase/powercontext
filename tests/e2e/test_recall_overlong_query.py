@@ -40,7 +40,8 @@ from powercontext.builtin.inference import InferenceBudgetExceededError, Inferen
 from powercontext.builtin.inference.budget import EmbeddingBudget
 from powercontext.builtin.inference.pydantic_ai import PydanticAIEmbeddingModel
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
-from powercontext.builtin.runtime import BuiltinConfig, PrepareContextRequest, open_builtin_runtime
+from powercontext.builtin.records import ArtifactWrite
+from powercontext.builtin.runtime import BuiltinConfig, InferenceConfig, PrepareContextRequest, open_builtin_runtime
 from powercontext.builtin.runtime.application import BuiltinRuntime
 from powercontext.builtin.scope import ScopeDraft
 from powercontext.server.logging import JsonFormatter
@@ -131,7 +132,12 @@ async def _scope(
             profile=_PROFILE,
             budget=budget,
         )
-        config = BuiltinConfig(database=SQLiteConfig(url=f"sqlite+aiosqlite:///{database}"))
+        config = BuiltinConfig(
+            database=SQLiteConfig(url=f"sqlite+aiosqlite:///{database}"),
+            inference=InferenceConfig(
+                embedding_input_tokens_per_text_limit=budget.max_input_tokens_per_text if budget else None
+            ),
+        )
         async with open_builtin_runtime(config, embedding_model=embedding) as runtime:
             assert runtime.scopes is not None
             assert runtime.atomic_memory is not None
@@ -144,12 +150,12 @@ async def _scope(
             yield runtime, created.scope_id
 
 
-async def _prepare(runtime: BuiltinRuntime, scope_id: str) -> Any:
+async def _prepare(runtime: BuiltinRuntime, scope_id: str, family: str = "memory") -> Any:
     return await runtime.context.for_scope(scope_id).prepare(
         PrepareContextRequest.model_validate({
             "query": _QUERY,
             "max_bytes": 8000,
-            "assembly": {"sections": [{"family": "memory", "limit": 8}]},
+            "assembly": {"sections": [{"family": family, "limit": 2 if family == "experience" else 8}]},
             "include_receipt": True,
         })
     )
@@ -208,12 +214,77 @@ def test_an_explicit_vector_search_still_reports_an_overlong_query(tmp_path: Pat
     asyncio.run(scenario())
 
 
-def test_recall_still_reports_a_rejection_that_is_not_about_length(tmp_path: Path) -> None:
+@pytest.mark.parametrize("limited", [False, True], ids=["provider-limit", "configured-limit"])
+def test_experience_write_indexes_both_vectors_for_overlong_input(tmp_path: Path, limited: bool) -> None:
+    async def scenario() -> None:
+        service = _Service() if limited else _Service(*_TOO_LONG["openai"])
+        budget = EmbeddingBudget(max_input_tokens_per_text=50) if limited else None
+        async with _scope(tmp_path / "documents.db", service, budget) as (runtime, scope_id):
+            write = ArtifactWrite(
+                content={"situation": "请求超时。" * 60, "lesson": "退避", "action": "重试", "outcome": "成功"}
+            )
+            created = await runtime.records.for_scope(scope_id).create_artifact("experience", write)
+            if not limited:
+                assert any(len(text) > _ACCEPTED_CHARACTERS for text in service.texts)
+            result = await runtime.artifacts.for_scope(scope_id).search(
+                "experience", {"query": "超时", "mode": "vector", "include_scores": True}
+            )
+            (match,) = result.matches
+            assert match.artifact_ref.artifact_id == created.artifact_id
+            assert set(match.channel_scores or {}) == {"trigger_vector", "resolution_vector"}
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("limited", [False, True], ids=["provider-limit", "configured-limit"])
+def test_experience_overlong_query_falls_back_only_for_prepare(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, limited: bool
+) -> None:
+    service = _Service() if limited else _Service(*_TOO_LONG["openai-list"])
+    budget = EmbeddingBudget(max_input_tokens_per_text=50) if limited else None
+    situation = "alpha beta gamma rollout"
+
+    async def scenario() -> None:
+        async with _scope(tmp_path / "experience.db", service, budget) as (runtime, scope_id):
+            await runtime.records.for_scope(scope_id).create_artifact(
+                "experience",
+                ArtifactWrite(
+                    content={
+                        "situation": situation,
+                        "action": "Roll back",
+                        "outcome": "Recovered",
+                        "lesson": "Check the rollout",
+                    }
+                ),
+            )
+            prepared = await _prepare(runtime, scope_id, "experience")
+            assert prepared.status == "ready" and situation in prepared.content
+            (search,) = prepared.receipt.retrieval.searches
+            assert (search.family, search.mode, search.fallback_reason) == (
+                "experience",
+                "fts",
+                "inference_unavailable",
+            )
+            for mode in ("vector", "hybrid"):
+                with pytest.raises(InferenceBudgetExceededError if limited else InferenceConfigurationError):
+                    await runtime.artifacts.for_scope(scope_id).search("experience", {"query": _QUERY, "mode": mode})
+
+    asyncio.run(scenario())
+    (record,) = [r for r in caplog.records if getattr(r, "event", None) == "experience.search.embedding_fallback"]
+    serialized = JsonFormatter().format(record)
+    fields = json.loads(serialized)
+    assert fields["failure_reason"] == "context_overflow"
+    assert fields["error_code"] == "inference_unavailable"
+    assert "alpha beta gamma" not in serialized
+
+
+@pytest.mark.parametrize("family", ["memory", "experience"])
+def test_recall_still_reports_a_rejection_that_is_not_about_length(tmp_path: Path, family: str) -> None:
     service = _Service(400, {"error": {"message": "The model `embedding-fixture` does not exist", "code": "bad_model"}})
 
     async def scenario() -> None:
         async with _scope(tmp_path / "configuration.db", service) as (runtime, scope_id):
             with pytest.raises(InferenceConfigurationError):
-                await _prepare(runtime, scope_id)
+                await _prepare(runtime, scope_id, family)
 
     asyncio.run(scenario())

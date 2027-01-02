@@ -92,6 +92,7 @@ JSON 与 console 日志共用相同的字段白名单，未登记的 extras 不�
 
 | 事件名 | 级别 / 单位 | 关键字段与含义 |
 | --- | --- | --- |
+| `experience.search.embedding_fallback` | `WARNING` / `experience` | Prepare 因查询向量生成失败而回退到全文检索。`error_code` 与回执的 `fallback_reason` 一致。查询超过本地或模型服务的输入上限时，记录 `error_code=inference_unavailable` 和 `failure_reason=context_overflow`。 |
 | `atomic_memory.evidence.neutral` | `WARNING` / `INFO` / `DEBUG` | 保留证据无法佐证并解析为 `untrusted`/`unknown`。`unit` 为 `source`/`declaration`/`manifest`/`revision`，`outcome=neutral`，`reason` 取 `schema_mismatch`、`digest_mismatch`、`no_manifest`、`decode_failed`、`legacy_unverifiable`、`invalid_declaration`、`manifest_conflict`、`definition_missing`、`evidence_mismatch` |
 | `inference.generation.usage_missing` | `WARNING` / `inference` | 开启 `POWERCONTEXT_SERVER_INFERENCE_GENERATION_STREAMING=auto` 时，流式生成成功但 Provider 未返回 usage |
 | `inference.generation.streaming_not_applied` | `WARNING` / `inference` | 开启 `auto` 但模型前缀不属于 `anthropic`/`openai`/`openai-chat`/`openai-responses`，改走非流式 |

@@ -80,6 +80,7 @@ from powercontext.builtin.persistence.atomic_memory_readiness import (
 from powercontext.builtin.persistence.bootstrap_receipts import BootstrapReceiptRepository
 from powercontext.builtin.persistence.database import AsyncDatabase
 from powercontext.builtin.persistence.experience_index import ExperienceIndex, ensure_artifact_head_searchable_text
+from powercontext.builtin.persistence.experience_vectors import ExperienceVectorIndex
 from powercontext.builtin.persistence.lexical_projection import refresh_lexical_projections
 from powercontext.builtin.persistence.processing_migration import (
     assert_processing_schema_ready,
@@ -91,6 +92,7 @@ from powercontext.builtin.persistence.scope_search_schema import ensure_scope_se
 from powercontext.builtin.persistence.skill_distribution_schema import ensure_skill_distribution_schema
 from powercontext.builtin.persistence.sqlite.atomic_memory_index import SQLiteAtomicMemoryIndex
 from powercontext.builtin.persistence.sqlite.experience_index import SQLiteExperienceFTSIndex
+from powercontext.builtin.persistence.sqlite.experience_vectors import SQLiteExperienceVectorIndex
 from powercontext.builtin.persistence.sqlite.profile import SQLiteConfig, SQLiteProfile
 from powercontext.builtin.persistence.sqlite.topic_memory_index import (
     SQLiteTopicMemoryFTSIndex,
@@ -482,7 +484,7 @@ def _artifact_merge_application(contexts: RelationalContexts, config: RuntimeCon
     )
     experience = ArtifactMergeService(
         artifacts=contexts.repositories.artifacts,
-        adapter=ExperienceMergeAdapter(contexts.experience_index),
+        adapter=ExperienceMergeAdapter(contexts.experience_index, contexts.experience_publisher),
         security=ArtifactMergeAccess("experience"),
         merge_tags=partial(merge_artifact_tags, family="experience", maximum=config.tag_max_per_artifact),
         preview_signer=signer,
@@ -734,7 +736,7 @@ async def open_builtin_runtime(  # noqa: C901
         if (
             configured_embedding is not None
             and not _archive_recovery
-            and (readiness.atomic_memory.pending or readiness.topic_memory.pending)
+            and (readiness.atomic_memory.pending or readiness.topic_memory.pending or readiness.experience.pending)
         ):
             from .vector_backfill import VectorBackfillManager
             from .vector_backfill_config import resolve_vector_backfill_config
@@ -747,7 +749,7 @@ async def open_builtin_runtime(  # noqa: C901
             topic_vector = next(index for index in topic_index.indexes if index.capabilities.vector)
             backfill = VectorBackfillManager(
                 contexts.database,
-                BackfillProjections(contexts.atomic_memory_index, topic_vector),
+                BackfillProjections(contexts.atomic_memory_index, topic_vector, contexts.experience_publisher.vectors),
                 lambda: _backfill_embedding_model(configured_embedding),
                 contexts.vector_readiness,
                 config=backfill_config,
@@ -842,8 +844,10 @@ async def open_builtin_runtime(  # noqa: C901
                 if spec.processing_family in registered_families or (spec.family is None and registered_families)
             )
         topic_memory_processing_available = _topic_memory_processing_available(config, processing_bindings)
-        artifact_search, topic_memory_searcher = compose_artifact_search(
-            contexts, configured_embedding, observer=topic_memory_search_observer
+        artifact_search, topic_memory_searcher, experience_searcher = compose_artifact_search(
+            contexts,
+            configured_embedding,
+            observer=topic_memory_search_observer,
         )
         runtime = await resources.enter_async_context(
             BuiltinRuntime(
@@ -919,6 +923,7 @@ async def open_builtin_runtime(  # noqa: C901
                 ),
                 generation_concurrency=config.runtime.generation_concurrency,
                 experience_recall=contexts.search_experience_outcome,
+                experience_hybrid_searcher=experience_searcher if experience_searcher.hybrid_available else None,
                 artifact_search=artifact_search,
                 skill_recall=contexts.search_skills,
                 skill_lister=contexts.list_skills,
@@ -1283,9 +1288,16 @@ def compose_artifact_search(contexts, embedding_model=None, *, observer=None):
 
     # Plugin families are searched by their plugins through the Server, not here.
     artifact_search = ArtifactSearchService(known_families=contexts.repositories.artifacts.families)
-    artifact_search.register(
-        ExperienceArtifactSearcher(contexts.database, contexts.repositories.artifacts, contexts.experience_index)
+    experience_searcher = ExperienceArtifactSearcher(
+        contexts.database,
+        contexts.repositories.artifacts,
+        contexts.experience_index,
+        embedding_model=embedding_model,
+        vector_index=contexts.experience_publisher.vectors,
+        vector_readiness=contexts.vector_readiness,
+        recall_channel_weights=contexts.recall_channel_weights,
     )
+    artifact_search.register(experience_searcher, embedding_purpose=ModelUsagePurpose.EXPERIENCE_RECALL)
     artifact_search.register(contexts.list_skills)
     topic_memory_searcher = TopicMemorySearcher(
         search=contexts.search_topic_memories,
@@ -1299,7 +1311,7 @@ def compose_artifact_search(contexts, embedding_model=None, *, observer=None):
         AtomicArtifactSearcher(application=contexts.atomic_memory),
         embedding_purpose=ModelUsagePurpose.MEMORY_RECALL,
     )
-    return artifact_search, topic_memory_searcher
+    return artifact_search, topic_memory_searcher, experience_searcher
 
 
 @asynccontextmanager
@@ -1343,6 +1355,8 @@ async def open_builtin_contexts(
     embedding_profile = _storage_embedding_profile if embedding_model is None else embedding_model.profile
     if isinstance(database, SQLiteConfig):
         experience_index = SQLiteExperienceFTSIndex()
+        # Disabling embeddings must also detach vec0 triggers from the shared artifact heads.
+        experience_vectors = SQLiteExperienceVectorIndex(embedding_profile)
         topic_indexes: list[TopicMemoryIndex] = [SQLiteTopicMemoryFTSIndex()]
         if embedding_profile is not None:
             topic_indexes.append(SQLiteTopicMemoryVectorIndex(embedding_profile))
@@ -1381,6 +1395,7 @@ async def open_builtin_contexts(
                         config,
                         atomic_index,
                         experience_index,
+                        experience_vectors,
                         topic_index,
                         worker=_topic_memory_worker,
                         recovery=_archive_recovery,
@@ -1398,6 +1413,9 @@ async def open_builtin_contexts(
                 atomic_memory_restore_retry_budget=config.runtime.atomic_memory_restore_retry_budget,
                 atomic_memory_processing_config=AtomicMemoryProcessingConfig.from_runtime(config.runtime),
                 experience_index=experience_index,
+                experience_vectors=experience_vectors if embedding_profile is not None else None,
+                experience_embedding_batch_size=config.inference.embedding_batch_size,
+                experience_embedding_budget=config.inference.embedding_budget,
                 candidate_pipeline=candidate_pipeline,
                 experience_pipeline=experience_pipeline,
                 experience_generator=experience_generator,
@@ -1435,12 +1453,15 @@ async def open_builtin_contexts(
         return
     from powercontext.builtin.persistence.oceanbase.atomic_memory_index import OceanBaseAtomicMemoryIndex
     from powercontext.builtin.persistence.oceanbase.experience_index import OceanBaseExperienceFTSIndex
+    from powercontext.builtin.persistence.oceanbase.experience_vectors import OceanBaseExperienceVectorIndex
     from powercontext.builtin.persistence.oceanbase.topic_memory_index import OceanBaseTopicMemoryIndex
 
     experience_index = OceanBaseExperienceFTSIndex()
+    experience_vectors = None if embedding_profile is None else OceanBaseExperienceVectorIndex(embedding_profile)
     topic_index = OceanBaseTopicMemoryIndex(embedding_profile)
     atomic_index = OceanBaseAtomicMemoryIndex(embedding_profile)
-    tables = BUILTIN_TABLES + topic_index.tables + atomic_index.tables
+    experience_tables = () if experience_vectors is None else experience_vectors.tables
+    tables = BUILTIN_TABLES + topic_index.tables + atomic_index.tables + experience_tables
     if isinstance(database, OceanBaseConfig):
         from powercontext.builtin.persistence.oceanbase.profile import OceanBaseProfile
 
@@ -1474,6 +1495,7 @@ async def open_builtin_contexts(
                     config,
                     atomic_index,
                     experience_index,
+                    experience_vectors,
                     topic_index,
                     worker=_topic_memory_worker,
                     recovery=_archive_recovery,
@@ -1491,6 +1513,9 @@ async def open_builtin_contexts(
             atomic_memory_restore_retry_budget=config.runtime.atomic_memory_restore_retry_budget,
             atomic_memory_processing_config=AtomicMemoryProcessingConfig.from_runtime(config.runtime),
             experience_index=experience_index,
+            experience_vectors=experience_vectors,
+            experience_embedding_batch_size=config.inference.embedding_batch_size,
+            experience_embedding_budget=config.inference.embedding_budget,
             candidate_pipeline=candidate_pipeline,
             experience_pipeline=experience_pipeline,
             experience_generator=experience_generator,
@@ -1526,23 +1551,19 @@ async def open_builtin_contexts(
 
 
 async def _load_vector_readiness(contexts, *, managed):
-    from powercontext.builtin.persistence.atomic_memory_index import atomic_memory_profile_fingerprint
-    from powercontext.builtin.persistence.topic_memory_index import topic_memory_embedding_profile_fingerprint
     from powercontext.builtin.persistence.vector_backfill import (
         VECTOR_FAMILIES,
         BackfillState,
         VectorBackfillError,
         VectorBackfillRepository,
     )
+    from powercontext.builtin.persistence.vector_backfill_admission import vector_fingerprints
 
     profile = contexts.atomic_memory_index.capabilities.embedding_profile
     # Workers that only validate the storage profile never perform vector recall.
     if not managed or profile is None or contexts.atomic_memory.embedding_model is None:
         return
-    fingerprints = {
-        "atomic-memory": atomic_memory_profile_fingerprint(profile),
-        "topic-memory": topic_memory_embedding_profile_fingerprint(profile),
-    }
+    fingerprints = vector_fingerprints(profile)
     async with contexts.database.transaction() as connection:
         for family in VECTOR_FAMILIES:
             state = await VectorBackfillRepository().get(connection, family)
@@ -1570,6 +1591,7 @@ async def _bootstrap_unmanaged_runtime_storage(
     config: BuiltinConfig,
     atomic_index: AtomicMemoryIndex,
     experience_index: ExperienceIndex,
+    experience_vectors: ExperienceVectorIndex | None,
     topic_index: TopicMemoryIndex,
     *,
     worker: bool,
@@ -1582,6 +1604,7 @@ async def _bootstrap_unmanaged_runtime_storage(
     await ensure_scope_search_schema(connection)
     await ensure_artifact_revision_metadata_schema(connection)
     await ensure_portable_timestamp_precision(connection, BUILTIN_TABLES)
+    pending = await _archive_restore_pending(connection, worker=worker, recovery=recovery)
     # A Topic child reuses its parent's schema. It never reads or
     # writes Memory/Experience projections; rebuilding their FTS
     # indexes here would take the shared SQLite write lock once
@@ -1589,14 +1612,19 @@ async def _bootstrap_unmanaged_runtime_storage(
     if not worker:
         await _initialize_atomic_memory_authority(connection)
         await atomic_index.initialize(connection)
-        await atomic_index.validate_current(connection)
+        if not pending:
+            await atomic_index.validate_current(connection)
         await refresh_lexical_projections(
             connection, atomic_index.table if atomic_index.table in atomic_index.tables else None
         )
         await ensure_artifact_head_searchable_text(connection)
         await assert_atomic_memory_migration_ready(connection)
         await experience_index.initialize(connection)
-    await _initialize_archive_aware_topics(connection, topic_index, worker=worker, recovery=recovery)
+        if experience_vectors is not None:
+            await experience_vectors.initialize(connection)
+            if not pending and experience_vectors.profile is not None:
+                await experience_vectors.validate_current(connection)
+    await _initialize_archive_aware_topics(connection, topic_index, worker=worker, pending=pending)
 
 
 async def _validate_managed_runtime_storage(
@@ -1628,18 +1656,14 @@ async def _validate_managed_runtime_storage(
     )
     with admit_pending_vectors(pending):
         await atomic_index.validate_current(connection)
+        restore_pending = await _archive_restore_pending(connection, worker=worker, recovery=recovery)
         await _initialize_archive_aware_topics(
-            connection,
-            topic_index,
-            worker=worker,
-            recovery=recovery,
-            validate_only=True,
+            connection, topic_index, worker=worker, pending=restore_pending, validate_only=True
         )
 
 
-async def _initialize_archive_aware_topics(
-    connection: AsyncConnection, index: TopicMemoryIndex, *, worker: bool, recovery: bool, validate_only: bool = False
-) -> None:
+async def _archive_restore_pending(connection: AsyncConnection, *, worker: bool, recovery: bool) -> bool:
+    """Only archive recovery may open an unfinished projection set to rebuild it."""
     pending = await connection.scalar(
         select(PORTABLE_RESTORE_RECEIPTS_TABLE.c.bundle_id)
         .where(PORTABLE_RESTORE_RECEIPTS_TABLE.c.projections_ready.is_(False))
@@ -1649,6 +1673,12 @@ async def _initialize_archive_aware_topics(
         from powercontext.builtin.portability import BundleRecoveryRequiredError
 
         raise BundleRecoveryRequiredError()
+    return bool(pending)
+
+
+async def _initialize_archive_aware_topics(
+    connection: AsyncConnection, index: TopicMemoryIndex, *, worker: bool, pending: bool, validate_only: bool = False
+) -> None:
     if pending:
         if validate_only:
             from powercontext.builtin.persistence.migrations.models import MigrationError

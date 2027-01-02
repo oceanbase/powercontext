@@ -132,13 +132,18 @@ def test_reporter_failure_preserves_generation_and_embedding_results(caplog: pyt
         raise TimeoutError("private usage reporter detail")  # noqa: TRY003
 
     async def scenario() -> None:
+        model = UsageReportingEmbeddingModel(EmbeddingModel())
         with bind_usage_reporter(
             report,
             generation_purpose=ModelUsagePurpose.HANDOFF_GENERATION,
             embedding_purpose=ModelUsagePurpose.TOPIC_MEMORY_RECALL,
         ):
             generated = await UsageReportingStructuredGenerator(_Generator()).generate(2400)
-            embedded = await UsageReportingEmbeddingModel(EmbeddingModel()).embed_query(("private query",))
+            embedded = await model.embed_query(("private query",))
+        with bind_usage_reporter(report, embedding_purpose=ModelUsagePurpose.EXPERIENCE_INDEXING):
+            await model.embed(("private document",))
+        with bind_usage_reporter(report, embedding_purpose=ModelUsagePurpose.EXPERIENCE_RECALL):
+            await model.embed_query(("private query",))
         assert generated.output == 2400 and generated.usage.requests == 2
         assert embedded.vectors == ((1.0,),) and embedded.usage.requests == 1
 
@@ -162,7 +167,13 @@ def test_reporter_failure_preserves_generation_and_embedding_results(caplog: pyt
         assert 'failure_reason="timeout"' in console
         for output in (rendered, console):
             assert "private usage reporter detail" not in output and "private query" not in output
-    assert actual == [("handoff", "generation"), ("topic-memory", "embedding")]
+            assert "private document" not in output
+    assert actual == [
+        ("handoff", "generation"),
+        ("topic-memory", "embedding"),
+        ("experience", "embedding"),
+        ("experience", "embedding"),
+    ]
 
 
 def test_reporter_cancellation_propagates(caplog: pytest.LogCaptureFixture) -> None:

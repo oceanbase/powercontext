@@ -22,7 +22,6 @@ software version strings never authorize adopting a database.
 from __future__ import annotations
 
 import asyncio
-import re
 from collections.abc import Callable, Collection
 from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
@@ -40,10 +39,9 @@ from .models import MigrationError, digest
 from .pinned import finish, pinned
 from .sqlite_compatibility import (
     differences,
-    extension_column_ddl,
     layout,
-    preserve_rebuild_views,
     quote,
+    rebuild_table,
     reference,
     sql_tokens,
     table_contract,
@@ -372,37 +370,7 @@ def _reconcile(connection: Connection, expected: Connection, rows: list[list[Any
                     "data_conversion_required",
                     f"{name}: additional {requirement} must be preserved by an explicit conversion.",
                 )
-        extras = set(actual_contract["columns"]) - set(target_contract["columns"])
-        actual_table = Table(name, MetaData(), autoload_with=connection)
-        extra_definitions = [
-            extension_column_ddl(
-                connection, actual_table.c[column], collation=actual_contract["columns"][column]["collation"]
-            )
-            for column in sorted(extras)
-        ]
-        if extra_definitions:
-            position = ddl.index("(") + 1
-            ddl = ddl[:position] + ", ".join(extra_definitions) + ", " + ddl[position:]
-        temporary = "pc_historical_" + name
-        if inspect(connection).has_table(temporary):
-            raise MigrationError("recovery_required", f"Unexpected migration staging table: {temporary}")
-        create = re.sub(r'(?i)^CREATE TABLE\s+(?:"[^"]+"|\w+)', "CREATE TABLE " + quote(temporary), ddl, count=1)
-        objects = list(
-            connection.exec_driver_sql(
-                "SELECT type,name,sql FROM sqlite_schema WHERE tbl_name=? AND type IN ('index','trigger') AND sql IS NOT NULL",
-                (name,),
-            )
-        )
-        connection.exec_driver_sql(create)
-        fields = ",".join(
-            quote(column) for column, definition in actual_contract["columns"].items() if definition["computed"] is None
-        )
-        connection.exec_driver_sql(f"INSERT INTO {quote(temporary)} ({fields}) SELECT {fields} FROM {quote(name)}")  # noqa: S608 -- all identifiers quoted
-        with preserve_rebuild_views(connection):
-            connection.exec_driver_sql(f"DROP TABLE {quote(name)}")
-            connection.exec_driver_sql(f"ALTER TABLE {quote(temporary)} RENAME TO {quote(name)}")
-        for _, _, sql in objects:
-            connection.exec_driver_sql(sql)
+        rebuild_table(connection, name, ddl, actual_contract, target_contract)
     for kind, name, _, sql in rows:
         if (
             kind == "index"

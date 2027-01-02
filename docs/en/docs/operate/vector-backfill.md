@@ -1,11 +1,11 @@
 ---
 title: Online vector backfill
-description: Enable historical Atomic Memory and Topic Memory vectors on one managed Server.
+description: Enable historical Atomic Memory, Topic Memory and Experience vectors on one managed Server.
 ---
 
 # Online vector backfill
 
-A single managed Server can compute missing historical Atomic Memory and Topic Memory embeddings while continuing reads, full-text search and normal writes. Normal writes and revisions still compute embeddings synchronously and commit them with their content. This workflow supports SQLite with sqlite-vec, embedded seekDB and OceanBase.
+A single managed Server can compute missing historical Atomic Memory, Topic Memory and Experience embeddings while continuing reads, full-text search and normal writes. Normal writes and revisions still compute embeddings synchronously and commit them with their content. This workflow supports SQLite with sqlite-vec, embedded seekDB and OceanBase.
 
 ## First embedding configuration
 
@@ -34,6 +34,11 @@ A single managed Server can compute missing historical Atomic Memory and Topic M
 
 Keep the existing embedding configuration. Stop writers, upgrade PowerContext, apply and verify the database migration, and restart the Server. Runtime discovers the missing historical vectors and starts backfill without a separate command. Families whose vectors are already complete remain available for vector recall.
 
+Experience backfill covers all Scopes in the database. A missing `trigger` or `resolution` vector causes both
+to be recomputed. They always commit together, even if a request or commit limit is set to one. Prepare uses text
+for Experience until verification completes, then switches to hybrid recall. The search API still defaults to text.
+See [Search artifacts](../workflows/search-artifacts.md) for details.
+
 ## Observe completion
 
 Request `GET /v1/capabilities?include_vector_backfill=true` using the deployment's normal authentication. The default response omits `vector_backfill`. When requested, it reports each family's status.
@@ -42,7 +47,8 @@ Request `GET /v1/capabilities?include_vector_backfill=true` using the deployment
 {
   "vector_backfill": {
     "atomic-memory": {"status": "running", "last_error_code": null},
-    "topic-memory": {"status": "ready", "last_error_code": null}
+    "topic-memory": {"status": "ready", "last_error_code": null},
+    "experience": {"status": "verifying", "last_error_code": null}
   }
 }
 ```
@@ -51,7 +57,7 @@ Read states by family name and allow new keys. If `vector_backfill` is missing o
 
 `absent` means no embedding profile; `running` means backfill is pending or computing; `verifying` means completeness is being checked; `failed` includes a sanitized `last_error_code`; `ready` enables vector recall. Backfill status does not alter `/health/ready`.
 
-Until a family is ready, automatic recall uses full-text search and explicit vector/hybrid searches return HTTP 503 with `vector_not_ready`. Atomic Memory extraction continues with full-text search when `atomic_memory_related_mode` is `auto` (the default) or `fts`. Explicit `vector` or `hybrid` modes use full-text search only when `atomic_memory_related_fts_fallback` is enabled. Otherwise extraction waits without consuming Sources. Topic Memory processing uses full-text search for historical candidates and continues generating vectors for new content.
+While a configured family is running, verifying or failed, automatic recall uses full-text search and explicit vector/hybrid searches return HTTP 503 with `vector_not_ready`. Atomic Memory extraction continues with full-text search when `atomic_memory_related_mode` is `auto` (the default) or `fts`. Explicit `vector` or `hybrid` modes use full-text search only when `atomic_memory_related_fts_fallback` is enabled. Otherwise extraction waits without consuming Sources. Topic Memory processing uses full-text search for historical candidates and continues generating vectors for new content.
 
 Completion enables vector recall without a restart. After interruption, restarting resumes committed progress. A failed task records an error log and its status; resolve the cause and restart to retry. There are no manual pause/resume commands. Model switching, disabling embeddings and multiple Server replicas are outside this workflow.
 
@@ -66,12 +72,14 @@ The following `server.env` settings apply only to backfill.
 | `POWERCONTEXT_SERVER_RUNTIME_VECTOR_BACKFILL_BATCH_SIZE` | `20` | Artifact heads read per scan batch |
 | `POWERCONTEXT_SERVER_RUNTIME_VECTOR_BACKFILL_CONCURRENCY` | `1` | Maximum concurrent backfill model requests (`1` runs serially; `> 1` uses a bounded pipeline) |
 | `POWERCONTEXT_SERVER_RUNTIME_VECTOR_BACKFILL_REQUESTS_PER_SECOND` | `1` | Maximum backfill request start rate |
-| `POWERCONTEXT_SERVER_RUNTIME_VECTOR_BACKFILL_COMMIT_MAX_VECTORS` | `5` (SQLite) / `20` (seekDB, OceanBase) | Maximum vectors written per commit transaction (an oversized Topic still commits atomically) |
+| `POWERCONTEXT_SERVER_RUNTIME_VECTOR_BACKFILL_COMMIT_MAX_VECTORS` | `5` (SQLite) / `20` (seekDB, OceanBase) | Maximum number of vectors per write transaction. All vectors for one Topic or both vectors for one Experience commit together even if they exceed this limit. |
 | `POWERCONTEXT_SERVER_RUNTIME_VECTOR_BACKFILL_WRITE_PAUSE_MS` | `30` (SQLite) / `10` (seekDB, OceanBase) | Pause in milliseconds after each committed write slice (outside locks and transactions) |
 
-Each model request contains one Scope. Topic vectors may require several requests, but the topic and its saved chunks
-are published together. If one input exceeds a configured per-text or per-batch token limit, backfill fails without
-truncating content or creating new chunks.
+Each model request contains one Scope. A Topic and its saved chunks are published together.
+For Atomic Memory and Topic Memory, a single input over the configured per-text or per-batch token limit fails backfill.
+For Experience, PC [splits oversized inputs and pools the vectors](../workflows/search-artifacts.md#experience-vector-and-hybrid-search).
+Each retry and each request for a split input counts toward the same rate and concurrency limits.
+If the provider rejects even a single character for length, backfill fails and the cursor stays at the last commit.
 
 All backends default to `concurrency=1` and `requests_per_second=1` to limit the impact on online reads and writes.
 Keep SQLite at `concurrency=1` with small commit slices and a nonzero write pause to reduce single-writer contention.

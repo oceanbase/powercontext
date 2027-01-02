@@ -166,7 +166,7 @@ class MySQLSchema:
         manifest = json.loads((bundle.snapshot_directory / "manifest.json").read_text())
         self.optional_table_options = {}
         self.affected_objects = bundle.affected_objects
-        self.vector_tables: dict[str, str] = {}
+        self.vector_operations: list[tuple[str, dict[str, Any]]] = []
         self._removed_tables: set[str] = set()
         self._removed_columns: dict[str, set[str]] = {}
         if "mysql_state_layouts" in manifest:
@@ -269,7 +269,7 @@ class MySQLSchema:
                 if len(change) == 1 and (name := next(iter(change))) in entry.get("vector_tables", ()):
                     if self.bundle.vector_profile is None:
                         continue
-                    self.vector_tables[name] = statement
+                    self.vector_operations.append((statement, change))
                 selected.append(statement)
                 for name, table in change.items():
                     if table is None:
@@ -418,6 +418,26 @@ class MySQLSchema:
             for state in [*self._prefixes[revision], self._schemas[revision]]:
                 state["tables"][declaration_name] = copy.deepcopy(declaration)
         self.affected_objects = tuple(dict.fromkeys([*self.affected_objects, *tables, declaration_name]))
+        self._extend_revision_vectors(profile.revision_layouts)
+
+    def _extend_revision_vectors(self, layouts: dict[str, Any]) -> None:
+        """Append vector objects at their owning revision without changing frozen checkpoints."""
+        for revision, layout in layouts.items():
+            added = dict(_parse_table(sql) for sql in layout.get("mysql", ()))
+            if not added:
+                continue
+            for current in self.revisions[self.revisions.index(revision) :]:
+                if current == revision:
+                    for sql in layout["mysql"]:
+                        name, table = _parse_table(sql)
+                        self._schemas[current]["tables"][name] = copy.deepcopy(table)
+                        self._prefixes[current].append(copy.deepcopy(self._schemas[current]))
+                        self._statements[current] += (sql,)
+                else:
+                    for state in [*self._prefixes[current], self._schemas[current]]:
+                        state["tables"].update(copy.deepcopy(added))
+            self.optional_table_options.update(layout.get("mysql_optional_table_options", {}))
+            self.affected_objects = tuple(dict.fromkeys([*self.affected_objects, *added]))
 
     def _matches(self, inventory: dict[str, Any], expected: dict[str, Any]) -> bool:
         actual = {**inventory, "tables": dict(inventory["tables"])}

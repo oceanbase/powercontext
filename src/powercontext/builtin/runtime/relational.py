@@ -123,6 +123,7 @@ from powercontext.builtin.inference import (
     InvalidInferenceOutputError,
     TokenEstimator,
 )
+from powercontext.builtin.inference.budget import EmbeddingBudget
 from powercontext.builtin.persistence.agent_skill_targets import RemoteAgentSkillTargetRepository
 from powercontext.builtin.persistence.artifact_governance import (
     ArtifactGovernance,
@@ -148,6 +149,8 @@ from powercontext.builtin.persistence.experience_index import (
     experience_search_hits,
     skill_search_hits,
 )
+from powercontext.builtin.persistence.experience_projection import ExperienceProjection, ExperienceProjectionPublisher
+from powercontext.builtin.persistence.experience_vectors import ExperienceVectorIndex
 from powercontext.builtin.persistence.external_skills import ExternalSkillRepository
 from powercontext.builtin.persistence.family_management import (
     AtomicMemoryManagementWriter,
@@ -338,6 +341,7 @@ class _ScopedServices:
     scope_id: str
     repositories: _Repositories
     experience_index: ExperienceIndex
+    experience_publisher: ExperienceProjectionPublisher
     candidate_pipeline: CandidatePipeline | AtomicMemoryGenerationPipeline | None
     experience_pipeline: ExperienceCandidatePipeline | None
     experience_generator: ExperienceGenerator | None
@@ -404,6 +408,7 @@ class _ScopedServices:
             candidates=self.repositories.candidates,
             artifacts=self.repositories.artifacts,
             experience_index=self.experience_index,
+            experience_publisher=self.experience_publisher,
             skill_packages=self.repositories.skill_packages,
             sources=self.generation_sources(),
             id_factory=self.id_factory,
@@ -427,22 +432,30 @@ class _ScopedServices:
             evidence=self.evidence(),
         )
 
-    async def approve_generated(self, connection: AsyncConnection, candidate: Candidate[Any]) -> Candidate[Any]:
+    async def prepare_generated_experiences(
+        self, contents: tuple[ExperienceContent, ...]
+    ) -> tuple[ExperienceProjection | None, ...]:
+        security = self.approval_security
+        if (
+            contents
+            and security is not None
+            and self.experience_publisher.vectors is not None
+            and not await security.access.can_prepare_automatic_review(
+                security.principal, self.scope_id, self.database.engine
+            )
+        ):
+            return (None,) * len(contents)
+        return await self.experience_publisher.prepare_many(contents, usage_scope_id=self.scope_id)
+
+    async def approve_generated(
+        self, connection: AsyncConnection, candidate: Candidate[Any], projection: ExperienceProjection | None
+    ) -> Candidate[Any]:
         from powercontext.builtin.authz.errors import AccessDeniedError, AccessUnavailableError
         from powercontext.builtin.evidence.models import EvidenceResolutionError
         from powercontext.builtin.persistence.candidates import store_candidate_provenance
         from powercontext.builtin.review.errors import InvalidCandidateError
 
-        eligible = (
-            self.auto_approve_experience
-            if candidate.family == "experience"
-            else (
-                candidate.family == "skill"
-                and self.auto_approve_skill
-                and any(ref.family == "experience" for ref in candidate.artifacts)
-            )
-        )
-        if not eligible or candidate.target is not None:
+        if candidate.family == "skill" and not any(ref.family == "experience" for ref in candidate.artifacts):
             return candidate
         security = self.approval_security
         audit_context = nullcontext()
@@ -459,9 +472,14 @@ class _ScopedServices:
                     owner = None
                     if security is not None:
                         owner, authorize = await security.automatic_reviewer(connection, self.scope_id, candidate)
+                        # A grant acquired after we skipped embedding must not start inference in the write transaction.
+                        if candidate.family == "experience" and projection is None:
+                            return candidate
                         review.configure_authorization(authorize, nullcontext)
                         actor = f"{security.principal.type}:{security.principal.id}"
-                    approved = await review.approve(candidate.candidate_id, candidate.version)
+                    approved = await review.approve(
+                        candidate.candidate_id, candidate.version, experience_projection=projection
+                    )
                     if security is not None and owner is not None:
                         await security.record_approved_owner(connection, self.scope_id, approved, owner)
                     approved = approved.model_copy(update={"auto_approved_by": actor})
@@ -472,8 +490,11 @@ class _ScopedServices:
 
     def generation(self) -> ReviewedGenerationService:
         review = self.review()
-        if self.auto_approve_experience or self.auto_approve_skill:
-            review.approve_generated = self.approve_generated
+        if self.auto_approve_experience:
+            review.generated_approvers["experience"] = self.approve_generated
+            review.prepare_generated_experiences = self.prepare_generated_experiences
+        if self.auto_approve_skill:
+            review.generated_approvers["skill"] = self.approve_generated
         return ReviewedGenerationService(
             prompt_context=ScopedPrompts(self.prompts, self.scope_id),
             database=self.database,
@@ -557,6 +578,9 @@ class RelationalContexts:
         atomic_memory_restore_retry_budget: int = 3,
         atomic_memory_processing_config: AtomicMemoryProcessingConfig | None = None,
         experience_index: ExperienceIndex | None = None,
+        experience_vectors: ExperienceVectorIndex | None = None,
+        experience_embedding_batch_size: int = 10,
+        experience_embedding_budget: EmbeddingBudget | None = None,
         candidate_pipeline: CandidatePipeline | AtomicMemoryGenerationPipeline | None = None,
         experience_pipeline: ExperienceCandidatePipeline | None = None,
         experience_generator: ExperienceGenerator | None = None,
@@ -594,10 +618,19 @@ class RelationalContexts:
         self.database = database
         self._tag_max_per_artifact = tag_max_per_artifact
         self._tag_max_query_labels = tag_max_query_labels
+        self.recall_channel_weights = recall_channel_weights
         self.scopes = ScopeApplication(database, cursor_secret=cursor_secret)
         self.source_registry = source_registry or BUILTIN_SOURCE_REGISTRY
         self.topic_memory_index = NoTopicMemoryIndex() if topic_memory_index is None else topic_memory_index
         self.experience_index = NoExperienceIndex() if experience_index is None else experience_index
+        self.experience_publisher = ExperienceProjectionPublisher(
+            self.experience_index,
+            experience_vectors,
+            embedding_model,
+            batch_size=experience_embedding_batch_size,
+            budget=experience_embedding_budget,
+            usage_reporter=self.model_usage_reporter,
+        )
         source_repository = SourceRepository(self.source_registry)
         artifact_repository = ArtifactRepository(
             BUILTIN_ARTIFACT_TYPES,
@@ -765,7 +798,7 @@ class RelationalContexts:
             topic_memory_writer,
             PromptManagementWriter(self.repositories.artifacts, self.prompt_registry),
             ProfileManagementWriter(self.repositories.artifacts),
-            ExperienceManagementWriter(self.repositories.artifacts, self.experience_index),
+            ExperienceManagementWriter(self.repositories.artifacts, self.experience_index, self.experience_publisher),
             SkillManagementWriter(
                 self.repositories.artifacts,
                 self.experience_index,
@@ -813,6 +846,7 @@ class RelationalContexts:
             self.repositories.artifacts,
             self.scopes,
             experience_index=self.experience_index,
+            experience_publisher=self.experience_publisher,
             topic_memory_writer=topic_memory_writer,
         )
         self._candidate_pipeline = candidate_pipeline
@@ -1669,6 +1703,7 @@ class RelationalContexts:
                 projection = await self._topic_memory_writer.prepare(topic.content, usage_scope_id=scope_id)
                 async with self.database.transaction() as connection:
                     await self.repositories.topic_memories.rebuild_current(connection, scope_id, topic, projection)
+            await self.experience_publisher.restore_vectors(self.database, scope_id=scope_id)
         async with self.database.transaction() as connection:
             await self.topic_memory_index.validate_current(connection, scope_ids=scope_ids)
         async with self.database.transaction() as connection:
@@ -1787,6 +1822,7 @@ class RelationalContexts:
             scope_id=scope,
             repositories=self.repositories,
             experience_index=self.experience_index,
+            experience_publisher=self.experience_publisher,
             candidate_pipeline=self._candidate_pipeline,
             experience_pipeline=self._experience_pipeline,
             experience_generator=self._experience_generator,
@@ -2095,13 +2131,17 @@ class _RelationalExperienceIncubator:
             selection = current_prompt("experience.incubate")
             prompt_refs = () if selection is None or selection.artifact is None else (selection.artifact,)
             _validate_experience_plans(plans, incubated_rows)
+            projections = ()
+            if self._services.auto_approve_experience:
+                projections = await self._services.prepare_generated_experiences(tuple(plan.proposal for plan in plans))
             candidate_ids: list[str] = []
             candidates: list[Candidate[ExperienceContent]] = []
             async with commit_lock, self._services.database.transaction() as connection:
                 if processing is not None:
                     await processing.guard(connection)
                 review = self._services.review(connection)
-                for candidate in await review.propose_experience_batch(plans, artifacts=prompt_refs):
+                generated = await review.propose_experience_batch(plans, artifacts=prompt_refs)
+                for candidate in generated:
                     candidate_ids.append(candidate.candidate_id)
                     candidates.append(candidate)
                 for proposal in await self._services.recurrence_ledger().record_window(connection, incubated_rows):
@@ -2129,8 +2169,9 @@ class _RelationalExperienceIncubator:
                 if on_commit is not None:
                     await on_commit(connection, tuple(candidates))
                 if self._services.auto_approve_experience:
-                    for candidate in candidates:
-                        await self._services.approve_generated(connection, candidate)
+                    # Recurrence proposals target existing Experiences and remain pending for manual review.
+                    for candidate, projection in zip(generated, projections, strict=True):
+                        await self._services.approve_generated(connection, candidate, projection)
                 if processing is not None:
                     await processing.complete(connection, remaining_work=through < high_watermark)
             return ExperienceIncubationResult(

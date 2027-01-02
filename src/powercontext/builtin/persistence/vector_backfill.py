@@ -26,11 +26,11 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from .tables import VECTOR_BACKFILL_STATE_TABLE as STATE
 
-VectorFamily = Literal["atomic-memory", "topic-memory"]
+VectorFamily = Literal["atomic-memory", "topic-memory", "experience"]
 BackfillStatus = Literal["running", "verifying", "failed", "completed"]
 BackfillCursor = tuple[str, str]
 SkipReason = Literal["changed", "ineligible", "complete"]
-VECTOR_FAMILIES: tuple[VectorFamily, ...] = ("atomic-memory", "topic-memory")
+VECTOR_FAMILIES: tuple[VectorFamily, ...] = ("atomic-memory", "topic-memory", "experience")
 _CURSOR = TypeAdapter(BackfillCursor)
 
 
