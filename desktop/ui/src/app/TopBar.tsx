@@ -255,9 +255,15 @@ export function TopBar({
                 <DropdownMenuContent
                   align="start"
                   className="context-menu min-w-[260px] max-w-[360px] scroll-pt-[calc(var(--pc-controls-height-field)+0.5rem)]"
+                  onEscapeKeyDown={(event) => {
+                    // 输入法取消候选词时保留菜单，普通 Escape 仍由 Radix 关闭。
+                    if (event.isComposing || event.keyCode === 229)
+                      event.preventDefault();
+                  }}
                   onKeyDownCapture={(event) => {
                     if (
                       event.key !== "ArrowUp" ||
+                      event.keyCode === 229 ||
                       event.nativeEvent.isComposing
                     )
                       return;
@@ -449,46 +455,24 @@ function appendScopes(
 const scopeMenuItems =
   '[role="menuitemradio"], [role="menuitem"]:not([data-disabled]):not(:disabled)';
 
-function ScopeMenu({
-  active,
+function useScopeSearch({
   generation,
-  list,
-  canCreate,
-  canRename,
-  preview,
-  language,
+  enabled,
   onState,
-  onSelect,
-  onSelectById,
-  onCreate,
-  onRename,
 }: {
-  active: ScopeDescriptor | null;
   generation: number;
-  list: boolean;
-  canCreate: boolean;
-  canRename: boolean;
-  preview: boolean;
-  language: Language;
+  enabled: boolean;
   onState?: (state: DesktopState) => void;
-  onSelect: (scopeId: string) => void;
-  onSelectById?: () => void;
-  onCreate: () => void;
-  onRename: (scope: ScopeDescriptor) => void;
 }) {
-  const t = messages[language];
-  const search = useRef<HTMLInputElement>(null);
+  const [composing, setComposing] = useState(false);
   const [query, setQuery] = useState("");
   const [request, setRequest] = useState<{ cursor: string | null }>();
   const [paginationPending, setPaginationPending] = useState(false);
   const [page, setPage] = useState<ScopePage>();
   const [error, setError] = useState<unknown>(null);
-  useEffect(() => {
-    if (list && !preview) search.current?.focus();
-  }, [list, preview]);
 
   useEffect(() => {
-    if (!list || preview) return;
+    if (!enabled || composing) return;
     let current = true;
     const cursor = request?.cursor ?? null;
     async function readPage() {
@@ -522,7 +506,7 @@ function ScopeMenu({
       current = false;
       clearTimeout(timer);
     };
-  }, [query, request, generation, list, onState, preview]);
+  }, [query, request, generation, enabled, onState, composing]);
 
   const denied = connectionErrorCode(error) === "forbidden";
   const nextCursor = page?.next_cursor;
@@ -530,6 +514,82 @@ function ScopeMenu({
   const restart =
     connectionErrorCode(error) === "cursor_expired" ||
     (request?.cursor === null && (paginationPending || error != null));
+
+  function edit(value: string) {
+    if (value === query) return;
+    setQuery(value);
+    setPage(undefined);
+    setRequest(undefined);
+    setError(null);
+    setPaginationPending(false);
+  }
+
+  function loadMore() {
+    if (paginationPending) return;
+    setPaginationPending(true);
+    setRequest({ cursor: restart ? null : (nextCursor ?? null) });
+  }
+
+  return {
+    query,
+    edit,
+    setComposing,
+    page,
+    error,
+    denied,
+    restart,
+    nextCursor,
+    paginationPending,
+    loadMore,
+  };
+}
+
+function ScopeMenu({
+  active,
+  generation,
+  list,
+  canCreate,
+  canRename,
+  preview,
+  language,
+  onState,
+  onSelect,
+  onSelectById,
+  onCreate,
+  onRename,
+}: {
+  active: ScopeDescriptor | null;
+  generation: number;
+  list: boolean;
+  canCreate: boolean;
+  canRename: boolean;
+  preview: boolean;
+  language: Language;
+  onState?: (state: DesktopState) => void;
+  onSelect: (scopeId: string) => void;
+  onSelectById?: () => void;
+  onCreate: () => void;
+  onRename: (scope: ScopeDescriptor) => void;
+}) {
+  const t = messages[language];
+  const search = useRef<HTMLInputElement>(null);
+  const {
+    query,
+    edit,
+    setComposing,
+    page,
+    error,
+    denied,
+    restart,
+    nextCursor,
+    paginationPending,
+    loadMore,
+  } = useScopeSearch({ generation, enabled: list && !preview, onState });
+
+  useEffect(() => {
+    if (list && !preview) search.current?.focus();
+  }, [list, preview]);
+
   const scopes = preview ? previewScopes(language) : (page?.items ?? []);
   let choices = scopes;
   if (active && !query) {
@@ -553,16 +613,13 @@ function ScopeMenu({
             aria-label={t.searchSpaceTitle}
             placeholder={t.searchSpaceTitle}
             value={query}
+            onCompositionStart={() => setComposing(true)}
+            onCompositionEnd={() => setComposing(false)}
             onChange={(event) => {
               const value = Array.from(event.target.value)
                 .slice(0, 256)
                 .join("");
-              if (value === query) return;
-              setQuery(value);
-              setPage(undefined);
-              setRequest(undefined);
-              setError(null);
-              setPaginationPending(false);
+              edit(value);
             }}
             onKeyDown={(event) => {
               // 输入框处理文字和输入法, 列表中的移动与选择仍由 Radix 负责。
@@ -642,9 +699,7 @@ function ScopeMenu({
           aria-busy={paginationPending}
           onSelect={(event) => {
             event.preventDefault();
-            if (paginationPending) return;
-            setPaginationPending(true);
-            setRequest({ cursor: restart ? null : (nextCursor ?? null) });
+            loadMore();
           }}
         >
           {restart

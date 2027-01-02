@@ -1547,6 +1547,47 @@ test("finds a space outside the first fifty by title and switches the displayed 
   ).toBe("true");
 });
 
+test("only sends the committed title after a paused input method composition", async () => {
+  const state = connectedMemoryState();
+  state.active!.report.supportedOperations.push("list_scopes");
+  vi.mocked(desktopApi.scopes).mockResolvedValue({ items: [] });
+  const user = userEvent.setup();
+  const select = vi.fn();
+  render(
+    <TopBar
+      language="en"
+      state={state}
+      onManageConnections={vi.fn()}
+      onSelectScope={select}
+    />,
+  );
+  await user.click(
+    screen.getByRole("button", { name: /Current memory space/ }),
+  );
+  const input = screen.getByRole("searchbox");
+  vi.useFakeTimers();
+  try {
+    fireEvent.compositionStart(input);
+    fireEvent.change(input, { target: { value: "fa bu" } });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(500);
+    });
+    expect(vi.mocked(desktopApi.scopes).mock.calls).toEqual([[1, "", null]]);
+    fireEvent.change(input, { target: { value: "发布" } });
+    fireEvent.compositionEnd(input, { data: "发布" });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(500);
+    });
+    expect(vi.mocked(desktopApi.scopes).mock.calls).toEqual([
+      [1, "", null],
+      [1, "发布", null],
+    ]);
+    expect(select).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 test("search paging deduplicates IDs and changing or clearing a query replaces its cursor", async () => {
   const state = connectedMemoryState();
   const active = state.active!;
