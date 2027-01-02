@@ -27,11 +27,15 @@ from pathlib import Path
 
 import httpx
 import pytest
+from fastapi.testclient import TestClient
 
 from powercontext.server.dashboard.api import DashboardAPI
 from powercontext.server.dashboard.routes import router as dashboard_router
 from powercontext.server.dashboard.skill_package import classify_skill_file, group_manifest_files, verify_archive_bytes
 from tests.e2e.test_access_control_regressions import _scope, _server
+from tests.test_dashboard import create_scope
+from tests.test_dashboard import dashboard as dashboard
+from tests.test_dashboard_profile_prompts import _launch_playwright_browser, _route_dashboard_browser
 
 _ORIGIN = "http://test"
 
@@ -276,6 +280,7 @@ const listeners = new Map();
 const panel = {dataset: {denied: 'DENIED', error: 'UNAVAILABLE'}, textContent: 'r1 files and link'};
 global.document = {
   addEventListener: (key, handler) => listeners.set(key, handler),
+  querySelectorAll: () => [],
   querySelector: selector => selector === '[data-skill-package]' ? panel : null,
 };
 global.location = {href: 'https://example.test/dashboard/skill?scope=a&artifact=b&revision=1'};
@@ -362,5 +367,73 @@ const success = {
   emit('beforeRequest', {target: {id: 'workspace'}});
   await new Promise(setImmediate);
   assert.equal(saved.length, 1);
+
+  // A session error can arrive after headers, while the body is still being read.
+  let finish;
+  click({...success, blob: () => new Promise(resolve => { finish = resolve; })});
+  await new Promise(setImmediate);
+  listeners.get('powercontext:access-denied')();
+  finish(new Blob(['late archive']));
+  await new Promise(setImmediate);
+  assert.equal(panel.textContent, 'DENIED');
+  assert.equal(saved.length, 1);
 })().catch(error => { console.error(error); process.exitCode = 1; });
 """)
+
+
+def test_skill_expiry_cancels_pending_revision_and_history_reads() -> None:
+    _run_skill_package_js(r"""
+const path = '/dashboard/skill?scope=a&artifact=b&revision=2';
+for (const event of ['beforeRequest', 'historyCacheMiss']) {
+  const xhr = {aborted: false, abort() { this.aborted = true; }, addEventListener() {}};
+  panel.textContent = 'r1 files and link';
+  emit(event, {target: {id: 'workspace'}, path, pathInfo: {requestPath: path}, xhr});
+  listeners.get('powercontext:access-denied')();
+  assert.equal(xhr.aborted, true);
+  assert.equal(panel.textContent, 'DENIED');
+}
+""")
+
+
+def test_skill_picker_expiry_removes_package_and_revision_links(dashboard: TestClient) -> None:
+    playwright = pytest.importorskip("playwright.sync_api")
+    scope = create_scope(dashboard, "Session expiry")["scope_id"]
+    archive = _build_skill_zip({"references/check.md": (b"check", 0o100644)}, "Read this first.")
+    proposal = dashboard.post(
+        "/v1/skill/package/propose",
+        json={"scope_id": scope, "archive_base64": base64.b64encode(archive).decode(), "reason": "Skill preview"},
+    )
+    assert proposal.status_code == 201, proposal.text
+    candidate = proposal.json()
+    approved = dashboard.post(
+        "/v1/candidates/approve",
+        json={"scope_id": scope, "candidate_id": candidate["candidate_id"], "expected_version": candidate["version"]},
+    )
+    assert approved.status_code == 200, approved.text
+    artifact = approved.json()["result_artifact"]["artifact_id"]
+    with playwright.sync_playwright() as runtime:
+        browser = _launch_playwright_browser(playwright, runtime)
+        try:
+            page = browser.new_page(viewport={"width": 1440, "height": 1000})
+            _route_dashboard_browser(page, dashboard)
+            page.goto(f"http://testserver/dashboard/skill?scope={scope}&artifact={artifact}&revision=1&lang=en")
+            panel = page.locator("[data-skill-package]")
+            download = panel.locator("[data-skill-package-download]")
+            revisions = page.locator('#revision-history a[href$="#skill-package"]')
+            playwright.expect(download).to_be_visible()
+            playwright.expect(revisions).to_have_count(1)
+            # A transient discovery failure does not revoke the active revision.
+            page.route("**/dashboard/scope-options?*query=offline*", lambda route: route.fulfill(status=503))
+            page.route("**/dashboard/scope-options?*query=expired*", lambda route: route.fulfill(status=401))
+            page.locator(".scope-picker .ts-control").click()
+            search = page.locator(".scope-picker .dropdown-input")
+            search.fill("offline")
+            playwright.expect(page.locator("[data-scope-error]")).to_be_visible()
+            playwright.expect(download).to_be_visible()
+            search.fill("expired")
+            playwright.expect(download).to_have_count(0)
+            playwright.expect(revisions).to_have_count(0)
+            playwright.expect(panel.locator("tr")).to_have_count(0)
+            playwright.expect(panel).to_have_attribute("data-package-status", "denied")
+        finally:
+            browser.close()

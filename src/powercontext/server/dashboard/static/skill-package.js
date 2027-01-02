@@ -23,7 +23,7 @@ limitations under the License.
     activeDownload = null;
   }
 
-  function cancelRestore() {
+  function cancelPending() {
     const previous = pending;
     pending = null;
     previous?.abort();
@@ -37,6 +37,30 @@ limitations under the License.
   function showPackageMessage(panel, message) {
     if (panel) panel.textContent = message;
   }
+
+  function denyPackage(panel) {
+    if (!panel) return;
+    panel.textContent = panel.dataset.denied || 'Access denied.';
+    panel.dataset.packageStatus = 'denied';
+    delete panel.dataset.scope;
+    delete panel.dataset.artifact;
+    delete panel.dataset.revision;
+    for (const link of document.querySelectorAll('#revision-history a[href$="#skill-package"]')) {
+      link.remove();
+    }
+  }
+
+  function trackRead(xhr) {
+    pending = xhr;
+    xhr.addEventListener('loadend', () => {
+      if (pending === xhr) pending = null;
+    }, {once: true});
+  }
+
+  document.addEventListener('powercontext:access-denied', () => {
+    cancelPending();
+    denyPackage(document.querySelector('[data-skill-package]'));
+  });
 
   function suggestedFilename(response, panel) {
     const disposition = response.headers.get('Content-Disposition') || '';
@@ -59,7 +83,8 @@ limitations under the License.
       .then(async response => {
         if (activeDownload !== controller) return;
         if (response.status === 401 || response.status === 403) {
-          showPackageMessage(panel, panel?.dataset.denied || 'Access denied.');
+          cancelPending();
+          denyPackage(panel);
           return;
         }
         if (!response.ok) {
@@ -89,15 +114,12 @@ limitations under the License.
 
   document.addEventListener('htmx:historyCacheMiss', event => {
     const {path, xhr} = event.detail;
-    cancelRestore();
+    cancelPending();
     const panel = document.querySelector('[data-skill-package]');
     if (!panel && new URL(path, location.href).pathname !== '/dashboard/skill') return;
     // Keep no files or active download from the old revision during restoration.
     if (panel) panel.textContent = '';
-    pending = xhr;
-    xhr.addEventListener('loadend', () => {
-      if (pending === xhr) pending = null;
-    }, {once: true});
+    trackRead(xhr);
   });
 
   document.addEventListener('htmx:historyCacheMissLoadError', event => {
@@ -105,11 +127,16 @@ limitations under the License.
     if (pending !== xhr) return;
     const panel = document.querySelector('[data-skill-package]');
     if (!panel) return;
-    const denied = xhr.status === 401 || xhr.status === 403;
-    panel.textContent = denied ? panel.dataset.denied : panel.dataset.error;
+    if (xhr.status === 401 || xhr.status === 403) denyPackage(panel);
+    else panel.textContent = panel.dataset.error;
   });
 
   document.addEventListener('htmx:beforeRequest', event => {
-    if (event.detail.target?.id === 'workspace') cancelRestore();
+    const {target, xhr, pathInfo} = event.detail;
+    if (target?.id !== 'workspace') return;
+    cancelPending();
+    // A revision response can replace the whole workspace after a picker 401.
+    const path = pathInfo?.finalRequestPath || pathInfo?.requestPath;
+    if (path && new URL(path, location.href).pathname === '/dashboard/skill') trackRead(xhr);
   });
 })();
