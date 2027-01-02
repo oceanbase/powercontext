@@ -350,6 +350,25 @@ describe('pausing automatic capture in a Pi session', () => {
     expect(captured()).toEqual([])
   })
 
+  it.each([
+    ['a prompt template', B, '/proposal', B],
+    ['a skill', '/skill:release  now', '/skill:release now', skill('release', 'now')],
+  ])('does not capture %s sent while paused that matches an input another extension handled', async (_case, handled, text, prompt) => {
+    serve()
+    const pi = openSession()
+
+    // Pi reports no event when a later extension handles an input.
+    await pi.input(handled)
+    await pi.pc('capture pause')
+    await pi.input(text)
+    await pi.start(prompt)
+    await pi.emit('agent_end')
+    await pi.pc('capture resume')
+    await pi.submit(C)
+
+    expect(captured()).toEqual([C])
+  })
+
   it('belongs to one session and outlives a reload of the extension', async () => {
     serve()
     const paused = openSession()

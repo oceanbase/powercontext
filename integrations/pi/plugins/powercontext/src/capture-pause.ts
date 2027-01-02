@@ -49,7 +49,7 @@ interface Received {
   capture: boolean
   /** Pi accepted the input and compacts the session before its turn. */
   delayed: boolean
-  /** Another input arrived although nothing delayed this one, so Pi most likely rejected it. */
+  /** Another input arrived although nothing delayed this one, so it most likely never starts a turn. */
   superseded: boolean
 }
 
@@ -65,8 +65,8 @@ function invokesSkill(text: string, prompt: string): boolean {
  * Pi can compact the session, or run other extensions, between receiving an input and starting its turn. A pause or
  * resume in that time applies to the next input, so the decision is made when Pi receives the input.
  *
- * Pi does not report an input that it rejects, for example because the user is not logged in. Such an input must not
- * decide for a later one.
+ * Pi does not report an input that it rejects, for example because the user is not logged in, or that another extension
+ * handles. Such an input must not permit the capture of a later one, even when both have the same text.
  */
 export function createTurnCapture(): TurnCapture {
   const received = new Map<string, Received>()
@@ -79,18 +79,20 @@ export function createTurnCapture(): TurnCapture {
       for (const input of received.values()) input.delayed = !input.superseded
     },
     take(sessionId, prompt) {
-      const source = received.has(prompt) ? prompt : [...received.keys()].find((text) => invokesSkill(text, prompt))
-      if (source !== undefined) {
-        const { capture } = received.get(source)!
-        received.delete(source)
-        return capture
+      const matches = [...received].filter(([text]) => text === prompt || invokesSkill(text, prompt))
+      const match = matches.find(([, input]) => !input.superseded)
+      if (match) {
+        received.delete(match[0])
+        return match[1].capture
       }
       if (received.size === 0) return !isCapturePaused(sessionId)
-      // A prompt template or another extension rewrote the input, so the prompt does not identify it. Skip the capture
-      // unless every input that can still start a turn arrived while capture was on.
+      // No waiting input identifies the prompt: a prompt template or another extension rewrote one, or a superseded
+      // input with the same text was only slow to start. Skip the capture unless every input that can have started this
+      // turn arrived while capture was on.
       const inputs = [...received.values()]
       const waiting = inputs.filter((input) => !input.superseded)
-      return (waiting.length > 0 ? waiting : inputs).every((input) => input.capture)
+      const candidates = [...matches.map(([, input]) => input), ...waiting]
+      return (candidates.length > 0 ? candidates : inputs).every((input) => input.capture)
     },
     clear() {
       received.clear()

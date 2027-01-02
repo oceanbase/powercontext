@@ -36,6 +36,7 @@ class PiHost:
         environment: dict[str, str],
         *,
         save_sessions: bool = False,
+        arguments: tuple[str, ...] = (),
     ) -> None:
         self.messages: queue.Queue[dict[str, Any] | None] = queue.Queue()
         self.events: list[dict[str, Any]] = []
@@ -60,6 +61,7 @@ class PiHost:
                 "off",
                 "-e",
                 str(plugin / "extensions/powercontext.ts"),
+                *arguments,
             ],
             cwd=workspace,
             env=environment,

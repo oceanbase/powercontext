@@ -96,10 +96,18 @@ class PiStack:
     scope_id: str
     diagnostics: Path
 
-    def open(self, *, save_sessions: bool = False, **settings: str) -> PiHost:
+    def open(self, *, save_sessions: bool = False, arguments: tuple[str, ...] = (), **settings: str) -> PiHost:
         """Start a Pi process, which is also a new Pi session."""
         environment = {**self.environment, **settings}
-        return PiHost(self.node, PI_CLI, PI_PLUGIN, self.workspace, environment, save_sessions=save_sessions)
+        return PiHost(
+            self.node,
+            PI_CLI,
+            PI_PLUGIN,
+            self.workspace,
+            environment,
+            save_sessions=save_sessions,
+            arguments=arguments,
+        )
 
     def memories(self) -> dict[str, dict[str, Any]]:
         response = self.server.post("/v1/memory/entries/list", json={"scope_id": self.scope_id})
@@ -363,6 +371,33 @@ def test_pi_capture_pause_skips_only_prompts_sent_while_paused(pi_stack: PiStack
     finally:
         host.close()
     assert pi_stack.sources() == [before, after, isolated]
+
+
+def test_pi_paused_template_is_not_captured_after_another_extension_handled_the_same_text(
+    pi_stack: PiStack, tmp_path: Path
+) -> None:
+    text = "What if we moved to Thursday?"
+    template = tmp_path / "proposal.md"
+    template.write_text(text, encoding="utf-8")
+    # Pi runs this extension's input hook after the package's, and starts no turn for the input it handles.
+    extension = tmp_path / "handle-input.ts"
+    extension.write_text(
+        "export default (pi) => pi.on('input', (event) => "
+        f"({{ action: event.text === {json.dumps(text)} ? 'handled' : 'continue' }}))\n",
+        encoding="utf-8",
+    )
+    host = pi_stack.open(arguments=("-e", str(extension), "--prompt-template", str(template)))
+    try:
+        host.request("prompt", message=text)
+        assert pi_stack.recalled_queries() == []
+        _pc(host, "capture pause")
+        host.prompt("/proposal")
+        assert pi_stack.recalled_queries() == [text]
+        _pc(host, "capture resume")
+        host.prompt("Friday is confirmed for the release")
+    finally:
+        host.close()
+    assert pi_stack.sources() == ["Friday is confirmed for the release"]
 
 
 def test_pi_resume_during_compaction_does_not_capture_the_paused_prompt_it_delays(pi_stack: PiStack) -> None:
