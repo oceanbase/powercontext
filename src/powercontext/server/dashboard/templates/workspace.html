@@ -59,8 +59,12 @@ limitations under the License.
           event.detail.shouldSwap = true;
           event.detail.isError = false;
         }
-        if ([401, 403].includes(event.detail.xhr.status)) workspace.querySelector('#skill-package')?.remove();
+        const {status} = event.detail.xhr;
+        if (status === 401 || (status === 403 && new URL(event.detail.pathInfo.requestPath, location.href).pathname === '/dashboard/skill')) {
+          workspace.querySelector('#skill-package')?.remove();
+        }
       });
+      workspace.on('dashboard:unauthorized', () => workspace.querySelector('#skill-package')?.remove());
       const main = me('#main', workspace);
       document.title = main.dataset.title;
       workspace.on('htmx:load', event => {
