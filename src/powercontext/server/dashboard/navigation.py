@@ -25,8 +25,14 @@ COMMON = {"scope", "period", "lang", "theme"}
 HISTORY = {"view", "profile_cursor", "profile_history"}
 COLLECTION = {"cursor", "handoff_history"}
 METHODS = {"kind", "q", "experience_page", "skill_page"}
+NOTES = {"q", "mode", "note_state", "notes_page", "notes_cursor", "notes_history", "compare", "notes_revision_cursor"}
+NOTES_STARTUP_PATH = "/dashboard/notes/startup"
+NOTES_STARTUP_PAGE_PATH = "/dashboard/notes/startup-page"
 # A 2,000-character query can expand to 24 KiB when percent encoded.
 METHODS_RETURN_MAX = 32 * 1024
+READING_RETURN_MAX = 16 * 1024
+# One percent-encoded Notes destination plus bounded identity/presentation fields.
+STARTUP_PAGE_RETURN_MAX = 3 * READING_RETURN_MAX + 4096
 
 
 def positive_revision(raw: str | None) -> int:
@@ -47,7 +53,8 @@ def _parameters(
     url = urlsplit(raw)
     if url.scheme or url.netloc or url.fragment or not url.path.startswith("/dashboard/") or "\\" in url.path:
         raise ValueError
-    pairs = parse_qsl(url.query, keep_blank_values=True, max_num_fields=12, errors="strict")
+    # A full Notes return can carry every allowed search, filter and paging field plus return_to.
+    pairs = parse_qsl(url.query, keep_blank_values=True, max_num_fields=16, errors="strict")
     params = dict(pairs)
     if len(params) != len(pairs) or any(
         _has_controls(value) or ("\\" in value and key not in backslash_values) for key, value in params.items()
@@ -123,29 +130,145 @@ def with_language(destination: str, language: str) -> str:
     return url.path + "?" + urlencode(params)
 
 
+def _validate_record(params: dict[str, str]) -> None:
+    artifact = params.get("artifact", "")
+    if not 1 <= len(artifact) <= 128 or any(not 33 <= ord(char) <= 126 for char in artifact):
+        raise ValueError
+    positive_revision(params.get("revision"))
+
+
+def _validate_notes(params: dict[str, str]) -> None:
+    if len(params.get("q", "")) > 8192 or params.get("mode", "auto") not in {
+        "auto",
+        "fts",
+        "vector",
+        "hybrid",
+    }:
+        raise ValueError
+    if params.get("note_state", "active") not in {"active", "forgotten", "merged", "retired"}:
+        raise ValueError
+    for key in ("notes_page", "compare"):
+        if key in params:
+            positive_revision(params[key])
+    for key in ("notes_cursor", "notes_revision_cursor"):
+        if key in params and not 1 <= len(params[key]) <= 4096:
+            raise ValueError
+    if "notes_history" in params:
+        history = json.loads(params["notes_history"])
+        if (
+            not isinstance(history, list)
+            or len(history) > 200
+            or any(item is not None and (not isinstance(item, str) or len(item) > 4096) for item in history)
+        ):
+            raise ValueError
+    if "artifact" in params or "revision" in params:
+        _validate_record(params)
+
+
+def _notes_return_parts(raw: str | None, *, scope: str) -> tuple[str, dict[str, str]] | None:
+    if not raw:
+        return None
+    try:
+        path, params = _parameters(raw, READING_RETURN_MAX, backslash_values=frozenset({"q"}))
+        if path != "/dashboard/notes":
+            return None
+        allowed = COMMON | NOTES | {"artifact", "revision", "return_to"}
+        if params.get("scope") != scope or params.keys() - allowed:
+            return None
+        _validate_notes(params)
+        if "revision" in params:
+            positive_revision(params["revision"])
+        if "return_to" in params:
+            destination = collection_return(params.pop("return_to"), params["scope"], page="handoff")
+            if destination:
+                params["return_to"] = destination
+            else:
+                params.pop("return_to", None)
+    except (ValueError, UnicodeError, ReadError):
+        return None
+    if len((path + "?" + urlencode(params)).encode()) > READING_RETURN_MAX:
+        return None
+    return path, params
+
+
+def notes_browsing_return(raw: str | None, *, scope: str) -> str | None:
+    """Keep a validated same-scope Notes destination, including list and search state."""
+
+    parts = _notes_return_parts(raw, scope=scope)
+    if parts is None:
+        return None
+    path, params = parts
+    return path + "?" + urlencode(params)
+
+
+def retarget_notes_return(raw: str | None, *, scope: str, artifact: str, revision: int) -> str | None:
+    """Retarget a validated Notes browsing destination while preserving search and filters."""
+
+    parts = _notes_return_parts(raw, scope=scope)
+    if parts is None:
+        return None
+    path, params = parts
+    params["artifact"] = artifact
+    params["revision"] = str(revision)
+    params.pop("compare", None)
+    params.pop("notes_revision_cursor", None)
+    try:
+        _validate_record(params)
+    except ValueError:
+        return None
+    return path + "?" + urlencode(params)
+
+
 def _reading_fields(path: str, params: dict[str, str]) -> set[str]:
     if path == "/dashboard/profile":
         allowed = HISTORY
         if "view" in params and (params["view"] != "history" or "revision" in params):
             raise ValueError
         _validate_history(params)
+    elif path == "/dashboard/notes":
+        allowed = NOTES | {"artifact"}
+        _validate_notes(params)
     else:
         allowed = {"artifact"}
-        artifact = params.get("artifact", "")
-        if not 1 <= len(artifact) <= 128 or any(not 33 <= ord(char) <= 126 for char in artifact):
-            raise ValueError
-        positive_revision(params.get("revision"))
+        _validate_record(params)
     return allowed
+
+
+def _validate_startup_page(params: dict[str, str]) -> None:
+    allowed = COMMON | {"artifact", "revision", "return_to"}
+    if params.keys() - allowed:
+        raise ValueError
+    _validate_record(params)
+    if "return_to" in params:
+        destination = notes_browsing_return(params["return_to"], scope=params["scope"])
+        if destination is None:
+            params.pop("return_to", None)
+        else:
+            params["return_to"] = destination
+
+
+def _normalize_reading_return_to(path: str, params: dict[str, str]) -> None:
+    if "return_to" not in params:
+        return
+    destination = collection_return(
+        params.pop("return_to"), params["scope"], page="profile" if path.endswith("profile") else "handoff"
+    )
+    if destination:
+        params["return_to"] = destination
 
 
 def reading_return(raw: str | None) -> str | None:
     if not raw:
         return None
     try:
-        path, params = _parameters(raw, 16384)
+        maximum = STARTUP_PAGE_RETURN_MAX if urlsplit(raw).path == NOTES_STARTUP_PAGE_PATH else READING_RETURN_MAX
+        path, params = _parameters(raw, maximum, backslash_values=frozenset({"q"}))
         if path == "/dashboard/home":
             if params.keys() - COMMON:
                 return None
+            return path + "?" + urlencode(params)
+        if path == NOTES_STARTUP_PAGE_PATH:
+            _validate_startup_page(params)
             return path + "?" + urlencode(params)
         if path not in {"/dashboard/profile", "/dashboard/handoff-detail", "/dashboard/notes"}:
             return None
@@ -155,27 +278,23 @@ def reading_return(raw: str | None) -> str | None:
             positive_revision(params["revision"])
         if params.keys() - allowed:
             return None
-        if "return_to" in params:
-            destination = collection_return(
-                params.pop("return_to"), params["scope"], page="profile" if path.endswith("profile") else "handoff"
-            )
-            if destination:
-                params["return_to"] = destination
+        _normalize_reading_return_to(path, params)
     except (ValueError, UnicodeError, ReadError):
         return None
-    return path + "?" + urlencode(params)
+    destination = path + "?" + urlencode(params)
+    return destination if len(destination.encode()) <= READING_RETURN_MAX else None
 
 
 def request_reading_return(request: Request) -> str | None:
+    pairs = request.query_params.multi_items()
+    if len(pairs) != len(dict(pairs)):
+        return None
     path = request.url.path
     if path.startswith("/dashboard/evidence/"):
         # Evidence is loaded in a modal, but authentication recovery must return
         # to the exact record whose source was requested.  The evidence URL
         # carries the record identity and origin; keep only fields accepted by
         # the corresponding reading route before applying its normal validation.
-        pairs = request.query_params.multi_items()
-        if len(pairs) != len(dict(pairs)):
-            return None
         query = dict(pairs)
         origin = query.get("origin")
         if origin == "profile":
@@ -194,7 +313,12 @@ def request_reading_return(request: Request) -> str | None:
     if path == "/dashboard/handoff-download":
         path = "/dashboard/handoff-detail"
     if path == "/dashboard/notes":
-        keys = ("scope", "period", "lang", "theme", "artifact", "revision", "return_to")
+        keys = COMMON | NOTES | {"artifact", "revision", "return_to"}
+        return reading_return(
+            path + "?" + urlencode({key: request.query_params[key] for key in keys if key in request.query_params})
+        )
+    if path == NOTES_STARTUP_PAGE_PATH:
+        keys = COMMON | {"artifact", "revision", "return_to"}
         return reading_return(
             path + "?" + urlencode({key: request.query_params[key] for key in keys if key in request.query_params})
         )

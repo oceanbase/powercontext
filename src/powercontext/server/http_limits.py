@@ -24,6 +24,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from powercontext.http import ErrorDetail, ErrorResponse
 from powercontext.http._generated.operations import ENROLL_REMOTE_SKILL_TARGET
 from powercontext.server.context import is_internal_bridge
+from powercontext.server.dashboard.navigation import NOTES_STARTUP_PAGE_PATH, NOTES_STARTUP_PATH
 from powercontext.server.dashboard.session import DASHBOARD_SESSION_MAX_BODY_BYTES
 from powercontext.server.middleware import is_bodyless_public_request
 
@@ -122,6 +123,16 @@ class HttpRequestBodyLimitMiddleware:
             await _reject_body(scope, receive, send)
             return
         if is_bodyless_public_request(scope, dashboard_enabled=self._dashboard_enabled):
+            await self.app(scope, receive, send)
+            return
+        if (
+            self._dashboard_enabled
+            and scope["method"] == "POST"
+            and scope["path"] in {NOTES_STARTUP_PATH, NOTES_STARTUP_PAGE_PATH}
+        ):
+            # This handler bounds streamed form input and its deadline itself. Buffering
+            # here would consume the entire input before either bound could take effect.
+            scope.setdefault("state", {})["dashboard_startup_body_limit"] = limit
             await self.app(scope, receive, send)
             return
         body = await self._receive_body(scope, receive, send, limit)

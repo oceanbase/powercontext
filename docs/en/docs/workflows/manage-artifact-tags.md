@@ -19,7 +19,7 @@ editing requires current `scope.admin` permission, even if an Artifact owner bin
 Profile, Experience, Skill, Handoff, and individual Memory entries use their target's `artifact.read` / `artifact.write`
 permissions. Insufficient permission returns **403**, and revoking a share also revokes tag access.
 
-Manage tags through the Python Client below or the public API. The Dashboard reads saved content and does not provide tag editing or query pages.
+Manage tags through the Python Client below or the public API. The Dashboard supports startup selection on Atomic Memory details; other tag editing and Scope-wide tag queries use the API or Client.
 
 ## Use the Python Client
 
@@ -136,3 +136,57 @@ Identical replacement preserves assignment timestamps. Existing Artifacts need n
 empty. Include the table in backups and restore it after Artifact heads.
 
 See the Server's [HTTP API reference](/api) for complete request and response schemas.
+
+## Select memories for session startup
+
+In **Memories**, open a memory detail and use **Session startup**. The panel reads the selected
+memory's tags and editing permission independently. A failed tag read is not an unselected memory;
+a failed permission check does not erase a known selection. Only the current active revision is editable.
+
+Choose **Add to startup candidates…** or **Remove startup selection…**, review the confirmation,
+and confirm. Cancel sends no write request. The Dashboard uses its signed-in session; credentials
+are not placed in page scripts. Selection changes only `bootstrap-context`, preserves other tags
+and their display spelling, and creates no content revision. It follows future revisions of the
+same logical memory. Tags shown on historical pages are current logical tags, not historical metadata.
+
+Selection belongs to the owning Scope. Opted-in sessions with sufficient Scope access may consume
+it directly or through a direct Context Reference. Selection does not enable the host and does not
+guarantee injection: Runtime kind filters, candidate limits and byte budgets still apply. Secret
+kinds cannot be added through this panel; an existing selection can be removed under normal permissions
+and tag limits. Kind filtering is not a review of the text's safety.
+
+Removal affects newly created bootstrap events. Previously prepared pending events may still reconstruct
+their original exact references, and already delivered context is not withdrawn. Use fresh event IDs
+when checking selection changes.
+
+Updates use the tag GET's opaque ETag in `If-Match`. A conflict preserves the other operation's labels
+and requires a reload and new confirmation. Content revision and lifecycle state-version checks are
+separate from the tag transaction. They do not form a joint snapshot or exclude changes between reads.
+Tags may already be saved when readback detects a changed memory; the Dashboard never rolls them back.
+Tag ETags describe content, so changing tags and then restoring them can restore the original ETag.
+This does not provide exactly-once execution or detection of every intervening edit.
+
+If the conditional PUT returns a conflict, this update was not written. The earlier tag read is no longer
+used as the current selection; reload to verify the state left by the other operation.
+
+Success requires an explicit successful write and verification of the complete tag set, current revision,
+active state and state version. A timeout or lost response is not retried automatically. Reload reports
+current state without claiming which operation caused it. If a write was accepted but verification failed,
+the panel says so. Login recovery returns to a safe GET and does not replay the write.
+
+The resulting complete set must satisfy the deployment's tag limit. Adding never discards ordinary labels.
+If the administrator lowered the limit, even removing the startup tag may be rejected when the remaining
+labels still exceed it; clean up tags through the existing tag workflow. Reloading the panel preserves the
+surrounding search and pagination. **Open current version** explicitly navigates to the current revision,
+updates both the URL and the displayed content, retains validated search, filters and pagination, and clears
+revision-specific comparison and revision-cursor parameters.
+
+When scripting is unavailable, the detail page links to a standalone full-page settings view. That view uses
+the same authorization, conditional write and readback rules; a successful or rejected submission renders
+the resulting state without requiring scripts. It displays the Scope, memory identity, reviewed revision and
+an escaped text preview of up to 2000 characters. Login recovery returns to this settings page with the
+validated browsing context, including a Notes list or search URL without an explicit record. The panel's
+**Reload status** link performs a GET. Refreshing a POST result
+may prompt the browser to resubmit the old form; use **Reload status** instead. A tag ETag is not a
+single-use token: after tags change and return to their original set, an old form may be accepted again.
+The standalone settings link remains available after loading, a failed request or a malformed response.

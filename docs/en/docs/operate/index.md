@@ -16,6 +16,7 @@ Start with the operational task you need:
 | Inspect logs, metrics, and traces | [Observability](observability.md) |
 | Send traces to an analysis service | [Phoenix](trace-with-phoenix.md), [Langfuse](trace-with-langfuse.md) |
 | Diagnose failures and restore service or data | [Troubleshoot](troubleshoot.md) |
+| Manage session startup memory candidates in the Dashboard | [Select memories for session startup](../workflows/manage-artifact-tags.md#select-memories-for-session-startup) |
 | Look up defaults and environment variables | [Configuration](configuration.md) |
 
 The native personal service uses systemd on Linux, LaunchAgent on macOS, and Task Scheduler on Windows.

@@ -141,6 +141,10 @@ Atomic Memory 将每条事实、偏好或决策保存为独立 Artifact：正文
 - **分页与过滤**：存在 `next_cursor` 时，保持 Scope、主体和过滤条件不变继续翻页。搜索与列表均支持 `kind`、`tags` 与 `tag_match: "all" | "any"`，条数范围为 1–100。
 - **标签管理**：读写标签请使用[Artifact 标签接口](manage-artifact-tags.md)，目标格式为 `{type: "artifact", family: "atomic-memory", artifact_id: "M"}`。
 
+当前活跃的 Atomic Memory 也可以在 Dashboard 中加入或移出会话启动候选，详见
+[为会话启动选择记忆](manage-artifact-tags.md#为会话启动选择记忆)。选择是跟随后续版本、保留正文和普通标签的
+候选资格，仍受宿主启用设置、权限、条目上限和字节预算限制。
+
 ## 合并与恢复
 
 ### 合并多条记忆

@@ -21,10 +21,28 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from starlette.datastructures import Headers
 from starlette.types import Scope
 
-from powercontext.server.dashboard.navigation import reading_return, request_reading_return
+from powercontext.server.dashboard.navigation import (
+    STARTUP_PAGE_RETURN_MAX,
+    reading_return,
+    request_reading_return,
+)
 
 COOKIE_NAME = "powercontext_dashboard_token"
-DASHBOARD_SESSION_MAX_BODY_BYTES = 32 * 1024
+DASHBOARD_SESSION_DEFAULT_BODY_BYTES = 32 * 1024
+# Form encoding can triple a bounded destination and the 4096-character token.
+DASHBOARD_SESSION_MAX_BODY_BYTES = 3 * STARTUP_PAGE_RETURN_MAX + 3 * 4096 + 32
+
+
+def _session_body_too_large(body_size: int, next_url: str | None) -> bool:
+    if body_size <= DASHBOARD_SESSION_DEFAULT_BODY_BYTES:
+        return False
+    if next_url is None:
+        return True
+    maximum = max(
+        DASHBOARD_SESSION_DEFAULT_BODY_BYTES,
+        3 * len(next_url.encode()) + 3 * 4096 + 32,
+    )
+    return body_size > maximum
 
 
 def same_origin(request: Request) -> bool:
@@ -81,11 +99,21 @@ async def save_session(request: Request) -> HTMLResponse | RedirectResponse:
     try:
         fields = parse_qs(body.decode(), keep_blank_values=True, max_num_fields=2)
         if fields.keys() - {"token", "next"} or any(len(values) != 1 for values in fields.values()):
-            return login_response(request=request)
+            return (
+                HTMLResponse(status_code=413)
+                if len(body) > DASHBOARD_SESSION_DEFAULT_BODY_BYTES
+                else login_response(request=request)
+            )
         token = fields.get("token", [""])[0].strip()
         next_url = reading_return(fields.get("next", [""])[0])
     except (ValueError, UnicodeDecodeError):
-        return login_response(request=request)
+        return (
+            HTMLResponse(status_code=413)
+            if len(body) > DASHBOARD_SESSION_DEFAULT_BODY_BYTES
+            else login_response(request=request)
+        )
+    if _session_body_too_large(len(body), next_url):
+        return HTMLResponse(status_code=413)
     if len(token) > 4096 or any(ord(char) < 33 or ord(char) > 126 for char in token):
         return login_response(rejected=True, request=request, next_url=next_url)
     response = RedirectResponse(next_url or "/dashboard/home", status_code=303, headers={"Cache-Control": "no-store"})

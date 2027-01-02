@@ -1,0 +1,94 @@
+<!--
+Copyright (c) 2026 OceanBase.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+-->
+
+{% set selected = value.labels is not none and value.selected %}
+<section class="card mb-4" data-startup-panel aria-label="{{ t.startup_title }}">
+  <div class="card-header d-flex flex-wrap align-items-center justify-content-between gap-2">
+    <h2 class="card-title mb-0">{{ t.startup_title }}</h2>
+    <div class="d-flex flex-wrap align-items-center gap-1" data-startup-badges>
+      {% if value.labels is none %}
+      <span class="badge bg-warning-lt">{{ t.startup_unknown }}</span>
+      {% elif selected %}
+      <span class="badge bg-green-lt">{{ t.startup_selected }}</span>
+      {% else %}
+      <span class="badge bg-secondary-lt">{{ t.startup_unselected }}</span>
+      {% endif %}
+      {% if value.state == 'historical' %}
+      <span class="badge bg-secondary-lt">{{ t.historical_revision }}</span>
+      {% elif value.state in ['forgotten', 'merged', 'retired'] %}
+      <span class="badge bg-secondary-lt">{{ t['memory_state_' ~ value.state] }}</span>
+      {% elif value.labels is not none and value.allowed is none %}
+      <span class="badge bg-warning-lt">{{ t.startup_badge_permission_unknown }}</span>
+      {% elif value.labels is not none and not value.allowed %}
+      <span class="badge bg-secondary-lt">{{ t.startup_badge_read_only }}</span>
+      {% elif value.labels is not none and value.excluded %}
+      <span class="badge bg-warning-lt">{{ t.startup_badge_excluded }}</span>
+      {% elif value.labels is not none and value.blocked == 'tag_limit' %}
+      <span class="badge bg-warning-lt">{{ t.startup_badge_tag_limit }}</span>
+      {% endif %}
+    </div>
+  </div>
+  <div class="card-body">
+    <p class="small text-secondary mb-2" role="status" data-startup-state="{{ 'unknown' if value.labels is none else ('selected' if selected else 'unselected') }}">{{ t.startup_unknown if value.labels is none else (t.startup_selected if selected else t.startup_unselected) }}</p>
+    {% if value.labels is not none %}
+    <p class="small text-secondary mb-1">{{ t.startup_tags }}</p>
+    <div class="d-flex flex-wrap align-items-center gap-1 mb-3" data-startup-tags>
+      {% for key, label in value.labels.items() if key != startup_tag %}
+      <span class="badge bg-secondary-lt text-wrap text-break">{{ label }}</span>
+      {% else %}
+      <span class="small text-secondary">{{ t.startup_no_other_tags }}</span>
+      {% endfor %}
+    </div>
+    {% endif %}
+    <p class="small text-secondary mb-2">{{ t.startup_candidate }}</p>
+    {% if value.excluded %}
+    <p class="small text-warning mb-2">{{ t.startup_excluded }}</p>
+    {% endif %}
+    {% if value.notice %}
+    {% set notice_class = 'alert-success' if value.notice in ['added', 'removed'] else ('alert-info' if value.notice == 'already' else ('alert-danger' if value.notice in ['forbidden', 'rejected'] else 'alert-warning')) %}
+    {% set notice_role = 'status' if value.notice in ['added', 'removed', 'already'] else 'alert' %}
+    <p class="alert {{ notice_class }} py-2 px-3 small mb-3" role="{{ notice_role }}" tabindex="-1" data-startup-feedback data-startup-notice="{{ value.notice }}">{{ t['startup_' ~ value.notice] }}</p>
+    {% endif %}
+    {% if value.blocked and not (value.notice == 'conflict' and value.labels is none) %}
+    <p class="small text-secondary mb-2" data-startup-blocked="{{ value.blocked }}">{{ t['startup_' ~ value.blocked] }}</p>
+    {% endif %}
+    {% if value.state == 'historical' or value.notice == 'memory_changed' %}
+    <p class="mb-2"><a class="btn btn-sm" href="{{ current_url }}" data-startup-current>{{ t.startup_current }}</a></p>
+    {% endif %}
+    {% if not value.blocked and not value.notice %}
+    {% if standalone %}
+    <details class="mt-3" data-startup-confirm>
+      <summary class="btn btn-sm {{ 'btn-outline-danger' if selected else 'btn-primary' }}">{{ t.startup_remove if selected else t.startup_add }}</summary>
+      <div class="card card-body mt-3 border">
+        {% include 'components/startup-form.html' %}
+      </div>
+    </details>
+    {% else %}
+    <button type="button" class="btn btn-sm {{ 'btn-outline-danger' if selected else 'btn-primary' }}" data-startup-open aria-expanded="false">{{ t.startup_remove if selected else t.startup_add }}</button>
+    <div class="card card-body mt-3 border" data-startup-confirm hidden>
+      {% include 'components/startup-form.html' %}
+    </div>
+    {% endif %}
+    {% endif %}
+    <div class="mt-3">
+      {% if standalone %}
+      <a class="btn btn-sm" href="{{ reload_url }}" data-startup-reload>{{ t.startup_reload }}</a>
+      {% else %}
+      <button type="button" class="btn btn-sm" data-startup-reload>{{ t.startup_reload }}</button>
+      {% endif %}
+    </div>
+  </div>
+</section>
