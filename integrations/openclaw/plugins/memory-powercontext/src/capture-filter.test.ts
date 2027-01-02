@@ -63,6 +63,17 @@ describe("automatic Source content", () => {
     }
   });
 
+  it("keeps user text between two inline memory blocks on the same line", () => {
+    const first = "<powercontext_memory>Old A</powercontext_memory>";
+    const second = "<powercontext_memory>Old B</powercontext_memory>";
+    expect(capture(first + " Remember this deadline. " + second)).toBe("User: Remember this deadline.");
+    expect(capture(first + second)).toBeUndefined();
+    const question = 'Explain "' + second + '".';
+    expect(capture(first + " " + question + " " + second)).toBe("User: " + question);
+    expect(capture(first + " " + second + " " + first)).toBeUndefined();
+    expect(capture("Explain " + first + " and " + second)).toBe("User: Explain " + first + " and " + second);
+  });
+
   it("checks the whole text before removing wrappers or limiting length", () => {
     const before = "a".repeat(150);
     const messages = [{ role: "user", content: before + "\n<powercontext_memory>\nprivate-value\n</powercontext_memory>" }];

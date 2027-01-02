@@ -78,6 +78,30 @@ function preparedTextEnd(lines: string[], start: number): number {
   return -1;
 }
 
+// 同行可能有多段独立注入，只移除边界明确的完整块，保留中间的用户文本。
+function betweenInlineBlocks(line: string): string | undefined {
+  if (!line.startsWith("<")) return;
+  for (const [open, close] of wrappers) {
+    if (!line.startsWith(open) || !line.endsWith(close)) continue;
+    let left = 0;
+    let right = line.length;
+    while (line.startsWith(open, left)) {
+      const end = line.indexOf(close, left + open.length);
+      if (end === -1) return;
+      left = end + close.length;
+      while (left < right && /\s/u.test(line[left])) left++;
+    }
+    if (left === right) return "";
+    while (line.endsWith(close, right)) {
+      const start = line.lastIndexOf(open, right - close.length - open.length);
+      if (start < left) return;
+      right = start;
+      while (right > left && /\s/u.test(line[right - 1])) right--;
+    }
+    return line.slice(left, right);
+  }
+}
+
 function capturedText(lines: string[]): string {
   const text = lines.join("\n").replace(/^(?:[ \t]*\r?\n)+/u, "").trimEnd();
   return /^(?: {4}|\t)/u.test(text) ? text : text.trimStart();
@@ -155,11 +179,11 @@ export function filterCaptureText(text: string): string {
       i = end;
       continue;
     }
-    if (line.startsWith("<") && [...wrappers].some(([open, close]) => line.startsWith(open) && line.endsWith(close))) {
-      continue;
-    }
-    quoteEnd = nextQuoteEnd(raw, "");
-    kept.push(raw);
+    const between = betweenInlineBlocks(line);
+    if (between === "") continue;
+    const remaining = between ?? raw;
+    quoteEnd = nextQuoteEnd(remaining, "");
+    kept.push(remaining);
   }
   return capturedText(kept);
 }
