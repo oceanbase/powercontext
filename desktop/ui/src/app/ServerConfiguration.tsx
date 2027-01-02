@@ -144,7 +144,9 @@ export function ServerConfiguration({
           </span>
           <Button
             variant="outline"
-            disabled={busy || (dirty && status !== "failed")}
+            disabled={
+              busy || (data !== undefined && dirty && status !== "failed")
+            }
             onClick={() => void load()}
           >
             {zh ? "读取配置" : "Load settings"}

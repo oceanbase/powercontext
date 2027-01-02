@@ -330,3 +330,39 @@ test("saves only edited parameters on the selected connection and leaves local e
   });
   expect(await screen.findByText(/Saved\. Restart/)).toBeTruthy();
 });
+
+test("retries loading settings after both saving and reloading fail", async () => {
+  const user = userEvent.setup();
+  const item = {
+    name: "recall_vector_weight",
+    level: "global",
+    edit_level: "dynamic",
+    value: 1,
+  };
+  vi.mocked(invoke)
+    .mockResolvedValueOnce({ items: [item] })
+    .mockRejectedValueOnce(new Error("save unconfirmed"))
+    .mockRejectedValueOnce(new Error("server unavailable"))
+    .mockResolvedValueOnce({ items: [{ ...item, value: 3 }] });
+  render(<ServerConfiguration generation={7} zh={false} />);
+  const load = screen.getByRole<HTMLButtonElement>("button", {
+    name: "Load settings",
+  });
+  await user.click(load);
+  const label = "global · recall_vector_weight";
+  const field = screen.getByLabelText(label);
+  await user.clear(field);
+  await user.type(field, "2");
+  expect(load.disabled).toBe(true);
+
+  await user.click(screen.getByText("Save (1)"));
+  expect(await screen.findByText(/Save unconfirmed/)).toBeTruthy();
+  await user.click(load);
+  expect(await screen.findByText(/Check the Server version/)).toBeTruthy();
+  expect(load.disabled).toBe(false);
+  await user.click(load);
+  expect((await screen.findByLabelText<HTMLInputElement>(label)).value).toBe(
+    "3",
+  );
+  expect(screen.getByText("Save (0)")).toBeTruthy();
+});
