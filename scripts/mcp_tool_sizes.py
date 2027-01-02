@@ -67,6 +67,14 @@ def _schema(value):
     )
 
 
+def _annotations(value):
+    # 对已知字段检查原始 JSON 类型。未知的扩展字段仍按原样计入。
+    if not isinstance(value, dict) or not isinstance(value.get("title"), str | None):
+        return False
+    hints = ("readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint")
+    return all(isinstance(value.get(key), bool | None) for key in hints)
+
+
 def _validate(tool, position):
     if not isinstance(tool, dict):
         raise CatalogError(f"Tool {position} must be an object.")  # noqa: TRY003
@@ -75,8 +83,8 @@ def _validate(tool, position):
         raise CatalogError(f"Check the object schema for tool {position}. An inputSchema is required.")  # noqa: TRY003
     if any(key in tool and not isinstance(tool[key], str) for key in ("description", "title")):
         raise CatalogError(f"Check the title and description strings for tool {position}.")  # noqa: TRY003
-    if "annotations" in tool and not isinstance(tool["annotations"], dict):
-        raise CatalogError(f"Check the annotations object for tool {position}.")  # noqa: TRY003
+    if "annotations" in tool and not _annotations(tool["annotations"]):
+        raise CatalogError(f"Check the annotations object, title and boolean hints for tool {position}.")  # noqa: TRY003
     return name
 
 

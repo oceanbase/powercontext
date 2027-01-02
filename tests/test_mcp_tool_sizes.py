@@ -143,3 +143,27 @@ def test_redirected_unicode_is_utf8_in_both_formats(monkeypatch):
     data = export([{"name": "查找", "inputSchema": SCHEMA, "annotations": {"readOnlyHint": True}}])
     assert '["查找"]' in invoke(data)
     assert json.loads(invoke(data, "--json"))["original"]["names"] == ["查找"]
+
+
+@pytest.mark.parametrize(
+    "annotations",
+    [
+        {"title": ["private"]},
+        {"readOnlyHint": "private"},
+        {"destructiveHint": 1},
+        {"idempotentHint": []},
+        {"openWorldHint": {"private": True}},
+    ],
+)
+def test_reject_malformed_annotation_fields_before_exclusions(annotations):
+    tool = {"name": "bad", "inputSchema": SCHEMA, "annotations": annotations}
+    error = invoke(export([tool]), "--exclude", "bad", "--json", fails=True)
+    assert "annotations" in error and "tool 1" in error
+
+
+def test_measure_valid_annotation_extensions_without_normalizing_or_printing_them():
+    annotations = {"readOnlyHint": False, "title": "查找", "destructiveHint": None, "extra": ["private"]}
+    tools = [{"name": "find", "inputSchema": SCHEMA, "annotations": annotations}]
+    result = json.loads(invoke(export(tools), "--json"))
+    expected = json.dumps(tools, ensure_ascii=False, separators=(",", ":")).encode()
+    assert result["original"]["bytes"] == len(expected)

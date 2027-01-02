@@ -305,6 +305,8 @@ python3 -S scripts/mcp_tool_sizes.py "$catalog"
 python3 -S scripts/mcp_tool_sizes.py "$catalog" --exclude revise_candidate --exclude get_handoff_report --json
 ```
 
+分析器先校验所有工具，再执行排除操作。`annotations` 对象中，非空值（非 `null`）的 `title` 必须是字符串。`readOnlyHint`、`destructiveHint`、`idempotentHint` 和 `openWorldHint` 只能是 JSON 布尔值或 `null`。扩展字段按原样计入字节数，报告不展示其内容。
+
 文本和 JSON 两种格式均显示原数组、排除指定工具后的副本大小及原目录中最大的十个定义。所有字段都计入字节数。序列化使用紧凑的 UTF-8 JSON，不添加空白，不转义非 ASCII 字符。方括号和逗号计入大小，空数组占两字节。重复指定的 `--exclude` 名称只计一次，未知名称单列。
 
 Token 估算将字节数除以四并向上取整。宿主的加载方式、格式及分词规则都会影响真实上下文用量，无法据此确认模型用量或费用变化。报告只列工具名、测量结果与诊断信息，不输出描述或 Schema，不修改原文件和运行中的工具注册。

@@ -378,6 +378,8 @@ python3 -S scripts/mcp_tool_sizes.py "$catalog"
 python3 -S scripts/mcp_tool_sizes.py "$catalog" --exclude revise_candidate --exclude get_handoff_report --json
 ```
 
+The analyzer checks every tool before filtering. Within an `annotations` object, a non-null `title` must be a string and non-null `readOnlyHint`, `destructiveHint`, `idempotentHint` and `openWorldHint` values must be JSON booleans. Extension fields count toward the size without appearing in the report.
+
 Both formats report compact JSON sizes for the full array and a filtered copy, plus the ten largest original definitions. Every field counts. The tool uses UTF-8 with no ASCII escaping or extra whitespace and counts brackets and commas. The empty array takes two bytes. Each repeated `--exclude` name counts once. Unknown names appear separately.
 
 The rough token estimate rounds bytes divided by four up to a whole number. Host loading policies, formatting and tokenization affect actual context usage. These estimates cannot establish model usage or billing savings. Reports include tool names but omit descriptions and schemas. Neither the export nor live registration changes.
