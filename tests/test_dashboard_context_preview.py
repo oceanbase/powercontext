@@ -33,11 +33,13 @@ from fastapi.testclient import TestClient
 from pydantic import SecretStr
 
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
+from powercontext.builtin.runtime.config import RuntimeConfig
 from powercontext.server.dashboard.api import DashboardAPI
 from powercontext.server.dashboard.context_preview import (
     DEFAULT_BUDGET_BYTES,
     MAX_BUDGET_BYTES,
     MIN_BUDGET_BYTES,
+    fit_section_limits,
     parse_preview_request,
 )
 from powercontext.server.dashboard.errors import ReadError
@@ -134,6 +136,14 @@ def test_opening_preview_page_renders_notice_and_never_calls_prepare(
     assert labels["context_preview_notice_body"] in response.text
     assert "data-context-preview" in response.text
     assert 'src="/dashboard/static/context-preview.js"' in response.text
+    form_match = re.search(r'<form[^>]*id="context-preview-form"[^>]*>', response.text)
+    assert form_match is not None
+    assert 'hx-boost="false"' in form_match[0]
+    for error_id in ("preview-query-error", "preview-families-error", "preview-budget-error"):
+        error_match = re.search(rf'<div[^>]*id="{error_id}"[^>]*>', response.text)
+        assert error_match is not None
+        assert "hidden" in error_match[0]
+        assert "d-block" not in error_match[0]
     for family in ("memory", "experience", "profile", "topic-memory"):
         assert f'value="{family}"' in response.text
 
@@ -689,6 +699,192 @@ def test_parse_preview_request_uses_fixed_section_order() -> None:
     }
 
 
+@pytest.mark.parametrize(
+    ("families", "max_entries", "expected"),
+    [
+        (("memory", "experience"), 8, [{"family": "memory", "limit": 3}, {"family": "experience", "limit": 2}]),
+        (("memory", "experience"), 16, [{"family": "memory", "limit": 3}, {"family": "experience", "limit": 2}]),
+        (("memory", "experience"), 4, [{"family": "memory", "limit": 2}, {"family": "experience", "limit": 2}]),
+        (("memory", "experience"), 3, [{"family": "memory", "limit": 2}, {"family": "experience", "limit": 1}]),
+        (("memory", "experience"), 2, [{"family": "memory", "limit": 1}, {"family": "experience", "limit": 1}]),
+        (("memory",), 2, [{"family": "memory", "limit": 2}]),
+        (("memory",), 1, [{"family": "memory", "limit": 1}]),
+        (
+            ("memory", "experience", "profile", "topic-memory"),
+            4,
+            [
+                {"family": "memory", "limit": 1},
+                {"family": "experience", "limit": 1},
+                {"family": "profile", "limit": 1},
+                {"family": "topic-memory", "limit": 1},
+            ],
+        ),
+        (
+            ("memory", "experience", "profile", "topic-memory"),
+            6,
+            [
+                {"family": "memory", "limit": 2},
+                {"family": "experience", "limit": 2},
+                {"family": "profile", "limit": 1},
+                {"family": "topic-memory", "limit": 1},
+            ],
+        ),
+        (("memory", "experience"), 1, None),
+        (("memory", "experience", "profile"), 2, None),
+        (("memory", "experience", "profile", "topic-memory"), 3, None),
+    ],
+)
+def test_fit_section_limits_respects_configured_max_entries(
+    families: tuple[str, ...], max_entries: int, expected: list[dict[str, Any]] | None
+) -> None:
+    fitted = fit_section_limits(families, max_entries=max_entries)
+    assert fitted == expected
+    if fitted is not None:
+        assert sum(item["limit"] for item in fitted) <= max_entries
+        assert all(item["limit"] >= 1 for item in fitted)
+
+
+def test_configured_context_assembly_max_entries_4_and_2_succeed_without_422(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify preview adapts section limits to context_assembly_max_entries=4, 2, and 1."""
+    # Case 1: max_entries=4 with default Memory + Experience preview at 4,096 bytes.
+    app_4 = create_server_app(
+        settings=ServerSettings(
+            database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path}/preview-cap4.db"),
+            dashboard=DashboardConfig(enabled=True),
+            mcp=McpConfig(enabled=False),
+            runtime=RuntimeConfig(context_assembly_max_entries=4),
+        ),
+    )
+    with TestClient(app_4) as client:
+        scope = create_scope(client, "Cap 4 preview")["scope_id"]
+        for text in (
+            "Release checklist step one: run make check before tagging.",
+            "Release checklist step two: publish wheel and verify checksums.",
+        ):
+            saved = client.post("/v1/memory/remember", json={"scope_id": scope, "kind": "fact", "text": text})
+            assert saved.status_code == 200, saved.text
+
+        page = client.get("/dashboard/context-preview", params={"scope": scope, "lang": "en"})
+        assert page.status_code == 200
+        assert '"maxEntries": 4' in page.text
+        assert "limits combined assembly sections to 4 entries" in page.text
+
+        res = client.post(
+            "/dashboard/context-preview/run",
+            json={
+                "scope_id": scope,
+                "query": "How do we release this project?",
+                "families": ["memory", "experience"],
+                "max_bytes": 4096,
+            },
+            headers=ORIGIN,
+        )
+        assert res.status_code == 200, res.text
+        data = res.json()
+        assert data["status"] == "ready"
+        assert len(data["receipt"]["selected"]) == 2
+        assert "Release checklist step one" in data["content"]
+        assert "Release checklist step two" in data["content"]
+
+    # Case 2: max_entries=2 with Memory alone (succeeds with both memories) and 3 families (rejected before prepare).
+    app_2 = create_server_app(
+        settings=ServerSettings(
+            database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path}/preview-cap2.db"),
+            dashboard=DashboardConfig(enabled=True),
+            mcp=McpConfig(enabled=False),
+            runtime=RuntimeConfig(context_assembly_max_entries=2),
+        ),
+    )
+    with TestClient(app_2) as client:
+        scope = create_scope(client, "Cap 2 preview")["scope_id"]
+        for text in (
+            "Release checklist alpha: freeze migrations.",
+            "Release checklist beta: run release acceptance.",
+        ):
+            saved = client.post("/v1/memory/remember", json={"scope_id": scope, "kind": "fact", "text": text})
+            assert saved.status_code == 200, saved.text
+
+        page = client.get("/dashboard/context-preview", params={"scope": scope, "lang": "en"})
+        assert page.status_code == 200
+        assert '"maxEntries": 2' in page.text
+        assert "<code>memory</code> · ≤ 2" in page.text
+
+        res_mem = client.post(
+            "/dashboard/context-preview/run",
+            json={
+                "scope_id": scope,
+                "query": "How do we release this project?",
+                "families": ["memory"],
+                "max_bytes": 4096,
+            },
+            headers=ORIGIN,
+        )
+        assert res_mem.status_code == 200, res_mem.text
+        mem_data = res_mem.json()
+        assert mem_data["status"] == "ready"
+        assert len(mem_data["receipt"]["selected"]) == 2
+        assert "Release checklist alpha" in mem_data["content"]
+        assert "Release checklist beta" in mem_data["content"]
+
+        prepare_calls = 0
+        original_send = DashboardAPI.send
+
+        async def spy_send(self, method: str, path: str, payload=None, headers=None):
+            nonlocal prepare_calls
+            if path == "/v1/context/prepare":
+                prepare_calls += 1
+            return await original_send(self, method, path, payload, headers=headers)
+
+        monkeypatch.setattr(DashboardAPI, "send", spy_send)
+        too_many = client.post(
+            "/dashboard/context-preview/run",
+            json={
+                "scope_id": scope,
+                "query": "How do we release this project?",
+                "families": ["memory", "experience", "profile"],
+                "max_bytes": 4096,
+            },
+            headers=ORIGIN,
+        )
+        assert too_many.status_code == 422
+        assert too_many.json()["error"] == {"code": "invalid_request", "fields": {"families": "too_many"}}
+        assert prepare_calls == 0
+
+    # Case 3: max_entries=1 pre-checks only Memory so the default selection is immediately valid.
+    app_1 = create_server_app(
+        settings=ServerSettings(
+            database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path}/preview-cap1.db"),
+            dashboard=DashboardConfig(enabled=True),
+            mcp=McpConfig(enabled=False),
+            runtime=RuntimeConfig(context_assembly_max_entries=1),
+        ),
+    )
+    with TestClient(app_1) as client:
+        scope = create_scope(client, "Cap 1 preview")["scope_id"]
+        page = client.get("/dashboard/context-preview", params={"scope": scope, "lang": "en"})
+        assert page.status_code == 200
+        assert '"maxEntries": 1' in page.text
+        assert '"defaultFamilies": ["memory"]' in page.text
+        mem_box = re.search(r'<input[^>]*id="preview-family-memory"[^>]*>', page.text)
+        exp_box = re.search(r'<input[^>]*id="preview-family-experience"[^>]*>', page.text)
+        assert mem_box is not None and "checked" in mem_box[0]
+        assert exp_box is not None and "checked" not in exp_box[0]
+
+
+def test_shipped_css_shows_explicit_d_block_invalid_feedback_and_hides_when_hidden() -> None:
+    css = (DASHBOARD_ROOT / "static" / "vendor" / "tabler.min.css").read_text(encoding="utf-8")
+    hidden_pos = css.find("[hidden]{display:none!important}")
+    feedback_pos = css.find(".invalid-feedback{display:none;")
+    d_block_pos = css.find(".d-block{display:block!important}")
+    assert hidden_pos != -1 and feedback_pos != -1 and d_block_pos != -1
+    # Because .d-block appears after [hidden] at equal specificity, error elements must
+    # NOT carry d-block when hidden, and MUST toggle d-block on when showing an error.
+    assert d_block_pos > hidden_pos
+    assert d_block_pos > feedback_pos
+
+
 def test_client_script_syntax_and_state_machine_behavior() -> None:
     node = _find_node()
     if node is None:
@@ -763,6 +959,7 @@ const config = {
   defaultBudget: 8000,
   defaultFamilies: ['memory', 'experience'],
   maxQueryChars: 8192,
+  maxEntries: 2,
   labels: {
     submit: 'Preview context',
     running: 'Preparing context...',
@@ -787,6 +984,8 @@ const config = {
     validationQueryBlank: 'Blank query',
     validationQueryTooLong: 'Too long',
     validationFamiliesEmpty: 'Select family',
+    validationFamiliesLimit: 'At most {count} families allowed.',
+    validationFamiliesLimitOne: 'At most 1 family allowed.',
     validationBudgetRange: 'Out of range',
     validationBudgetInvalid: 'Invalid integer',
     errorUnauthorizedTitle: 'Sign-in required',
@@ -824,9 +1023,9 @@ const submitBtn = new FakeElement('button');
 const spinner = new FakeElement('span'); spinner.hidden = true;
 const submitLabel = new FakeElement('span');
 const statusText = new FakeElement('span');
-const errQuery = new FakeElement('div');
+const errQuery = new FakeElement('div'); errQuery.hidden = true;
 const errFamilies = new FakeElement('div'); errFamilies.hidden = true;
-const errBudget = new FakeElement('div');
+const errBudget = new FakeElement('div'); errBudget.hidden = true;
 const results = new FakeElement('section'); results.hidden = true;
 const staleBanner = new FakeElement('div'); staleBanner.hidden = true;
 const errorBox = new FakeElement('div'); errorBox.hidden = true;
@@ -935,18 +1134,53 @@ for (const fn of (docListeners.get('DOMContentLoaded') || [])) fn();
   assert.strictEqual(budgetInput.value, '512');
   assert.strictEqual(fetchCalls.length, 0);
 
-  // 2. Inline validation blocks blank query, empty families, and out-of-range budget.
+  // 2. Inline validation blocks blank query, empty families, and out-of-range budget,
+  // toggling both hidden and d-block so Tabler CSS displays the messages even inside nested rows.
   famMemory.checked = false; famExp.checked = false;
   budgetInput.value = '511';
   form.dispatch('submit', { preventDefault() {} });
   assert.strictEqual(fetchCalls.length, 0);
   assert.strictEqual(errQuery.textContent, 'Blank query');
+  assert.strictEqual(errQuery.hidden, false);
+  assert.strictEqual(errQuery.classList.contains('d-block'), true);
   assert.strictEqual(errFamilies.textContent, 'Select family');
+  assert.strictEqual(errFamilies.hidden, false);
+  assert.strictEqual(errFamilies.classList.contains('d-block'), true);
   assert.strictEqual(errBudget.textContent, 'Out of range');
+  assert.strictEqual(errBudget.hidden, false);
+  assert.strictEqual(errBudget.classList.contains('d-block'), true);
+  assert.strictEqual(budgetInput.classList.contains('is-invalid'), true);
+  assert.strictEqual(budgetInput.getAttribute('aria-invalid'), 'true');
+
+  // Editing budget clears error visibility and d-block.
+  budgetInput.value = '4096';
+  budgetInput.dispatch('input');
+  assert.strictEqual(errBudget.hidden, true);
+  assert.strictEqual(errBudget.classList.contains('d-block'), false);
+  assert.strictEqual(budgetInput.classList.contains('is-invalid'), false);
+  assert.strictEqual(budgetInput.getAttribute('aria-invalid'), 'false');
+
+  // 2b. Selecting more families than maxEntries (2) explains the constraint BEFORE submission.
+  queryInput.value = 'How do we release?';
+  famMemory.checked = true; famExp.checked = true; famProfile.checked = true;
+  famProfile.dispatch('change');
+  assert.strictEqual(errFamilies.hidden, false);
+  assert.strictEqual(errFamilies.classList.contains('d-block'), true);
+  assert.strictEqual(errFamilies.textContent, 'At most 2 families allowed.');
+  assert.strictEqual(familiesFieldset.getAttribute('aria-invalid'), 'true');
+  form.dispatch('submit', { preventDefault() {} });
+  assert.strictEqual(fetchCalls.length, 0);
+
+  // Unchecking back within maxEntries clears the constraint immediately.
+  famProfile.checked = false;
+  famProfile.dispatch('change');
+  assert.strictEqual(errFamilies.hidden, true);
+  assert.strictEqual(errFamilies.classList.contains('d-block'), false);
+  assert.strictEqual(familiesFieldset.getAttribute('aria-invalid'), 'false');
 
   // 3. Valid submission #1 (kept pending to test late response suppression!).
   queryInput.value = 'How do we release?';
-  famMemory.checked = true;
+  famMemory.checked = true; famExp.checked = false;
   budgetInput.value = '4096';
   form.dispatch('submit', { preventDefault() {} });
   assert.strictEqual(fetchCalls.length, 1);

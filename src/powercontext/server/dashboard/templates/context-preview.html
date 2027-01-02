@@ -33,13 +33,13 @@ limitations under the License.
     <strong>{{ t.context_preview_notice_title }}</strong> {{ t.context_preview_notice_body }}
   </div>
 
-  <form class="card mb-4" id="context-preview-form" data-preview-form novalidate>
+  <form class="card mb-4" id="context-preview-form" data-preview-form hx-boost="false" novalidate>
     <div class="card-body">
       <div class="mb-3">
         <label class="form-label required" for="preview-query">{{ t.context_preview_question }}</label>
         <textarea class="form-control" id="preview-query" name="query" rows="3" maxlength="8192" placeholder="{{ t.context_preview_question_placeholder }}" aria-describedby="preview-query-hint preview-query-error"></textarea>
         <div class="form-hint" id="preview-query-hint">{{ t.context_preview_question_hint }}</div>
-        <div class="invalid-feedback" id="preview-query-error" data-error-for="query" role="alert"></div>
+        <div class="invalid-feedback" id="preview-query-error" data-error-for="query" role="alert" hidden></div>
       </div>
 
       <fieldset class="mb-3" id="preview-families" aria-describedby="preview-families-hint preview-families-error">
@@ -55,8 +55,8 @@ limitations under the License.
           </label>
           {% endfor %}
         </div>
-        <div class="form-hint mt-2" id="preview-families-hint">{{ t.context_preview_families_hint }}</div>
-        <div class="invalid-feedback d-block" id="preview-families-error" data-error-for="families" role="alert" hidden></div>
+        <div class="form-hint mt-2" id="preview-families-hint">{{ t.context_preview_families_hint }}{% if context_preview.max_entries < context_preview.default_total_entries %} {{ plural(t, 'context_preview_families_cap_hint', context_preview.max_entries) }}{% endif %}</div>
+        <div class="invalid-feedback" id="preview-families-error" data-error-for="families" role="alert" hidden></div>
       </fieldset>
 
       <div class="mb-3">
@@ -70,7 +70,7 @@ limitations under the License.
           </div>
         </div>
         <div class="form-hint" id="preview-budget-hint">{{ t.context_preview_budget_hint }} {{ t.context_budget_bytes_hint }}</div>
-        <div class="invalid-feedback" id="preview-budget-error" data-error-for="max_bytes" role="alert"></div>
+        <div class="invalid-feedback" id="preview-budget-error" data-error-for="max_bytes" role="alert" hidden></div>
       </div>
 
       <div class="d-flex flex-wrap align-items-center gap-3">
@@ -178,6 +178,7 @@ limitations under the License.
     'defaultBudget': context_preview.default_budget,
     'defaultFamilies': context_preview.default_families,
     'maxQueryChars': context_preview.max_query_chars,
+    'maxEntries': context_preview.max_entries,
     'labels': {
       'submit': t.context_preview_submit,
       'running': t.context_preview_running,
@@ -202,6 +203,8 @@ limitations under the License.
       'validationQueryBlank': t.context_preview_validation_query_blank,
       'validationQueryTooLong': t.context_preview_validation_query_too_long,
       'validationFamiliesEmpty': t.context_preview_validation_families_empty,
+      'validationFamiliesLimit': t.context_preview_validation_families_limit,
+      'validationFamiliesLimitOne': t.context_preview_validation_families_limit_one,
       'validationBudgetRange': t.context_preview_validation_budget_range,
       'validationBudgetInvalid': t.context_preview_validation_budget_invalid,
       'errorUnauthorizedTitle': t.context_preview_error_unauthorized_title,

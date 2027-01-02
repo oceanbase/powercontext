@@ -36,6 +36,15 @@ limitations under the License.
     return {ok: true, value: parsed};
   }
 
+  function formatFamilyLimitError(config) {
+    const cap = config.maxEntries;
+    if (cap === 1 && config.labels.validationFamiliesLimitOne) {
+      return config.labels.validationFamiliesLimitOne;
+    }
+    const template = config.labels.validationFamiliesLimit || config.labels.validationFamiliesEmpty;
+    return template.replaceAll('{count}', formatNumber(cap));
+  }
+
   function validateInputs(inputs, config) {
     const errors = {};
     const query = String(inputs.query ?? '');
@@ -48,6 +57,8 @@ limitations under the License.
     const families = Array.isArray(inputs.families) ? inputs.families : [];
     if (!families.length) {
       errors.families = config.labels.validationFamiliesEmpty;
+    } else if (typeof config.maxEntries === 'number' && families.length > config.maxEntries) {
+      errors.families = formatFamilyLimitError(config);
     }
 
     const budget = parseIntegerBudget(inputs.maxBytes);
@@ -118,17 +129,19 @@ limitations under the License.
     function setFieldError(field, message) {
       const errorEl = root.querySelector(`[data-error-for="${field}"]`);
       if (!errorEl) return;
+      const hasError = Boolean(message);
       errorEl.textContent = message || '';
+      errorEl.hidden = !hasError;
+      errorEl.classList.toggle('d-block', hasError);
       if (field === 'families') {
-        errorEl.hidden = !message;
         const fieldset = root.querySelector('#preview-families');
-        if (fieldset) fieldset.setAttribute('aria-invalid', message ? 'true' : 'false');
+        if (fieldset) fieldset.setAttribute('aria-invalid', hasError ? 'true' : 'false');
         return;
       }
       const input = field === 'query' ? queryInput : budgetInput;
       if (input) {
-        input.classList.toggle('is-invalid', Boolean(message));
-        input.setAttribute('aria-invalid', message ? 'true' : 'false');
+        input.classList.toggle('is-invalid', hasError);
+        input.setAttribute('aria-invalid', hasError ? 'true' : 'false');
       }
     }
 
@@ -507,7 +520,8 @@ limitations under the License.
           if (fields && typeof fields === 'object') {
             if (fields.query === 'blank') setFieldError('query', config.labels.validationQueryBlank);
             else if (fields.query === 'too_long') setFieldError('query', config.labels.validationQueryTooLong);
-            if (fields.families) setFieldError('families', config.labels.validationFamiliesEmpty);
+            if (fields.families === 'too_many') setFieldError('families', formatFamilyLimitError(config));
+            else if (fields.families) setFieldError('families', config.labels.validationFamiliesEmpty);
             if (fields.max_bytes === 'out_of_range') setFieldError('max_bytes', config.labels.validationBudgetRange);
             else if (fields.max_bytes) setFieldError('max_bytes', config.labels.validationBudgetInvalid);
           } else {
@@ -544,7 +558,12 @@ limitations under the License.
     });
     for (const checkbox of familyInputs) {
       checkbox.addEventListener('change', () => {
-        setFieldError('families', '');
+        const checkedCount = familyInputs.filter(item => item.checked).length;
+        if (typeof config.maxEntries === 'number' && checkedCount > config.maxEntries) {
+          setFieldError('families', formatFamilyLimitError(config));
+        } else {
+          setFieldError('families', '');
+        }
         markStaleOnEdit();
       });
     }

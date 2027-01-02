@@ -37,7 +37,7 @@ DEFAULT_BUDGET_BYTES = 8000
 MAX_QUERY_CHARS = 8192
 MAX_REQUEST_BODY_BYTES = 64 * 1024
 
-# Fixed section order and limits totaling 8 (matching default context_assembly_max_entries).
+# Fixed section order and default limits totaling 8 (matching default context_assembly_max_entries).
 # Atomic Memory maps to "memory" in assembly.sections even when receipt items say "atomic-memory".
 FAMILY_SPECS: tuple[tuple[str, int], ...] = (
     ("memory", 3),
@@ -45,6 +45,7 @@ FAMILY_SPECS: tuple[tuple[str, int], ...] = (
     ("profile", 1),
     ("topic-memory", 2),
 )
+DEFAULT_MAX_ENTRIES = sum(limit for _, limit in FAMILY_SPECS)
 VALID_FAMILIES = frozenset(family for family, _ in FAMILY_SPECS)
 DEFAULT_FAMILIES: tuple[str, ...] = ("memory", "experience")
 
@@ -93,7 +94,61 @@ def _parse_families(raw_families: Any) -> tuple[set[str], str | None]:
     return selected, None
 
 
-def parse_preview_request(payload: Any) -> tuple[dict[str, Any] | None, tuple[str, ...], dict[str, str]]:
+def configured_max_entries(request: Request) -> int:
+    """Return the active Runtime's configured context_assembly_max_entries policy."""
+    application = getattr(request.app.state, "application", None)
+    value = getattr(application, "context_assembly_max_entries", None)
+    if isinstance(value, int) and not isinstance(value, bool) and value >= 1:
+        return value
+    return DEFAULT_MAX_ENTRIES
+
+
+def fit_section_limits(
+    selected_families: tuple[str, ...],
+    max_entries: int = DEFAULT_MAX_ENTRIES,
+) -> list[dict[str, Any]] | None:
+    """Fit selected family section limits to max_entries while keeping defaults when they fit."""
+    if max_entries < 1 or len(selected_families) > max_entries:
+        return None
+    spec_map = dict(FAMILY_SPECS)
+    defaults = [spec_map[family] for family in selected_families]
+    if sum(defaults) <= max_entries:
+        return [{"family": family, "limit": limit} for family, limit in zip(selected_families, defaults, strict=True)]
+
+    limits = [1] * len(selected_families)
+    remaining = max_entries - len(selected_families)
+    while remaining > 0:
+        progressed = False
+        for index, cap in enumerate(defaults):
+            if limits[index] < cap and remaining > 0:
+                limits[index] += 1
+                remaining -= 1
+                progressed = True
+        if not progressed:
+            break
+    return [{"family": family, "limit": limit} for family, limit in zip(selected_families, limits, strict=True)]
+
+
+def page_context(request: Request) -> dict[str, Any]:
+    """Build template context for GET /dashboard/context-preview."""
+    max_entries = configured_max_entries(request)
+    return {
+        "min_budget": MIN_BUDGET_BYTES,
+        "max_budget": MAX_BUDGET_BYTES,
+        "default_budget": DEFAULT_BUDGET_BYTES,
+        "max_query_chars": MAX_QUERY_CHARS,
+        "max_entries": max_entries,
+        "default_total_entries": DEFAULT_MAX_ENTRIES,
+        "family_specs": tuple((family, min(limit, max_entries)) for family, limit in FAMILY_SPECS),
+        "default_families": DEFAULT_FAMILIES[:max_entries],
+    }
+
+
+def parse_preview_request(
+    payload: Any,
+    *,
+    max_entries: int = DEFAULT_MAX_ENTRIES,
+) -> tuple[dict[str, Any] | None, tuple[str, ...], dict[str, str]]:
     """Validate preview inputs and build an exact POST /v1/context/prepare payload."""
     if not isinstance(payload, dict):
         return None, (), {"request": "invalid"}
@@ -112,6 +167,8 @@ def parse_preview_request(payload: Any) -> tuple[dict[str, Any] | None, tuple[st
     selected_set, families_error = _parse_families(payload.get("families"))
     if families_error is not None:
         errors["families"] = families_error
+    elif len(selected_set) > max_entries:
+        errors["families"] = "too_many"
 
     budget, budget_error = _parse_budget(payload.get("max_bytes"))
     if budget_error is not None:
@@ -120,8 +177,10 @@ def parse_preview_request(payload: Any) -> tuple[dict[str, Any] | None, tuple[st
     if errors or budget is None or not isinstance(scope_id, str) or not isinstance(query, str):
         return None, (), errors
 
-    ordered_sections = [{"family": family, "limit": limit} for family, limit in FAMILY_SPECS if family in selected_set]
     requested_families = tuple(family for family, _ in FAMILY_SPECS if family in selected_set)
+    ordered_sections = fit_section_limits(requested_families, max_entries=max_entries)
+    if ordered_sections is None:
+        return None, (), {"families": "too_many"}
     prepare_payload = {
         "scope_id": scope_id,
         "query": query,
@@ -301,7 +360,8 @@ async def run_preview(request: Request) -> JSONResponse:
     except (UnicodeDecodeError, ValueError):
         return _json_response({"error": {"code": "invalid_request", "fields": {"request": "invalid"}}}, status_code=422)
 
-    prepare_payload, requested_families, errors = parse_preview_request(parsed)
+    max_entries = configured_max_entries(request)
+    prepare_payload, requested_families, errors = parse_preview_request(parsed, max_entries=max_entries)
     if errors or prepare_payload is None:
         return _json_response({"error": {"code": "invalid_request", "fields": errors}}, status_code=422)
 

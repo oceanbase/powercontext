@@ -217,7 +217,7 @@ uv pip install ".[client]" ./integrations/pydantic-ai
 启用 Dashboard 后，可打开 `/dashboard/context-preview`，在当前 Scope 下按指定 UTF-8 字节预算（`512–32,768` 字节）预览 `POST /v1/context/prepare` 实际返回的上下文。
 
 - **仅显式提交时执行**：打开页面或编辑问题、类型、字节预算时不会发送准备请求。点击提交后仅执行一次 `POST /v1/context/prepare` 并设置 `include_receipt: true`。由于调用的是真实准备接口，这可能会触发检索、产生模型用量并生成诊断记录；不会生成回答、不会向会话投递上下文，也不会修改默认配置。
-- **类型映射**：可任意组合选择原子记忆（`memory`）、经验（`experience`）、画像（`profile`）与主题记忆（`topic-memory`）。即使回执条目显示 `atomic-memory`，原子记忆在请求中的 `assembly.sections` 仍映射为 `memory`。
+- **类型映射**：可任意组合选择原子记忆（`memory`）、经验（`experience`）、画像（`profile`）与主题记忆（`topic-memory`）。即使回执条目显示 `atomic-memory`，原子记忆在请求中的 `assembly.sections` 仍映射为 `memory`。各分组条数上限会自动适配服务端配置的 `context_assembly_max_entries`；若所选类型数本身超过该上限，页面会在提交前提示该限制。
 - **原文与回执展示**：成功后原样展示返回文本、实际 UTF-8 字节数与字节预算，复制按钮会精确复制返回原文。返回有效回执时，列出每条选中项的来源、精确版本与截断状态，以及已报告的遗漏原因与数量；未返回回执时仍展示原文，不对遗漏做任何假设。
 - **区分错误与空结果**：权限拒绝和服务故障与空响应分开提示。空响应会解释已报告的预算遗漏（如 `no_fitting_truncation`），仅在回执证实检索完成且无命中时报告无匹配，原因不明时仅提示未返回上下文。
 - **会话安全**：启用访问控制时，通过 Dashboard 登录会话即可完成整个预览流程；预览请求保持同源校验，不在页面脚本中暴露任何凭据。

@@ -1026,23 +1026,9 @@ async def screen(request: Request, page: str) -> HTMLResponse:  # noqa: C901 -- 
             if ctx["errors"] and not ctx["scope_descriptor"] and not ctx["record_only"]:
                 raise next(iter(ctx["errors"].values()))
         if page == "context-preview" and ctx["scope_descriptor"]:
-            from powercontext.server.dashboard.context_preview import (
-                DEFAULT_BUDGET_BYTES,
-                DEFAULT_FAMILIES,
-                FAMILY_SPECS,
-                MAX_BUDGET_BYTES,
-                MAX_QUERY_CHARS,
-                MIN_BUDGET_BYTES,
-            )
+            from powercontext.server.dashboard.context_preview import page_context
 
-            ctx["context_preview"] = {
-                "min_budget": MIN_BUDGET_BYTES,
-                "max_budget": MAX_BUDGET_BYTES,
-                "default_budget": DEFAULT_BUDGET_BYTES,
-                "max_query_chars": MAX_QUERY_CHARS,
-                "family_specs": FAMILY_SPECS,
-                "default_families": DEFAULT_FAMILIES,
-            }
+            ctx["context_preview"] = page_context(request)
         if page in {"context-diagnostics", "context-diagnostic-detail"} and ctx["scope_descriptor"]:
             from powercontext.server.dashboard.context_diagnostics import load_detail, load_history
 

@@ -264,7 +264,9 @@ for a question in the current Scope under a chosen UTF-8 byte budget (`512–32,
   answer, deliver context to a session, or change default settings.
 - **Family mapping**: Choose any combination of Atomic Memory (`memory`), Experience (`experience`), Profile
   (`profile`), and Topic Memory (`topic-memory`). Atomic Memory always maps to `memory` in `assembly.sections`, even
-  when receipt items report `atomic-memory`.
+  when receipt items report `atomic-memory`. Section limits fit automatically within the server's configured
+  `context_assembly_max_entries` limit; if selecting more families than that limit allows, the page explains the
+  constraint before submission.
 - **Exact text and receipts**: On success, the page displays the unmodified returned text, actual UTF-8 byte count,
   and budget, and copies the exact returned string. When a receipt is returned, it lists each selected item's source,
   exact revision, and truncation status, plus reported omission reasons and counts. When a receipt is absent, the
