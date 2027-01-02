@@ -82,6 +82,26 @@ async function main() {
     assert.equal(requests.at(-1).get('download'), '1');
     await snapshot('revision1');
 
+    // 历史恢复走独立的 XHR。失败时只能重新载入地址栏对应的版本。
+    const restore = async status => {
+      const response = page.waitForResponse(item =>
+        item.request().headers()['hx-history-restore-request'] === 'true');
+      await page.goBack();
+      assert.equal((await response).status(), status);
+      await retry.waitFor();
+      assert.equal(new URL(page.url()).searchParams.get('revision'), '2');
+      assert.equal(await manifest.count(), 0);
+      assert.equal(await download.count(), 0);
+    };
+    await page.route('**/dashboard/skill?*', route => route.fulfill({status: 503}), {times: 1});
+    await restore(503);
+    assert.match(await feedback.innerText(), /Transfer failed/);
+    await retry.click();
+    await manifest.waitFor();
+    assert.match(await manifest.innerText(), /scripts\/check.sh/);
+    await revision(1);
+    await manifest.waitFor();
+
     // 修改浏览器实际收到的字节, 保持长度不变。
     await page.route(endpoint, async route => {
       const response = await route.fetch();
@@ -132,6 +152,19 @@ async function main() {
     await retry.waitFor();
     assert.match(await feedback.innerText(), /Access denied/);
     assert.equal(await manifest.count(), 0);
+    await page.goto(location(2));
+    await page.locator('[name="token"]').fill(process.env.POWERCONTEXT_TOKEN);
+    await page.locator('button[type="submit"]').click();
+    await page.waitForURL(url => !url.pathname.endsWith('/session'));
+    await page.goto(location(2));
+    await manifest.waitFor();
+    await revision(1);
+    await manifest.waitFor();
+    await page.context().clearCookies();
+    await restore(401);
+    assert.match(await feedback.innerText(), /Access denied/);
+    await retry.click();
+    await page.locator('[name="token"]').waitFor();
     assert.equal(downloads.length, 1);
     assert.deepEqual(errors, []);
     console.log('Passed: two revisions, verified old ZIP, rejected corruption, retries, stale reads, Scope and session change');
