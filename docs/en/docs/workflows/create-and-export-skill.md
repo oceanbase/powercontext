@@ -91,6 +91,24 @@ powercontext skill show \
 The response contains the approved content and its exact Source and Artifact lineage. Managed Skills do not enter
 `PreparedContext`; they remain available through exact reads and explicit export.
 
+### Preview package files and download an exact Revision in the Dashboard
+
+When the Dashboard is enabled, open a Skill detail page (`/dashboard/skill`) or its **Revision history** using your
+signed-in Dashboard session:
+
+- **Metadata-only preview**: Standard package revisions display the exact revision number, file count, archive size,
+  total unpacked size, and relative paths grouped by directory (including nested directories and non-ASCII paths).
+  Each file shows its size, executable flag, and type (**Instructions**, **Reference**, **Script**, or **Asset**).
+  Previewing and downloading never execute scripts, install files, or create public sharing links.
+- **Exact-revision ZIP download**: **Download ZIP** fetches the server-stored archive for the exact selected revision
+  and saves it with the revision in the filename (for example, `release-check-r1.zip`). Both the Dashboard server and
+  the browser verify the decoded byte count against `archive_size` and the SHA-256 digest against `archive_digest`
+  before offering the file, including on authenticated private-network HTTP origins where Web Crypto is unavailable.
+  A mismatch blocks the download.
+- **Instruction-only revisions and failures**: Instruction-only revisions remain readable and state that no standard
+  package exists to download. Access denial, unavailable revisions, integrity mismatches, and transfer failures are
+  reported separately, stale file lists clear on Scope or history changes, and **Reload** retries after transient errors.
+
 ## 4. Export the Revision to Codex
 
 For Codex export, the Skill name must contain at most 64 lowercase letters, digits, and single hyphens. Its description
