@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -26,6 +27,19 @@ _GATEWAY = "https://gateway.example/gateway/v1"
 _PROXY = "https://proxy.example/v1"
 _MODEL = "POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL=openai:demo\n"
 _CANARY = "sample-secret-never-print"
+
+
+@pytest.fixture(autouse=True)
+def _isolate_provider_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    for key in os.environ:
+        if key.lower().endswith("_proxy") or key in {
+            "OPENAI_BASE_URL",
+            "ANTHROPIC_BASE_URL",
+            "OPENAI_CUSTOM_HEADERS",
+            "ANTHROPIC_CUSTOM_HEADERS",
+        }:
+            monkeypatch.delenv(key)
+    monkeypatch.setenv("NO_PROXY", "*")
 
 
 def _config(endpoint: str = _GATEWAY, marker: str | None = None) -> str:
@@ -150,3 +164,56 @@ def test_invalid_inputs_stay_private(
     path = tmp_path / f"{_CANARY}.env"
     path.write_text(config)
     assert _run(path, capsys, *args, expected=2)["finding"] == "input_error"
+
+
+@pytest.mark.parametrize("model", ["openai", "openai-chat", "openai-responses", "anthropic"])
+def test_provider_environment(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, model: str
+) -> None:
+    path = tmp_path / "core.env"
+    args = ["--gateway-url", _GATEWAY, "--capture", "on"]
+    prefix = "ANTHROPIC" if model == "anthropic" else "OPENAI"
+    config = _MODEL.replace("openai:", f"{model}:")
+    path.write_text(config)
+    monkeypatch.setenv(prefix + "_BASE_URL", _GATEWAY + "/")
+    _run(path, capsys, *args, expected=1)
+    monkeypatch.setenv(prefix + "_BASE_URL", _PROXY)
+    path.write_text(config + f"{prefix}_BASE_URL={_GATEWAY}\n")
+    _run(path, capsys, *args, expected=1)
+    monkeypatch.setenv(prefix + "_CUSTOM_HEADERS", f"X-Test: {_CANARY}\nx-PowerContext-Turn: Internal ")
+    _run(path, capsys, *args, expected=0)
+    path.write_text(
+        config + f"{prefix}_BASE_URL={_GATEWAY}\n{prefix}_CUSTOM_HEADERS='X-PowerContext-Turn: {_CANARY}'\n"
+    )
+    _run(path, capsys, *args, expected=2)
+    path.write_text(_config(marker="Internal").replace("openai:", f"{model}:"))
+    monkeypatch.setenv(prefix + "_CUSTOM_HEADERS", "X-PowerContext-Turn: true")
+    _run(path, capsys, *args, expected=0)
+
+
+def test_wrong_provider_variables_do_not_affect_generation(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    path = tmp_path / "core.env"
+    path.write_text(_MODEL + f"ANTHROPIC_BASE_URL={_GATEWAY}\n")
+    _run(path, capsys, "--gateway-url", _GATEWAY, "--capture", "on", expected=3)
+    path.write_text(_MODEL + f"OPENAI_BASE_URL={_CANARY}\n")
+    _run(path, capsys, "--gateway-url", _GATEWAY, "--capture", "on", expected=2)
+
+
+@pytest.mark.parametrize(
+    ("bypass", "route", "expected"),
+    [
+        ("127.0.0.1:8401", "auto", 3),
+        ("127.0.0.1:8401", "gateway", 1),
+        ("127.0.0.1:8401", "direct", 0),
+        ("127.0.0.1:8400", "auto", 1),
+        ("127.0.0.1", "auto", 1),
+        ("*", "auto", 1),
+    ],
+)
+def test_proxy_routing(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], bypass: str, route: str, expected: int
+) -> None:
+    path = tmp_path / "core.env"
+    gateway = "http://127.0.0.1:8400/gateway/v1"
+    path.write_text(_config(gateway) + f"HTTP_PROXY=http://user:{_CANARY}@127.0.0.1:8081\nNO_PROXY={bypass}\n")
+    _run(path, capsys, "--gateway-url", gateway, "--capture", "on", "--route", route, expected=expected)

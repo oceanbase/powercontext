@@ -207,7 +207,9 @@ uv run --no-sync python scripts/check_gateway_capture.py --env-file core-demo.en
 | 将 Core 模型基础地址改为 `https://model.example/v1`，确认直连绕过该 Gateway 后加上 `--route direct` | `ruled_out` | 0 |
 | 将 Core 模型基础地址改为 `https://proxy.example/v1`，代理转发路径未知 | `insufficient_information` | 3 |
 
-地址不同时，只有确认代理转发到该 Gateway 后才使用 `--route gateway`。检查代理是否保留后台生成请求中唯一的 `internal` 标记（大小写不敏感）。普通用户流量应保持无标记。
+使用 OpenAI、OpenAI Chat、OpenAI Responses 或 Anthropic 时，若未配置生成地址，脚本会读取对应的 `OPENAI_BASE_URL` 或 `ANTHROPIC_BASE_URL`，并结合 `OPENAI_CUSTOM_HEADERS` 或 `ANTHROPIC_CUSTOM_HEADERS` 与显式生成请求头进行检查。请使用与服务相同的运行环境。命中 `HTTP_PROXY`、`HTTPS_PROXY` 或 `ALL_PROXY` 时，即使地址相同也要核实实际路由。`NO_PROXY` 例外可能仅对指定端口生效。
+
+经过代理或地址不同时，只有确认代理转发到该 Gateway 后才使用 `--route gateway`。检查代理是否保留后台生成请求中唯一的 `internal` 标记（大小写不敏感）。普通用户流量应保持无标记。
 
 加上 `--json` 可获取相同的 `finding`、`reason`、`next_step` 字段。`--debug` 仅向标准错误输出路由和标记的分类。脚本只读本地配置，不改写文件，也不连接服务。结论仅适用于本次检查的采集路径。判断是否真的发生循环还需核实采集目标 Scope。
 

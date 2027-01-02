@@ -225,7 +225,9 @@ Supply the Gateway **model base URL** without credentials and its effective `PC_
 | Set the Core base URL to `https://model.example/v1` and add `--route direct` after verifying it bypasses this Gateway | `ruled_out` | 0 |
 | Set the Core base URL to `https://proxy.example/v1` with unknown forwarding | `insufficient_information` | 3 |
 
-For different URLs, use `--route gateway` only after confirming the proxy forwards to this Gateway. Check that the proxy preserves the single, case-insensitive `internal` marker on background generation. Keep normal user traffic unmarked.
+For OpenAI, OpenAI Chat, OpenAI Responses and Anthropic, the check reads the provider’s `OPENAI_BASE_URL` or `ANTHROPIC_BASE_URL` when the generation endpoint is unset. It accounts for `OPENAI_CUSTOM_HEADERS` or `ANTHROPIC_CUSTOM_HEADERS` and the explicit generation headers. Run it in the same environment as the service. A matching URL behind an applicable `HTTP_PROXY`, `HTTPS_PROXY` or `ALL_PROXY` still needs route verification. `NO_PROXY` exceptions can depend on the port.
+
+For a proxy or different URLs, use `--route gateway` only after confirming the proxy forwards to this Gateway. Check that the proxy preserves the single, case-insensitive `internal` marker on background generation. Keep normal user traffic unmarked.
 
 Add `--json` for the same `finding`, `reason` and `next_step` fields. `--debug` prints only route and marker classifications to stderr. The check reads local settings without changing them or contacting services. It assesses only this capture path. Verify the target Scope separately before concluding that a loop occurred.
 
