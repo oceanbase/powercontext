@@ -55,6 +55,64 @@ mv "$tmp_context" context.md
 - **常见诊断字段**：`receipt.retrieval.searches` 区分正常 `fts` 与 `inference_timeout` / `inference_unavailable` 触发的降级 `fts`，查询超过 Embedding 模型的长度上限也记为 `inference_unavailable`；`receipt.omitted` 区分零命中与预算排除。
 - **隐私与大小保护**：Receipt 仅记录元数据，不含查询或证据正文，也不作持久读取键（查看原文请调精确读取接口）。若证据不完整或序列化超过 8192 字节，服务端仍返回原内容并省略 `receipt`，同时记录不含内容的诊断日志。省略 `include_receipt` 或传 `false` / `null` 时保持四字段响应；自动召回默认不请求 Receipt。
 
+### 离线分析重复选中的记忆与字节占比
+
+如需统计哪些原子记忆（Atomic Memory）在多次请求中被重复选中，以及它们在已选原子记忆 `rendered_bytes` 中的占比，可将 `POST /v1/context/prepare`（设置 `"include_receipt": true`）或授权的准备诊断导出（`receipt_payload`）按每条请求一行保存为 JSONL，再用 `evaluation/memory/receipt_selection_report/` 下的离线工具生成报告。
+
+使用 `jq` 将 `POST /v1/context/prepare` 响应投影为不含正文的 JSONL 行：
+
+```bash
+SCOPE_ID="project:demo"
+curl --fail-with-body -sS http://127.0.0.1:8000/v1/context/prepare \
+  -H 'Content-Type: application/json' --data-binary @prepare.json \
+  | jq -c --arg scope_id "$SCOPE_ID" '{
+      scope_id: $scope_id,
+      receipt: (
+        if .receipt == null then null
+        else {
+          receipt_id: .receipt.receipt_id,
+          selected: [
+            .receipt.selected[]
+            | select(.kind == "atomic-memory")
+            | {kind, artifact_address, rendered_bytes, truncated}
+          ]
+        }
+        end
+      )
+    }' >> window1.jsonl
+```
+
+若输入来自授权的准备诊断 JSONL 导出（包含 `scope_id` 和 `receipt_payload`），可按如下方式投影：
+
+```bash
+jq -c '{
+  scope_id,
+  receipt_payload: (
+    if .receipt_payload == null then null
+    else {
+      receipt_id: .receipt_payload.receipt_id,
+      selected: [
+        .receipt_payload.selected[]
+        | select(.kind == "atomic-memory")
+        | {kind, artifact_address, rendered_bytes, truncated}
+      ]
+    }
+    end
+  )
+}' diagnostics.jsonl > window1.jsonl
+```
+
+针对同一请求 Scope 的 1 个或 2 个观测窗口离线生成报告（无需连接实时 Server、数据库或模型凭据）：
+
+```bash
+uv run --locked python -m evaluation.memory.receipt_selection_report \
+  --window1 window1.jsonl \
+  --window2 window2.jsonl \
+  --output .powercontext/receipt-selection-report
+```
+
+该报告仅统计 `kind == "atomic-memory"` 条目：缺失回执的行（`receipt: null` 或 `receipt_payload: null`）会单独计数并排除在已测量请求之外；`selected: []` 的有效回执计入已测量请求；同一窗口内重复且内容一致的 `receipt_id` 会自动去重；冲突重复或格式错误的行会按从 1 开始的行号报错拒绝；原始 Scope 与 Artifact 标识均映射为确定性匿名别名（`S1`、`M1` 等）。输出和报错中均不包含查询文本、记忆正文、组装内容、凭据、原始 ID 或摘要。观测到的选中次数与字节占比不能证明记忆相关性、是否已送达 Agent，或实际节省的 Token 数。
+
 ### 如何解读并发写入期间的引用
 
 一次 `prepare` 中，原子记忆和主题记忆各自读取独立的快照。两次读取之间如果有写入提交，返回的证据可能来自不同时间点。

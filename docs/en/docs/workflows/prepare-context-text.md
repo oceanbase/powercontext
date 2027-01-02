@@ -65,6 +65,73 @@ response still delivers the original context without `receipt` and records a con
 Omitting `include_receipt`, setting it to `false`, or sending `null` keeps the four-field response
 that official host validators expect; automatic host recall never requests the receipt.
 
+### Analyze repeated memory selections offline
+
+To summarize which Atomic Memories appear repeatedly across requests and what share of included Atomic Memory
+`rendered_bytes` they occupy, save one JSONL row per request from `POST /v1/context/prepare` (`"include_receipt": true`)
+or from an authorized prepare-diagnostics export (`receipt_payload`), then run the offline report tool under
+`evaluation/memory/receipt_selection_report/`.
+
+Project a `POST /v1/context/prepare` response to one content-free JSONL row with `jq`:
+
+```bash
+SCOPE_ID="project:demo"
+curl --fail-with-body -sS http://127.0.0.1:8000/v1/context/prepare \
+  -H 'Content-Type: application/json' --data-binary @prepare.json \
+  | jq -c --arg scope_id "$SCOPE_ID" '{
+      scope_id: $scope_id,
+      receipt: (
+        if .receipt == null then null
+        else {
+          receipt_id: .receipt.receipt_id,
+          selected: [
+            .receipt.selected[]
+            | select(.kind == "atomic-memory")
+            | {kind, artifact_address, rendered_bytes, truncated}
+          ]
+        }
+        end
+      )
+    }' >> window1.jsonl
+```
+
+For an authorized prepare-diagnostics JSONL export (`scope_id` and `receipt_payload`), project each row with:
+
+```bash
+jq -c '{
+  scope_id,
+  receipt_payload: (
+    if .receipt_payload == null then null
+    else {
+      receipt_id: .receipt_payload.receipt_id,
+      selected: [
+        .receipt_payload.selected[]
+        | select(.kind == "atomic-memory")
+        | {kind, artifact_address, rendered_bytes, truncated}
+      ]
+    }
+    end
+  )
+}' diagnostics.jsonl > window1.jsonl
+```
+
+Run the offline report for one or two observation windows of the same request Scope (no live Server, database, or
+model credentials required):
+
+```bash
+uv run --locked python -m evaluation.memory.receipt_selection_report \
+  --window1 window1.jsonl \
+  --window2 window2.jsonl \
+  --output .powercontext/receipt-selection-report
+```
+
+The report counts `kind == "atomic-memory"` selections only, excludes missing-receipt rows (`receipt: null` or
+`receipt_payload: null`) from measured requests while reporting them separately, counts valid `selected: []` receipts as
+measured requests, deduplicates identical `receipt_id` entries, rejects conflicting duplicates or malformed rows by
+1-based line number, and replaces raw Scope and Artifact identifiers with deterministic aliases (`S1`, `M1`, ...).
+Queries, memory bodies, prepared content, credentials, raw IDs, and digests are excluded from outputs and errors.
+Observed selections and byte shares cannot establish memory relevance, delivery to an agent, or actual token savings.
+
 ## Interpret citations during concurrent writes
 
 Atomic Memory and Topic Memory read independent snapshots within a single `prepare` call. If writes commit
