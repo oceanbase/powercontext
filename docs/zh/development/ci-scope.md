@@ -138,19 +138,19 @@ Docker 构建使用 `setup-buildx`。helper 复用 runner 提供的配置；内�
 
 | 入口或输入 | Python 验证 | 其他验收 |
 | --- | --- | --- |
-| 普通 ready PR | 3.11/3.14 单元测试，3.12 E2E，共 3 个组合、4 个任务 | 运行选中的 SQLite、安装角色、平台和宿主验收；seekDB/OceanBase 延后至夜间 |
-| PR 修改依赖、共享夹具、CI 策略，或出现未分类文件 | 3.11–3.14 × unit/E2E，共 8 个组合、12 个任务 | 在数据库仅运行 SQLite 的策略内，保守选择相关范围或全部范围 |
-| 已带 `ci:full` 标签的 PR 更新或重新打开 | 8 个组合、12 个任务 | 按完整 PR 变更范围选择，数据库仍仅运行 SQLite |
-| `master` push | 8 个组合、12 个任务 | 从成功主干基线选择，数据库仍仅运行 SQLite |
-| 每日 UTC 18:00（北京时间次日 02:00） | 8 个组合、12 个任务 | 完整 SQLite、seekDB 和 OceanBase 验收，包含 schema 采集和短锁探针 |
-| 手动运行 Main | 8 个组合、12 个任务 | 包含原生数据库的全量范围；升级默认 `full`，可选专门诊断子集 |
+| 普通 ready PR | 3.11/3.14 单元测试，3.12 E2E，共 3 个组合、4 个任务 | 运行选中的 SQLite、安装角色、平台和宿主验收；seekDB/OceanBase 延后至夜间，托管 macOS 任务仅在直接涉及原生 macOS 输入时运行 |
+| PR 修改依赖、共享夹具、CI 策略，或出现未分类文件 | 3.11–3.14 × unit/E2E，共 8 个组合、12 个任务 | 在数据库仅运行 SQLite 的策略内，保守选择相关范围或全部范围；未分类路径或缺失可信基线也会启用托管 macOS 任务 |
+| 已带 `ci:full` 标签的 PR 更新或重新打开 | 8 个组合、12 个任务 | 包含托管 macOS 任务在内的完整 PR 变更范围，数据库仍仅运行 SQLite |
+| `master` push | 8 个组合、12 个任务 | 从成功主干基线选择；数据库仍仅运行 SQLite，托管 macOS 任务仅在直接涉及原生 macOS 输入或出现未分类路径时运行 |
+| 每日 UTC 18:00（北京时间次日 02:00） | 8 个组合、12 个任务 | 完整 SQLite、seekDB、OceanBase 和托管 macOS 验收，包含 schema 采集和短锁探针 |
+| 手动运行 Main | 8 个组合、12 个任务 | 包含原生数据库和托管 macOS 任务的全量范围；升级默认 `full`，可选专门诊断子集 |
 | 正式发布 | 独立的安装包与发布验收 | 完整升级证据、汇总与发布字节绑定；不受 PR 路径跳过影响 |
 
 普通 PR 的 Python 测试组合数由 8 降至 3，减少 62.5%。这是组合数量的变化，不是已经测得的 runner 分钟或等待时间降幅。依赖和 CI 策略变更保持全矩阵，因此修改 CI 的 PR 本身可能仍运行 8 个组合。
 
 每个 Linux E2E 组合运行两个任务，按各测试 ID 的稳定摘要分片。两个分片互不重叠，合并后覆盖完整的并行 E2E 测试集。第一个分片还运行串行 ZCode 验收，每个 Python 版本仅执行一次。单元测试仍为每个 Python 版本一个任务，因此普通层级运行 4 个任务，全量层级运行 12 个任务。Main 当前为单元测试任务设置 75 分钟、E2E 任务设置 90 分钟；分片不保证运行时间均分。本地 `make e2e-test` 仍运行完整的并行及串行测试集。
 
-安装角色验证在 `isolated_installations` 范围选中时（包括所有 `src/**`、依赖和发布/打包变更）运行两个 Linux 任务，分别使用 Python 3.11 和 3.14。每个任务只构建一次 wheel，依次验证不带 extras 的 `core`，以及 `builtin`、`cli`、`builtin,cli`、`server,cli`，共五种角色。每个角色使用独立的虚拟环境、应用状态和临时目录，针对已安装 wheel 验证，排除 checkout 源码导入。core 角色检查未安装可选依赖时的公共导入。CLI 角色还检查安装无关的 SQLAlchemy、FastAPI 包后不会启用可选角色。各角色分别产生结果，任何角色失败都会使所属任务失败。全部十个 Python/角色组合仍受验证，同时减少八次 runner 分配和八次重复 wheel 构建。三平台 `script_installation` 套件（`ubuntu-latest`、`macos-latest`、`windows-latest`）已从 `isolated_installations` 中拆分出来，仅在安装脚本、Ops/service/CLI 安装、Docker/发布、依赖、`ci:full` 和夜间运行时执行。同样，`windows_portability`（`windows-unit-portability`）已从 `tests` 中拆出，仅在运行时/worker、Python 生命周期辅助、Ops/service/CLI 安装、Windows 便携性测试、依赖、`ci:full` 和夜间运行时执行。任务数量减少不代表已测得等待时间或吞吐量改善。
+安装角色验证在 `isolated_installations` 范围选中时（包括所有 `src/**`、依赖和发布/打包变更）运行两个 Linux 任务，分别使用 Python 3.11 和 3.14。每个任务只构建一次 wheel，依次验证不带 extras 的 `core`，以及 `builtin`、`cli`、`builtin,cli`、`server,cli`，共五种角色。每个角色使用独立的虚拟环境、应用状态和临时目录，针对已安装 wheel 验证，排除 checkout 源码导入。core 角色检查未安装可选依赖时的公共导入。CLI 角色还检查安装无关的 SQLAlchemy、FastAPI 包后不会启用可选角色。各角色分别产生结果，任何角色失败都会使所属任务失败。全部十个 Python/角色组合仍受验证，同时减少八次 runner 分配和八次重复 wheel 构建。跨平台 `script_installation` 套件（`ubuntu-latest`、`macos-latest`、`windows-latest`）已从 `isolated_installations` 中拆分出来，仅在安装脚本、Ops/service/CLI 安装、Docker/发布、依赖、`ci:full` 和夜间运行时执行，其中 `installation-macos` 在 PR 和 push 中受 `[macos].script_installation` 控制。同样，`windows_portability`（`windows-unit-portability`）已从 `tests` 中拆出，仅在运行时/worker、Python 生命周期辅助、Ops/service/CLI 安装、Windows 便携性测试、依赖、`ci:full` 和夜间运行时执行。任务数量减少不代表已测得等待时间或吞吐量改善。
 
 `ci:full` 在 PR 的 opened/synchronize/reopened/ready 事件中读取。给一个正在运行的 PR 添加标签不会再触发一套流水线；需要随后更新提交或重新打开 PR。手动 Main 使用 Actions 界面选择的仓库内 ref；fork PR 应在其来源仓库选择对应分支，不能把默认分支的通过结果当成 PR head 的通过结果。
 
@@ -189,19 +189,21 @@ gh workflow run master.yml --repo oceanbase/powercontext --ref master -f upgrade
 
 ## 变更归属与基线
 
-`.github/ci-paths.toml` 是归属表：`[suites]` 声明独立范围，`[shared.*]` 声明共同输入，`[checks]` 声明该范围选中后必须成功的 Main 根任务。`nightly_suites` 标记原生专属范围，`[nightly_checks]` 将其前置任务加入定时或手动运行的门禁。新增范围必须同时声明终态任务。
+`.github/ci-paths.toml` 是归属表：`[suites]` 声明独立范围，`[shared.*]` 声明共同输入，`[macos]` 声明托管 macOS 触发输入，`[checks]` 声明该范围选中后必须成功的 Main 根任务。`nightly_suites` 标记原生专属范围，`[nightly_checks]` 将其前置任务加入定时或手动运行的门禁。新增范围必须同时声明终态任务。
 
 - PR 使用 merge base 到完整 head 的三点差异，覆盖全部提交，不混入无关基线变更。
 - 主干 push 比较同一 Main 工作流、同一分支上最近的成功祖先，最多检查 100 次成功 push。失败或取消的提交不会成为基线，其变更保留到后续比较。
 - 无可信基线、API 不可用、历史缺失或 diff 失败时，选择当前事件允许的全部范围和完整 Python 矩阵。未知路径也保守回退，不能静默漏检。
 - 通过 Git 读取完整差异，禁用重命名检测，同时考虑迁移前后的路径，不受原生 paths 文件数量截断影响。
-- 根依赖（`pyproject.toml`、`uv.lock`）保守覆盖 Python 运行时消费者（不包含独立的 Rust `pc-mate` 工作区）。所有 `src/**` 变更都会保留完整的内部 Linux 覆盖，包括 `tests`、`isolated_installations`、`observability`、`evaluation` 以及全部 11 个纯 Linux 宿主/SDK 套件（普通 PR 不占 hosted macOS/Windows runner）；重型多 OS、hosted Windows 和升级套件则收拢到对应边界触发：`openapi/**`（文档、Desktop、skill 引导、harness 及全部宿主）、站点生成器扫描的 7 个公开 SDK 模块（`website`）、`server/**`、`client/**`、`http/**` 与 `transport.py`（SQLite `harness`）、`builtin/persistence/` 与 `server/database_*.py`（SQLite `upgrade`、`candidate_replay` 与 `harness`）、`builtin/runtime/` 与 `src/powercontext_integration_lifecycle/**`（`windows_portability`）、`cli/{zcode,pi,kimi_code}.py`（`zcode` / `kimi`），以及 `ops/`、`service/` 与核心 CLI 安装入口（`native`、`script_installation`、`managed_resources`、`upgrade`、`windows_portability` 与 `desktop`）。全量跨平台打包、Desktop 三端、hosted Windows 验收及原生数据库继续由对应目录变更、依赖变更、`ci:full` 和夜间运行覆盖。长时间锁观察是手动操作。历史 schema 捕获在自身输入变化时只运行 SQLite，夜间或手动运行时覆盖全部后端。短 seekDB 锁探针在夜间或手动运行，长时间锁观察仍保留手动入口。
+- 根依赖（`pyproject.toml`、`uv.lock`）保守覆盖 Python 运行时消费者（不包含独立的 Rust `pc-mate` 工作区）。所有 `src/**` 变更都会保留完整的内部 Linux 覆盖，包括 `tests`、`isolated_installations`、`observability`、`evaluation` 以及全部纯 Linux 宿主/SDK 套件（普通 PR 不占 hosted macOS/Windows runner）；重型多 OS、hosted Windows 和升级套件则收拢到对应边界触发：`openapi/**`（文档、Desktop、skill 引导、harness 及全部宿主）、站点生成器扫描的 7 个公开 SDK 模块（`website`）、`server/**`、`client/**`、`http/**` 与 `transport.py`（SQLite `harness`）、`builtin/persistence/` 与 `server/database_*.py`（SQLite `upgrade`、`candidate_replay` 与 `harness`）、`builtin/runtime/` 与 `src/powercontext_integration_lifecycle/**`（`windows_portability`）、`cli/{zcode,pi,kimi_code}.py`（`zcode` / `kimi`），以及 `ops/`、`service/` 与核心 CLI 安装入口（`native`、`script_installation`、`managed_resources`、`upgrade`、`windows_portability` 与 `desktop`）。全量跨平台打包、Desktop 三端、hosted Windows 验收及原生数据库继续由对应目录变更、依赖变更、`ci:full` 和夜间运行覆盖。长时间锁观察是手动操作。历史 schema 捕获在自身输入变化时只运行 SQLite，夜间或手动运行时覆盖全部后端。短 seekDB 锁探针在夜间或手动运行，长时间锁观察仍保留手动入口。
 
 例如：纯文档变更只选择网站和文档合约；Cindy 改动选择 Python 回归和 Cindy 包检查；持久化与迁移改动在 PR 中保留 SQLite 回归和升级验收，原生数据库验收在夜间或手动运行时使用真实引擎。
 
-Helm chart 改动选择部署合约检查。托管资源生产器通过 Main 选择 Windows x86-64、macOS arm64 和 macOS x86-64 候选构建，在质量检查和被选中的 Python 测试通过后执行。Main 按相同的范围选择条件单独调用 Linux 目标；其结果不阻断 Main 的必需门禁，并非需要手动开启的目标。这些构建不再独立响应 PR。Ops、service、打包和依赖改动仍覆盖这些构建；无关的核心业务逻辑、网站或桌面 UI 改动不启动它们。候选产物仍需通过独立的资源资格验证流程才能用于交付。
+Helm chart 改动选择部署合约检查。托管资源生产器通过 Main 选择 Windows x86-64、macOS arm64 和 macOS x86-64 候选构建，在质量检查和被选中的 Python 测试通过后执行。Main 按相同的范围选择条件单独调用 Linux 目标；其结果不阻断 Main 的必需门禁，并非需要手动开启的目标。这些构建不再独立响应 PR。Ops、service 和依赖改动仍覆盖 Windows 与 Linux 候选构建，而托管 macOS 目标会延后，除非修改了 `[macos].managed_resources` 输入或出现未分类路径；无关的核心业务逻辑、网站或桌面 UI 改动不启动它们。候选产物仍需通过独立的资源资格验证流程才能用于交付。
 
 共享辅助文件按实际消费者选择：干净迁移 runner 脚本同时选择升级验收，原生 managed-startup 在夜间或手动运行时成为必需任务；pnpm 缓存 action 同时覆盖 Python 测试环境及 Cindy 包。路径规则需要沿依赖关系判定，不能只看目录名称。
+
+在 PR 和 `master` push 中，`[macos]` 控制 `desktop`、`managed_resources`、`native` 和 `script_installation` 范围内的托管 macOS 子任务（`desktop.yml` / `macos`、`managed-resource-candidates.yml` / `macos-arm64` 与 `macos-x86_64`、`native-service.yml` / `macos-launchagent`，以及 `installation.yml` / `installation-macos`）。API、根依赖、共享 CLI 交付以及非 macOS 的打包或 CI 策略改动仍会执行这些被选中工作流中的 Linux 和 Windows 检查，在保持 Main 必需根任务正常完成的同时不分配托管 macOS runner。直接涉及原生 macOS 的输入、未分类路径、缺失可信基线、`ci:full`、夜间定时运行和手动触发则会执行所有被选中的托管 macOS 任务。
 
 ## Harness 回放与 OceanBase 验收
 
@@ -220,7 +222,7 @@ OceanBase 验收任务的上限为 125 分钟：共享启动 15 分钟、原生�
 
 Main 的 preflight 已检查全仓库的 lint 和格式；其 harness 验证运行 `make harness-test`，保留 harness 类型检查、场景测试、CLI 验证及 Compose 验证。独立运行仍通过 `make harness-lint` 检查格式；本地 `make harness-check` 同时执行两个目标。
 
-`[exclusions].database` 中的精确测试路径使用 SQLite 或内存行为，仍由普通 Python 测试及其他匹配范围覆盖。仅修改这些测试时，不启动整套数据库验收。文件新增原生数据库用例时，需要移除对应例外。例外不能抵消其他变更文件、共享夹具、公共运行时选择或全量兜底。升级验收被选中时，PR/push 运行全部 4 个 SQLite 配置，夜间运行全部 12 个配置。
+`[exclusions].database` 中的精确测试路径使用 SQLite 或内存行为，仍由普通 Python 测试及其他匹配范围覆盖；`[exclusions].native` 同样排除匹配 `tests/test_service*.py` 但不涉及操作系统服务管理器的队列流可观测性测试。仅修改这些测试时，不启动被排除的原生服务或数据库验收。文件新增原生用例时，需要移除对应例外。例外不能抵消其他变更文件、共享夹具、公共运行时选择或全量兜底。升级验收被选中时，PR/push 运行全部 4 个 SQLite 配置，夜间运行全部 12 个配置。
 
 这些规则减少局部改动带来的无关任务。公共运行时和 CI 策略改动仍保留广泛覆盖；runner 分钟和排队时间需要上线后实测。
 
