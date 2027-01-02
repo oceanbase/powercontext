@@ -20,9 +20,14 @@ import { normalizeAgentId, parseAgentSessionKey } from "openclaw/plugin-sdk/rout
 import type { PowerContextConfig } from "./config.js";
 import { opaqueSessionId } from "./config.js";
 import {
-  captureTranscript,
+  extractLatestUserMessageText,
+  filterOpenClawCaptureText,
+  isOperationalTrigger,
+} from "./capture-filter.js";
+import {
   deterministicSourceId,
   escapePowerContextBoundary,
+  formatCapturedUserContent,
   lifecycleEventIdentity,
   latestUserText,
   truncateUtf8,
@@ -378,6 +383,7 @@ export function registerPowerContextLifecycle(api: OpenClawPluginApi, deps: Life
     sessionKey?: string;
     activeProjectKeys?: readonly string[];
     channel?: string;
+    trigger?: string;
     messages: unknown[];
     eventIdentity: string;
     signal?: AbortSignal;
@@ -386,19 +392,22 @@ export function registerPowerContextLifecycle(api: OpenClawPluginApi, deps: Life
     if (
       !config.endpoint ||
       !config.autoCapture ||
+      isOperationalTrigger(params.trigger) ||
       !deps.isPrivateSession(params.agentId, params.sessionKey)
     ) {
       return;
     }
-    // Check the whole latest user text, because truncation can shorten a credential below a recognizable shape.
-    const text = latestUserText(params.messages);
-    if (!text || containsSecret(text, serverToken(config))) {
+    // Select the latest user message without falling back to an earlier turn, and check its complete raw text for
+    // credentials before removing operational wrappers or applying `captureMaxChars` truncation.
+    const rawText = extractLatestUserMessageText(params.messages);
+    if (!rawText || containsSecret(rawText, serverToken(config))) {
       return;
     }
-    const content = captureTranscript(params.messages, config.captureMaxChars);
-    if (!content) {
+    const filtered = filterOpenClawCaptureText(rawText);
+    if (!filtered) {
       return;
     }
+    const content = formatCapturedUserContent(filtered, config.captureMaxChars);
     const sessionIdentity = opaqueSessionId(params.sessionId, params.sessionKey);
     const sourceId = deterministicSourceId({
       agentId: params.agentId,
@@ -554,6 +563,7 @@ export function registerPowerContextLifecycle(api: OpenClawPluginApi, deps: Life
         sessionKey: ctx.sessionKey,
         activeProjectKeys: ctx.activeProjectKeys ?? runProjects,
         channel: ctx.channel ?? ctx.messageProvider,
+        trigger: ctx.trigger,
         messages: event.messages,
         eventIdentity: lifecycleEventIdentity(event.messages, { runId: event.runId }),
       });
@@ -591,6 +601,7 @@ export function registerPowerContextLifecycle(api: OpenClawPluginApi, deps: Life
           sessionKey: ctx.sessionKey,
           activeProjectKeys,
           channel: ctx.channel ?? ctx.messageProvider,
+          trigger: ctx.trigger,
           messages: event.messages,
           eventIdentity: lifecycleEventIdentity(event.messages, {
             messageCount: event.messageCount,

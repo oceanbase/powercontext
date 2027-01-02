@@ -17,6 +17,7 @@
 
 import { createHash, type Hash } from "node:crypto";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { extractLatestUserMessageText, filterOpenClawCaptureText } from "./capture-filter.js";
 
 function textBlocks(message: unknown): { role: string; text: string } | undefined {
   const record = asOptionalRecord(message);
@@ -55,16 +56,21 @@ export function latestUserText(messages: unknown[], fallback?: string): string |
   return value || undefined;
 }
 
+export function formatCapturedUserContent(text: string, maxChars: number): string {
+  const value = `User: ${text}`;
+  return value.length > maxChars ? value.slice(0, maxChars) : value;
+}
+
 export function captureTranscript(messages: unknown[], maxChars: number): string | undefined {
-  for (let index = messages.length - 1; index >= 0; index--) {
-    const part = textBlocks(messages[index]);
-    if (!part || part.role !== "user") {
-      continue;
-    }
-    const value = `User: ${part.text}`;
-    return value.length > maxChars ? value.slice(0, maxChars) : value;
+  const rawText = extractLatestUserMessageText(messages);
+  if (!rawText) {
+    return undefined;
   }
-  return undefined;
+  const filtered = filterOpenClawCaptureText(rawText);
+  if (!filtered) {
+    return undefined;
+  }
+  return formatCapturedUserContent(filtered, maxChars);
 }
 
 function updateCanonicalHash(digest: Hash, value: unknown, ancestors = new Set<object>()): void {

@@ -55,13 +55,23 @@ both default to `true` and operate independently; restart the gateway after conf
 | Event/entry | Data sent | Direct recipient | Default/trigger | Disable | Effect when disabled |
 | --- | --- | --- | --- | --- | --- |
 | `before_prompt_build` | Latest user text (or prompt fallback) with recognized credentials replaced by `[REDACTED]`, then trimmed; when longer than 8192 characters or 8192 UTF-8 bytes, cut to its most recent text within both bounds; plus Scope and prepare budget | Configured PowerContext Server; returned context enters the host model request | `autoRecall=true`, eligible private session | `autoRecall=false` | Automatic preparation/injection stops; capture and explicit tools remain independent |
-| Successful `agent_end` | Latest user text prefixed with `User:`, deterministic Source ID and origin metadata; nothing when the text contains a recognized credential | Configured PowerContext Server | `autoCapture=true`, eligible private session | `autoCapture=false` | New automatic Sources stop; recall and explicit writes remain available |
+| Successful `agent_end` | Latest user text prefixed with `User:`, deterministic Source ID and origin metadata; skips purely operational turns (such as standalone `HEARTBEAT_OK`/`NO_REPLY`, heartbeat/cron runs, or tool-only messages), strips recognized host wrappers/markers before truncation, and sends nothing when the full raw text contains a recognized credential | Configured PowerContext Server | `autoCapture=true`, eligible private session | `autoCapture=false` | New automatic Sources stop; recall and explicit writes remain available |
 | `before_compaction` | Same bounded latest-user Source when capture is enabled; Scope for bounded flush | Configured PowerContext Server | Best-effort boundary event | `autoCapture=false` disables new capture, not pending flush | Previously accepted positions can still be flushed; compaction is not blocked |
 | `session_end` / `gateway_stop` | Scope for flushing already accepted pending positions; no new transcript | Configured PowerContext Server | Pending positions and available extraction | No separate flush-off setting | Turning off capture prevents new Sources, but does not cancel existing pending work |
 | Explicit search/get/store/revise/retire | Requested query, reference, or mutation payload | Configured PowerContext Server | Explicit tool execution subject to host controls and access checks | Do not invoke, or restrict the tools in OpenClaw | Automatic recall/capture switches do not disable explicit tools |
 
-Automatic capture excludes group, channel and incognito sessions. `captureMaxChars` defaults to `4000`
-(range `128`–`20000`): the latest user text including the `User: ` prefix is **truncated**, not rejected,
+Automatic capture excludes group, channel and incognito sessions. Before writing a Source on `agent_end` or
+`before_compaction`, the plugin selects the latest user message without falling back to an earlier turn, checks its
+complete raw text for recognized credentials, and conservatively filters recognized OpenClaw operational noise (such as
+`heartbeat`/`cron`/`memory` triggers, standalone `HEARTBEAT_OK` and `NO_REPLY` lines, built-in heartbeat/cron/exec
+prompts and system events, host `Current time:` / `Reference UTC:` and machine-shaped `Session status:` lines,
+tool-only blocks and status lines, provenance-marked or legacy untrusted metadata blocks, injected memory wrappers
+(`<powercontext_memory>`, `# PowerContext historical context` / `BEGIN_POWERCONTEXT_PREPARED_TEXT_V1` …
+`END_POWERCONTEXT_PREPARED_TEXT_V1`, `<active_memory_plugin>`, `<relevant-memories>`), and structured JSON or
+captured-stream runtime diagnostics). Quoted markers (including multi-line quotations), user-authored fenced code
+blocks, user-pasted logs, exact spacing between retained lines, and genuine user questions are preserved verbatim;
+recall queries on `before_prompt_build` are unchanged. `captureMaxChars` defaults to `4000`
+(range `128`–`20000`): the filtered latest user text including the `User: ` prefix is **truncated**, not rejected,
 using JavaScript string length/slicing. This is not a UTF-8 byte limit or complete transcript synchronization.
 Automatic recall and capture follow the [automatic prompt privacy](index.md#automatic-prompt-privacy) policy.
 Recognized credentials are credential assignments such as `api_key=…` or `password: …`, `Authorization` and
