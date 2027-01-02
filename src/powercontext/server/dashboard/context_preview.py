@@ -141,6 +141,20 @@ def _classify_empty_reason(
     return "unknown"
 
 
+def _is_context_assembly_entry_limit(response: Any) -> bool:
+    """Recognize Core's actionable total-entry limit rejection without leaking payloads."""
+    try:
+        payload = response.json()
+    except (ValueError, AttributeError):
+        return False
+    if not isinstance(payload, dict):
+        return False
+    details = payload.get("details")
+    if isinstance(details, dict) and details.get("reason") == "context-assembly-entry-limit":
+        return True
+    return payload.get("reason") == "context-assembly-entry-limit"
+
+
 def _build_preview_result(
     payload: dict[str, Any],
     *,
@@ -206,6 +220,16 @@ async def run_context_preview(api: DashboardAPI, request: Request) -> JSONRespon
 
     if response.status_code in {401, 403}:
         return JSONResponse({"outcome": "denied"}, status_code=response.status_code, headers=headers)
+    if response.status_code == 422 and _is_context_assembly_entry_limit(response):
+        return JSONResponse(
+            {
+                "outcome": "validation_error",
+                "field": "families",
+                "code": "context_assembly_entry_limit",
+            },
+            status_code=422,
+            headers=headers,
+        )
     if response.status_code != 200:
         return JSONResponse({"outcome": "error"}, status_code=502, headers=headers)
     try:
