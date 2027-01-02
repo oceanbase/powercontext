@@ -10,14 +10,16 @@ For an authorized prepare client, enable `"include_receipt": true` and project o
 
 ```sh
 jq -c --arg scope "$SCOPE_ID" '
-{scope_id: $scope, receipt: (.receipt | if . == null then null else
+. as $row
+| ($row.receipt // $row.context.receipt) as $receipt
+| {scope_id: $scope, receipt: ($receipt | if . == null then null else
   {receipt_id, selected: [.selected[] | select(.kind == "atomic-memory") |
     {kind, artifact_address, rendered_bytes, truncated}]}
 end)}
 ' >> window-1.jsonl
 ```
 
-For an authorized diagnostics export (one record per line), replace `$scope` with `.scope_id` and `.receipt` with `.receipt_payload`. Never commit raw diagnostics exports or full prepare responses. Keep missing receipts (`receipt: null`) distinct from valid empty selections (`selected: []`).
+For an authorized diagnostics export (one record per line), replace `$scope` with `.scope_id` and `$receipt` with `.receipt_payload`. Never commit raw diagnostics exports or full prepare responses. Keep missing receipts (`receipt: null`) distinct from valid empty selections (`selected: []`).
 
 ## Run offline analysis
 
